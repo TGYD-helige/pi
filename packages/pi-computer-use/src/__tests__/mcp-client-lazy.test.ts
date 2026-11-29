@@ -16,12 +16,20 @@ afterEach(() => {
   vi.doUnmock('@modelcontextprotocol/sdk/client/stdio.js');
 });
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+
 async function loadClient({ holdImport = false } = {}) {
   vi.resetModules();
   execFile.mockClear();
   const loaded = { client: 0, stdio: 0 };
-  const importing = Promise.withResolvers<void>();
-  const releaseImport = Promise.withResolvers<void>();
+  const importing = deferred();
+  const releaseImport = deferred();
   if (!holdImport) releaseImport.resolve();
   const transport = vi.fn();
   vi.doMock('@modelcontextprotocol/sdk/client/index.js', async () => {
