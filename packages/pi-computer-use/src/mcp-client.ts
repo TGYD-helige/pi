@@ -7,11 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { classifyError, SafeToolError } from '@amaster.ai/pi-shared';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import {
-  getDefaultEnvironment,
-  StdioClientTransport,
-} from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type {
@@ -46,6 +42,33 @@ while [ "$attempt" -lt 100 ]; do
 done
 `;
 const execFileAsync = promisify(execFile);
+
+// The MCP client and its stdio transport load on the first connection, not with the extension: together they hold
+// about 11 MB of heap, which every Pi session would otherwise carry whether or not computer use is ever called.
+interface McpSdk {
+  Client: typeof import('@modelcontextprotocol/sdk/client/index.js').Client;
+  StdioClientTransport: typeof import('@modelcontextprotocol/sdk/client/stdio.js').StdioClientTransport;
+  getDefaultEnvironment: typeof import('@modelcontextprotocol/sdk/client/stdio.js').getDefaultEnvironment;
+}
+
+let mcpSdk: Promise<McpSdk> | undefined;
+function loadMcpSdk() {
+  mcpSdk ??= Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/stdio.js'),
+  ]).then(
+    ([client, stdio]) => ({
+      Client: client.Client,
+      StdioClientTransport: stdio.StdioClientTransport,
+      getDefaultEnvironment: stdio.getDefaultEnvironment,
+    }),
+    (error: unknown) => {
+      mcpSdk = undefined;
+      throw error;
+    },
+  );
+  return mcpSdk;
+}
 const localRequire = createRequire(import.meta.url);
 
 function extensionEnvironment(config: ComputerUseConfig): Record<string, string> {
@@ -452,11 +475,28 @@ export class CuaDriverClient {
   }
 
   private async connectProxy(proxy: McpProxy, signal?: AbortSignal): Promise<Client> {
-    this.lifecycleController.signal.throwIfAborted();
+    const lifecycle = this.lifecycleController.signal;
+    lifecycle.throwIfAborted();
     signal?.throwIfAborted();
     if (proxy.state === 'ready' && proxy.client) return proxy.client;
+    if (proxy.connecting) return waitForPromise(proxy.connecting, signal);
+
+    const connectionSignal = AbortSignal.any([lifecycle, AbortSignal.timeout(MCP_TIMEOUT_MS)]);
+    const loadingSignal = signal ? AbortSignal.any([connectionSignal, signal]) : connectionSignal;
+    let sdk: McpSdk;
+    try {
+      // Let each caller cancel its wait on the shared import before starting any driver work.
+      sdk = await waitForPromise(loadMcpSdk(), loadingSignal);
+      loadingSignal.throwIfAborted();
+    } catch (error) {
+      if (loadingSignal.aborted) throw abortError(loadingSignal);
+      proxy.state = 'failed';
+      throw this.connectionFailure(error);
+    }
+
+    if (proxy.state === 'ready' && proxy.client) return proxy.client;
     if (!proxy.connecting) {
-      const connecting = this.openConnection(proxy);
+      const connecting = this.openConnection(proxy, sdk, connectionSignal);
       proxy.connecting = connecting;
       const clearConnection = () => {
         if (proxy.connecting === connecting) delete proxy.connecting;
@@ -466,10 +506,13 @@ export class CuaDriverClient {
     return waitForPromise(proxy.connecting, signal);
   }
 
-  private async openConnection(proxy: McpProxy): Promise<Client> {
+  private async openConnection(
+    proxy: McpProxy,
+    { Client, StdioClientTransport, getDefaultEnvironment }: McpSdk,
+    signal: AbortSignal,
+  ): Promise<Client> {
     proxy.state = proxy.hasConnected ? 'reconnecting' : 'connecting';
     const lifecycle = this.lifecycleController.signal;
-    const signal = AbortSignal.any([lifecycle, AbortSignal.timeout(MCP_TIMEOUT_MS)]);
     let client: Client | undefined;
     try {
       if (proxy.closing) await waitForPromise(proxy.closing, signal);
@@ -520,10 +563,14 @@ export class CuaDriverClient {
       if (client) await this.disconnectProxy(proxy, client);
       proxy.state = 'failed';
       if (signal.aborted) throw abortError(signal);
-      const failure = new SafeToolError('Cua Driver connection', error);
-      console.error(`[pi-computer-use] connection failed (category=${failure.errorCategory})`);
-      throw failure;
+      throw this.connectionFailure(error);
     }
+  }
+
+  private connectionFailure(error: unknown): SafeToolError {
+    const failure = new SafeToolError('Cua Driver connection', error);
+    console.error(`[pi-computer-use] connection failed (category=${failure.errorCategory})`);
+    return failure;
   }
 
   private connectDaemon(signal: AbortSignal): Promise<DaemonEndpoint> {
