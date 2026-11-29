@@ -392,6 +392,40 @@ describe('computerUseExtension', () => {
     );
   });
 
+  it.each([
+    ['the setting', 900, '600', '900'],
+    ['the environment when the setting is absent', undefined, '600', '600'],
+    ['the environment when the setting is invalid', 0, '600', '600'],
+    ['the Driver default when both are absent', undefined, undefined, undefined],
+  ] as const)('uses %s for the session idle timeout on macOS', async (_, setting, env, expected) => {
+    vi.stubEnv('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS', env);
+    try {
+      await start({ sessionIdleTimeoutSeconds: setting });
+      await tools.get('computer_use_get_config')!.execute('id', {}, undefined, undefined, mockCtx);
+
+      const launch = vi
+        .mocked(spawn)
+        .mock.calls.findLast(([command]) => command === '/usr/bin/open');
+      expect(launch).toBeDefined();
+      const timeout = launch?.[1]?.find((arg) =>
+        arg.startsWith('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS='),
+      );
+      expect(timeout).toBe(
+        expected === undefined ? undefined : `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS=${expected}`,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['linux', 'win32'] as const)('uses the idle timeout setting on %s', async (platform) => {
+    await start({ sessionIdleTimeoutSeconds: 900 }, platform);
+    await tools.get('computer_use_get_config')!.execute('id', {}, undefined, undefined, mockCtx);
+
+    const launch = vi.mocked(spawn).mock.calls.findLast(([, args]) => args?.[0] === 'serve');
+    expect(launch?.[2]?.env?.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS).toBe('900');
+  });
+
   it('passes the optional extension catalog and store to the macOS daemon and proxy', async () => {
     vi.stubEnv('CUA_DRIVER_PERCEPTION_CATALOG', '/reviewed/catalog.json');
     vi.stubEnv('CUA_DRIVER_RS_HOME', '/isolated/driver-home');

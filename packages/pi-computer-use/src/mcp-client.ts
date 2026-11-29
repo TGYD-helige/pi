@@ -71,10 +71,18 @@ function loadMcpSdk() {
 }
 const localRequire = createRequire(import.meta.url);
 
-function extensionEnvironment(): Record<string, string> {
+function extensionEnvironment(config: ComputerUseConfig): Record<string, string> {
   const catalog = process.env.CUA_DRIVER_PERCEPTION_CATALOG;
+  const configuredTimeout = config.sessionIdleTimeoutSeconds;
+  const idleTimeout =
+    typeof configuredTimeout === 'number' &&
+    Number.isSafeInteger(configuredTimeout) &&
+    configuredTimeout > 0
+      ? String(configuredTimeout)
+      : process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS;
   return {
     ...(catalog ? { CUA_DRIVER_PERCEPTION_CATALOG: catalog } : {}),
+    ...(idleTimeout ? { CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS: idleTimeout } : {}),
     ...(process.env.CUA_DRIVER_RS_HOME
       ? { CUA_DRIVER_RS_HOME: process.env.CUA_DRIVER_RS_HOME }
       : {}),
@@ -521,7 +529,7 @@ export class CuaDriverClient {
       const env = layout.embedded
         ? { ...getDefaultEnvironment(), CUA_DRIVER_EMBEDDED: '1' }
         : getDefaultEnvironment();
-      Object.assign(env, extensionEnvironment());
+      Object.assign(env, extensionEnvironment(this.config));
 
       const transport = new StdioClientTransport({
         command: layout.binaryPath,
@@ -634,7 +642,7 @@ export class CuaDriverClient {
   private daemonEnvironment(embedded: boolean): NodeJS.ProcessEnv {
     return {
       ...process.env,
-      ...extensionEnvironment(),
+      ...extensionEnvironment(this.config),
       ...(embedded ? { CUA_DRIVER_EMBEDDED: '1' } : {}),
     };
   }
@@ -684,7 +692,7 @@ export class CuaDriverClient {
           '-n',
           '-g',
           layout.appPath,
-          ...Object.entries(extensionEnvironment()).flatMap(([key, value]) => [
+          ...Object.entries(extensionEnvironment(this.config)).flatMap(([key, value]) => [
             '--env',
             `${key}=${value}`,
           ]),
