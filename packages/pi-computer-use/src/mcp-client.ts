@@ -7,11 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { classifyError, SafeToolError } from '@amaster.ai/pi-shared';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import {
-  getDefaultEnvironment,
-  StdioClientTransport,
-} from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type {
@@ -46,6 +42,33 @@ while [ "$attempt" -lt 100 ]; do
 done
 `;
 const execFileAsync = promisify(execFile);
+
+// The MCP client and its stdio transport load on the first connection, not with the extension: together they hold
+// about 11 MB of heap, which every Pi session would otherwise carry whether or not computer use is ever called.
+let mcpSdk:
+  | Promise<{
+      Client: typeof import('@modelcontextprotocol/sdk/client/index.js').Client;
+      StdioClientTransport: typeof import('@modelcontextprotocol/sdk/client/stdio.js').StdioClientTransport;
+      getDefaultEnvironment: typeof import('@modelcontextprotocol/sdk/client/stdio.js').getDefaultEnvironment;
+    }>
+  | undefined;
+function loadMcpSdk() {
+  mcpSdk ??= Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/stdio.js'),
+  ]).then(
+    ([client, stdio]) => ({
+      Client: client.Client,
+      StdioClientTransport: stdio.StdioClientTransport,
+      getDefaultEnvironment: stdio.getDefaultEnvironment,
+    }),
+    (error: unknown) => {
+      mcpSdk = undefined;
+      throw error;
+    },
+  );
+  return mcpSdk;
+}
 const localRequire = createRequire(import.meta.url);
 
 function extensionEnvironment(): Record<string, string> {
@@ -475,6 +498,11 @@ export class CuaDriverClient {
         socket,
         ...(this.config.extraArgs ?? []),
       ];
+      const { Client, StdioClientTransport, getDefaultEnvironment } = await waitForPromise(
+        loadMcpSdk(),
+        signal,
+      );
+      signal.throwIfAborted();
       const env = layout.embedded
         ? { ...getDefaultEnvironment(), CUA_DRIVER_EMBEDDED: '1' }
         : getDefaultEnvironment();
