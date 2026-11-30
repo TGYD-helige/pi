@@ -135,7 +135,7 @@ export function toPiToolResult(
     );
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
     // The proxy can flatten an explicit rejection into a generic invocation error.
-    const rejected = refused || recovery?.code === 'session_ended' || Boolean(recovery?.reason);
+    const rejected = refused || recovery?.rejected === true || Boolean(recovery?.reason);
     const metadata: Record<string, unknown> = {
       ...safeFailureMetadata(result.structuredContent),
       ...(rejected ? { status: 'refused' } : {}),
@@ -665,6 +665,9 @@ const SAFE_MISSING_TAB_REASONS = [
 
 const DRIVER_RECOVERY_HINTS: Record<string, string> = {
   invalid_cursor: 'Call computer_use_list_sessions without cursor to restart the listing.',
+  invalid_limit: 'Call computer_use_list_sessions with an integer limit from 1 to 100.',
+  session_not_started:
+    'Check the session label. To start a new session, call computer_use_start_session with that label, or omit it for an unnamed session.',
   window_id_not_found:
     'The window ID is no longer available. Call computer_use_list_windows in the same session to find a current window ID before retrying.',
   window_owner_pid_mismatch:
@@ -683,6 +686,7 @@ type DriverRecovery = {
   code: string;
   recovery: string;
   reason?: string;
+  rejected?: boolean;
   nextCall?: { tool: string; arguments: Record<string, unknown> };
   metadata?: Record<string, unknown>;
 };
@@ -705,6 +709,39 @@ function driverFailureRecovery(
   const session = originalArgs?.session;
   const validSession =
     session === undefined || (typeof session === 'string' && session.length <= 1024);
+  // Driver 0.65 wraps these pre-execution checks in a generic invocation error.
+  // Match only fixed diagnostics from read tools and explain the intended call.
+  if (
+    root?.code === 'tool_invocation_failed' &&
+    (toolName === 'get_browser_state' || toolName === 'get_window_state')
+  ) {
+    const field =
+      text === 'Missing required integer field: pid'
+        ? 'pid'
+        : text === 'Missing required integer field: window_id'
+          ? 'window_id'
+          : undefined;
+    if (field && originalArgs?.[field] === undefined) {
+      if (
+        toolName === 'get_browser_state' &&
+        typeof originalArgs?.tab_id === 'string' &&
+        !originalArgs.target_id
+      ) {
+        return {
+          code: 'browser_target_required',
+          reason: 'A browser snapshot requires target_id together with tab_id.',
+          recovery:
+            'Reuse the target_id and tab_id returned by the previous bind in the same session. To bind a window, call computer_use_get_browser_state with pid and window_id.',
+        };
+      }
+      return {
+        code: 'invalid_arguments',
+        reason: `Window binding or inspection requires ${field}.`,
+        recovery:
+          'Call computer_use_list_windows to find the intended window, then pass its pid and window_id.',
+      };
+    }
+  }
   const nativeCode = [error?.code, root?.code].find(
     (item): item is string =>
       typeof item === 'string' && Object.hasOwn(DRIVER_RECOVERY_HINTS, item),
@@ -765,7 +802,15 @@ function driverFailureRecovery(
         },
       };
     }
-    return { code, recovery };
+    return {
+      code,
+      recovery,
+      rejected:
+        code === 'session_ended' ||
+        code === 'session_not_started' ||
+        code === 'invalid_cursor' ||
+        code === 'invalid_limit',
+    };
   }
   if (
     toolName !== 'get_browser_state' &&

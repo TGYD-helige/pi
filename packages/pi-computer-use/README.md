@@ -65,7 +65,7 @@ Project settings are loaded only after project trust is accepted. `${ENV_VAR}` i
 | `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 62 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
 | `visionModel` | `{ provider, model }` | — | Register `computer_use_analyze_screenshot` |
 
-A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change.
+A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.65.0, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
 
 In non-interactive modes, confirmation-required tools return an error unless the corresponding confirmation setting is explicitly disabled.
 

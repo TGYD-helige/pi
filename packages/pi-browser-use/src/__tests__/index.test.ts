@@ -892,6 +892,38 @@ describe('browserUseExtension', () => {
       });
     });
 
+    test('shows safe input validation details when the driver rejects before execution', async () => {
+      mockCallTool.mockResolvedValueOnce({
+        content: [
+          {
+            type: 'text',
+            text: 'Input validation error: Invalid arguments for tool navigate_page: pageId: Invalid input: expected number, received undefined',
+          },
+        ],
+        isError: true,
+      });
+      await startExtension();
+
+      const result = await registeredTools
+        .get('browser_navigate_page')!
+        .execute('call', {}, undefined, undefined, {});
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          {
+            text: '[invalid_arguments] Browser tool rejected invalid arguments before execution.\nCause (chrome-devtools-mcp): pageId must be a number; it was undefined.\nRecovery: Correct pageId and retry the call.',
+          },
+        ],
+        structuredContent: {
+          error: {
+            code: 'invalid_arguments',
+            message: 'Browser tool rejected invalid arguments before execution.',
+          },
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain('may have completed');
+    });
+
     test('warns that earlier form fields may have changed when a later element is stale', async () => {
       mockListAllTools.mockResolvedValueOnce([
         { name: 'fill_form', description: 'Fill fields.', inputSchema: { type: 'object' } },

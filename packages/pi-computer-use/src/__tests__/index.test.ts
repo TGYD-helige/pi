@@ -40,6 +40,7 @@ const bundledTools: LiveTool[] = [
   'get_browser_state',
   'get_config',
   'get_guide',
+  'get_session',
   'get_window_state',
   'health_report',
   'install_extension',
@@ -69,7 +70,10 @@ const bundledTools: LiveTool[] = [
     name === 'start_recording'
       ? 'To record a named session, pass its label here and reuse it for the recorded actions and stop_recording.'
       : name,
-  inputSchema: { type: 'object' },
+  inputSchema:
+    name === 'list_sessions'
+      ? { type: 'object', properties: { limit: { type: 'integer', format: 'uint32', minimum: 0 } } }
+      : { type: 'object' },
 }));
 bundledTools.push({
   name: 'parse_visual_regions',
@@ -221,7 +225,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         return (
           mockManifestJson ??
           JSON.stringify({
-            driverVersion: '0.37.0',
+            driverVersion: '0.65.0',
             generatedFrom:
               process.platform === 'darwin'
                 ? 'darwin-universal'
@@ -230,7 +234,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           })
         );
       }
-      if (file.endsWith('.version')) return 'cua-driver-rs-v0.37.0\n';
+      if (file.endsWith('.version')) return 'cua-driver-rs-v0.65.0\n';
       return actual.readFile(file, options);
     },
   };
@@ -426,6 +430,82 @@ describe('computerUseExtension', () => {
     expect(launch?.[2]?.env?.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS).toBe('900');
   });
 
+  it('declares the limit accepted by the bundled session listing tool', async () => {
+    await start();
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('reports the running bundled Driver TTL in all session observations', async () => {
+    vi.stubEnv('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS', '600');
+    try {
+      await start({ sessionIdleTimeoutSeconds: 900 });
+      const onCall = mockCallTool;
+      const session = { state: 'active', idle_seconds: 25, expires_in_seconds: 274 };
+      mockCallTool = (name, args) => {
+        if (name === 'get_session')
+          return { structuredContent: { ...session, session: args.session ?? null } };
+        if (name === 'list_sessions')
+          return {
+            structuredContent: {
+              sessions: [
+                { ...session, session: null },
+                { ...session, session: 'by-driver', expires_in_seconds: 474 },
+                { ...session, session: 'long-idle', idle_seconds: 350, expires_in_seconds: 0 },
+              ],
+              next_cursor: null,
+            },
+          };
+        if (name === 'browser_prepare') {
+          return {
+            structuredContent: {
+              lifecycle: {
+                owner: 'session',
+                idle_expires_in_seconds: 300,
+                process_ends_with_session: true,
+                profile_persists_after_session: false,
+              },
+            },
+          };
+        }
+        return onCall(name, args);
+      };
+      const call = (name: string, args = {}) =>
+        tools.get(`computer_use_${name}`)!.execute(name, args, undefined, undefined, mockCtx);
+      expect(await call('list_sessions')).toMatchObject({
+        details: {
+          sessions: [
+            { expires_in_seconds: 874 },
+            { expires_in_seconds: 474 },
+            { expires_in_seconds: 549 },
+          ],
+          next_cursor: null,
+        },
+      });
+      expect(await call('get_session', { session: 'named' })).toMatchObject({
+        details: { session: 'named', expires_in_seconds: 874 },
+      });
+      expect(await call('browser_prepare', { session: 'named' })).toMatchObject({
+        details: { lifecycle: { idle_expires_in_seconds: 900 } },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preserves lifecycle values reported by a custom Driver', async () => {
+    await start({ mode: 'path', binaryPath: '/opt/cua-driver', sessionIdleTimeoutSeconds: 900 });
+    const onCall = mockCallTool;
+    mockCallTool = (name, args) =>
+      name === 'get_session'
+        ? { structuredContent: { state: 'active', idle_seconds: 1, expires_in_seconds: 298 } }
+        : onCall(name, args);
+    expect(
+      await tools.get('computer_use_get_session')!.execute('id', {}, undefined, undefined, mockCtx),
+    ).toMatchObject({ details: { expires_in_seconds: 298 } });
+  });
+
   it('passes the optional extension catalog and store to the macOS daemon and proxy', async () => {
     vi.stubEnv('CUA_DRIVER_PERCEPTION_CATALOG', '/reviewed/catalog.json');
     vi.stubEnv('CUA_DRIVER_RS_HOME', '/isolated/driver-home');
@@ -609,6 +689,77 @@ describe('computerUseExtension', () => {
         },
       ],
     });
+  });
+
+  it.each([
+    [
+      'get_browser_state',
+      { tab_id: 'tab-a' },
+      'tool_invocation_failed',
+      'Missing required integer field: pid',
+      'browser_target_required',
+      'target_id',
+    ],
+    [
+      'get_browser_state',
+      { pid: 7 },
+      'tool_invocation_failed',
+      'Missing required integer field: window_id',
+      'invalid_arguments',
+      'window_id',
+    ],
+    [
+      'get_window_state',
+      { pid: 7 },
+      'tool_invocation_failed',
+      'Missing required integer field: window_id',
+      'invalid_arguments',
+      'window_id',
+    ],
+    [
+      'list_sessions',
+      { limit: 0 },
+      'invalid_limit',
+      'list_sessions.limit must be from 1 to 100',
+      'invalid_limit',
+      '1 to 100',
+    ],
+    [
+      'list_sessions',
+      { cursor: 'bad' },
+      'invalid_cursor',
+      'list_sessions.cursor is invalid',
+      'invalid_cursor',
+      'without cursor',
+    ],
+    [
+      'get_session',
+      { session: 'audit' },
+      'session_not_started',
+      'session is not visible to this transport',
+      'session_not_started',
+      'computer_use_start_session',
+    ],
+  ] as const)('explains why %s was rejected for %j', async (name, args, driverCode, driverText, code, hint) => {
+    await start();
+    const onCall = mockCallTool;
+    mockCallTool = (tool, params) =>
+      tool === name
+        ? {
+            isError: true,
+            content: [{ type: 'text', text: driverText }],
+            structuredContent: { code: driverCode, hint: 'private diagnostic' },
+          }
+        : onCall(tool, params);
+    const result = await tools
+      .get(`computer_use_${name}`)!
+      .execute('rejected', args, undefined, undefined, mockCtx);
+    expect(result).toMatchObject({
+      isError: true,
+      details: { status: 'refused', code },
+      structuredContent: { error: { code, recovery: expect.stringContaining(hint) } },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/execution outcome is unknown|private diagnostic/i);
   });
 
   it('marks a projected browser refusal as failed without exposing private diagnostics', async () => {

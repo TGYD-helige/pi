@@ -109,6 +109,11 @@ async function nextCall(messages) {
     return toolCall(`bind-${bindingAttempts}`, stateTool, { pid, window_id: window.window_id });
   }
   if (!calls.has('missing-tab')) return toolCall('missing-tab', stateTool, { target_id: targetId });
+  if (!calls.has('missing-target')) {
+    return toolCall('missing-target', stateTool, {
+      tab_id: tabId, include_screenshot: true, snapshot_format: 'semantic_v2',
+    });
+  }
   if (!calls.has('recovered')) {
     const refusal = messages.find(
       (message) => message.role === 'toolResult' && message.toolCallId === 'missing-tab',
@@ -119,6 +124,13 @@ async function nextCall(messages) {
     assert(text.includes(`\nCause (Cua Driver): ${missingTabReason}`), 'The model must receive the original refusal reason');
     assert(text.includes('\nRecovery: '), 'The model must receive the recovery guidance');
     assert.match(text, /tab_id.*same session/);
+    const missingTarget = messages.find(
+      (message) => message.role === 'toolResult' && message.toolCallId === 'missing-target',
+    );
+    assert.equal(missingTarget?.isError, true, 'The model must receive the missing-target error');
+    const missingTargetText = missingTarget.content.find((item) => item.type === 'text')?.text ?? '';
+    assert.match(missingTargetText, /^\[browser_target_required\] /);
+    assert.match(missingTargetText, /Recovery: .*target_id.*tab_id.*same session/);
     return toolCall('recovered', stateTool, { target_id: targetId, tab_id: tabId });
   }
   if (!calls.has('stale-ref')) {
@@ -277,7 +289,7 @@ try {
     if (event.toolCallId === 'implicit') implicitStarted = performance.now();
     calls.set(event.toolCallId, event);
   });
-  await session.prompt('Run the browser missing-tab scenario.');
+  await session.prompt('Check browser snapshot calls with missing identifiers.');
   if (scriptError) throw scriptError;
 
   const rejected = calls.get('missing-tab');
@@ -287,6 +299,10 @@ try {
   assert.equal(rejected.result.details?.code, 'browser_tab_required');
   assert.equal(rejected.result.structuredContent?.error?.code, 'browser_tab_required');
   assert.equal(rejected.result.structuredContent?.error?.cause?.message, missingTabReason);
+  const rejectedTarget = calls.get('missing-target');
+  assert.equal(rejectedTarget?.toolName, stateTool);
+  assert.equal(rejectedTarget.isError, true, 'Pi must mark the missing-target snapshot as failed');
+  assert.equal(rejectedTarget.result.structuredContent?.error?.code, 'browser_target_required');
   const recovered = calls.get('recovered');
   assert.equal(recovered?.toolName, stateTool);
   assert.equal(recovered.isError, false, 'Snapshot with the recovered tab ID must succeed');

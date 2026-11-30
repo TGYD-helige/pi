@@ -40,6 +40,22 @@ export function toToolContent(
             .replace(/^Error: /, '')
             .trimEnd();
     // Forward only fixed driver messages and verified identifier shapes.
+    const invalidArguments =
+      /^Input validation error: Invalid arguments for tool [a-z0-9_]{1,128}: ([A-Za-z][A-Za-z0-9_.]{0,127}): Invalid input: expected (string|number|integer|boolean|object|array), received (string|number|boolean|object|array|null|undefined)$/.exec(
+        text,
+      );
+    if (invalidArguments) {
+      const [, field, expected, received] = invalidArguments;
+      return agentToolErrorResult({
+        code: 'invalid_arguments',
+        message: 'Browser tool rejected invalid arguments before execution.',
+        cause: {
+          source: 'chrome-devtools-mcp',
+          message: `${field} must be a ${expected}; it was ${received}.`,
+        },
+        recovery: `Correct ${field} and retry the call.`,
+      });
+    }
     if (
       /^No snapshot found for page (?:[0-9]+|\?)\. Use take_snapshot to capture one\.$/.test(text)
     ) {

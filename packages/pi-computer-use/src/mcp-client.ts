@@ -20,6 +20,9 @@ import type { McpToolResult } from './tool-result.js';
 
 const MCP_TIMEOUT_MS = 60_000;
 const DAEMON_START_TIMEOUT_MS = 10_000;
+const DRIVER_IDLE_TTL_ENV = 'CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS';
+const DRIVER_065_VERSION = '0.65.0';
+const DRIVER_065_DEFAULT_IDLE_SECONDS = 300;
 const NAMED_SESSION_CURSOR_PREFIX = 'named:';
 const PERMANENT_STATUS_ERROR_CODES = new Set(['EACCES', 'ENOENT', 'EPERM']);
 const DAEMON_NOT_RUNNING = 'Cua Driver daemon is not running';
@@ -79,10 +82,10 @@ function extensionEnvironment(config: ComputerUseConfig): Record<string, string>
     Number.isSafeInteger(configuredTimeout) &&
     configuredTimeout > 0
       ? String(configuredTimeout)
-      : process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS;
+      : process.env[DRIVER_IDLE_TTL_ENV];
   return {
     ...(catalog ? { CUA_DRIVER_PERCEPTION_CATALOG: catalog } : {}),
-    ...(idleTimeout ? { CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS: idleTimeout } : {}),
+    ...(idleTimeout ? { [DRIVER_IDLE_TTL_ENV]: idleTimeout } : {}),
     ...(process.env.CUA_DRIVER_RS_HOME
       ? { CUA_DRIVER_RS_HOME: process.env.CUA_DRIVER_RS_HOME }
       : {}),
@@ -183,7 +186,24 @@ export async function loadBundledTools(signal?: AbortSignal): Promise<DriverTool
   ) {
     throw new Error('Cua Driver tool manifest does not match the installed platform package.');
   }
-  return tools;
+  return (tools as DriverToolDefinition[]).map((tool) => {
+    const properties = tool.inputSchema.properties;
+    const limit = properties?.limit;
+    if (
+      driverVersion !== DRIVER_065_VERSION ||
+      tool.name !== 'list_sessions' ||
+      !limit ||
+      typeof limit !== 'object'
+    )
+      return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...properties, limit: { ...limit, minimum: 1, maximum: 100 } },
+      },
+    };
+  });
 }
 
 export function resolveUnixSocketPath(tempDir: string, suffix: string): string {
@@ -409,6 +429,8 @@ interface RequestDeadline {
 interface DaemonEndpoint {
   layout: DriverLayout;
   socket: string;
+  env: Record<string, string>;
+  sessionObservationIdleSeconds?: number;
 }
 
 function sessionPage(result: McpToolResult) {
@@ -426,6 +448,73 @@ function mergedSessionPage(sessions: unknown[], cursor?: string): McpToolResult 
     content: [{ type: 'text', text: `${sessions.length} visible session(s).` }],
     structuredContent: { sessions, next_cursor: cursor ?? null },
   };
+}
+
+// Bundled Driver 0.65 honors the daemon TTL for reaping but uses 300 seconds
+// as the fallback for these observations. Correct only this bundled version.
+function correctSessionIdleObservation(
+  result: McpToolResult,
+  name: string,
+  ttl: number | undefined,
+): McpToolResult {
+  const content = result.structuredContent;
+  if (ttl === undefined || result.isError || !content) return result;
+
+  const correctCountdown = (value: unknown) => {
+    if (!value || typeof value !== 'object') return value;
+    const session = value as Record<string, unknown>;
+    const { idle_seconds: idle, expires_in_seconds: remaining } = session;
+    if (
+      session.state !== 'active' ||
+      typeof idle !== 'number' ||
+      !Number.isSafeInteger(idle) ||
+      idle < 0 ||
+      typeof remaining !== 'number' ||
+      !Number.isSafeInteger(remaining) ||
+      remaining < 0
+    )
+      return value;
+
+    const defaultRemaining = Math.max(0, DRIVER_065_DEFAULT_IDLE_SECONDS - idle);
+    if (remaining !== defaultRemaining && remaining !== Math.max(0, defaultRemaining - 1)) {
+      return value;
+    }
+
+    // Preserve the Driver's rounding while its reported countdown is positive.
+    const timeLeft =
+      remaining > 0 ? remaining + (ttl - DRIVER_065_DEFAULT_IDLE_SECONDS) : ttl - idle - 1;
+    return { ...session, expires_in_seconds: Math.max(0, timeLeft) };
+  };
+
+  if (name === 'list_sessions' && Array.isArray(content.sessions)) {
+    return {
+      ...result,
+      structuredContent: { ...content, sessions: content.sessions.map(correctCountdown) },
+    };
+  }
+  if (name === 'get_session') {
+    return { ...result, structuredContent: correctCountdown(content) as Record<string, unknown> };
+  }
+  if (name === 'browser_prepare') {
+    const lifecycle = content.lifecycle;
+    if (
+      lifecycle &&
+      typeof lifecycle === 'object' &&
+      'owner' in lifecycle &&
+      lifecycle.owner === 'session' &&
+      'idle_expires_in_seconds' in lifecycle &&
+      lifecycle.idle_expires_in_seconds === DRIVER_065_DEFAULT_IDLE_SECONDS
+    ) {
+      return {
+        ...result,
+        structuredContent: {
+          ...content,
+          lifecycle: { ...lifecycle, idle_expires_in_seconds: ttl },
+        },
+      };
+    }
+  }
+  return result;
 }
 
 function implicitSessionEnded(result: McpToolResult): boolean {
@@ -517,7 +606,11 @@ export class CuaDriverClient {
     try {
       if (proxy.closing) await waitForPromise(proxy.closing, signal);
       signal.throwIfAborted();
-      const { layout, socket } = await waitForPromise(this.connectDaemon(lifecycle), signal);
+      const {
+        layout,
+        socket,
+        env: extensionEnv,
+      } = await waitForPromise(this.connectDaemon(lifecycle), signal);
       signal.throwIfAborted();
       const mcpArgs = [
         'mcp',
@@ -529,7 +622,7 @@ export class CuaDriverClient {
       const env = layout.embedded
         ? { ...getDefaultEnvironment(), CUA_DRIVER_EMBEDDED: '1' }
         : getDefaultEnvironment();
-      Object.assign(env, extensionEnvironment(this.config));
+      Object.assign(env, extensionEnv);
 
       const transport = new StdioClientTransport({
         command: layout.binaryPath,
@@ -593,7 +686,7 @@ export class CuaDriverClient {
       if (this.implicit.client || this.named.client) return existing;
       try {
         await execFileAsync(existing.layout.binaryPath, ['status', '--socket', existing.socket], {
-          env: this.daemonEnvironment(existing.layout.embedded),
+          env: this.daemonEnvironment(existing),
           signal,
           timeout: 3_000,
           maxBuffer: 4_096,
@@ -620,7 +713,27 @@ export class CuaDriverClient {
     signal.throwIfAborted();
     const layout = resolveDriverLayout(this.config);
     this.ensureExecutable(layout.binaryPath);
-    const endpoint = { layout, socket: this.createSocketPath() };
+    const env = extensionEnvironment(this.config);
+    const endpoint: DaemonEndpoint = { layout, env, socket: this.createSocketPath() };
+    const ttl = env[DRIVER_IDLE_TTL_ENV];
+    const idleSeconds = Number(ttl);
+    if (
+      !(this.config.mode === 'path' && this.config.binaryPath) &&
+      ttl &&
+      /^\+?\d+$/.test(ttl) &&
+      Number.isSafeInteger(idleSeconds) &&
+      idleSeconds > 0 &&
+      idleSeconds !== DRIVER_065_DEFAULT_IDLE_SECONDS
+    ) {
+      const binDir = path.dirname(layout.appPath ?? layout.binaryPath);
+      const tag = await readFile(path.join(binDir, '.version'), { encoding: 'utf8', signal }).catch(
+        () => undefined,
+      );
+      signal.throwIfAborted();
+      if (tag?.trim() === `cua-driver-rs-v${DRIVER_065_VERSION}`) {
+        endpoint.sessionObservationIdleSeconds = idleSeconds;
+      }
+    }
     this.daemon = endpoint;
     try {
       await this.startDaemon(endpoint, signal);
@@ -639,18 +752,16 @@ export class CuaDriverClient {
       : resolveUnixSocketPath(tmpdir(), suffix);
   }
 
-  private daemonEnvironment(embedded: boolean): NodeJS.ProcessEnv {
+  private daemonEnvironment({ layout, env }: DaemonEndpoint): NodeJS.ProcessEnv {
     return {
       ...process.env,
-      ...extensionEnvironment(this.config),
-      ...(embedded ? { CUA_DRIVER_EMBEDDED: '1' } : {}),
+      ...env,
+      ...(layout.embedded ? { CUA_DRIVER_EMBEDDED: '1' } : {}),
     };
   }
 
-  private async startDaemon(
-    { layout, socket }: DaemonEndpoint,
-    signal: AbortSignal,
-  ): Promise<void> {
+  private async startDaemon(endpoint: DaemonEndpoint, signal: AbortSignal): Promise<void> {
+    const { layout, socket, env } = endpoint;
     if (process.platform !== 'win32') {
       // Keep the lease outside the owner's process group. Owner death closes its stdin pipe.
       const lease = spawn(
@@ -658,7 +769,7 @@ export class CuaDriverClient {
         ['-c', DAEMON_LEASE_SCRIPT, 'pi-computer-use-lease', layout.binaryPath, socket],
         {
           detached: true,
-          env: this.daemonEnvironment(layout.embedded),
+          env: this.daemonEnvironment(endpoint),
           stdio: ['pipe', 'ignore', 'ignore'],
         },
       );
@@ -692,10 +803,7 @@ export class CuaDriverClient {
           '-n',
           '-g',
           layout.appPath,
-          ...Object.entries(extensionEnvironment(this.config)).flatMap(([key, value]) => [
-            '--env',
-            `${key}=${value}`,
-          ]),
+          ...Object.entries(env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
           '--args',
           'serve',
           '--socket',
@@ -717,7 +825,7 @@ export class CuaDriverClient {
       '--no-overlay',
     ];
     const daemon = spawn(layout.binaryPath, args, {
-      env: this.daemonEnvironment(layout.embedded),
+      env: this.daemonEnvironment(endpoint),
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     this.daemonProcess = daemon;
@@ -866,9 +974,15 @@ export class CuaDriverClient {
     // Keep the shared proxy startup independent of individual tool deadlines.
     const deadline = this.requestDeadline(toolTimeout(name), signal);
     try {
-      return name === 'list_sessions'
-        ? await this.listSessions(args, deadline)
-        : await this.callProxy(this.proxyFor(args.session), name, args, deadline);
+      const result =
+        name === 'list_sessions'
+          ? await this.listSessions(args, deadline)
+          : await this.callProxy(this.proxyFor(args.session), name, args, deadline);
+      return correctSessionIdleObservation(
+        result,
+        name,
+        this.daemon?.sessionObservationIdleSeconds,
+      );
     } catch (error) {
       if (signal?.aborted) throw abortError(signal);
       throw error;
@@ -1055,7 +1169,7 @@ export class CuaDriverClient {
       const { layout, socket } = endpoint;
       try {
         await execFileAsync(layout.binaryPath, ['stop', '--socket', socket], {
-          env: this.daemonEnvironment(layout.embedded),
+          env: this.daemonEnvironment(endpoint),
           timeout: 3_000,
         });
       } catch {
