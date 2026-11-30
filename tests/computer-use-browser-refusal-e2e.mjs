@@ -225,6 +225,13 @@ async function nextCall(messages) {
     return toolCall('end', 'computer_use_end_session', {});
   }
   if (!calls.has('ended')) return toolCall('ended', 'computer_use_list_windows', {});
+  if (!calls.has('ended-action')) {
+    return toolCall('ended-action', 'computer_use_browser_click', {
+      target_id: reboundState.target_id,
+      tab_id: reboundTab,
+      ref: 'p4294967295:0',
+    });
+  }
   return { type: 'text', text: 'Browser refusal scenario complete.' };
 }
 
@@ -384,6 +391,11 @@ try {
     ),
     'The ended-session refusal must explain how to restart the session',
   );
+  const endedAction = calls.get('ended-action');
+  assert.equal(endedAction?.isError, true);
+  assert.equal(endedAction.result.structuredContent?.error?.code, 'session_ended');
+  assert.match(endedAction.result.structuredContent.error.message, /browser_click was not executed/);
+  assert.match(endedAction.result.structuredContent.error.recovery, /computer_use_start_session/);
   console.log('Browser refusal recovery and named browser survival across implicit expiry and explicit end verified.');
 } finally {
   try {

@@ -104,7 +104,7 @@ export function boundStructuredContent(
 export function toPiToolResult(
   result: McpToolResult,
   toolName?: string,
-  safeErrorText?: string,
+  errorContext?: string | { notDispatched: string; recovery: string },
   originalArgs?: Record<string, unknown>,
 ): {
   content: PiToolContent[];
@@ -114,6 +114,7 @@ export function toPiToolResult(
 } {
   const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
+    const preflight = typeof errorContext === 'object' ? errorContext : undefined;
     const textBlocks = (result.content ?? [])
       .slice(0, 4)
       .filter((item) => item.type === 'text')
@@ -172,7 +173,8 @@ export function toPiToolResult(
         actionableRecovery?.rejected === true ||
         Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
-      ...failureMetadata,
+      // The inspection's effect and delivery do not describe the blocked action.
+      ...(preflight ? {} : failureMetadata),
       ...(rejected ? { status: 'refused' } : {}),
       ...(actionableRecovery
         ? {
@@ -187,16 +189,17 @@ export function toPiToolResult(
       '',
     ).join(' ');
     const reason = actionableRecovery?.reason ?? observation;
-    const guidance = executionObserved
-      ? 'Inspect the current target state before retrying any action.'
-      : [
-          actionableRecovery?.recovery,
-          actionableRecovery?.nextCall
-            ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-            : undefined,
-        ]
-          .filter(Boolean)
-          .join(' ');
+    const guidance =
+      (executionObserved
+        ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
+        : [
+            actionableRecovery?.recovery,
+            actionableRecovery?.nextCall
+              ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(' ')) || preflight?.recovery;
     const effectMessage =
       metadata.effect === 'confirmed'
         ? 'Cua Driver reported a failure after confirming the action took effect.'
@@ -204,21 +207,24 @@ export function toPiToolResult(
           ? 'Cua Driver reported that the action partially took effect.'
           : undefined;
     const message =
+      preflight?.notDispatched ??
       effectMessage ??
       (executionObserved
         ? 'Cua Driver reported a failure, and the execution outcome is unknown.'
         : undefined) ??
-      safeErrorText ??
+      (typeof errorContext === 'string' ? errorContext : undefined) ??
       (rejected ? 'Cua Driver refused the request.' : failure.error);
     return {
       ...agentToolErrorResult({
         code:
           actionableRecovery?.code ??
-          (rejected
-            ? 'driver_request_refused'
-            : failure.errorCategory === 'request_failed'
-              ? 'driver_tool_failed'
-              : failure.errorCategory),
+          (preflight
+            ? 'driver_preflight_failed'
+            : rejected
+              ? 'driver_request_refused'
+              : failure.errorCategory === 'request_failed'
+                ? 'driver_tool_failed'
+                : failure.errorCategory),
         message,
         ...(reason
           ? {

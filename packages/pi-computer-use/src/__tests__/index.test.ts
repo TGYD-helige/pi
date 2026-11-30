@@ -1028,6 +1028,38 @@ describe('computerUseExtension', () => {
     expect(JSON.stringify(result)).toContain('was not executed');
     expect(JSON.stringify(result)).not.toContain('execution outcome is unknown');
     expect(JSON.stringify(result)).not.toContain('partially took effect');
+    expect(result).toMatchObject({
+      structuredContent: {
+        error: {
+          code: effect ? 'driver_preflight_failed' : 'browser_action_unavailable',
+        },
+      },
+    });
+  });
+
+  it('retains the stale binding recovery from a failed browser dialog preflight', async () => {
+    await start();
+    const onCall = mockCallTool;
+    mockCallTool = (name, args) =>
+      name === 'browser_dialog'
+        ? {
+            isError: true,
+            structuredContent: { status: 'refused', refusal: { code: 'browser_binding_stale' } },
+          }
+        : onCall(name, args);
+    const result = await tools
+      .get('computer_use_browser_click')!
+      .execute('action', { target_id: 'bt-123', tab_id: 'tab-456' }, undefined, undefined, mockCtx);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'browser_binding_stale',
+          message: expect.stringContaining('browser_click was not executed'),
+          recovery: expect.stringContaining('Rediscover the browser target'),
+        },
+      },
+    });
   });
 
   it('reports that the action was not dispatched when dialog inspection throws', async () => {

@@ -516,16 +516,16 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
               );
               const state = dialog.structuredContent;
               if (dialog.isError || state?.status !== 'ok' || typeof state.present !== 'boolean') {
-                console.error('[pi-computer-use] browser dialog inspection failed before dispatch');
-                return {
-                  ...agentToolErrorResult({
-                    code: 'driver_preflight_failed',
-                    message: `${originalName} was not executed because browser dialog inspection failed.`,
+                return toPiToolResult(
+                  { ...dialog, isError: true },
+                  'browser_dialog',
+                  {
+                    notDispatched: `${originalName} was not executed because browser dialog inspection failed.`,
                     recovery:
                       'Inspect the target with computer_use_browser_dialog before retrying.',
-                  }),
-                  details: undefined,
-                };
+                  },
+                  params,
+                );
               }
               if (state.present) {
                 const dialogId =
