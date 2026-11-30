@@ -112,30 +112,31 @@ export function toPiToolResult(
   isError?: boolean;
   structuredContent?: ReturnType<typeof agentToolErrorResult>['structuredContent'];
 } {
-  const refused =
-    result.structuredContent?.status === 'refused' ||
-    result.structuredContent?.effect === 'refused';
+  const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
-    const driverText = (result.content ?? [])
+    const textBlocks = (result.content ?? [])
       .slice(0, 4)
       .filter((item) => item.type === 'text')
-      .map((item) => item.text?.slice(0, 4096) ?? '')
-      .join('\n')
-      .slice(0, 4096);
+      .map((item) => item.text?.slice(0, 4096) ?? '');
+    const driverText = textBlocks.join('\n').slice(0, 4096);
     const failure = describeMcpError(
       'Computer tool',
       result,
       'The execution outcome is unknown. Read the current target state before retrying any action.',
     );
-    const textEnvelope = driverText.trimStart().startsWith('{')
-      ? parseFailureRecord(driverText)
-      : undefined;
-    const envelope = result.structuredContent ?? textEnvelope;
-    const recovery = driverFailureRecovery(envelope, driverText, toolName, originalArgs);
+    const textEnvelopes = textBlocks
+      .map(parseFailureRecord)
+      .filter((record) => record !== undefined);
+    if (!textEnvelopes.length && textBlocks.length > 1) {
+      const combined = parseFailureRecord(driverText);
+      if (combined) textEnvelopes.push(combined);
+    }
+    const envelope = result.structuredContent ?? textEnvelopes[0];
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
     const failureMetadata = safeFailureMetadata(envelope);
     // A proxy can split the refusal code and delivery evidence across formats.
-    if (textEnvelope && textEnvelope !== envelope) {
+    for (const textEnvelope of textEnvelopes) {
+      if (textEnvelope === envelope) continue;
       const textMetadata = safeFailureMetadata(textEnvelope);
       if (!isAppliedEffect(failureMetadata.effect) && hasExecutionEffect(textMetadata.effect)) {
         failureMetadata.effect = textMetadata.effect;
@@ -148,11 +149,28 @@ export function toPiToolResult(
     const executionObserved =
       hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
     // Delivery or effect evidence wins over a conflicting refusal code.
-    const actionableRecovery = executionObserved ? undefined : recovery;
+    let actionableRecovery: DriverRecovery | undefined;
+    if (!executionObserved) {
+      actionableRecovery = driverFailureRecovery(envelope, driverText, toolName, originalArgs);
+      for (const textEnvelope of textEnvelopes) {
+        if (actionableRecovery) break;
+        if (textEnvelope !== envelope) {
+          actionableRecovery = driverFailureRecovery(
+            textEnvelope,
+            driverText,
+            toolName,
+            originalArgs,
+          );
+        }
+      }
+    }
     // The proxy can flatten an explicit rejection into a generic invocation error.
     const rejected =
       !executionObserved &&
-      (refused || actionableRecovery?.rejected === true || Boolean(actionableRecovery?.reason));
+      (refused ||
+        textEnvelopes.some(isExplicitRefusal) ||
+        actionableRecovery?.rejected === true ||
+        Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
       ...failureMetadata,
       ...(rejected ? { status: 'refused' } : {}),
@@ -728,11 +746,16 @@ type DriverRecovery = {
 };
 
 function parseFailureRecord(text: string): Record<string, unknown> | undefined {
+  if (!text.trimStart().startsWith('{')) return undefined;
   try {
     return asRecord(JSON.parse(text));
   } catch {
     return undefined;
   }
+}
+
+function isExplicitRefusal(envelope?: Record<string, unknown>): boolean {
+  return envelope?.status === 'refused' || envelope?.effect === 'refused';
 }
 
 function isAppliedEffect(effect: unknown): effect is 'confirmed' | 'partial' {

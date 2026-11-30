@@ -65,6 +65,32 @@ describe('toPiToolResult', () => {
   });
 
   it.each([
+    ['session_not_started', 'session_not_started'],
+    ['private_driver_code', 'driver_request_refused'],
+  ])('preserves refusal from error text alongside generic structured metadata (%s)', (code, expected) => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'Invocation failed.' },
+          {
+            type: 'text',
+            text: JSON.stringify({ status: 'refused', code, message: 'private payload' }),
+          },
+        ],
+      },
+      'get_session',
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      details: { status: 'refused' },
+      structuredContent: { error: { code: expected, message: 'Cua Driver refused the request.' } },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private payload|private_driver_code/);
+  });
+
+  it.each([
     {
       code: 'window_id_not_found',
       tool: 'get_window_state',
@@ -172,6 +198,7 @@ describe('toPiToolResult', () => {
     ['confirmed', 'text'],
     ['partial', 'text'],
     ['partial', 'mixed'],
+    ['partial', 'mixed with summary'],
   ] as const)('does not infer a refusal after a %s effect in a %s error', (effect, format) => {
     const failure = {
       code: 'stale_element_token',
@@ -184,7 +211,15 @@ describe('toPiToolResult', () => {
         ...(format === 'structured'
           ? { structuredContent: failure }
           : { content: [{ type: 'text', text: JSON.stringify(failure) }] }),
-        ...(format === 'mixed' ? { structuredContent: { code: failure.code } } : {}),
+        ...(format.startsWith('mixed') ? { structuredContent: { code: failure.code } } : {}),
+        ...(format === 'mixed with summary'
+          ? {
+              content: [
+                { type: 'text', text: 'Action failed.' },
+                { type: 'text', text: JSON.stringify(failure) },
+              ],
+            }
+          : {}),
       },
       'click',
     );
