@@ -787,13 +787,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     approvedLaunchApprovalKeys.clear();
     driverToolNames.clear();
 
-    const requiresLiveDiscovery =
-      (config.mode === 'path' && config.binaryPath) || config.extraArgs?.length;
+    const usesCustomDriver = config.mode === 'path' && Boolean(config.binaryPath);
+    const requiresLiveDiscovery = usesCustomDriver || config.extraArgs?.length;
     const useBundledManifest = process.platform === 'darwin' || !requiresLiveDiscovery;
     let connectedAtStartup = false;
     try {
       if (useBundledManifest) {
-        registerTools(await loadBundledTools(ctx.signal, config.mode === 'bundled'));
+        registerTools(await loadBundledTools(ctx.signal, !usesCustomDriver));
         if (process.platform !== 'darwin') registerRecoverySurface(true);
       } else {
         await discoverAndRegisterTools(ctx.signal);

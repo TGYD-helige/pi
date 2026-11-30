@@ -437,6 +437,13 @@ describe('computerUseExtension', () => {
     });
   });
 
+  it('corrects the bundled session limit when path mode falls back without a binary', async () => {
+    await start({ mode: 'path' });
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
   it('does not narrow the session limit for a custom macOS Driver', async () => {
     mockCallTool = vi.fn(() => ({ content: [{ type: 'text', text: 'Action executed.' }] }));
     await start({ mode: 'path', binaryPath: '/opt/cua-driver' });
