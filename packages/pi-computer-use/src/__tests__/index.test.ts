@@ -88,6 +88,8 @@ bundledTools.push({
   },
 });
 let mockManifestJson: string | null | undefined;
+let mockVersionTag: string | null = 'cua-driver-rs-v0.65.0\n';
+let waitForVersionTag: ((signal?: AbortSignal) => Promise<string>) | undefined;
 
 function abortableDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -219,7 +221,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    readFile: async (file: string, options: { encoding: BufferEncoding }) => {
+    readFile: async (file: string, options: { encoding: BufferEncoding; signal?: AbortSignal }) => {
       if (file.endsWith('tools.json')) {
         if (mockManifestJson === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         return (
@@ -234,7 +236,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           })
         );
       }
-      if (file.endsWith('.version')) return 'cua-driver-rs-v0.65.0\n';
+      if (file.endsWith('.version')) {
+        if (waitForVersionTag) return waitForVersionTag(options.signal);
+        if (mockVersionTag === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        return mockVersionTag;
+      }
       return actual.readFile(file, options);
     },
   };
@@ -335,6 +341,8 @@ describe('computerUseExtension', () => {
         : { content: [{ type: 'text', text: 'Action executed.' }] };
     mockLiveTools = bundledTools;
     mockManifestJson = undefined;
+    mockVersionTag = 'cua-driver-rs-v0.65.0\n';
+    waitForVersionTag = undefined;
     lastRequestOptions = undefined;
     lastTransport = undefined;
     closeCount = 0;
@@ -747,7 +755,7 @@ describe('computerUseExtension', () => {
       'invalid_limit',
       'list_sessions.limit must be from 1 to 100',
       'invalid_limit',
-      '1 to 100',
+      'within the range declared by computer_use_list_sessions',
     ],
     [
       'list_sessions',
@@ -1394,6 +1402,19 @@ describe('computerUseExtension', () => {
     });
   });
 
+  it.each([
+    null,
+    'invalid',
+    'cua-driver-rs-v0.66.0',
+  ])('preserves the live bundled schema when the version marker is %s', async (tag) => {
+    mockVersionTag = tag;
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+  });
+
   it('corrects the bundled session limit when live discovery recovers', async () => {
     let attempts = 0;
     mockConnect = async () => {
@@ -1402,12 +1423,26 @@ describe('computerUseExtension', () => {
     mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
     await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
 
-    await tools
-      .get('computer_use_connect')!
-      .execute('retry', {}, undefined, undefined, mockCtx);
+    await tools.get('computer_use_connect')!.execute('retry', {}, undefined, undefined, mockCtx);
     expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
       properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
     });
+  });
+
+  it('does not register discovered tools when the session closes during the version read', async () => {
+    mockManifestJson = null;
+    await start(undefined, 'linux');
+    const tag = abortableDeferred<string>();
+    waitForVersionTag = tag.wait;
+    const reconnect = tools.get('computer_use_connect')!;
+    const recovery = reconnect.execute('retry', {}, undefined, undefined, mockCtx);
+    await tag.started;
+
+    for (const handler of handlers.session_shutdown ?? []) await handler({}, mockCtx);
+    tag.resolve('cua-driver-rs-v0.65.0');
+    expect(await recovery).toMatchObject({ isError: true });
+    expect(tag.aborted).toBe(true);
+    expect(tools.has('computer_use_list_sessions')).toBe(false);
   });
 
   it('can retry a failed bundled connection without replacing its tool definitions', async () => {
@@ -1444,13 +1479,22 @@ describe('computerUseExtension', () => {
   });
 
   it.each([
-    null,
-    '{"generatedFrom":"wrong-target","tools":[]}',
-  ])('keeps startup lazy when the installed tool catalog is missing or invalid (%s)', async (fixture) => {
+    [null, undefined],
+    ['{"generatedFrom":"wrong-target","tools":[]}', undefined],
+    [null, ['--claude-code-compat']],
+    ['{"generatedFrom":"wrong-target","tools":[]}', ['--claude-code-compat']],
+  ] as const)('discovers bundled tools when the static catalog is unusable (%s, %j)', async (fixture, extraArgs) => {
     mockManifestJson = fixture;
     const connect = vi.fn(mockConnect);
     mockConnect = connect;
-    await start(undefined, 'linux');
+    await start(extraArgs ? { extraArgs } : undefined, 'linux');
+
+    if (extraArgs) {
+      expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+        properties: { limit: { minimum: 1, maximum: 100 } },
+      });
+      return;
+    }
 
     expect(connect).not.toHaveBeenCalled();
     expect(tools.has('computer_use_get_guide')).toBe(false);
@@ -1460,6 +1504,9 @@ describe('computerUseExtension', () => {
       .execute('recover', {}, undefined, undefined, mockCtx);
     expect(result).toMatchObject({ details: { registered_tools: bundledTools.length } });
     expect(tools.has('computer_use_get_guide')).toBe(true);
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { minimum: 1, maximum: 100 } },
+    });
     expect(connect).toHaveBeenCalledOnce();
   });
 

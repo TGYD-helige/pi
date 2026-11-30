@@ -132,6 +132,10 @@ async function nextCall(messages) {
       tab_id: tabId, include_screenshot: true, snapshot_format: 'semantic_v2',
     });
   }
+  if (!calls.has('missing-session'))
+    return untaggedCall('missing-session', stateTool, { target_id: targetId, tab_id: tabId });
+  if (!calls.has('unbound-missing-tab'))
+    return toolCall('unbound-missing-tab', stateTool, { target_id: 'target-not-bound-in-fixture' });
   if (!calls.has('recovered')) {
     const refusal = messages.find(
       (message) => message.role === 'toolResult' && message.toolCallId === 'missing-tab',
@@ -149,6 +153,20 @@ async function nextCall(messages) {
     const missingTargetText = missingTarget.content.find((item) => item.type === 'text')?.text ?? '';
     assert.match(missingTargetText, /^\[browser_target_required\] /);
     assert.match(missingTargetText, /Recovery: .*target_id.*tab_id.*same session/);
+    for (const [id, code, reason] of [
+      ['missing-session', 'browser_session_required', /requires an explicit session/],
+      ['unbound-missing-tab', 'browser_tab_required', /requires an exact tab_id/],
+    ]) {
+      const event = calls.get(id);
+      const message = messages.find((item) => item.role === 'toolResult' && item.toolCallId === id);
+      assert.equal(event?.isError, true, `Pi must mark ${id} as failed`);
+      assert.equal(event.result.structuredContent?.error?.code, code);
+      assert.equal(message?.isError, true);
+      const refusalText = message.content.find((item) => item.type === 'text')?.text ?? '';
+      assert(refusalText.startsWith(`[${code}] `));
+      assert.match(refusalText, reason);
+      assert.doesNotMatch(refusalText, /execution outcome is unknown/i);
+    }
     return toolCall('recovered', stateTool, { target_id: targetId, tab_id: tabId });
   }
   if (!calls.has('stale-ref')) {

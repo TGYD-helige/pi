@@ -577,29 +577,31 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     }
   }
 
-  async function discoverAndRegisterTools(
-    signal?: AbortSignal,
-    correctBundledContract = false,
-  ): Promise<number> {
-    await ensureConnected(signal);
-    const liveTools = await client!.listAllTools(signal);
-    registerTools(
-      correctBundledContract ? await correctLiveBundledTools(liveTools, signal) : liveTools,
-    );
+  async function discoverAndRegisterTools(signal?: AbortSignal): Promise<number> {
+    const sessionSignal = sessionAbortController?.signal;
+    const discoverySignal =
+      sessionSignal && signal
+        ? AbortSignal.any([sessionSignal, signal])
+        : (sessionSignal ?? signal);
+    const usesCustomDriver = config?.mode === 'path' && Boolean(config.binaryPath);
+    await ensureConnected(discoverySignal);
+    const liveTools = await client!.listAllTools(discoverySignal);
+    const tools = usesCustomDriver
+      ? liveTools
+      : await correctLiveBundledTools(liveTools, discoverySignal);
+    discoverySignal?.throwIfAborted();
+    registerTools(tools);
 
     return liveTools.length;
   }
 
-  function registerRecoverySurface(
-    bundled = false,
-    correctBundledContract = false,
-  ): void {
+  function registerRecoverySurface(bundled = false): void {
     async function reconnect(signal: AbortSignal | undefined, ctx: ExtensionContext) {
       if (bundled) {
         await ensureConnected(signal, { context: ctx });
         return;
       }
-      const count = await discoverAndRegisterTools(signal, correctBundledContract);
+      const count = await discoverAndRegisterTools(signal);
       applyToolProfile();
       return count;
     }
@@ -805,11 +807,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         registerTools(await loadBundledTools(ctx.signal, !usesCustomDriver));
         if (process.platform !== 'darwin') registerRecoverySurface(true);
       } else {
-        await discoverAndRegisterTools(ctx.signal, !usesCustomDriver);
+        await discoverAndRegisterTools(ctx.signal);
         connectedAtStartup = true;
       }
     } catch (error) {
-      registerRecoverySurface(false, !useBundledManifest && !usesCustomDriver);
+      registerRecoverySurface();
       console.error(
         `[pi-computer-use] startup tool registration failed (category=${classifyError(error).errorCategory})`,
       );

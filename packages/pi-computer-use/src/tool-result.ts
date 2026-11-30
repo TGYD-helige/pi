@@ -127,22 +127,31 @@ export function toPiToolResult(
       result,
       'The execution outcome is unknown. Read the current target state before retrying any action.',
     );
-    const recovery = driverFailureRecovery(
-      result.structuredContent,
-      driverText,
-      toolName,
-      originalArgs,
-    );
+    const textEnvelope = driverText.trimStart().startsWith('{')
+      ? parseFailureRecord(driverText)
+      : undefined;
+    const envelope = result.structuredContent ?? textEnvelope;
+    const recovery = driverFailureRecovery(envelope, driverText, toolName, originalArgs);
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
-    const failureMetadata = safeFailureMetadata(result.structuredContent);
+    const failureMetadata = safeFailureMetadata(envelope);
+    // A proxy can split the refusal code and delivery evidence across formats.
+    if (textEnvelope && textEnvelope !== envelope) {
+      const textMetadata = safeFailureMetadata(textEnvelope);
+      if (!isAppliedEffect(failureMetadata.effect) && hasExecutionEffect(textMetadata.effect)) {
+        failureMetadata.effect = textMetadata.effect;
+      }
+      if (!hasDelivery(failureMetadata.delivery) && hasDelivery(textMetadata.delivery)) {
+        failureMetadata.delivery = textMetadata.delivery;
+      }
+    }
     const reportedEffect = failureMetadata.effect;
-    const effectMayHaveOccurred = reportedEffect === 'confirmed' || reportedEffect === 'partial';
-    // Confirmed or partial effect evidence wins over a conflicting code-based
-    // refusal inference. Retrying that operation without inspection is unsafe.
-    const actionableRecovery = effectMayHaveOccurred ? undefined : recovery;
+    const executionObserved =
+      hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
+    // Delivery or effect evidence wins over a conflicting refusal code.
+    const actionableRecovery = executionObserved ? undefined : recovery;
     // The proxy can flatten an explicit rejection into a generic invocation error.
     const rejected =
-      !effectMayHaveOccurred &&
+      !executionObserved &&
       (refused || actionableRecovery?.rejected === true || Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
       ...failureMetadata,
@@ -160,7 +169,7 @@ export function toPiToolResult(
       '',
     ).join(' ');
     const reason = actionableRecovery?.reason ?? observation;
-    const guidance = effectMayHaveOccurred
+    const guidance = executionObserved
       ? 'Inspect the current target state before retrying any action.'
       : [
           actionableRecovery?.recovery,
@@ -178,10 +187,11 @@ export function toPiToolResult(
           : undefined;
     const message =
       effectMessage ??
+      (executionObserved
+        ? 'Cua Driver reported a failure, and the execution outcome is unknown.'
+        : undefined) ??
       safeErrorText ??
-      (rejected
-        ? 'Cua Driver refused the request.'
-        : failure.error);
+      (rejected ? 'Cua Driver refused the request.' : failure.error);
     return {
       ...agentToolErrorResult({
         code:
@@ -680,7 +690,8 @@ const SAFE_MISSING_TAB_REASONS = [
 
 const DRIVER_RECOVERY_HINTS: Record<string, string> = {
   invalid_cursor: 'Call computer_use_list_sessions without cursor to restart the listing.',
-  invalid_limit: 'Call computer_use_list_sessions with an integer limit from 1 to 100.',
+  invalid_limit:
+    'Omit limit or use an integer within the range declared by computer_use_list_sessions.',
   session_not_started:
     'Check the session label. To start a new session, call computer_use_start_session with that label, or omit it for an unnamed session.',
   window_id_not_found:
@@ -716,24 +727,65 @@ type DriverRecovery = {
   metadata?: Record<string, unknown>;
 };
 
+function parseFailureRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+}
+
+function isAppliedEffect(effect: unknown): effect is 'confirmed' | 'partial' {
+  return effect === 'confirmed' || effect === 'partial';
+}
+
+function hasExecutionEffect(effect: unknown): boolean {
+  return isAppliedEffect(effect) || effect === 'unverifiable' || effect === 'suspected_noop';
+}
+
+function hasDelivery(delivery: unknown): boolean {
+  const count = asRecord(delivery)?.delivered_count;
+  return typeof count === 'number' && count > 0;
+}
+
 function driverFailureRecovery(
-  value: unknown,
+  root: Record<string, unknown> | undefined,
   text: string,
   toolName?: string,
   originalArgs?: Record<string, unknown>,
 ): DriverRecovery | undefined {
-  let root = asRecord(value);
-  if (!root) {
-    try {
-      root = asRecord(JSON.parse(text));
-    } catch {
-      /* Raw errors need not be JSON. */
-    }
-  }
   const error = asRecord(root?.refusal) ?? asRecord(root?.error);
   const session = originalArgs?.session;
   const validSession =
     session === undefined || (typeof session === 'string' && session.length <= 1024);
+  // Match only fixed missing-argument diagnostics for snapshot reads. Other
+  // authorization failures keep their generic refusal.
+  if (
+    toolName === 'get_browser_state' &&
+    root?.status === 'refused' &&
+    error?.code === 'authorization_host_failed'
+  ) {
+    if (
+      session === undefined &&
+      error.message === 'the browser operation requires an explicit session'
+    ) {
+      return {
+        code: 'browser_session_required',
+        reason: 'The browser operation requires an explicit session.',
+        recovery: 'Pass the same authorized named session used to bind the browser.',
+      };
+    }
+    if (
+      originalArgs?.tab_id === undefined &&
+      error.message === 'the browser operation requires an exact tab_id'
+    ) {
+      return {
+        code: 'browser_tab_required',
+        reason: 'The browser operation requires an exact tab_id.',
+        recovery: BROWSER_RECOVERY_HINTS.browser_tab_required!,
+      };
+    }
+  }
   // Driver 0.65 wraps these pre-execution checks in a generic invocation error.
   // Match only fixed diagnostics from read tools and explain the intended call.
   if (

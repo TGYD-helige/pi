@@ -115,7 +115,7 @@ Recovery guidance also covers stale window IDs and element tokens, window owner 
 
 Long descriptive text and large lists are shortened with a truncation notice; opaque IDs and continuation tokens are never shortened. Narrow browser reads with `query` or `scope_ref` in `semantic_v2` when needed. If session records are omitted locally, repeat `list_sessions` with a smaller `limit` before using `next_cursor` to avoid skipping unseen records. Original structured results remain available in bounded details.
 
-Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available.
+Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available. The bundled Driver 0.65.0 accepts a `limit` from 1 to 100.
 
 To record named-session actions, use that same label on `start_recording`, the actions, and `stop_recording`.
 

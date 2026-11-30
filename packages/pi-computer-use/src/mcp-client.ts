@@ -221,17 +221,25 @@ export async function loadBundledTools(
   correctDriver065Contract = true,
 ): Promise<DriverToolDefinition[]> {
   const { driverVersion, tools } = await loadBundledToolManifest(signal);
-  return correctDriver065Contract
-    ? correctDriver065ToolContract(tools, driverVersion)
-    : tools;
+  return correctDriver065Contract ? correctDriver065ToolContract(tools, driverVersion) : tools;
 }
 
 export async function correctLiveBundledTools(
-  tools: readonly DriverToolDefinition[],
+  tools: DriverToolDefinition[],
   signal?: AbortSignal,
 ): Promise<DriverToolDefinition[]> {
-  const { driverVersion } = await loadBundledToolManifest(signal);
-  return correctDriver065ToolContract(tools, driverVersion);
+  const binDir = path.join(resolveDriverPackageRoot(process.platform, process.arch), 'bin');
+  if (!(await isDriver065(binDir, signal))) return tools;
+  return correctDriver065ToolContract(tools, DRIVER_065_VERSION);
+}
+
+async function isDriver065(binDir: string, signal?: AbortSignal): Promise<boolean> {
+  // The version marker is optional for live discovery and launch.
+  const tag = await readFile(path.join(binDir, '.version'), { encoding: 'utf8', signal }).catch(
+    () => undefined,
+  );
+  signal?.throwIfAborted();
+  return tag?.trim() === `cua-driver-rs-v${DRIVER_065_VERSION}`;
 }
 
 export function resolveUnixSocketPath(tempDir: string, suffix: string): string {
@@ -754,11 +762,7 @@ export class CuaDriverClient {
       idleSeconds !== DRIVER_065_DEFAULT_IDLE_SECONDS
     ) {
       const binDir = path.dirname(layout.appPath ?? layout.binaryPath);
-      const tag = await readFile(path.join(binDir, '.version'), { encoding: 'utf8', signal }).catch(
-        () => undefined,
-      );
-      signal.throwIfAborted();
-      if (tag?.trim() === `cua-driver-rs-v${DRIVER_065_VERSION}`) {
+      if (await isDriver065(binDir, signal)) {
         endpoint.sessionObservationIdleSeconds = idleSeconds;
       }
     }

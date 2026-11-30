@@ -166,32 +166,59 @@ describe('toPiToolResult', () => {
     });
   });
 
-  it.each(['confirmed', 'partial'] as const)(
-    'does not infer a pre-execution refusal when the Driver reports a %s effect',
-    (effect) => {
-      const result = toPiToolResult(
-        {
-          isError: true,
-          content: [{ type: 'text', text: 'private-cua-payload' }],
-          structuredContent: {
-            code: 'stale_element_token',
-            effect,
-            delivery: { mode: 'background', delivered_count: 1 },
-          },
-        },
-        'click',
-      );
+  it.each([
+    ['confirmed', 'structured'],
+    ['partial', 'structured'],
+    ['confirmed', 'text'],
+    ['partial', 'text'],
+    ['partial', 'mixed'],
+  ] as const)('does not infer a refusal after a %s effect in a %s error', (effect, format) => {
+    const failure = {
+      code: 'stale_element_token',
+      effect,
+      delivery: { mode: 'background', delivered_count: 1 },
+    };
+    const result = toPiToolResult(
+      {
+        isError: true,
+        ...(format === 'structured'
+          ? { structuredContent: failure }
+          : { content: [{ type: 'text', text: JSON.stringify(failure) }] }),
+        ...(format === 'mixed' ? { structuredContent: { code: failure.code } } : {}),
+      },
+      'click',
+    );
 
-      expect(result.details).toMatchObject({ effect });
-      expect(result.details).not.toHaveProperty('status', 'refused');
-      expect(result.structuredContent?.error.code).toBe('driver_tool_failed');
-      expect(result.content[0]).toMatchObject({
-        text: expect.stringContaining(effect === 'confirmed' ? 'took effect' : 'partially took effect'),
-      });
-      expect(JSON.stringify(result)).toContain('Inspect the current target state before retrying');
-      expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
-    },
-  );
+    expect(result.details).toMatchObject({ effect });
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error.code).toBe('driver_tool_failed');
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining(
+        effect === 'confirmed' ? 'took effect' : 'partially took effect',
+      ),
+    });
+    expect(JSON.stringify(result)).toContain('Inspect the current target state before retrying');
+    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+  });
+
+  it.each([
+    { effect: 'unverifiable' },
+    { effect: 'suspected_noop' },
+    { delivery: { delivered_count: 1 } },
+  ])('preserves an uncertain outcome when refusal conflicts with action evidence %j', (evidence) => {
+    const result = toPiToolResult(
+      { isError: true, structuredContent: { code: 'stale_element_token', ...evidence } },
+      'click',
+    );
+    expect(result.details).toMatchObject(evidence);
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining('execution outcome is unknown'),
+      recovery: 'Inspect the current target state before retrying any action.',
+    });
+    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+  });
 
   it.each([
     {},
