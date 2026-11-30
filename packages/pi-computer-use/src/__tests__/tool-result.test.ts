@@ -166,6 +166,33 @@ describe('toPiToolResult', () => {
     });
   });
 
+  it.each(['confirmed', 'partial'] as const)(
+    'does not infer a pre-execution refusal when the Driver reports a %s effect',
+    (effect) => {
+      const result = toPiToolResult(
+        {
+          isError: true,
+          content: [{ type: 'text', text: 'private-cua-payload' }],
+          structuredContent: {
+            code: 'stale_element_token',
+            effect,
+            delivery: { mode: 'background', delivered_count: 1 },
+          },
+        },
+        'click',
+      );
+
+      expect(result.details).toMatchObject({ effect });
+      expect(result.details).not.toHaveProperty('status', 'refused');
+      expect(result.structuredContent?.error.code).toBe('driver_tool_failed');
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining(effect === 'confirmed' ? 'took effect' : 'partially took effect'),
+      });
+      expect(JSON.stringify(result)).toContain('Inspect the current target state before retrying');
+      expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+    },
+  );
+
   it.each([
     {},
     { include_screenshot: false, display_only: true },

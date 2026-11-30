@@ -163,10 +163,10 @@ function resolveDriverPackageRoot(platform: string, arch: string): string {
 
 export type DriverToolDefinition = Pick<Tool, 'name' | 'description' | 'inputSchema'>;
 
-export async function loadBundledTools(
-  signal?: AbortSignal,
-  correctDriver065Contract = true,
-): Promise<DriverToolDefinition[]> {
+async function loadBundledToolManifest(signal?: AbortSignal): Promise<{
+  driverVersion: string;
+  tools: DriverToolDefinition[];
+}> {
   const { platform, arch } = process;
   const dir = path.join(resolveDriverPackageRoot(platform, arch), 'bin');
   const [manifest, tag] = await Promise.all([
@@ -189,11 +189,17 @@ export async function loadBundledTools(
   ) {
     throw new Error('Cua Driver tool manifest does not match the installed platform package.');
   }
-  return (tools as DriverToolDefinition[]).map((tool) => {
+  return { driverVersion, tools: tools as DriverToolDefinition[] };
+}
+
+function correctDriver065ToolContract(
+  tools: readonly DriverToolDefinition[],
+  driverVersion: string,
+): DriverToolDefinition[] {
+  return tools.map((tool) => {
     const properties = tool.inputSchema.properties;
     const limit = properties?.limit;
     if (
-      !correctDriver065Contract ||
       driverVersion !== DRIVER_065_VERSION ||
       tool.name !== 'list_sessions' ||
       !limit ||
@@ -208,6 +214,24 @@ export async function loadBundledTools(
       },
     };
   });
+}
+
+export async function loadBundledTools(
+  signal?: AbortSignal,
+  correctDriver065Contract = true,
+): Promise<DriverToolDefinition[]> {
+  const { driverVersion, tools } = await loadBundledToolManifest(signal);
+  return correctDriver065Contract
+    ? correctDriver065ToolContract(tools, driverVersion)
+    : tools;
+}
+
+export async function correctLiveBundledTools(
+  tools: readonly DriverToolDefinition[],
+  signal?: AbortSignal,
+): Promise<DriverToolDefinition[]> {
+  const { driverVersion } = await loadBundledToolManifest(signal);
+  return correctDriver065ToolContract(tools, driverVersion);
 }
 
 export function resolveUnixSocketPath(tempDir: string, suffix: string): string {

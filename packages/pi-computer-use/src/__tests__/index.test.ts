@@ -1376,6 +1376,40 @@ describe('computerUseExtension', () => {
     expect(permissionArgs).toEqual({});
   });
 
+  it('corrects the bundled session limit after live discovery with extra arguments', async () => {
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('preserves a custom Driver session limit after live discovery', async () => {
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ mode: 'path', binaryPath: '/mock/cua-driver' }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+  });
+
+  it('corrects the bundled session limit when live discovery recovers', async () => {
+    let attempts = 0;
+    mockConnect = async () => {
+      if (attempts++ === 0) throw new Error('connection refused');
+    };
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    await tools
+      .get('computer_use_connect')!
+      .execute('retry', {}, undefined, undefined, mockCtx);
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
   it('can retry a failed bundled connection without replacing its tool definitions', async () => {
     let attempts = 0;
     mockConnect = async () => {

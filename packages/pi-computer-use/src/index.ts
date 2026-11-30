@@ -18,6 +18,7 @@ import { type ComputerUseConfig, loadConfigFromFile, resolveConfig } from './con
 import {
   CuaDriverClient,
   CuaDriverRequestNotDispatched,
+  correctLiveBundledTools,
   type DriverToolDefinition,
   isNamedSessionCursor,
   loadBundledTools,
@@ -576,21 +577,29 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     }
   }
 
-  async function discoverAndRegisterTools(signal?: AbortSignal): Promise<number> {
+  async function discoverAndRegisterTools(
+    signal?: AbortSignal,
+    correctBundledContract = false,
+  ): Promise<number> {
     await ensureConnected(signal);
     const liveTools = await client!.listAllTools(signal);
-    registerTools(liveTools);
+    registerTools(
+      correctBundledContract ? await correctLiveBundledTools(liveTools, signal) : liveTools,
+    );
 
     return liveTools.length;
   }
 
-  function registerRecoverySurface(bundled = false): void {
+  function registerRecoverySurface(
+    bundled = false,
+    correctBundledContract = false,
+  ): void {
     async function reconnect(signal: AbortSignal | undefined, ctx: ExtensionContext) {
       if (bundled) {
         await ensureConnected(signal, { context: ctx });
         return;
       }
-      const count = await discoverAndRegisterTools(signal);
+      const count = await discoverAndRegisterTools(signal, correctBundledContract);
       applyToolProfile();
       return count;
     }
@@ -796,11 +805,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         registerTools(await loadBundledTools(ctx.signal, !usesCustomDriver));
         if (process.platform !== 'darwin') registerRecoverySurface(true);
       } else {
-        await discoverAndRegisterTools(ctx.signal);
+        await discoverAndRegisterTools(ctx.signal, !usesCustomDriver);
         connectedAtStartup = true;
       }
     } catch (error) {
-      registerRecoverySurface();
+      registerRecoverySurface(false, !useBundledManifest && !usesCustomDriver);
       console.error(
         `[pi-computer-use] startup tool registration failed (category=${classifyError(error).errorCategory})`,
       );

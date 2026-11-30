@@ -134,16 +134,24 @@ export function toPiToolResult(
       originalArgs,
     );
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
+    const failureMetadata = safeFailureMetadata(result.structuredContent);
+    const reportedEffect = failureMetadata.effect;
+    const effectMayHaveOccurred = reportedEffect === 'confirmed' || reportedEffect === 'partial';
+    // Confirmed or partial effect evidence wins over a conflicting code-based
+    // refusal inference. Retrying that operation without inspection is unsafe.
+    const actionableRecovery = effectMayHaveOccurred ? undefined : recovery;
     // The proxy can flatten an explicit rejection into a generic invocation error.
-    const rejected = refused || recovery?.rejected === true || Boolean(recovery?.reason);
+    const rejected =
+      !effectMayHaveOccurred &&
+      (refused || actionableRecovery?.rejected === true || Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
-      ...safeFailureMetadata(result.structuredContent),
+      ...failureMetadata,
       ...(rejected ? { status: 'refused' } : {}),
-      ...(recovery
+      ...(actionableRecovery
         ? {
-            code: recovery.code,
-            ...recovery.metadata,
-            ...(recovery.nextCall ? { next_call: recovery.nextCall } : {}),
+            code: actionableRecovery.code,
+            ...actionableRecovery.metadata,
+            ...(actionableRecovery.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
           }
         : {}),
     };
@@ -151,26 +159,33 @@ export function toPiToolResult(
       { effect: metadata.effect, delivery: metadata.delivery, escalation: metadata.escalation },
       '',
     ).join(' ');
-    const reason = recovery?.reason ?? observation;
-    const guidance = [
-      recovery?.recovery,
-      recovery?.nextCall ? `Suggested call: ${JSON.stringify(recovery.nextCall)}` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const reason = actionableRecovery?.reason ?? observation;
+    const guidance = effectMayHaveOccurred
+      ? 'Inspect the current target state before retrying any action.'
+      : [
+          actionableRecovery?.recovery,
+          actionableRecovery?.nextCall
+            ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(' ');
+    const effectMessage =
+      metadata.effect === 'confirmed'
+        ? 'Cua Driver reported a failure after confirming the action took effect.'
+        : metadata.effect === 'partial'
+          ? 'Cua Driver reported that the action partially took effect.'
+          : undefined;
     const message =
+      effectMessage ??
       safeErrorText ??
       (rejected
         ? 'Cua Driver refused the request.'
-        : metadata.effect === 'confirmed'
-          ? 'Cua Driver reported a failure after confirming the action took effect.'
-          : metadata.effect === 'partial'
-            ? 'Cua Driver reported that the action partially took effect.'
-            : failure.error);
+        : failure.error);
     return {
       ...agentToolErrorResult({
         code:
-          recovery?.code ??
+          actionableRecovery?.code ??
           (rejected
             ? 'driver_request_refused'
             : failure.errorCategory === 'request_failed'
@@ -181,7 +196,7 @@ export function toPiToolResult(
           ? {
               cause: {
                 source: 'Cua Driver',
-                ...(recovery ? { code: recovery.code } : {}),
+                ...(actionableRecovery ? { code: actionableRecovery.code } : {}),
                 message: reason,
               },
             }
