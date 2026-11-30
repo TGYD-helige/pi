@@ -682,6 +682,16 @@ const DRIVER_RECOVERY_HINTS: Record<string, string> = {
     'The session ended and some resources still need cleanup. Call computer_use_end_session again for the same session to retry cleanup.',
 };
 
+const DRIVER_PRE_EXECUTION_REFUSALS = new Set([
+  'invalid_cursor',
+  'invalid_limit',
+  'session_not_started',
+  'window_id_not_found',
+  'window_owner_pid_mismatch',
+  'stale_element_token',
+  'session_ended',
+]);
+
 type DriverRecovery = {
   code: string;
   recovery: string;
@@ -772,6 +782,7 @@ function driverFailureRecovery(
         return {
           code,
           recovery: `Window ${windowId} belongs to PID ${ownerPid}. Repeat computer_use_get_window_state with that PID, keeping the same window ID, session and read options.`,
+          rejected: true,
           metadata: { owner_pid: ownerPid },
           ...(basicRead
             ? {
@@ -805,11 +816,7 @@ function driverFailureRecovery(
     return {
       code,
       recovery,
-      rejected:
-        code === 'session_ended' ||
-        code === 'session_not_started' ||
-        code === 'invalid_cursor' ||
-        code === 'invalid_limit',
+      rejected: DRIVER_PRE_EXECUTION_REFUSALS.has(code),
     };
   }
   if (

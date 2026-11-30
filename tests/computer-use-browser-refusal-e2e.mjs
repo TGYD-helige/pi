@@ -11,19 +11,19 @@ import {
   SessionManager,
   SettingsManager,
 } from '../packages/pi-computer-use/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
-import computerUse, { resolveDriverLayout } from '../packages/pi-computer-use/dist/index.js';
+import computerUse from '../packages/pi-computer-use/dist/index.js';
 
 const browserSession = 'browser-refusal-e2e';
 const stateTool = 'computer_use_get_browser_state';
 const sessionIdleSeconds = 60;
+const environmentIdleSeconds = 15;
 const missingTabReason =
   'refused (browser_tab_required): snapshot mode requires a tab_id from a prior bind';
-const { binaryPath } = resolveDriverLayout({ mode: 'bundled' });
 const scenarioDir = await mkdtemp(join(tmpdir(), 'pi-computer-use-refusal-'));
 process.env.PI_CODING_AGENT_DIR = scenarioDir;
 process.env.CUA_DRIVER_RS_HOME = join(scenarioDir, 'driver');
 process.env.CUA_DRIVER_BROWSER_PROFILE_ROOT = join(scenarioDir, 'profiles');
-process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS = String(sessionIdleSeconds);
+process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS = String(environmentIdleSeconds);
 
 const calls = new Map();
 let bindingAttempts = 0;
@@ -63,6 +63,11 @@ async function nextCall(messages) {
     !prepared.isError && Number.isInteger(pid),
     `Driver did not launch an isolated browser (${prepared.result?.details?.code ?? 'no refusal code'})`,
   );
+  assert(
+    prepared.result.details?.lifecycle?.idle_expires_in_seconds <= sessionIdleSeconds &&
+      prepared.result.details.lifecycle.idle_expires_in_seconds >= sessionIdleSeconds - 5,
+    'The configured session timeout must override the environment in browser lifecycle output',
+  );
   const preparedMessage = messages.find(
     (message) => message.role === 'toolResult' && message.toolCallId === 'prepare',
   );
@@ -83,6 +88,19 @@ async function nextCall(messages) {
     assert(sessions.some((row) => row.session === browserSession && row.state === 'active'));
     const implicit = sessions.find((row) => row.implicit && row.session === null);
     assert.equal(implicit?.state, 'active');
+    assert(
+      sessions.every(
+        (row) => {
+          const observedLease = row.idle_seconds + row.expires_in_seconds;
+          return (
+            observedLease <= sessionIdleSeconds &&
+            observedLease >= sessionIdleSeconds - 1 &&
+            observedLease > environmentIdleSeconds
+          );
+        },
+      ),
+      'Session expiry must use the setting instead of the shorter environment timeout',
+    );
   }
 
   const windows = calls.get(`windows-${bindingAttempts}`);
@@ -199,10 +217,10 @@ try {
     join(scenarioDir, 'settings.json'),
     JSON.stringify({
       'pi-computer-use': {
-        mode: 'path',
-        binaryPath,
+        mode: 'bundled',
         extraArgs: [],
         toolProfile: 'full',
+        sessionIdleTimeoutSeconds: sessionIdleSeconds,
         // The scripted provider only prepares an isolated browser in this temporary session.
         confirmDangerousActions: false,
       },
@@ -313,6 +331,7 @@ try {
   assert.equal(staleRef.result.details?.code, 'browser_ref_stale');
 
   // list_sessions reports the default TTL. Time the fixture's configured TTL from discovery.
+  assert(Number.isFinite(implicitStarted), 'The fixture must observe the implicit session start');
   const implicitExpiry = implicitStarted + sessionIdleSeconds * 1000;
   await delay(Math.max(0, implicitExpiry - performance.now() - 10_000));
   phase = 'keepalive';
@@ -321,6 +340,10 @@ try {
   assert.equal(calls.get('keepalive')?.isError, false, 'The named lease must be refreshed');
   // Refresh only the named lease and wait past the Driver's 30-second sweep interval.
   await delay(Math.max(0, implicitExpiry - performance.now() + 35_000));
+  assert(
+    performance.now() >= implicitExpiry + 30_000,
+    'The fixture must wait through the Driver sweep after configured expiry',
+  );
   phase = 'expiry';
   await session.prompt('Verify the browser survived implicit expiry and end its named session.');
   if (scriptError) throw scriptError;

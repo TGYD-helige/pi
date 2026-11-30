@@ -437,6 +437,24 @@ describe('computerUseExtension', () => {
     });
   });
 
+  it('does not narrow the session limit for a custom macOS Driver', async () => {
+    mockCallTool = vi.fn(() => ({ content: [{ type: 'text', text: 'Action executed.' }] }));
+    await start({ mode: 'path', binaryPath: '/opt/cua-driver' });
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+
+    await tools
+      .get('computer_use_list_sessions')!
+      .execute('id', { limit: 200 }, undefined, undefined, mockCtx);
+    expect(mockCallTool).toHaveBeenLastCalledWith(
+      'list_sessions',
+      { limit: 200 },
+      expect.any(AbortSignal),
+      expect.any(Object),
+    );
+  });
+
   it('reports the running bundled Driver TTL in all session observations', async () => {
     vi.stubEnv('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS', '600');
     try {

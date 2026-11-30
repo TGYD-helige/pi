@@ -163,7 +163,10 @@ function resolveDriverPackageRoot(platform: string, arch: string): string {
 
 export type DriverToolDefinition = Pick<Tool, 'name' | 'description' | 'inputSchema'>;
 
-export async function loadBundledTools(signal?: AbortSignal): Promise<DriverToolDefinition[]> {
+export async function loadBundledTools(
+  signal?: AbortSignal,
+  correctDriver065Contract = true,
+): Promise<DriverToolDefinition[]> {
   const { platform, arch } = process;
   const dir = path.join(resolveDriverPackageRoot(platform, arch), 'bin');
   const [manifest, tag] = await Promise.all([
@@ -190,6 +193,7 @@ export async function loadBundledTools(signal?: AbortSignal): Promise<DriverTool
     const properties = tool.inputSchema.properties;
     const limit = properties?.limit;
     if (
+      !correctDriver065Contract ||
       driverVersion !== DRIVER_065_VERSION ||
       tool.name !== 'list_sessions' ||
       !limit ||

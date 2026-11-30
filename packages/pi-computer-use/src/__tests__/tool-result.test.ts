@@ -129,6 +129,10 @@ describe('toPiToolResult', () => {
     }
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(recoveryTool) });
     expect(JSON.stringify(result)).not.toContain('private-cua-payload');
+    if (['window_id_not_found', 'stale_element_token', 'session_ended'].includes(code)) {
+      expect(result.details).toMatchObject({ status: 'refused' });
+      expect(JSON.stringify(result)).not.toContain('outcome is unknown');
+    }
   });
 
   it('recovers an ended named session from the MCP invocation error wrapper', () => {
@@ -207,6 +211,8 @@ describe('toPiToolResult', () => {
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining('same window ID, session and read options'),
     });
+    expect(result.details).toMatchObject({ status: 'refused' });
+    expect(JSON.stringify(result)).not.toContain('outcome is unknown');
     expect(JSON.stringify(result)).not.toMatch(/private-cua-payload|run_script/);
   });
 

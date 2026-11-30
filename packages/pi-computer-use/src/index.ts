@@ -793,7 +793,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     let connectedAtStartup = false;
     try {
       if (useBundledManifest) {
-        registerTools(await loadBundledTools(ctx.signal));
+        registerTools(await loadBundledTools(ctx.signal, config.mode === 'bundled'));
         if (process.platform !== 'darwin') registerRecoverySurface(true);
       } else {
         await discoverAndRegisterTools(ctx.signal);
