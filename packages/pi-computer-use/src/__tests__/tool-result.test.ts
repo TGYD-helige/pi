@@ -90,6 +90,26 @@ describe('toPiToolResult', () => {
     expect(JSON.stringify(result)).not.toMatch(/private payload|private_driver_code/);
   });
 
+  it('recognizes the exact missing-target diagnostic in a separate text block', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'Invocation failed.' },
+          { type: 'text', text: 'Missing required integer field: pid' },
+        ],
+      },
+      'get_browser_state',
+      undefined,
+      { session: 'checkout', tab_id: 'tab-1' },
+    );
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'browser_target_required',
+      recovery: expect.stringContaining('same session'),
+    });
+  });
+
   it.each([
     {
       code: 'window_id_not_found',

@@ -151,13 +151,13 @@ export function toPiToolResult(
     // Delivery or effect evidence wins over a conflicting refusal code.
     let actionableRecovery: DriverRecovery | undefined;
     if (!executionObserved) {
-      actionableRecovery = driverFailureRecovery(envelope, driverText, toolName, originalArgs);
+      actionableRecovery = driverFailureRecovery(envelope, textBlocks, toolName, originalArgs);
       for (const textEnvelope of textEnvelopes) {
         if (actionableRecovery) break;
         if (textEnvelope !== envelope) {
           actionableRecovery = driverFailureRecovery(
             textEnvelope,
-            driverText,
+            textBlocks,
             toolName,
             originalArgs,
           );
@@ -773,7 +773,7 @@ function hasDelivery(delivery: unknown): boolean {
 
 function driverFailureRecovery(
   root: Record<string, unknown> | undefined,
-  text: string,
+  textBlocks: readonly string[],
   toolName?: string,
   originalArgs?: Record<string, unknown>,
 ): DriverRecovery | undefined {
@@ -815,12 +815,11 @@ function driverFailureRecovery(
     root?.code === 'tool_invocation_failed' &&
     (toolName === 'get_browser_state' || toolName === 'get_window_state')
   ) {
-    const field =
-      text === 'Missing required integer field: pid'
-        ? 'pid'
-        : text === 'Missing required integer field: window_id'
-          ? 'window_id'
-          : undefined;
+    const field = textBlocks.includes('Missing required integer field: pid')
+      ? 'pid'
+      : textBlocks.includes('Missing required integer field: window_id')
+        ? 'window_id'
+        : undefined;
     if (field && originalArgs?.[field] === undefined) {
       if (
         toolName === 'get_browser_state' &&
@@ -852,11 +851,13 @@ function driverFailureRecovery(
     typeof session === 'string' &&
     validSession &&
     toolName !== undefined &&
-    text
-      .split(/\r?\n/)
-      .includes(
-        `session has ended; tool call '${toolName}' was rejected. Call start_session with session '${session}' to start it again, or use a new session label.`,
-      );
+    textBlocks.some((text) =>
+      text
+        .split(/\r?\n/)
+        .includes(
+          `session has ended; tool call '${toolName}' was rejected. Call start_session with session '${session}' to start it again, or use a new session label.`,
+        ),
+    );
   if (nativeCode || wrappedSessionEnded) {
     const code = nativeCode ?? 'session_ended';
     const recovery = DRIVER_RECOVERY_HINTS[code]!;
@@ -919,7 +920,7 @@ function driverFailureRecovery(
   const code = [
     error?.code,
     root?.code,
-    text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1],
+    ...textBlocks.map((text) => text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1]),
   ].find(
     (item): item is string =>
       typeof item === 'string' &&

@@ -993,9 +993,10 @@ describe('computerUseExtension', () => {
   });
 
   it.each([
-    undefined,
-    true,
-  ])('cleans failed dialog observations and preserves the not-executed hint: %s', async (isError) => {
+    [undefined, undefined],
+    [true, 'unverifiable'],
+    [true, 'partial'],
+  ])('cleans failed dialog observations and preserves the not-executed hint: %s, %s', async (isError, effect) => {
     const calls: string[] = [];
     await start();
     mockCallTool = (name) => {
@@ -1006,6 +1007,7 @@ describe('computerUseExtension', () => {
         structuredContent: {
           status: 'failed',
           code: 'browser_action_unavailable',
+          effect,
           secret: 'test-token',
         },
       };
@@ -1025,6 +1027,7 @@ describe('computerUseExtension', () => {
     expect(JSON.stringify(result)).not.toContain('test-token');
     expect(JSON.stringify(result)).toContain('was not executed');
     expect(JSON.stringify(result)).not.toContain('execution outcome is unknown');
+    expect(JSON.stringify(result)).not.toContain('partially took effect');
   });
 
   it('reports that the action was not dispatched when dialog inspection throws', async () => {
