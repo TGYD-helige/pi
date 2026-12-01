@@ -217,7 +217,7 @@ async function readDreamInputs(
       lastConsolidatedAt,
       options.includeGlobalSessions ?? false,
       new Set(
-        Array.isArray(options.dreaming?.toolEvidenceTools)
+        options.dreaming?.model && Array.isArray(options.dreaming.toolEvidenceTools)
           ? options.dreaming.toolEvidenceTools
           : [],
       ),

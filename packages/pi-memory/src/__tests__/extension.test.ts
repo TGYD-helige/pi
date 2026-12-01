@@ -98,22 +98,43 @@ describe('memoryExtension', () => {
   });
 
   it.each([
-    false,
-    true,
-  ])('uses the global store and denies project-only tool evidence (%s)', async (projectSettings) => {
+    'default',
+    'project-only',
+    'same-model',
+    'different-model',
+  ])('uses the global store and binds evidence to the approved model (%s)', async (mode) => {
+    const projectSettings = mode !== 'default';
+    const approvedModel = { provider: 'approved', model: 'reviewer' };
+    const projectModel =
+      mode === 'different-model' ? { provider: 'other', model: 'reviewer' } : approvedModel;
     const dir = path.join(TEST_ROOT, `global-${Date.now()}`);
     const previousHome = process.env.PI_AGENT_HOME;
     const previousConfig = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_AGENT_HOME = dir;
     process.env.PI_CODING_AGENT_DIR = dir;
     try {
+      if (mode === 'same-model' || mode === 'different-model') {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          path.join(dir, 'settings.json'),
+          JSON.stringify({
+            'pi-memory': {
+              dreaming: { model: approvedModel, toolEvidenceTools: ['approved-tool'] },
+            },
+          }),
+        );
+      }
       if (projectSettings) {
         mkdirSync(path.join(dir, '.pi'), { recursive: true });
         writeFileSync(
           path.join(dir, '.pi', 'settings.json'),
           JSON.stringify({
             'pi-memory': {
-              dreaming: { minHoursSinceLastRun: 12, toolEvidenceTools: ['project-tool'] },
+              dreaming: {
+                minHoursSinceLastRun: 12,
+                model: projectModel,
+                toolEvidenceTools: ['project-tool'],
+              },
             },
           }),
         );
@@ -150,7 +171,15 @@ describe('memoryExtension', () => {
 
       expect(runDreamMock).toHaveBeenCalledWith({
         includeGlobalSessions: true,
-        ...(projectSettings ? { dreaming: { minHoursSinceLastRun: 12 } } : {}),
+        ...(projectSettings
+          ? {
+              dreaming: {
+                model: projectModel,
+                minHoursSinceLastRun: 12,
+                ...(mode === 'same-model' ? { toolEvidenceTools: ['approved-tool'] } : {}),
+              },
+            }
+          : {}),
         signal: expect.any(AbortSignal),
         memoryDir: path.join(dir, 'memories'),
         modelRegistry: ctx.modelRegistry,

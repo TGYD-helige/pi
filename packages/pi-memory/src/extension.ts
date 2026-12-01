@@ -161,11 +161,18 @@ export default function memoryExtension(
       }
 
       const { toolEvidenceTools: configuredEvidenceTools, ...dreaming } = config.dreaming ?? {};
-      // A project setting cannot authorize export of tool results from the session store.
-      const toolEvidenceTools =
+      // Keep tool-evidence authorization tied to the destination approved outside the project.
+      const approvedDreaming =
         projectTrusted && !injectedConfig?.dreaming && configuredEvidenceTools !== undefined
-          ? loadSettings(ctx.cwd)?.dreaming?.toolEvidenceTools
-          : configuredEvidenceTools;
+          ? loadSettings(ctx.cwd)?.dreaming
+          : config.dreaming;
+      const model = dreaming.model;
+      const toolEvidenceTools =
+        model &&
+        approvedDreaming?.model?.provider === model.provider &&
+        approvedDreaming?.model?.model === model.model
+          ? approvedDreaming.toolEvidenceTools
+          : undefined;
       void runDream({
         includeGlobalSessions:
           !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
