@@ -4,6 +4,65 @@ import { toPiToolResult } from '../tool-result.js';
 
 describe('toPiToolResult', () => {
   it.each([
+    [5_000, 'partial'],
+    [70_000, undefined],
+    [0, undefined],
+  ])('retains evidence or reports uncertainty for a JSON error with %s padding', (padding, effect) => {
+    const text = padding
+      ? JSON.stringify({
+          private: 'private-data'.repeat(Math.ceil(padding / 12)),
+          effect: 'partial',
+        })
+      : '{"effect":"partial"';
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'stale_element_token' },
+        content: [{ type: 'text', text }],
+      },
+      'click',
+    );
+    expect(result.details?.effect).toBe(effect);
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining(
+        effect ? 'partially took effect' : 'execution outcome is unknown',
+      ),
+      recovery: expect.stringContaining('current target state'),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-data|stale_element_token/);
+  });
+
+  it.each([
+    'session_cleanup_pending',
+    'session_cleanup_partial',
+  ])('keeps %s and its flags when cleanup made progress', (code) => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          code,
+          effect: 'partial',
+          delivery: { delivered_count: 1 },
+          cleanup_complete: false,
+          cleanup_in_progress: code === 'session_cleanup_pending',
+        },
+      },
+      'end_session',
+    );
+    expect(result.details).toMatchObject({
+      code,
+      cleanup_complete: false,
+      cleanup_in_progress: code === 'session_cleanup_pending',
+    });
+    expect(result.structuredContent?.error).toMatchObject({
+      code,
+      recovery: expect.stringContaining('computer_use_end_session again for the same session'),
+    });
+    expect(result.details).not.toHaveProperty('status', 'refused');
+  });
+  it.each([
     ['browser_ref_stale', 'Omit the old continuation'],
     ['browser_binding_stale', 'Rediscover the browser target'],
     ['browser_tab_not_found', 'Rediscover the browser target'],

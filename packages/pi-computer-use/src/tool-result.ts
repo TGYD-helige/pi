@@ -115,23 +115,12 @@ export function toPiToolResult(
   const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
     const preflight = typeof errorContext === 'object' ? errorContext : undefined;
-    const textBlocks = (result.content ?? [])
-      .slice(0, 4)
-      .filter((item) => item.type === 'text')
-      .map((item) => item.text?.slice(0, 4096) ?? '');
-    const driverText = textBlocks.join('\n').slice(0, 4096);
+    const { textBlocks, textEnvelopes, incomplete } = readFailureText(result.content ?? []);
     const failure = describeMcpError(
       'Computer tool',
       result,
       'The execution outcome is unknown. Read the current target state before retrying any action.',
     );
-    const textEnvelopes = textBlocks
-      .map(parseFailureRecord)
-      .filter((record) => record !== undefined);
-    if (!textEnvelopes.length && textBlocks.length > 1) {
-      const combined = parseFailureRecord(driverText);
-      if (combined) textEnvelopes.push(combined);
-    }
     const envelope = result.structuredContent ?? textEnvelopes[0];
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
     const failureMetadata = safeFailureMetadata(envelope);
@@ -149,27 +138,30 @@ export function toPiToolResult(
     const reportedEffect = failureMetadata.effect;
     const executionObserved =
       hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
-    // Delivery or effect evidence wins over a conflicting refusal code.
+    const explicitRefusal = refused || textEnvelopes.some(isExplicitRefusal);
+    // An unread envelope may contain execution evidence. A code alone cannot
+    // establish a refusal in that case.
+    const outcomeUncertain = executionObserved || (incomplete && !explicitRefusal);
     let actionableRecovery: DriverRecovery | undefined;
-    if (!executionObserved) {
-      actionableRecovery = driverFailureRecovery(envelope, textBlocks, toolName, originalArgs);
-      for (const textEnvelope of textEnvelopes) {
-        if (actionableRecovery) break;
-        if (textEnvelope !== envelope) {
-          actionableRecovery = driverFailureRecovery(
-            textEnvelope,
-            textBlocks,
-            toolName,
-            originalArgs,
-          );
-        }
+    let cleanupRecovery: DriverRecovery | undefined;
+    for (const record of [envelope, ...textEnvelopes.filter((item) => item !== envelope)]) {
+      const recovery = driverFailureRecovery(record, textBlocks, toolName, originalArgs);
+      if (
+        toolName === 'end_session' &&
+        (recovery?.code === 'session_cleanup_pending' ||
+          recovery?.code === 'session_cleanup_partial')
+      ) {
+        cleanupRecovery = recovery;
+        break;
       }
+      if (!outcomeUncertain) actionableRecovery ??= recovery;
     }
+    actionableRecovery = cleanupRecovery ?? actionableRecovery;
     // The proxy can flatten an explicit rejection into a generic invocation error.
     const rejected =
-      !executionObserved &&
-      (refused ||
-        textEnvelopes.some(isExplicitRefusal) ||
+      !outcomeUncertain &&
+      !cleanupRecovery &&
+      (explicitRefusal ||
         actionableRecovery?.rejected === true ||
         Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
@@ -190,7 +182,7 @@ export function toPiToolResult(
     ).join(' ');
     const reason = actionableRecovery?.reason ?? observation;
     const guidance =
-      (executionObserved
+      (outcomeUncertain && !cleanupRecovery
         ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
         : [
             actionableRecovery?.recovery,
@@ -200,6 +192,12 @@ export function toPiToolResult(
           ]
             .filter(Boolean)
             .join(' ')) || preflight?.recovery;
+    const cleanupMessage =
+      cleanupRecovery?.code === 'session_cleanup_pending'
+        ? 'Cua Driver is still cleaning up the session.'
+        : cleanupRecovery
+          ? 'The Driver session ended, but some resources still need cleanup.'
+          : undefined;
     const effectMessage =
       metadata.effect === 'confirmed'
         ? 'Cua Driver reported a failure after confirming the action took effect.'
@@ -208,8 +206,9 @@ export function toPiToolResult(
           : undefined;
     const message =
       preflight?.notDispatched ??
+      cleanupMessage ??
       effectMessage ??
-      (executionObserved
+      (outcomeUncertain
         ? 'Cua Driver reported a failure, and the execution outcome is unknown.'
         : undefined) ??
       (typeof errorContext === 'string' ? errorContext : undefined) ??
@@ -751,8 +750,45 @@ type DriverRecovery = {
   metadata?: Record<string, unknown>;
 };
 
+function readFailureText(content: NonNullable<McpToolResult['content']>) {
+  const maxBlocks = 4;
+  const maxJsonChars = 64 * 1024;
+  const blocks = content
+    .slice(0, maxBlocks)
+    .filter((item) => item.type === 'text')
+    .map((item) => item.text ?? '');
+  let unread = 0;
+  const textEnvelopes: Record<string, unknown>[] = [];
+  for (const block of blocks) {
+    if (block.length > maxJsonChars) {
+      unread++;
+    } else if (block.trimStart().startsWith('{')) {
+      const record = parseFailureRecord(block);
+      if (record) textEnvelopes.push(record);
+      else unread++;
+    }
+  }
+  // Retain support for a single JSON object split across multiple blocks.
+  if (
+    unread &&
+    !textEnvelopes.length &&
+    blocks.length > 1 &&
+    blocks.reduce((size, block) => size + block.length + 1, 0) <= maxJsonChars
+  ) {
+    const record = parseFailureRecord(blocks.join('\n'));
+    if (record) {
+      textEnvelopes.push(record);
+      unread = 0;
+    }
+  }
+  return {
+    textBlocks: blocks.map((block) => block.slice(0, 4096)),
+    textEnvelopes,
+    incomplete: unread > 0 || content.length > maxBlocks,
+  };
+}
+
 function parseFailureRecord(text: string): Record<string, unknown> | undefined {
-  if (!text.trimStart().startsWith('{')) return undefined;
   try {
     return asRecord(JSON.parse(text));
   } catch {
