@@ -4,6 +4,135 @@ import { toPiToolResult } from '../tool-result.js';
 
 describe('toPiToolResult', () => {
   it.each([
+    'oversized',
+    'fifth block',
+  ])('keeps an unread %s uncertain despite an explicit refusal', (variant) => {
+    const refusal = { status: 'refused', code: 'stale_element_token' };
+    const content =
+      variant === 'oversized'
+        ? [
+            JSON.stringify(refusal),
+            JSON.stringify({ padding: 'x'.repeat(70_000), effect: 'partial' }),
+          ]
+        : ['one', 'two', 'three', 'four', '{"effect":"partial","delivery":{"delivered_count":1}}'];
+    const result = toPiToolResult(
+      {
+        isError: true,
+        ...(variant === 'fifth block' ? { structuredContent: refusal } : {}),
+        content: content.map((text) => ({ type: 'text', text })),
+      },
+      'click',
+    );
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining('execution outcome is unknown'),
+      recovery: expect.stringContaining('current target state'),
+    });
+  });
+
+  it('keeps delivery evidence without advertising a conflicting refused effect', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { effect: 'refused', delivery: { delivered_count: 1 } },
+      },
+      'click',
+    );
+    expect(result.details).toMatchObject({ delivery: { delivered_count: 1 } });
+    expect(result.details).not.toHaveProperty('effect', 'refused');
+    expect(result.structuredContent?.error.cause?.message).not.toContain('refused');
+  });
+
+  it('uses vetted setup arguments before the plain-text guide fallback', () => {
+    const next_call = {
+      tool: 'browser_prepare',
+      arguments: { pid: 123, window_id: 456, strategy: { kind: 'existing_profile' } },
+    };
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'browser_requires_setup' },
+          {
+            type: 'text',
+            text: JSON.stringify({
+              status: 'refused',
+              refusal: { code: 'browser_requires_setup', detail: { next_call } },
+            }),
+          },
+        ],
+      },
+      'get_browser_state',
+      undefined,
+      { session: 'checkout' },
+    );
+    expect(result.details?.next_call).toEqual({
+      ...next_call,
+      arguments: { ...next_call.arguments, session: 'checkout' },
+    });
+  });
+  it.each([
+    [5_000, 'partial'],
+    [70_000, undefined],
+    [0, undefined],
+  ])('retains evidence or reports uncertainty for a JSON error with %s padding', (padding, effect) => {
+    const text = padding
+      ? JSON.stringify({
+          private: 'private-data'.repeat(Math.ceil(padding / 12)),
+          effect: 'partial',
+        })
+      : '{"effect":"partial"';
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'stale_element_token' },
+        content: [{ type: 'text', text }],
+      },
+      'click',
+    );
+    expect(result.details?.effect).toBe(effect);
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining(
+        effect ? 'partially took effect' : 'execution outcome is unknown',
+      ),
+      recovery: expect.stringContaining('current target state'),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-data|stale_element_token/);
+  });
+
+  it.each([
+    'session_cleanup_pending',
+    'session_cleanup_partial',
+  ])('keeps %s and its flags when cleanup made progress', (code) => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          code,
+          effect: 'partial',
+          delivery: { delivered_count: 1 },
+          cleanup_complete: false,
+          cleanup_in_progress: code === 'session_cleanup_pending',
+        },
+      },
+      'end_session',
+    );
+    expect(result.details).toMatchObject({
+      code,
+      cleanup_complete: false,
+      cleanup_in_progress: code === 'session_cleanup_pending',
+    });
+    expect(result.structuredContent?.error).toMatchObject({
+      code,
+      recovery: expect.stringContaining('computer_use_end_session again for the same session'),
+    });
+    expect(result.details).not.toHaveProperty('status', 'refused');
+  });
+  it.each([
     ['browser_ref_stale', 'Omit the old continuation'],
     ['browser_binding_stale', 'Rediscover the browser target'],
     ['browser_tab_not_found', 'Rediscover the browser target'],
@@ -62,6 +191,52 @@ describe('toPiToolResult', () => {
       content: [{ type: 'text', text: '[driver_request_refused] Cua Driver refused the request.' }],
     });
     expect(JSON.stringify(result)).not.toMatch(/driver_private_code|test-token/);
+  });
+
+  it.each([
+    ['session_not_started', 'session_not_started'],
+    ['private_driver_code', 'driver_request_refused'],
+  ])('preserves refusal from error text alongside generic structured metadata (%s)', (code, expected) => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'Invocation failed.' },
+          {
+            type: 'text',
+            text: JSON.stringify({ status: 'refused', code, message: 'private payload' }),
+          },
+        ],
+      },
+      'get_session',
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      details: { status: 'refused' },
+      structuredContent: { error: { code: expected, message: 'Cua Driver refused the request.' } },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private payload|private_driver_code/);
+  });
+
+  it('recognizes the exact missing-target diagnostic in a separate text block', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'Invocation failed.' },
+          { type: 'text', text: 'Missing required integer field: pid' },
+        ],
+      },
+      'get_browser_state',
+      undefined,
+      { session: 'checkout', tab_id: 'tab-1' },
+    );
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'browser_target_required',
+      recovery: expect.stringContaining('same session'),
+    });
   });
 
   it.each([
@@ -129,6 +304,10 @@ describe('toPiToolResult', () => {
     }
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(recoveryTool) });
     expect(JSON.stringify(result)).not.toContain('private-cua-payload');
+    if (['window_id_not_found', 'stale_element_token', 'session_ended'].includes(code)) {
+      expect(result.details).toMatchObject({ status: 'refused' });
+      expect(JSON.stringify(result)).not.toContain('outcome is unknown');
+    }
   });
 
   it('recovers an ended named session from the MCP invocation error wrapper', () => {
@@ -160,6 +339,69 @@ describe('toPiToolResult', () => {
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining('computer_use_start_session'),
     });
+  });
+
+  it.each([
+    ['confirmed', 'structured'],
+    ['partial', 'structured'],
+    ['confirmed', 'text'],
+    ['partial', 'text'],
+    ['partial', 'mixed'],
+    ['partial', 'mixed with summary'],
+  ] as const)('does not infer a refusal after a %s effect in a %s error', (effect, format) => {
+    const failure = {
+      code: 'stale_element_token',
+      effect,
+      delivery: { mode: 'background', delivered_count: 1 },
+    };
+    const result = toPiToolResult(
+      {
+        isError: true,
+        ...(format === 'structured'
+          ? { structuredContent: failure }
+          : { content: [{ type: 'text', text: JSON.stringify(failure) }] }),
+        ...(format.startsWith('mixed') ? { structuredContent: { code: failure.code } } : {}),
+        ...(format === 'mixed with summary'
+          ? {
+              content: [
+                { type: 'text', text: 'Action failed.' },
+                { type: 'text', text: JSON.stringify(failure) },
+              ],
+            }
+          : {}),
+      },
+      'click',
+    );
+
+    expect(result.details).toMatchObject({ effect });
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error.code).toBe('driver_tool_failed');
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining(
+        effect === 'confirmed' ? 'took effect' : 'partially took effect',
+      ),
+    });
+    expect(JSON.stringify(result)).toContain('Inspect the current target state before retrying');
+    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+  });
+
+  it.each([
+    { effect: 'unverifiable' },
+    { effect: 'suspected_noop' },
+    { delivery: { delivered_count: 1 } },
+  ])('preserves an uncertain outcome when refusal conflicts with action evidence %j', (evidence) => {
+    const result = toPiToolResult(
+      { isError: true, structuredContent: { code: 'stale_element_token', ...evidence } },
+      'click',
+    );
+    expect(result.details).toMatchObject(evidence);
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining('execution outcome is unknown'),
+      recovery: 'Inspect the current target state before retrying any action.',
+    });
+    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
   });
 
   it.each([
@@ -207,6 +449,8 @@ describe('toPiToolResult', () => {
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining('same window ID, session and read options'),
     });
+    expect(result.details).toMatchObject({ status: 'refused' });
+    expect(JSON.stringify(result)).not.toContain('outcome is unknown');
     expect(JSON.stringify(result)).not.toMatch(/private-cua-payload|run_script/);
   });
 

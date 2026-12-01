@@ -18,6 +18,7 @@ import { type ComputerUseConfig, loadConfigFromFile, resolveConfig } from './con
 import {
   CuaDriverClient,
   CuaDriverRequestNotDispatched,
+  correctLiveBundledTools,
   type DriverToolDefinition,
   isNamedSessionCursor,
   loadBundledTools,
@@ -514,12 +515,15 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 signal,
               );
               const state = dialog.structuredContent;
-              const blockedMessage = `${originalName} was not executed. Resolve any current dialog with browser_dialog before retrying; dialog observation must be available.`;
               if (dialog.isError || state?.status !== 'ok' || typeof state.present !== 'boolean') {
                 return toPiToolResult(
                   { ...dialog, isError: true },
                   'browser_dialog',
-                  blockedMessage,
+                  {
+                    notDispatched: `${originalName} was not executed because browser dialog inspection failed.`,
+                    recovery:
+                      'Inspect the target with computer_use_browser_dialog before retrying.',
+                  },
                   params,
                 );
               }
@@ -577,9 +581,19 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
   }
 
   async function discoverAndRegisterTools(signal?: AbortSignal): Promise<number> {
-    await ensureConnected(signal);
-    const liveTools = await client!.listAllTools(signal);
-    registerTools(liveTools);
+    const sessionSignal = sessionAbortController?.signal;
+    const discoverySignal =
+      sessionSignal && signal
+        ? AbortSignal.any([sessionSignal, signal])
+        : (sessionSignal ?? signal);
+    const usesCustomDriver = config?.mode === 'path' && Boolean(config.binaryPath);
+    await ensureConnected(discoverySignal);
+    const liveTools = await client!.listAllTools(discoverySignal);
+    const tools = usesCustomDriver
+      ? liveTools
+      : await correctLiveBundledTools(liveTools, discoverySignal);
+    discoverySignal?.throwIfAborted();
+    registerTools(tools);
 
     return liveTools.length;
   }
@@ -787,13 +801,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     approvedLaunchApprovalKeys.clear();
     driverToolNames.clear();
 
-    const requiresLiveDiscovery =
-      (config.mode === 'path' && config.binaryPath) || config.extraArgs?.length;
+    const usesCustomDriver = config.mode === 'path' && Boolean(config.binaryPath);
+    const requiresLiveDiscovery = usesCustomDriver || config.extraArgs?.length;
     const useBundledManifest = process.platform === 'darwin' || !requiresLiveDiscovery;
     let connectedAtStartup = false;
     try {
       if (useBundledManifest) {
-        registerTools(await loadBundledTools(ctx.signal));
+        registerTools(await loadBundledTools(ctx.signal, !usesCustomDriver));
         if (process.platform !== 'darwin') registerRecoverySurface(true);
       } else {
         await discoverAndRegisterTools(ctx.signal);

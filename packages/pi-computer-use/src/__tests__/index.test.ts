@@ -40,6 +40,7 @@ const bundledTools: LiveTool[] = [
   'get_browser_state',
   'get_config',
   'get_guide',
+  'get_session',
   'get_window_state',
   'health_report',
   'install_extension',
@@ -69,7 +70,10 @@ const bundledTools: LiveTool[] = [
     name === 'start_recording'
       ? 'To record a named session, pass its label here and reuse it for the recorded actions and stop_recording.'
       : name,
-  inputSchema: { type: 'object' },
+  inputSchema:
+    name === 'list_sessions'
+      ? { type: 'object', properties: { limit: { type: 'integer', format: 'uint32', minimum: 0 } } }
+      : { type: 'object' },
 }));
 bundledTools.push({
   name: 'parse_visual_regions',
@@ -84,6 +88,8 @@ bundledTools.push({
   },
 });
 let mockManifestJson: string | null | undefined;
+let mockVersionTag: string | null = 'cua-driver-rs-v0.65.0\n';
+let waitForVersionTag: ((signal?: AbortSignal) => Promise<string>) | undefined;
 
 function abortableDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -215,13 +221,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    readFile: async (file: string, options: { encoding: BufferEncoding }) => {
+    readFile: async (file: string, options: { encoding: BufferEncoding; signal?: AbortSignal }) => {
       if (file.endsWith('tools.json')) {
         if (mockManifestJson === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         return (
           mockManifestJson ??
           JSON.stringify({
-            driverVersion: '0.37.0',
+            driverVersion: '0.65.0',
             generatedFrom:
               process.platform === 'darwin'
                 ? 'darwin-universal'
@@ -230,7 +236,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           })
         );
       }
-      if (file.endsWith('.version')) return 'cua-driver-rs-v0.37.0\n';
+      if (file.endsWith('.version')) {
+        if (waitForVersionTag) return waitForVersionTag(options.signal);
+        if (mockVersionTag === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        return mockVersionTag;
+      }
       return actual.readFile(file, options);
     },
   };
@@ -331,6 +341,8 @@ describe('computerUseExtension', () => {
         : { content: [{ type: 'text', text: 'Action executed.' }] };
     mockLiveTools = bundledTools;
     mockManifestJson = undefined;
+    mockVersionTag = 'cua-driver-rs-v0.65.0\n';
+    waitForVersionTag = undefined;
     lastRequestOptions = undefined;
     lastTransport = undefined;
     closeCount = 0;
@@ -424,6 +436,107 @@ describe('computerUseExtension', () => {
 
     const launch = vi.mocked(spawn).mock.calls.findLast(([, args]) => args?.[0] === 'serve');
     expect(launch?.[2]?.env?.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS).toBe('900');
+  });
+
+  it('declares the limit accepted by the bundled session listing tool', async () => {
+    await start();
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('corrects the bundled session limit when path mode falls back without a binary', async () => {
+    await start({ mode: 'path' });
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('does not narrow the session limit for a custom macOS Driver', async () => {
+    mockCallTool = vi.fn(() => ({ content: [{ type: 'text', text: 'Action executed.' }] }));
+    await start({ mode: 'path', binaryPath: '/opt/cua-driver' });
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+
+    await tools
+      .get('computer_use_list_sessions')!
+      .execute('id', { limit: 200 }, undefined, undefined, mockCtx);
+    expect(mockCallTool).toHaveBeenLastCalledWith(
+      'list_sessions',
+      { limit: 200 },
+      expect.any(AbortSignal),
+      expect.any(Object),
+    );
+  });
+
+  it('reports the running bundled Driver TTL in all session observations', async () => {
+    vi.stubEnv('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS', '600');
+    try {
+      await start({ sessionIdleTimeoutSeconds: 900 });
+      const onCall = mockCallTool;
+      const session = { state: 'active', idle_seconds: 25, expires_in_seconds: 274 };
+      mockCallTool = (name, args) => {
+        if (name === 'get_session')
+          return { structuredContent: { ...session, session: args.session ?? null } };
+        if (name === 'list_sessions')
+          return {
+            structuredContent: {
+              sessions: [
+                { ...session, session: null },
+                { ...session, session: 'by-driver', expires_in_seconds: 474 },
+                { ...session, session: 'long-idle', idle_seconds: 350, expires_in_seconds: 0 },
+              ],
+              next_cursor: null,
+            },
+          };
+        if (name === 'browser_prepare') {
+          return {
+            structuredContent: {
+              lifecycle: {
+                owner: 'session',
+                idle_expires_in_seconds: 300,
+                process_ends_with_session: true,
+                profile_persists_after_session: false,
+              },
+            },
+          };
+        }
+        return onCall(name, args);
+      };
+      const call = (name: string, args = {}) =>
+        tools.get(`computer_use_${name}`)!.execute(name, args, undefined, undefined, mockCtx);
+      expect(await call('list_sessions')).toMatchObject({
+        details: {
+          sessions: [
+            { expires_in_seconds: 874 },
+            { expires_in_seconds: 474 },
+            { expires_in_seconds: 549 },
+          ],
+          next_cursor: null,
+        },
+      });
+      expect(await call('get_session', { session: 'named' })).toMatchObject({
+        details: { session: 'named', expires_in_seconds: 874 },
+      });
+      expect(await call('browser_prepare', { session: 'named' })).toMatchObject({
+        details: { lifecycle: { idle_expires_in_seconds: 900 } },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preserves lifecycle values reported by a custom Driver', async () => {
+    await start({ mode: 'path', binaryPath: '/opt/cua-driver', sessionIdleTimeoutSeconds: 900 });
+    const onCall = mockCallTool;
+    mockCallTool = (name, args) =>
+      name === 'get_session'
+        ? { structuredContent: { state: 'active', idle_seconds: 1, expires_in_seconds: 298 } }
+        : onCall(name, args);
+    expect(
+      await tools.get('computer_use_get_session')!.execute('id', {}, undefined, undefined, mockCtx),
+    ).toMatchObject({ details: { expires_in_seconds: 298 } });
   });
 
   it('passes the optional extension catalog and store to the macOS daemon and proxy', async () => {
@@ -609,6 +722,77 @@ describe('computerUseExtension', () => {
         },
       ],
     });
+  });
+
+  it.each([
+    [
+      'get_browser_state',
+      { tab_id: 'tab-a' },
+      'tool_invocation_failed',
+      'Missing required integer field: pid',
+      'browser_target_required',
+      'target_id',
+    ],
+    [
+      'get_browser_state',
+      { pid: 7 },
+      'tool_invocation_failed',
+      'Missing required integer field: window_id',
+      'invalid_arguments',
+      'window_id',
+    ],
+    [
+      'get_window_state',
+      { pid: 7 },
+      'tool_invocation_failed',
+      'Missing required integer field: window_id',
+      'invalid_arguments',
+      'window_id',
+    ],
+    [
+      'list_sessions',
+      { limit: 0 },
+      'invalid_limit',
+      'list_sessions.limit must be from 1 to 100',
+      'invalid_limit',
+      'within the range declared by computer_use_list_sessions',
+    ],
+    [
+      'list_sessions',
+      { cursor: 'bad' },
+      'invalid_cursor',
+      'list_sessions.cursor is invalid',
+      'invalid_cursor',
+      'without cursor',
+    ],
+    [
+      'get_session',
+      { session: 'audit' },
+      'session_not_started',
+      'session is not visible to this transport',
+      'session_not_started',
+      'computer_use_start_session',
+    ],
+  ] as const)('explains why %s was rejected for %j', async (name, args, driverCode, driverText, code, hint) => {
+    await start();
+    const onCall = mockCallTool;
+    mockCallTool = (tool, params) =>
+      tool === name
+        ? {
+            isError: true,
+            content: [{ type: 'text', text: driverText }],
+            structuredContent: { code: driverCode, hint: 'private diagnostic' },
+          }
+        : onCall(tool, params);
+    const result = await tools
+      .get(`computer_use_${name}`)!
+      .execute('rejected', args, undefined, undefined, mockCtx);
+    expect(result).toMatchObject({
+      isError: true,
+      details: { status: 'refused', code },
+      structuredContent: { error: { code, recovery: expect.stringContaining(hint) } },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/execution outcome is unknown|private diagnostic/i);
   });
 
   it('marks a projected browser refusal as failed without exposing private diagnostics', async () => {
@@ -809,9 +993,10 @@ describe('computerUseExtension', () => {
   });
 
   it.each([
-    undefined,
-    true,
-  ])('cleans failed dialog observations and preserves the not-executed hint: %s', async (isError) => {
+    [undefined, undefined],
+    [true, 'unverifiable'],
+    [true, 'partial'],
+  ])('cleans failed dialog observations and preserves the not-executed hint: %s, %s', async (isError, effect) => {
     const calls: string[] = [];
     await start();
     mockCallTool = (name) => {
@@ -822,6 +1007,7 @@ describe('computerUseExtension', () => {
         structuredContent: {
           status: 'failed',
           code: 'browser_action_unavailable',
+          effect,
           secret: 'test-token',
         },
       };
@@ -841,6 +1027,39 @@ describe('computerUseExtension', () => {
     expect(JSON.stringify(result)).not.toContain('test-token');
     expect(JSON.stringify(result)).toContain('was not executed');
     expect(JSON.stringify(result)).not.toContain('execution outcome is unknown');
+    expect(JSON.stringify(result)).not.toContain('partially took effect');
+    expect(result).toMatchObject({
+      structuredContent: {
+        error: {
+          code: effect ? 'driver_preflight_failed' : 'browser_action_unavailable',
+        },
+      },
+    });
+  });
+
+  it('retains the stale binding recovery from a failed browser dialog preflight', async () => {
+    await start();
+    const onCall = mockCallTool;
+    mockCallTool = (name, args) =>
+      name === 'browser_dialog'
+        ? {
+            isError: true,
+            structuredContent: { status: 'refused', refusal: { code: 'browser_binding_stale' } },
+          }
+        : onCall(name, args);
+    const result = await tools
+      .get('computer_use_browser_click')!
+      .execute('action', { target_id: 'bt-123', tab_id: 'tab-456' }, undefined, undefined, mockCtx);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'browser_binding_stale',
+          message: expect.stringContaining('browser_click was not executed'),
+          recovery: expect.stringContaining('Rediscover the browser target'),
+        },
+      },
+    });
   });
 
   it('reports that the action was not dispatched when dialog inspection throws', async () => {
@@ -1200,6 +1419,67 @@ describe('computerUseExtension', () => {
     expect(permissionArgs).toEqual({});
   });
 
+  it('corrects the bundled session limit after live discovery with extra arguments', async () => {
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('preserves a custom Driver session limit after live discovery', async () => {
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ mode: 'path', binaryPath: '/mock/cua-driver' }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+  });
+
+  it.each([
+    null,
+    'invalid',
+    'cua-driver-rs-v0.66.0',
+  ])('preserves the live bundled schema when the version marker is %s', async (tag) => {
+    mockVersionTag = tag;
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 0, maximum: 4_294_967_295 } },
+    });
+  });
+
+  it('corrects the bundled session limit when live discovery recovers', async () => {
+    let attempts = 0;
+    mockConnect = async () => {
+      if (attempts++ === 0) throw new Error('connection refused');
+    };
+    mockLiveTools = [bundledTools.find((tool) => tool.name === 'list_sessions')!];
+    await start({ extraArgs: ['--claude-code-compat'] }, 'linux');
+
+    await tools.get('computer_use_connect')!.execute('retry', {}, undefined, undefined, mockCtx);
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    });
+  });
+
+  it('does not register discovered tools when the session closes during the version read', async () => {
+    mockManifestJson = null;
+    await start(undefined, 'linux');
+    const tag = abortableDeferred<string>();
+    waitForVersionTag = tag.wait;
+    const reconnect = tools.get('computer_use_connect')!;
+    const recovery = reconnect.execute('retry', {}, undefined, undefined, mockCtx);
+    await tag.started;
+
+    for (const handler of handlers.session_shutdown ?? []) await handler({}, mockCtx);
+    tag.resolve('cua-driver-rs-v0.65.0');
+    expect(await recovery).toMatchObject({ isError: true });
+    expect(tag.aborted).toBe(true);
+    expect(tools.has('computer_use_list_sessions')).toBe(false);
+  });
+
   it('can retry a failed bundled connection without replacing its tool definitions', async () => {
     let attempts = 0;
     mockConnect = async () => {
@@ -1234,13 +1514,22 @@ describe('computerUseExtension', () => {
   });
 
   it.each([
-    null,
-    '{"generatedFrom":"wrong-target","tools":[]}',
-  ])('keeps startup lazy when the installed tool catalog is missing or invalid (%s)', async (fixture) => {
+    [null, undefined],
+    ['{"generatedFrom":"wrong-target","tools":[]}', undefined],
+    [null, ['--claude-code-compat']],
+    ['{"generatedFrom":"wrong-target","tools":[]}', ['--claude-code-compat']],
+  ] as const)('discovers bundled tools when the static catalog is unusable (%s, %j)', async (fixture, extraArgs) => {
     mockManifestJson = fixture;
     const connect = vi.fn(mockConnect);
     mockConnect = connect;
-    await start(undefined, 'linux');
+    await start(extraArgs ? { extraArgs } : undefined, 'linux');
+
+    if (extraArgs) {
+      expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+        properties: { limit: { minimum: 1, maximum: 100 } },
+      });
+      return;
+    }
 
     expect(connect).not.toHaveBeenCalled();
     expect(tools.has('computer_use_get_guide')).toBe(false);
@@ -1250,6 +1539,9 @@ describe('computerUseExtension', () => {
       .execute('recover', {}, undefined, undefined, mockCtx);
     expect(result).toMatchObject({ details: { registered_tools: bundledTools.length } });
     expect(tools.has('computer_use_get_guide')).toBe(true);
+    expect(tools.get('computer_use_list_sessions')?.parameters).toMatchObject({
+      properties: { limit: { minimum: 1, maximum: 100 } },
+    });
     expect(connect).toHaveBeenCalledOnce();
   });
 

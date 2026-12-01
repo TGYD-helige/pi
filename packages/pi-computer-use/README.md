@@ -65,7 +65,7 @@ Project settings are loaded only after project trust is accepted. `${ENV_VAR}` i
 | `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 62 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
 | `visionModel` | `{ provider, model }` | — | Register `computer_use_analyze_screenshot` |
 
-A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change.
+A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.65.0, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
 
 In non-interactive modes, confirmation-required tools return an error unless the corresponding confirmation setting is explicitly disabled.
 
@@ -115,7 +115,7 @@ Recovery guidance also covers stale window IDs and element tokens, window owner 
 
 Long descriptive text and large lists are shortened with a truncation notice; opaque IDs and continuation tokens are never shortened. Narrow browser reads with `query` or `scope_ref` in `semantic_v2` when needed. If session records are omitted locally, repeat `list_sessions` with a smaller `limit` before using `next_cursor` to avoid skipping unseen records. Original structured results remain available in bounded details.
 
-Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available.
+Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available. The bundled Driver 0.65.0 accepts a `limit` from 1 to 100.
 
 To record named-session actions, use that same label on `start_recording`, the actions, and `stop_recording`.
 

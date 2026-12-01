@@ -11,24 +11,24 @@ import {
   SessionManager,
   SettingsManager,
 } from '../packages/pi-computer-use/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
-import computerUse, { resolveDriverLayout } from '../packages/pi-computer-use/dist/index.js';
+import computerUse from '../packages/pi-computer-use/dist/index.js';
 
 const browserSession = 'browser-refusal-e2e';
 const stateTool = 'computer_use_get_browser_state';
 const sessionIdleSeconds = 60;
+const environmentIdleSeconds = 15;
 const missingTabReason =
   'refused (browser_tab_required): snapshot mode requires a tab_id from a prior bind';
-const { binaryPath } = resolveDriverLayout({ mode: 'bundled' });
 const scenarioDir = await mkdtemp(join(tmpdir(), 'pi-computer-use-refusal-'));
 process.env.PI_CODING_AGENT_DIR = scenarioDir;
 process.env.CUA_DRIVER_RS_HOME = join(scenarioDir, 'driver');
 process.env.CUA_DRIVER_BROWSER_PROFILE_ROOT = join(scenarioDir, 'profiles');
-process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS = String(sessionIdleSeconds);
+process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS = String(environmentIdleSeconds);
 
 const calls = new Map();
 let bindingAttempts = 0;
 let phase = 'refusal';
-let implicitStarted;
+let implicitLastTouched;
 function untaggedCall(id, name, args = {}) {
   return { type: 'toolCall', id, name, arguments: args };
 }
@@ -63,6 +63,11 @@ async function nextCall(messages) {
     !prepared.isError && Number.isInteger(pid),
     `Driver did not launch an isolated browser (${prepared.result?.details?.code ?? 'no refusal code'})`,
   );
+  assert(
+    prepared.result.details?.lifecycle?.idle_expires_in_seconds <= sessionIdleSeconds &&
+      prepared.result.details.lifecycle.idle_expires_in_seconds >= sessionIdleSeconds - 5,
+    'The configured session timeout must override the environment in browser lifecycle output',
+  );
   const preparedMessage = messages.find(
     (message) => message.role === 'toolResult' && message.toolCallId === 'prepare',
   );
@@ -83,6 +88,19 @@ async function nextCall(messages) {
     assert(sessions.some((row) => row.session === browserSession && row.state === 'active'));
     const implicit = sessions.find((row) => row.implicit && row.session === null);
     assert.equal(implicit?.state, 'active');
+    assert(
+      sessions.every(
+        (row) => {
+          const observedLease = row.idle_seconds + row.expires_in_seconds;
+          return (
+            observedLease <= sessionIdleSeconds &&
+            observedLease >= sessionIdleSeconds - 1 &&
+            observedLease > environmentIdleSeconds
+          );
+        },
+      ),
+      'Session expiry must use the setting instead of the shorter environment timeout',
+    );
   }
 
   const windows = calls.get(`windows-${bindingAttempts}`);
@@ -109,6 +127,25 @@ async function nextCall(messages) {
     return toolCall(`bind-${bindingAttempts}`, stateTool, { pid, window_id: window.window_id });
   }
   if (!calls.has('missing-tab')) return toolCall('missing-tab', stateTool, { target_id: targetId });
+  if (!calls.has('missing-target')) {
+    return toolCall('missing-target', stateTool, {
+      tab_id: tabId, include_screenshot: true, snapshot_format: 'semantic_v2',
+    });
+  }
+  if (!calls.has('missing-session'))
+    return untaggedCall('missing-session', stateTool, { target_id: targetId, tab_id: tabId });
+  if (!calls.has('unbound-missing-tab'))
+    return toolCall('unbound-missing-tab', stateTool, { target_id: 'target-not-bound-in-fixture' });
+  for (const [id, args] of [
+    ['empty-session', { target_id: targetId, tab_id: tabId, session: '' }],
+    ['empty-tab', { target_id: 'target-not-bound-in-fixture', tab_id: '', session: browserSession }],
+    ['empty-target', { target_id: '', tab_id: tabId, session: browserSession }],
+  ]) {
+    if (!calls.has(id)) return untaggedCall(id, stateTool, args);
+    const clickId = `${id}-click`;
+    if (!calls.has(clickId))
+      return untaggedCall(clickId, 'computer_use_browser_click', { ...args, ref: 'p4294967295:0' });
+  }
   if (!calls.has('recovered')) {
     const refusal = messages.find(
       (message) => message.role === 'toolResult' && message.toolCallId === 'missing-tab',
@@ -119,6 +156,40 @@ async function nextCall(messages) {
     assert(text.includes(`\nCause (Cua Driver): ${missingTabReason}`), 'The model must receive the original refusal reason');
     assert(text.includes('\nRecovery: '), 'The model must receive the recovery guidance');
     assert.match(text, /tab_id.*same session/);
+    const missingTarget = messages.find(
+      (message) => message.role === 'toolResult' && message.toolCallId === 'missing-target',
+    );
+    assert.equal(missingTarget?.isError, true, 'The model must receive the missing-target error');
+    const missingTargetText = missingTarget.content.find((item) => item.type === 'text')?.text ?? '';
+    assert.match(missingTargetText, /^\[browser_target_required\] /);
+    assert.match(missingTargetText, /Recovery: .*target_id.*tab_id.*same session/);
+    for (const [id, code, reason] of [
+      ['missing-session', 'browser_session_required', /requires an explicit session/],
+      ['unbound-missing-tab', 'browser_tab_required', /requires an exact tab_id/],
+      ['empty-session', 'browser_session_required', /requires an explicit session/],
+      ['empty-tab', 'browser_tab_required', /requires an exact tab_id/],
+      ['empty-target', 'browser_target_required', /requires an exact target_id/],
+    ]) {
+      const event = calls.get(id);
+      const message = messages.find((item) => item.role === 'toolResult' && item.toolCallId === id);
+      assert.equal(event?.isError, true, `Pi must mark ${id} as failed`);
+      assert.equal(event.result.structuredContent?.error?.code, code);
+      assert.equal(message?.isError, true);
+      const refusalText = message.content.find((item) => item.type === 'text')?.text ?? '';
+      assert(refusalText.startsWith(`[${code}] `));
+      assert.match(refusalText, reason);
+      assert.match(refusalText, /\nRecovery: /);
+      assert.doesNotMatch(refusalText, /execution outcome is unknown/i);
+      if (id.startsWith('empty-')) {
+        const click = calls.get(`${id}-click`);
+        assert.equal(click?.isError, true);
+        const error = click.result.structuredContent?.error;
+        assert.equal(error?.code, code);
+        assert.match(error.message, /browser_click was not executed/);
+        assert.match(error.cause?.message, reason);
+        assert(error.recovery);
+      }
+    }
     return toolCall('recovered', stateTool, { target_id: targetId, tab_id: tabId });
   }
   if (!calls.has('stale-ref')) {
@@ -177,6 +248,13 @@ async function nextCall(messages) {
     return toolCall('end', 'computer_use_end_session', {});
   }
   if (!calls.has('ended')) return toolCall('ended', 'computer_use_list_windows', {});
+  if (!calls.has('ended-action')) {
+    return toolCall('ended-action', 'computer_use_browser_click', {
+      target_id: reboundState.target_id,
+      tab_id: reboundTab,
+      ref: 'p4294967295:0',
+    });
+  }
   return { type: 'text', text: 'Browser refusal scenario complete.' };
 }
 
@@ -187,10 +265,10 @@ try {
     join(scenarioDir, 'settings.json'),
     JSON.stringify({
       'pi-computer-use': {
-        mode: 'path',
-        binaryPath,
+        mode: 'bundled',
         extraArgs: [],
         toolProfile: 'full',
+        sessionIdleTimeoutSeconds: sessionIdleSeconds,
         // The scripted provider only prepares an isolated browser in this temporary session.
         confirmDangerousActions: false,
       },
@@ -274,10 +352,11 @@ try {
   await session.bindExtensions({ mode: 'rpc' });
   session.subscribe((event) => {
     if (event.type !== 'tool_execution_end') return;
-    if (event.toolCallId === 'implicit') implicitStarted = performance.now();
+    if (['implicit', 'missing-session', 'empty-session', 'empty-session-click'].includes(event.toolCallId))
+      implicitLastTouched = performance.now();
     calls.set(event.toolCallId, event);
   });
-  await session.prompt('Run the browser missing-tab scenario.');
+  await session.prompt('Check browser snapshot calls with missing identifiers.');
   if (scriptError) throw scriptError;
 
   const rejected = calls.get('missing-tab');
@@ -287,6 +366,10 @@ try {
   assert.equal(rejected.result.details?.code, 'browser_tab_required');
   assert.equal(rejected.result.structuredContent?.error?.code, 'browser_tab_required');
   assert.equal(rejected.result.structuredContent?.error?.cause?.message, missingTabReason);
+  const rejectedTarget = calls.get('missing-target');
+  assert.equal(rejectedTarget?.toolName, stateTool);
+  assert.equal(rejectedTarget.isError, true, 'Pi must mark the missing-target snapshot as failed');
+  assert.equal(rejectedTarget.result.structuredContent?.error?.code, 'browser_target_required');
   const recovered = calls.get('recovered');
   assert.equal(recovered?.toolName, stateTool);
   assert.equal(recovered.isError, false, 'Snapshot with the recovered tab ID must succeed');
@@ -296,8 +379,9 @@ try {
   assert.equal(staleRef.result.details?.effect, 'refused');
   assert.equal(staleRef.result.details?.code, 'browser_ref_stale');
 
-  // list_sessions reports the default TTL. Time the fixture's configured TTL from discovery.
-  const implicitExpiry = implicitStarted + sessionIdleSeconds * 1000;
+  // The Driver refreshes the implicit lease even when an untagged call is refused.
+  assert(Number.isFinite(implicitLastTouched), 'The fixture must observe the implicit session');
+  const implicitExpiry = implicitLastTouched + sessionIdleSeconds * 1000;
   await delay(Math.max(0, implicitExpiry - performance.now() - 10_000));
   phase = 'keepalive';
   await session.prompt('Refresh the named browser session.');
@@ -305,6 +389,10 @@ try {
   assert.equal(calls.get('keepalive')?.isError, false, 'The named lease must be refreshed');
   // Refresh only the named lease and wait past the Driver's 30-second sweep interval.
   await delay(Math.max(0, implicitExpiry - performance.now() + 35_000));
+  assert(
+    performance.now() >= implicitExpiry + 30_000,
+    'The fixture must wait through the Driver sweep after configured expiry',
+  );
   phase = 'expiry';
   await session.prompt('Verify the browser survived implicit expiry and end its named session.');
   if (scriptError) throw scriptError;
@@ -327,6 +415,11 @@ try {
     ),
     'The ended-session refusal must explain how to restart the session',
   );
+  const endedAction = calls.get('ended-action');
+  assert.equal(endedAction?.isError, true);
+  assert.equal(endedAction.result.structuredContent?.error?.code, 'session_ended');
+  assert.match(endedAction.result.structuredContent.error.message, /browser_click was not executed/);
+  assert.match(endedAction.result.structuredContent.error.recovery, /computer_use_start_session/);
   console.log('Browser refusal recovery and named browser survival across implicit expiry and explicit end verified.');
 } finally {
   try {

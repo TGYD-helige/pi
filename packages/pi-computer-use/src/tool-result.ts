@@ -104,7 +104,7 @@ export function boundStructuredContent(
 export function toPiToolResult(
   result: McpToolResult,
   toolName?: string,
-  safeErrorText?: string,
+  errorContext?: string | { notDispatched: string; recovery: string },
   originalArgs?: Record<string, unknown>,
 ): {
   content: PiToolContent[];
@@ -112,38 +112,82 @@ export function toPiToolResult(
   isError?: boolean;
   structuredContent?: ReturnType<typeof agentToolErrorResult>['structuredContent'];
 } {
-  const refused =
-    result.structuredContent?.status === 'refused' ||
-    result.structuredContent?.effect === 'refused';
+  const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
-    const driverText = (result.content ?? [])
-      .slice(0, 4)
-      .filter((item) => item.type === 'text')
-      .map((item) => item.text?.slice(0, 4096) ?? '')
-      .join('\n')
-      .slice(0, 4096);
+    const preflight = typeof errorContext === 'object' ? errorContext : undefined;
+    const { textBlocks, textEnvelopes, incomplete } = readFailureText(result.content ?? []);
     const failure = describeMcpError(
       'Computer tool',
       result,
       'The execution outcome is unknown. Read the current target state before retrying any action.',
     );
-    const recovery = driverFailureRecovery(
-      result.structuredContent,
-      driverText,
-      toolName,
-      originalArgs,
-    );
+    const envelope = result.structuredContent ?? textEnvelopes[0];
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
+    const failureMetadata = safeFailureMetadata(envelope);
+    // A proxy can split the refusal code and delivery evidence across formats.
+    for (const textEnvelope of textEnvelopes) {
+      if (textEnvelope === envelope) continue;
+      const textMetadata = safeFailureMetadata(textEnvelope);
+      if (!isAppliedEffect(failureMetadata.effect) && hasExecutionEffect(textMetadata.effect)) {
+        failureMetadata.effect = textMetadata.effect;
+      }
+      if (!hasDelivery(failureMetadata.delivery) && hasDelivery(textMetadata.delivery)) {
+        failureMetadata.delivery = textMetadata.delivery;
+      }
+    }
+    const reportedEffect = failureMetadata.effect;
+    const executionObserved =
+      hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
+    const explicitRefusal = refused || textEnvelopes.some(isExplicitRefusal);
+    // Neither an explicit refusal nor an inferred one can rule out delivery
+    // when a failure block is unreadable.
+    const outcomeUncertain = executionObserved || incomplete;
+    if (outcomeUncertain && failureMetadata.effect === 'refused') {
+      delete failureMetadata.effect;
+    }
+    let actionableRecovery: DriverRecovery | undefined;
+    let cleanupRecovery: DriverRecovery | undefined;
+    for (const record of [envelope, ...textEnvelopes.filter((item) => item !== envelope)]) {
+      const recovery = driverFailureRecovery(record, textBlocks, toolName, originalArgs);
+      if (
+        toolName === 'end_session' &&
+        (recovery?.code === 'session_cleanup_pending' ||
+          recovery?.code === 'session_cleanup_partial')
+      ) {
+        cleanupRecovery = recovery;
+        break;
+      }
+      if (!outcomeUncertain) {
+        if (
+          recovery?.code === actionableRecovery?.code &&
+          recovery?.nextCall?.tool === 'browser_prepare' &&
+          actionableRecovery?.nextCall?.tool === 'get_guide'
+        ) {
+          actionableRecovery = recovery;
+        }
+        actionableRecovery ??= recovery;
+      }
+    }
+    if (!outcomeUncertain) {
+      actionableRecovery ??= driverFailureRecovery(undefined, textBlocks, toolName, originalArgs);
+    }
+    actionableRecovery = cleanupRecovery ?? actionableRecovery;
     // The proxy can flatten an explicit rejection into a generic invocation error.
-    const rejected = refused || recovery?.code === 'session_ended' || Boolean(recovery?.reason);
+    const rejected =
+      !outcomeUncertain &&
+      !cleanupRecovery &&
+      (explicitRefusal ||
+        actionableRecovery?.rejected === true ||
+        Boolean(actionableRecovery?.reason));
     const metadata: Record<string, unknown> = {
-      ...safeFailureMetadata(result.structuredContent),
+      // The inspection's effect and delivery do not describe the blocked action.
+      ...(preflight ? {} : failureMetadata),
       ...(rejected ? { status: 'refused' } : {}),
-      ...(recovery
+      ...(actionableRecovery
         ? {
-            code: recovery.code,
-            ...recovery.metadata,
-            ...(recovery.nextCall ? { next_call: recovery.nextCall } : {}),
+            code: actionableRecovery.code,
+            ...actionableRecovery.metadata,
+            ...(actionableRecovery.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
           }
         : {}),
     };
@@ -151,37 +195,56 @@ export function toPiToolResult(
       { effect: metadata.effect, delivery: metadata.delivery, escalation: metadata.escalation },
       '',
     ).join(' ');
-    const reason = recovery?.reason ?? observation;
-    const guidance = [
-      recovery?.recovery,
-      recovery?.nextCall ? `Suggested call: ${JSON.stringify(recovery.nextCall)}` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const reason = actionableRecovery?.reason ?? observation;
+    const guidance =
+      (outcomeUncertain && !cleanupRecovery
+        ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
+        : [
+            actionableRecovery?.recovery,
+            actionableRecovery?.nextCall
+              ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(' ')) || preflight?.recovery;
+    const cleanupMessage =
+      cleanupRecovery?.code === 'session_cleanup_pending'
+        ? 'Cua Driver is still cleaning up the session.'
+        : cleanupRecovery
+          ? 'The Driver session ended, but some resources still need cleanup.'
+          : undefined;
+    const effectMessage =
+      metadata.effect === 'confirmed'
+        ? 'Cua Driver reported a failure after confirming the action took effect.'
+        : metadata.effect === 'partial'
+          ? 'Cua Driver reported that the action partially took effect.'
+          : undefined;
     const message =
-      safeErrorText ??
-      (rejected
-        ? 'Cua Driver refused the request.'
-        : metadata.effect === 'confirmed'
-          ? 'Cua Driver reported a failure after confirming the action took effect.'
-          : metadata.effect === 'partial'
-            ? 'Cua Driver reported that the action partially took effect.'
-            : failure.error);
+      preflight?.notDispatched ??
+      cleanupMessage ??
+      effectMessage ??
+      (outcomeUncertain
+        ? 'Cua Driver reported a failure, and the execution outcome is unknown.'
+        : undefined) ??
+      (typeof errorContext === 'string' ? errorContext : undefined) ??
+      (rejected ? 'Cua Driver refused the request.' : failure.error);
     return {
       ...agentToolErrorResult({
         code:
-          recovery?.code ??
-          (rejected
-            ? 'driver_request_refused'
-            : failure.errorCategory === 'request_failed'
-              ? 'driver_tool_failed'
-              : failure.errorCategory),
+          actionableRecovery?.code ??
+          (preflight
+            ? 'driver_preflight_failed'
+            : rejected
+              ? 'driver_request_refused'
+              : failure.errorCategory === 'request_failed'
+                ? 'driver_tool_failed'
+                : failure.errorCategory),
         message,
         ...(reason
           ? {
               cause: {
                 source: 'Cua Driver',
-                ...(recovery ? { code: recovery.code } : {}),
+                ...(actionableRecovery ? { code: actionableRecovery.code } : {}),
                 message: reason,
               },
             }
@@ -663,8 +726,15 @@ const SAFE_MISSING_TAB_REASONS = [
   'this operation requires an explicit tab_id from get_browser_state',
 ];
 
+const TARGET_ID_RECOVERY =
+  'Reuse the target_id and tab_id returned by the previous bind in the same session. To bind a window, call computer_use_get_browser_state with pid and window_id.';
+
 const DRIVER_RECOVERY_HINTS: Record<string, string> = {
   invalid_cursor: 'Call computer_use_list_sessions without cursor to restart the listing.',
+  invalid_limit:
+    'Omit limit or use an integer within the range declared by computer_use_list_sessions.',
+  session_not_started:
+    'Check the session label. To start a new session, call computer_use_start_session with that label, or omit it for an unnamed session.',
   window_id_not_found:
     'The window ID is no longer available. Call computer_use_list_windows in the same session to find a current window ID before retrying.',
   window_owner_pid_mismatch:
@@ -679,32 +749,171 @@ const DRIVER_RECOVERY_HINTS: Record<string, string> = {
     'The session ended and some resources still need cleanup. Call computer_use_end_session again for the same session to retry cleanup.',
 };
 
+const DRIVER_PRE_EXECUTION_REFUSALS = new Set([
+  'invalid_cursor',
+  'invalid_limit',
+  'session_not_started',
+  'window_id_not_found',
+  'window_owner_pid_mismatch',
+  'stale_element_token',
+  'session_ended',
+]);
+
 type DriverRecovery = {
   code: string;
   recovery: string;
   reason?: string;
+  rejected?: boolean;
   nextCall?: { tool: string; arguments: Record<string, unknown> };
   metadata?: Record<string, unknown>;
 };
 
+function readFailureText(content: NonNullable<McpToolResult['content']>) {
+  const maxBlocks = 4;
+  const maxJsonChars = 64 * 1024;
+  const blocks = content
+    .slice(0, maxBlocks)
+    .filter((item) => item.type === 'text')
+    .map((item) => item.text ?? '');
+  let unread = 0;
+  const textEnvelopes: Record<string, unknown>[] = [];
+  for (const block of blocks) {
+    if (block.length > maxJsonChars) {
+      unread++;
+    } else if (block.trimStart().startsWith('{')) {
+      const record = parseFailureRecord(block);
+      if (record) textEnvelopes.push(record);
+      else unread++;
+    }
+  }
+  // Retain support for a single JSON object split across multiple blocks.
+  if (
+    unread &&
+    !textEnvelopes.length &&
+    blocks.length > 1 &&
+    blocks.reduce((size, block) => size + block.length + 1, 0) <= maxJsonChars
+  ) {
+    const record = parseFailureRecord(blocks.join('\n'));
+    if (record) {
+      textEnvelopes.push(record);
+      unread = 0;
+    }
+  }
+  return {
+    textBlocks: blocks.map((block) => block.slice(0, 4096)),
+    textEnvelopes,
+    incomplete: unread > 0 || content.length > maxBlocks,
+  };
+}
+
+function parseFailureRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+}
+
+function isExplicitRefusal(envelope?: Record<string, unknown>): boolean {
+  return envelope?.status === 'refused' || envelope?.effect === 'refused';
+}
+
+function isAppliedEffect(effect: unknown): effect is 'confirmed' | 'partial' {
+  return effect === 'confirmed' || effect === 'partial';
+}
+
+function hasExecutionEffect(effect: unknown): boolean {
+  return isAppliedEffect(effect) || effect === 'unverifiable' || effect === 'suspected_noop';
+}
+
+function hasDelivery(delivery: unknown): boolean {
+  const count = asRecord(delivery)?.delivered_count;
+  return typeof count === 'number' && count > 0;
+}
+
+function isMissingId(value: unknown): boolean {
+  return value === undefined || value === '';
+}
+
 function driverFailureRecovery(
-  value: unknown,
-  text: string,
+  root: Record<string, unknown> | undefined,
+  textBlocks: readonly string[],
   toolName?: string,
   originalArgs?: Record<string, unknown>,
 ): DriverRecovery | undefined {
-  let root = asRecord(value);
-  if (!root) {
-    try {
-      root = asRecord(JSON.parse(text));
-    } catch {
-      /* Raw errors need not be JSON. */
-    }
-  }
   const error = asRecord(root?.refusal) ?? asRecord(root?.error);
   const session = originalArgs?.session;
   const validSession =
     session === undefined || (typeof session === 'string' && session.length <= 1024);
+  // Match only fixed missing-argument diagnostics used by snapshots and
+  // dialog inspection. Other authorization failures retain their refusal.
+  if (
+    (toolName === 'get_browser_state' || toolName === 'browser_dialog') &&
+    root?.status === 'refused' &&
+    error?.code === 'authorization_host_failed'
+  ) {
+    if (
+      isMissingId(session) &&
+      error.message === 'the browser operation requires an explicit session'
+    ) {
+      return {
+        code: 'browser_session_required',
+        reason: 'The browser operation requires an explicit session.',
+        recovery: 'Pass the same authorized named session used to bind the browser.',
+      };
+    }
+    if (
+      isMissingId(originalArgs?.tab_id) &&
+      error.message === 'the browser operation requires an exact tab_id'
+    ) {
+      return {
+        code: 'browser_tab_required',
+        reason: 'The browser operation requires an exact tab_id.',
+        recovery: BROWSER_RECOVERY_HINTS.browser_tab_required!,
+      };
+    }
+    if (
+      isMissingId(originalArgs?.target_id) &&
+      error.message === 'the browser operation requires an exact target_id'
+    ) {
+      return {
+        code: 'browser_target_required',
+        reason: 'The browser operation requires an exact target_id.',
+        recovery: TARGET_ID_RECOVERY,
+      };
+    }
+  }
+  // Driver 0.65 wraps these pre-execution checks in a generic invocation error.
+  // Match only fixed diagnostics from read tools and explain the intended call.
+  if (
+    root?.code === 'tool_invocation_failed' &&
+    (toolName === 'get_browser_state' || toolName === 'get_window_state')
+  ) {
+    const field = textBlocks.includes('Missing required integer field: pid')
+      ? 'pid'
+      : textBlocks.includes('Missing required integer field: window_id')
+        ? 'window_id'
+        : undefined;
+    if (field && originalArgs?.[field] === undefined) {
+      if (
+        toolName === 'get_browser_state' &&
+        typeof originalArgs?.tab_id === 'string' &&
+        !originalArgs.target_id
+      ) {
+        return {
+          code: 'browser_target_required',
+          reason: 'A browser snapshot requires target_id together with tab_id.',
+          recovery: TARGET_ID_RECOVERY,
+        };
+      }
+      return {
+        code: 'invalid_arguments',
+        reason: `Window binding or inspection requires ${field}.`,
+        recovery:
+          'Call computer_use_list_windows to find the intended window, then pass its pid and window_id.',
+      };
+    }
+  }
   const nativeCode = [error?.code, root?.code].find(
     (item): item is string =>
       typeof item === 'string' && Object.hasOwn(DRIVER_RECOVERY_HINTS, item),
@@ -715,11 +924,13 @@ function driverFailureRecovery(
     typeof session === 'string' &&
     validSession &&
     toolName !== undefined &&
-    text
-      .split(/\r?\n/)
-      .includes(
-        `session has ended; tool call '${toolName}' was rejected. Call start_session with session '${session}' to start it again, or use a new session label.`,
-      );
+    textBlocks.some((text) =>
+      text
+        .split(/\r?\n/)
+        .includes(
+          `session has ended; tool call '${toolName}' was rejected. Call start_session with session '${session}' to start it again, or use a new session label.`,
+        ),
+    );
   if (nativeCode || wrappedSessionEnded) {
     const code = nativeCode ?? 'session_ended';
     const recovery = DRIVER_RECOVERY_HINTS[code]!;
@@ -735,6 +946,7 @@ function driverFailureRecovery(
         return {
           code,
           recovery: `Window ${windowId} belongs to PID ${ownerPid}. Repeat computer_use_get_window_state with that PID, keeping the same window ID, session and read options.`,
+          rejected: true,
           metadata: { owner_pid: ownerPid },
           ...(basicRead
             ? {
@@ -765,7 +977,11 @@ function driverFailureRecovery(
         },
       };
     }
-    return { code, recovery };
+    return {
+      code,
+      recovery,
+      rejected: DRIVER_PRE_EXECUTION_REFUSALS.has(code),
+    };
   }
   if (
     toolName !== 'get_browser_state' &&
@@ -777,7 +993,9 @@ function driverFailureRecovery(
   const code = [
     error?.code,
     root?.code,
-    text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1],
+    ...(!root
+      ? textBlocks.map((text) => text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1])
+      : []),
   ].find(
     (item): item is string =>
       typeof item === 'string' &&
