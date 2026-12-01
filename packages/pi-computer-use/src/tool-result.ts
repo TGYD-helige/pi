@@ -139,9 +139,12 @@ export function toPiToolResult(
     const executionObserved =
       hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
     const explicitRefusal = refused || textEnvelopes.some(isExplicitRefusal);
-    // An unread envelope may contain execution evidence. A code alone cannot
-    // establish a refusal in that case.
-    const outcomeUncertain = executionObserved || (incomplete && !explicitRefusal);
+    // Neither an explicit refusal nor an inferred one can rule out delivery
+    // when a failure block is unreadable.
+    const outcomeUncertain = executionObserved || incomplete;
+    if (outcomeUncertain && failureMetadata.effect === 'refused') {
+      delete failureMetadata.effect;
+    }
     let actionableRecovery: DriverRecovery | undefined;
     let cleanupRecovery: DriverRecovery | undefined;
     for (const record of [envelope, ...textEnvelopes.filter((item) => item !== envelope)]) {
@@ -154,7 +157,19 @@ export function toPiToolResult(
         cleanupRecovery = recovery;
         break;
       }
-      if (!outcomeUncertain) actionableRecovery ??= recovery;
+      if (!outcomeUncertain) {
+        if (
+          recovery?.code === actionableRecovery?.code &&
+          recovery?.nextCall?.tool === 'browser_prepare' &&
+          actionableRecovery?.nextCall?.tool === 'get_guide'
+        ) {
+          actionableRecovery = recovery;
+        }
+        actionableRecovery ??= recovery;
+      }
+    }
+    if (!outcomeUncertain) {
+      actionableRecovery ??= driverFailureRecovery(undefined, textBlocks, toolName, originalArgs);
     }
     actionableRecovery = cleanupRecovery ?? actionableRecovery;
     // The proxy can flatten an explicit rejection into a generic invocation error.
@@ -711,6 +726,9 @@ const SAFE_MISSING_TAB_REASONS = [
   'this operation requires an explicit tab_id from get_browser_state',
 ];
 
+const TARGET_ID_RECOVERY =
+  'Reuse the target_id and tab_id returned by the previous bind in the same session. To bind a window, call computer_use_get_browser_state with pid and window_id.';
+
 const DRIVER_RECOVERY_HINTS: Record<string, string> = {
   invalid_cursor: 'Call computer_use_list_sessions without cursor to restart the listing.',
   invalid_limit:
@@ -813,6 +831,10 @@ function hasDelivery(delivery: unknown): boolean {
   return typeof count === 'number' && count > 0;
 }
 
+function isMissingId(value: unknown): boolean {
+  return value === undefined || value === '';
+}
+
 function driverFailureRecovery(
   root: Record<string, unknown> | undefined,
   textBlocks: readonly string[],
@@ -823,15 +845,15 @@ function driverFailureRecovery(
   const session = originalArgs?.session;
   const validSession =
     session === undefined || (typeof session === 'string' && session.length <= 1024);
-  // Match only fixed missing-argument diagnostics for snapshot reads. Other
-  // authorization failures keep their generic refusal.
+  // Match only fixed missing-argument diagnostics used by snapshots and
+  // dialog inspection. Other authorization failures retain their refusal.
   if (
-    toolName === 'get_browser_state' &&
+    (toolName === 'get_browser_state' || toolName === 'browser_dialog') &&
     root?.status === 'refused' &&
     error?.code === 'authorization_host_failed'
   ) {
     if (
-      session === undefined &&
+      isMissingId(session) &&
       error.message === 'the browser operation requires an explicit session'
     ) {
       return {
@@ -841,13 +863,23 @@ function driverFailureRecovery(
       };
     }
     if (
-      originalArgs?.tab_id === undefined &&
+      isMissingId(originalArgs?.tab_id) &&
       error.message === 'the browser operation requires an exact tab_id'
     ) {
       return {
         code: 'browser_tab_required',
         reason: 'The browser operation requires an exact tab_id.',
         recovery: BROWSER_RECOVERY_HINTS.browser_tab_required!,
+      };
+    }
+    if (
+      isMissingId(originalArgs?.target_id) &&
+      error.message === 'the browser operation requires an exact target_id'
+    ) {
+      return {
+        code: 'browser_target_required',
+        reason: 'The browser operation requires an exact target_id.',
+        recovery: TARGET_ID_RECOVERY,
       };
     }
   }
@@ -871,8 +903,7 @@ function driverFailureRecovery(
         return {
           code: 'browser_target_required',
           reason: 'A browser snapshot requires target_id together with tab_id.',
-          recovery:
-            'Reuse the target_id and tab_id returned by the previous bind in the same session. To bind a window, call computer_use_get_browser_state with pid and window_id.',
+          recovery: TARGET_ID_RECOVERY,
         };
       }
       return {
@@ -962,7 +993,9 @@ function driverFailureRecovery(
   const code = [
     error?.code,
     root?.code,
-    ...textBlocks.map((text) => text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1]),
+    ...(!root
+      ? textBlocks.map((text) => text.match(/^(?:Error:\s*)?(browser_[a-z_]+)\b/)?.[1])
+      : []),
   ].find(
     (item): item is string =>
       typeof item === 'string' &&

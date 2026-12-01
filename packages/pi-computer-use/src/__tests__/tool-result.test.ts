@@ -4,6 +4,76 @@ import { toPiToolResult } from '../tool-result.js';
 
 describe('toPiToolResult', () => {
   it.each([
+    'oversized',
+    'fifth block',
+  ])('keeps an unread %s uncertain despite an explicit refusal', (variant) => {
+    const refusal = { status: 'refused', code: 'stale_element_token' };
+    const content =
+      variant === 'oversized'
+        ? [
+            JSON.stringify(refusal),
+            JSON.stringify({ padding: 'x'.repeat(70_000), effect: 'partial' }),
+          ]
+        : ['one', 'two', 'three', 'four', '{"effect":"partial","delivery":{"delivered_count":1}}'];
+    const result = toPiToolResult(
+      {
+        isError: true,
+        ...(variant === 'fifth block' ? { structuredContent: refusal } : {}),
+        content: content.map((text) => ({ type: 'text', text })),
+      },
+      'click',
+    );
+    expect(result.details).not.toHaveProperty('status', 'refused');
+    expect(result.structuredContent?.error).toMatchObject({
+      code: 'driver_tool_failed',
+      message: expect.stringContaining('execution outcome is unknown'),
+      recovery: expect.stringContaining('current target state'),
+    });
+  });
+
+  it('keeps delivery evidence without advertising a conflicting refused effect', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { effect: 'refused', delivery: { delivered_count: 1 } },
+      },
+      'click',
+    );
+    expect(result.details).toMatchObject({ delivery: { delivered_count: 1 } });
+    expect(result.details).not.toHaveProperty('effect', 'refused');
+    expect(result.structuredContent?.error.cause?.message).not.toContain('refused');
+  });
+
+  it('uses vetted setup arguments before the plain-text guide fallback', () => {
+    const next_call = {
+      tool: 'browser_prepare',
+      arguments: { pid: 123, window_id: 456, strategy: { kind: 'existing_profile' } },
+    };
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [
+          { type: 'text', text: 'browser_requires_setup' },
+          {
+            type: 'text',
+            text: JSON.stringify({
+              status: 'refused',
+              refusal: { code: 'browser_requires_setup', detail: { next_call } },
+            }),
+          },
+        ],
+      },
+      'get_browser_state',
+      undefined,
+      { session: 'checkout' },
+    );
+    expect(result.details?.next_call).toEqual({
+      ...next_call,
+      arguments: { ...next_call.arguments, session: 'checkout' },
+    });
+  });
+  it.each([
     [5_000, 'partial'],
     [70_000, undefined],
     [0, undefined],

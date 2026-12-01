@@ -28,7 +28,7 @@ process.env.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS = String(environmentIdleSeconds)
 const calls = new Map();
 let bindingAttempts = 0;
 let phase = 'refusal';
-let implicitStarted;
+let implicitLastTouched;
 function untaggedCall(id, name, args = {}) {
   return { type: 'toolCall', id, name, arguments: args };
 }
@@ -136,6 +136,16 @@ async function nextCall(messages) {
     return untaggedCall('missing-session', stateTool, { target_id: targetId, tab_id: tabId });
   if (!calls.has('unbound-missing-tab'))
     return toolCall('unbound-missing-tab', stateTool, { target_id: 'target-not-bound-in-fixture' });
+  for (const [id, args] of [
+    ['empty-session', { target_id: targetId, tab_id: tabId, session: '' }],
+    ['empty-tab', { target_id: 'target-not-bound-in-fixture', tab_id: '', session: browserSession }],
+    ['empty-target', { target_id: '', tab_id: tabId, session: browserSession }],
+  ]) {
+    if (!calls.has(id)) return untaggedCall(id, stateTool, args);
+    const clickId = `${id}-click`;
+    if (!calls.has(clickId))
+      return untaggedCall(clickId, 'computer_use_browser_click', { ...args, ref: 'p4294967295:0' });
+  }
   if (!calls.has('recovered')) {
     const refusal = messages.find(
       (message) => message.role === 'toolResult' && message.toolCallId === 'missing-tab',
@@ -156,6 +166,9 @@ async function nextCall(messages) {
     for (const [id, code, reason] of [
       ['missing-session', 'browser_session_required', /requires an explicit session/],
       ['unbound-missing-tab', 'browser_tab_required', /requires an exact tab_id/],
+      ['empty-session', 'browser_session_required', /requires an explicit session/],
+      ['empty-tab', 'browser_tab_required', /requires an exact tab_id/],
+      ['empty-target', 'browser_target_required', /requires an exact target_id/],
     ]) {
       const event = calls.get(id);
       const message = messages.find((item) => item.role === 'toolResult' && item.toolCallId === id);
@@ -165,7 +178,17 @@ async function nextCall(messages) {
       const refusalText = message.content.find((item) => item.type === 'text')?.text ?? '';
       assert(refusalText.startsWith(`[${code}] `));
       assert.match(refusalText, reason);
+      assert.match(refusalText, /\nRecovery: /);
       assert.doesNotMatch(refusalText, /execution outcome is unknown/i);
+      if (id.startsWith('empty-')) {
+        const click = calls.get(`${id}-click`);
+        assert.equal(click?.isError, true);
+        const error = click.result.structuredContent?.error;
+        assert.equal(error?.code, code);
+        assert.match(error.message, /browser_click was not executed/);
+        assert.match(error.cause?.message, reason);
+        assert(error.recovery);
+      }
     }
     return toolCall('recovered', stateTool, { target_id: targetId, tab_id: tabId });
   }
@@ -329,7 +352,8 @@ try {
   await session.bindExtensions({ mode: 'rpc' });
   session.subscribe((event) => {
     if (event.type !== 'tool_execution_end') return;
-    if (event.toolCallId === 'implicit') implicitStarted = performance.now();
+    if (['implicit', 'missing-session', 'empty-session', 'empty-session-click'].includes(event.toolCallId))
+      implicitLastTouched = performance.now();
     calls.set(event.toolCallId, event);
   });
   await session.prompt('Check browser snapshot calls with missing identifiers.');
@@ -355,9 +379,9 @@ try {
   assert.equal(staleRef.result.details?.effect, 'refused');
   assert.equal(staleRef.result.details?.code, 'browser_ref_stale');
 
-  // list_sessions reports the default TTL. Time the fixture's configured TTL from discovery.
-  assert(Number.isFinite(implicitStarted), 'The fixture must observe the implicit session start');
-  const implicitExpiry = implicitStarted + sessionIdleSeconds * 1000;
+  // The Driver refreshes the implicit lease even when an untagged call is refused.
+  assert(Number.isFinite(implicitLastTouched), 'The fixture must observe the implicit session');
+  const implicitExpiry = implicitLastTouched + sessionIdleSeconds * 1000;
   await delay(Math.max(0, implicitExpiry - performance.now() - 10_000));
   phase = 'keepalive';
   await session.prompt('Refresh the named browser session.');
