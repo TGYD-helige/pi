@@ -160,13 +160,18 @@ export default function memoryExtension(
         });
       }
 
-      const { toolEvidenceTools: configuredEvidenceTools, ...dreaming } = config.dreaming ?? {};
+      const { toolEvidenceTools: _projectEvidenceTools, ...dreaming } = config.dreaming ?? {};
       // Keep tool-evidence authorization tied to the destination approved outside the project.
       const approvedDreaming =
-        projectTrusted && !injectedConfig?.dreaming && configuredEvidenceTools !== undefined
+        projectTrusted && !injectedConfig?.dreaming && config.dreaming
           ? loadSettings(ctx.cwd)?.dreaming
           : config.dreaming;
-      const model = dreaming.model;
+      const model =
+        dreaming.model ??
+        (Array.isArray(approvedDreaming?.toolEvidenceTools) &&
+        approvedDreaming.toolEvidenceTools.length
+          ? approvedDreaming.model
+          : undefined);
       const toolEvidenceTools =
         model &&
         approvedDreaming?.model?.provider === model.provider &&
@@ -184,6 +189,7 @@ export default function memoryExtension(
           ? {
               dreaming: {
                 ...dreaming,
+                ...(model ? { model } : {}),
                 ...(toolEvidenceTools ? { toolEvidenceTools } : {}),
               },
             }

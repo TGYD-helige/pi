@@ -101,6 +101,7 @@ describe('memoryExtension', () => {
     'default',
     'project-only',
     'same-model',
+    'omitted-model',
     'different-model',
   ])('uses the global store and binds evidence to the approved model (%s)', async (mode) => {
     const projectSettings = mode !== 'default';
@@ -113,7 +114,7 @@ describe('memoryExtension', () => {
     process.env.PI_AGENT_HOME = dir;
     process.env.PI_CODING_AGENT_DIR = dir;
     try {
-      if (mode === 'same-model' || mode === 'different-model') {
+      if (mode !== 'default' && mode !== 'project-only') {
         mkdirSync(dir, { recursive: true });
         writeFileSync(
           path.join(dir, 'settings.json'),
@@ -132,8 +133,9 @@ describe('memoryExtension', () => {
             'pi-memory': {
               dreaming: {
                 minHoursSinceLastRun: 12,
-                model: projectModel,
-                toolEvidenceTools: ['project-tool'],
+                ...(mode === 'omitted-model'
+                  ? {}
+                  : { model: projectModel, toolEvidenceTools: ['project-tool'] }),
               },
             },
           }),
@@ -176,7 +178,9 @@ describe('memoryExtension', () => {
               dreaming: {
                 model: projectModel,
                 minHoursSinceLastRun: 12,
-                ...(mode === 'same-model' ? { toolEvidenceTools: ['approved-tool'] } : {}),
+                ...(mode === 'same-model' || mode === 'omitted-model'
+                  ? { toolEvidenceTools: ['approved-tool'] }
+                  : {}),
               },
             }
           : {}),

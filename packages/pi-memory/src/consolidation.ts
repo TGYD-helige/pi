@@ -89,6 +89,7 @@ Finish when every candidate is saved, already represented, excluded by the polic
 
 function withLookupIds(turns: readonly DreamTurn[]): DreamTurn[] {
   const aliases = new Map<string, string>();
+  const knownTurns = new Map<string, Set<string>>();
   return turns.map((turn, index) => {
     let sessionId = turn.sessionId;
     if (!/^[\w.-]{1,48}$/.test(sessionId)) {
@@ -96,7 +97,11 @@ function withLookupIds(turns: readonly DreamTurn[]): DreamTurn[] {
       aliases.set(sessionId, alias);
       sessionId = alias;
     }
-    const id = /^[\w.-]{1,32}$/.test(turn.id) ? turn.id : `~${index + 1}`;
+    const sessionTurns = knownTurns.get(sessionId) ?? new Set<string>();
+    knownTurns.set(sessionId, sessionTurns);
+    const id =
+      /^[\w.-]{1,32}$/.test(turn.id) && !sessionTurns.has(turn.id) ? turn.id : `~${index + 1}`;
+    sessionTurns.add(id);
     return sessionId === turn.sessionId && id === turn.id ? turn : { ...turn, sessionId, id };
   });
 }

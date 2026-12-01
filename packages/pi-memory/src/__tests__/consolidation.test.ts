@@ -468,6 +468,22 @@ describe('consolidation', () => {
       expect(result).toContain('Hi there');
     });
 
+    it('gives duplicate lookup pairs distinct references within the batch', () => {
+      const turns: DreamTurn[] = ['First transcript', 'Second transcript'].map((userMessage) => ({
+        id: 'turn',
+        sessionId: 'copied-session',
+        conversationId: 'copied-session',
+        userMessage,
+        assistantMessage: 'Checked.',
+        model: { provider: 'test', model: 'test' },
+        createdAt: '2026-06-20T10:00:00Z',
+      }));
+
+      const prompt = buildConsolidationUserPrompt(turns);
+      expect(prompt).toContain('turn turn\nUser: First transcript');
+      expect(prompt).toContain('turn ~2\nUser: Second transcript');
+    });
+
     it('respects the 8000 char limit', () => {
       const longMsg = 'x'.repeat(3000);
       const turns: DreamTurn[] = Array.from({ length: 10 }, (_, i) => ({
