@@ -31,6 +31,8 @@ export interface DreamTurn {
   id: string;
   sessionId: string;
   conversationId: string;
+  /** Internal source identity. Kept out of the model prompt and tool responses. */
+  sourceFile?: string;
   userMessage: string;
   assistantMessage: string;
   toolResults?: readonly DreamToolResult[];
@@ -88,14 +90,21 @@ Read back both targets. Check that distinct valid facts survived, corrections re
 Finish when every candidate is saved, already represented, excluded by the policy, or explicitly blocked. Briefly report changes and unresolved blockers. If nothing meaningful changed, say so and leave memory untouched.`;
 
 function withLookupIds(turns: readonly DreamTurn[]): DreamTurn[] {
-  const aliases = new Map<string, string>();
+  const sessionIds = new Map<string, string>();
+  const usedIds = new Set<string>();
   const knownTurns = new Map<string, Set<string>>();
+  let aliasCount = 0;
   return turns.map((turn, index) => {
-    let sessionId = turn.sessionId;
-    if (!/^[\w.-]{1,48}$/.test(sessionId)) {
-      const alias = aliases.get(sessionId) ?? `~${aliases.size + 1}`;
-      aliases.set(sessionId, alias);
-      sessionId = alias;
+    const source =
+      turn.sourceFile === undefined ? `id:${turn.sessionId}` : `file:${turn.sourceFile}`;
+    let sessionId = sessionIds.get(source);
+    if (sessionId === undefined) {
+      sessionId =
+        /^[\w.-]{1,48}$/.test(turn.sessionId) && !usedIds.has(turn.sessionId)
+          ? turn.sessionId
+          : `~${++aliasCount}`;
+      sessionIds.set(source, sessionId);
+      usedIds.add(sessionId);
     }
     const sessionTurns = knownTurns.get(sessionId) ?? new Set<string>();
     knownTurns.set(sessionId, sessionTurns);

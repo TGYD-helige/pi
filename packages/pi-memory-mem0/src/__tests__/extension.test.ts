@@ -773,23 +773,29 @@ describe('session_start — no config', () => {
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('mem0', expect.stringContaining('disabled'));
   });
 
-  it('rejects a quoted recall score threshold', async () => {
-    mockActiveProvider();
+  it('disables automatic recall for an invalid threshold and keeps manual search', async () => {
+    const provider = mockActiveProvider({
+      search: vi.fn().mockResolvedValue([{ id: '1', memory: 'Project convention' }]),
+    });
     vi.mocked(loadPiSettings).mockReturnValue({
       mode: 'platform',
       apiKey: 'm0-test',
       minRecallScore: '0.8',
     });
-    const { pi, handlers } = createMockPi();
+    const { pi, handlers, commands } = createMockPi();
     mem0Extension(pi as never);
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
-
-    expect(mockCreateMem0Provider).not.toHaveBeenCalled();
     expect(ctx.ui.notify).toHaveBeenCalledWith(
-      'Mem0 init failed: minRecallScore must be a finite number.',
-      'error',
+      expect.stringContaining('minRecallScore must be a finite number'),
+      'warning',
     );
+
+    await handlers.input![0]!({ text: 'Find the convention' }, ctx);
+    expect(await handlers.before_agent_start![0]!({}, ctx)).toBeUndefined();
+    expect(provider.search).not.toHaveBeenCalled();
+    await commands.mem0!.handler('search convention', ctx);
+    expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Project convention');
   });
 
   it('rejects topK values that are not integers greater than 0', async () => {
@@ -943,7 +949,10 @@ describe('passive recall', () => {
     expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Old task progress');
   });
 
-  it('replays pending capture after changing the recall score threshold', async () => {
+  it.each([
+    0.8,
+    '0.8',
+  ])('replays pending capture with a changed threshold (%p)', async (threshold) => {
     const provider = mockActiveProvider({
       add: vi.fn().mockRejectedValue(new Error('fixture offline')),
     });
@@ -964,7 +973,7 @@ describe('passive recall', () => {
     vi.mocked(loadPiSettings).mockReturnValue({
       mode: 'platform',
       apiKey: 'm0-test',
-      minRecallScore: 0.8,
+      minRecallScore: threshold,
     });
     await handlers.session_start![0]!({}, ctx);
     try {

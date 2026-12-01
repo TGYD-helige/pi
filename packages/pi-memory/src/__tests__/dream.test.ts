@@ -494,7 +494,7 @@ describe('runDream', () => {
     await expect(runDream(options)).resolves.toBe(true);
   });
 
-  it('reads default Pi sessions across project directories', async () => {
+  it('reads global transcripts and keeps tool evidence in the active project', async () => {
     const projectA = SessionManager.create(path.join(home, 'project-a'), undefined, {
       id: 'project-a',
     });
@@ -503,10 +503,25 @@ describe('runDream', () => {
     });
     appendTurn(projectA, 1);
     appendTurn(projectB, 2);
+    for (const project of [projectA, projectB]) {
+      project.appendMessage({
+        role: 'toolResult',
+        toolName: 'check_runtime',
+        toolCallId: 'check-runtime',
+        content: [{ type: 'text', text: 'Checked.' }],
+        isError: false,
+        timestamp: Date.now(),
+      });
+    }
 
     await expect(
       runDream({
-        dreaming: { minHoursSinceLastRun: 0, minTurnsSinceLastRun: 2 },
+        dreaming: {
+          minHoursSinceLastRun: 0,
+          minTurnsSinceLastRun: 2,
+          model: { provider: 'test', model: 'test-model' },
+          toolEvidenceTools: ['check_runtime'],
+        },
         includeGlobalSessions: true,
         memoryDir: path.join(home, 'global-memories'),
         modelRegistry: modelRegistry(),
@@ -517,11 +532,19 @@ describe('runDream', () => {
     expect(runConsolidationMock).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: expect.arrayContaining([
-          expect.objectContaining({ sessionId: 'project-a' }),
+          expect.objectContaining({
+            sessionId: 'project-a',
+            toolResults: [expect.objectContaining({ toolName: 'check_runtime' })],
+          }),
           expect.objectContaining({ sessionId: 'project-b' }),
         ]),
       }),
     );
+    const turns = runConsolidationMock.mock.calls[0]![0].turns as Array<{
+      sessionId: string;
+      toolResults?: unknown;
+    }>;
+    expect(turns.find((turn) => turn.sessionId === 'project-b')?.toolResults).toBeUndefined();
   });
 
   it('discovers symlink project directories in the global session root', async () => {

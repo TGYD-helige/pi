@@ -484,6 +484,23 @@ describe('consolidation', () => {
       expect(prompt).toContain('turn ~2\nUser: Second transcript');
     });
 
+    it('presents separate sessions when their recorded header IDs match', () => {
+      const turns: DreamTurn[] = ['first-file', 'second-file'].map((sourceFile) => ({
+        id: 'turn',
+        sessionId: 'same-header',
+        conversationId: 'same-header',
+        sourceFile,
+        userMessage: 'Check the result.',
+        assistantMessage: 'Checked.',
+        model: { provider: 'test', model: 'test-model' },
+        createdAt: '2026-06-20T10:00:00Z',
+      }));
+      const prompt = buildConsolidationUserPrompt(turns);
+      expect(prompt).toContain('### Session same-header');
+      expect(prompt).toContain('### Session ~1');
+      expect(prompt).not.toMatch(/first-file|second-file/);
+    });
+
     it('respects the 8000 char limit', () => {
       const longMsg = 'x'.repeat(3000);
       const turns: DreamTurn[] = Array.from({ length: 10 }, (_, i) => ({

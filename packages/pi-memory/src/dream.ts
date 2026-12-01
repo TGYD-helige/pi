@@ -270,7 +270,8 @@ async function scanPiSessionTurns(
   cursor?: DreamScanCursor,
 ) {
   const since = lastConsolidatedAt ? new Date(lastConsolidatedAt).getTime() : undefined;
-  const dirs = new Set(sessionDir ? [resolve(sessionDir)] : []);
+  const activeSessionDir = sessionDir ? resolve(sessionDir) : undefined;
+  const dirs = new Set(activeSessionDir ? [activeSessionDir] : []);
   if (includeGlobalSessions) {
     const root = join(resolveConfigDir(), 'sessions');
     for await (const entry of directoryEntries(root)) {
@@ -278,7 +279,7 @@ async function scanPiSessionTurns(
       if (entry.isDirectory() || entry.isSymbolicLink()) dirs.add(join(root, entry.name));
     }
   }
-  const files: DreamScanCursor[] = [];
+  const files: (DreamScanCursor & { allowToolEvidence: boolean })[] = [];
   const compare = (a: DreamScanCursor, b: DreamScanCursor) =>
     a.modified - b.modified || a.path.localeCompare(b.path);
   for (const dir of dirs) {
@@ -293,7 +294,11 @@ async function scanPiSessionTurns(
       });
       if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
       if (!metadata?.isFile() || (since !== undefined && metadata.mtimeMs <= since)) continue;
-      const file = { path, modified: metadata.mtimeMs };
+      const file = {
+        path,
+        modified: metadata.mtimeMs,
+        allowToolEvidence: dir === activeSessionDir && entry.isFile(),
+      };
       if (cursor && compare(file, cursor) <= 0) continue;
       files.push(file);
       files.sort(compare);
@@ -424,8 +429,9 @@ async function scanPiSessionTurns(
         const recovered = sessionEntriesToTurns(
           branch.reverse(),
           header.id,
+          file.path,
           since,
-          toolEvidenceTools,
+          file.allowToolEvidence ? toolEvidenceTools : undefined,
         );
         const chars = recovered.reduce(
           (n, turn) => n + turn.userMessage.length + turn.assistantMessage.length,
@@ -449,14 +455,21 @@ async function scanPiSessionTurns(
       await handle.close();
     }
   }
-  return { turns, turnCount, hasMore, cursor: files.at(-1) };
+  const last = files.at(-1);
+  return {
+    turns,
+    turnCount,
+    hasMore,
+    cursor: last ? { path: last.path, modified: last.modified } : undefined,
+  };
 }
 
 function sessionEntriesToTurns(
   entries: SessionEntry[],
   sessionId: string,
+  sourceFile: string,
   since: number | undefined,
-  toolEvidenceTools: ReadonlySet<string>,
+  toolEvidenceTools?: ReadonlySet<string>,
 ): DreamTurn[] {
   const turns: DreamTurn[] = [];
   let pending:
@@ -480,6 +493,7 @@ function sessionEntriesToTurns(
       id: pending.id,
       sessionId,
       conversationId: sessionId,
+      sourceFile,
       userMessage: historyExcerpt(redactMemoryText(pending.userMessage), 8000),
       assistantMessage: historyExcerpt(redactMemoryText(pending.assistantParts.join('\n')), 8000),
       ...(pending.toolResults.length
@@ -520,7 +534,7 @@ function sessionEntriesToTurns(
       entry.message.role === 'toolResult' &&
       pending &&
       typeof entry.message.toolName === 'string' &&
-      toolEvidenceTools.has(entry.message.toolName) &&
+      toolEvidenceTools?.has(entry.message.toolName) &&
       /^[a-zA-Z0-9._:-]{1,128}$/.test(entry.message.toolName) &&
       typeof entry.message.isError === 'boolean'
     ) {

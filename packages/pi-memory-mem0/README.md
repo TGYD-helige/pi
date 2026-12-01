@@ -91,7 +91,7 @@ Session frequency counts the first search attempt even when it returns no matche
 
 When `autoRecall` is `false`, no automatic search is started and `recallFrequency` has no runtime effect. It does not affect manual `mem0_memory` or `/mem0 search` calls.
 
-Set `minRecallScore` to a finite number to inject only automatic recall results whose backend score meets or exceeds it. With a threshold configured, results without a finite score are skipped. An omitted threshold preserves the existing behavior. Choose a threshold for the configured backend and embedding model. The filter uses the scores already returned by search and adds no model request. The threshold is ignored when automatic recall is off. Manual searches still return the backend results.
+Set `minRecallScore` to a finite number to inject only automatic recall results whose backend score meets or exceeds it. With a threshold configured, results without a finite score are skipped. An omitted threshold preserves the existing behavior. Choose a threshold for the configured backend and embedding model. The filter uses the scores already returned by search and adds no model request. An invalid threshold disables automatic recall for the session and reports a warning. Capture, pending replay, and manual searches remain available. The threshold is ignored when automatic recall is off.
 
 Before starting an older version that lacks `minRecallScore`, remove that key from the effective settings. Then resume the original sessions to replay pending captures. Older versions include the key in the capture identity hash. Removing it allows those versions to match and replay existing entries when the other capture settings are unchanged.
 

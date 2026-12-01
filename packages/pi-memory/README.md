@@ -173,7 +173,7 @@ Add to `settings.json` under the `pi-memory` key:
 
 All fields are optional with sensible defaults. The `model` field accepts any provider/model pair known to Pi, including built-in models, `models.json` entries and providers registered by extensions. Without `model`, dreaming uses `openai/gpt-4.1-mini` when its credentials are available and otherwise the active session model. `minSessionsSinceLastRun` is accepted as a deprecated alias for `minTurnsSinceLastRun`.
 
-Tool-result evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. In the same settings, specify the exact destination with `dreaming.model`. Project settings cannot grant permission or carry it over to a different model. Approve tools only if their result text can be shared with that provider. The default global store can read sessions from multiple projects.
+Tool-result evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. In the same settings, specify the exact destination with `dreaming.model`. Project settings cannot grant permission or carry it over to a different model. Approve tools only if their result text can be shared with that provider. The default global store can read conversation transcripts from multiple projects. Tool-result evidence is collected only from regular files in the active project session directory.
 
 Set `"enabled": false` to disable background dreaming.
 

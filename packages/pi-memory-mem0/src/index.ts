@@ -148,10 +148,15 @@ export default function mem0Extension(pi: ExtensionAPI): void {
           throw new ValidationError(`${key} must be a boolean.`, 'configuration_error');
         }
       }
-      const autoRecall = config.autoRecall ?? memoryMode !== 'active';
+      const recallRequested = config.autoRecall ?? memoryMode !== 'active';
       const { minRecallScore, ...captureConfig } = config;
-      if (autoRecall && minRecallScore !== undefined && !Number.isFinite(minRecallScore)) {
-        throw new ValidationError('minRecallScore must be a finite number.', 'configuration_error');
+      const autoRecall =
+        recallRequested && (minRecallScore === undefined || Number.isFinite(minRecallScore));
+      if (recallRequested && !autoRecall) {
+        ctx.ui.notify(
+          'Mem0 automatic recall is disabled. minRecallScore must be a finite number.',
+          'warning',
+        );
       }
       if (mode === 'platform' && !config.apiKey?.trim()) {
         ctx.ui.setStatus(STATUS_KEY, 'mem0: disabled (no API key)');
