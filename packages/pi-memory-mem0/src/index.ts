@@ -148,6 +148,11 @@ export default function mem0Extension(pi: ExtensionAPI): void {
           throw new ValidationError(`${key} must be a boolean.`, 'configuration_error');
         }
       }
+      const autoRecall = config.autoRecall ?? memoryMode !== 'active';
+      const { minRecallScore, ...captureConfig } = config;
+      if (autoRecall && minRecallScore !== undefined && !Number.isFinite(minRecallScore)) {
+        throw new ValidationError('minRecallScore must be a finite number.', 'configuration_error');
+      }
       if (mode === 'platform' && !config.apiKey?.trim()) {
         ctx.ui.setStatus(STATUS_KEY, 'mem0: disabled (no API key)');
         return;
@@ -208,11 +213,10 @@ export default function mem0Extension(pi: ExtensionAPI): void {
       activeMemoryMode = memoryMode;
       const sessionId = ctx.sessionManager.getSessionId();
       activeAutoCapture = config.autoCapture ?? memoryMode !== 'active';
-      const autoRecall = config.autoRecall ?? memoryMode !== 'active';
       const entries = activeAutoCapture || autoRecall ? ctx.sessionManager.getEntries() : [];
       const scopeKey = activeAutoCapture
         ? createHash('sha256')
-            .update(JSON.stringify([config, userId, agentId]))
+            .update(JSON.stringify([captureConfig, userId, agentId]))
             .digest('hex')
         : undefined;
       let restored: CapturedTurn[] = [];
@@ -268,6 +272,7 @@ export default function mem0Extension(pi: ExtensionAPI): void {
           searchState: recallSearchState,
           ...(agentId ? { agentId } : {}),
           topK,
+          ...(minRecallScore !== undefined ? { minRecallScore } : {}),
         });
       }
     } catch (err) {

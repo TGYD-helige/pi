@@ -20,6 +20,7 @@ export class Prefetch {
   private readonly userId: string;
   private readonly agentId: string | undefined;
   private readonly topK: number;
+  private readonly minRecallScore: number | undefined;
   private pending:
     | { promise: Promise<MemoryItem[]>; controller: AbortController; signal: AbortSignal }
     | undefined;
@@ -31,6 +32,7 @@ export class Prefetch {
     opts: {
       agentId?: string;
       topK: number;
+      minRecallScore?: number;
       searchState?: { active: Promise<MemoryItem[]> | undefined };
     },
   ) {
@@ -39,6 +41,7 @@ export class Prefetch {
     this.userId = userId;
     this.agentId = opts.agentId;
     this.topK = opts.topK;
+    this.minRecallScore = opts.minRecallScore;
   }
 
   /** Phase 1: kick off a background search (called on input with user text). */
@@ -103,8 +106,14 @@ export class Prefetch {
 
       if (memories.length === 0) return '';
 
+      const minScore = this.minRecallScore;
       const lines = memories
-        .filter((m) => m.memory?.trim())
+        .filter(
+          (m) =>
+            m.memory?.trim() &&
+            (minScore === undefined ||
+              (m.score !== undefined && Number.isFinite(m.score) && m.score >= minScore)),
+        )
         .map((m) => {
           const date = (m.updated_at ?? m.created_at)?.slice(0, 10);
           return `- ${date ? `(${date}) ` : ''}${formatRecalledMemory(truncateLine(m.memory.trim(), MAX_ENTRY_CHARS).text)}`;

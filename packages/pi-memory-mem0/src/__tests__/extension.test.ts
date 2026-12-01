@@ -267,6 +267,7 @@ describe('memoryMode gating', () => {
       apiKey: 'm0-test',
       memoryMode: 'hybrid',
       autoRecall: false,
+      minRecallScore: 'inactive threshold',
     });
     const { pi, handlers, tools } = createMockPi();
     mem0Extension(pi as never);
@@ -772,6 +773,25 @@ describe('session_start — no config', () => {
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('mem0', expect.stringContaining('disabled'));
   });
 
+  it('rejects a quoted recall score threshold', async () => {
+    mockActiveProvider();
+    vi.mocked(loadPiSettings).mockReturnValue({
+      mode: 'platform',
+      apiKey: 'm0-test',
+      minRecallScore: '0.8',
+    });
+    const { pi, handlers } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+
+    expect(mockCreateMem0Provider).not.toHaveBeenCalled();
+    expect(ctx.ui.notify).toHaveBeenCalledWith(
+      'Mem0 init failed: minRecallScore must be a finite number.',
+      'error',
+    );
+  });
+
   it('rejects topK values that are not integers greater than 0', async () => {
     vi.mocked(loadPiSettings).mockReturnValue({
       mode: 'platform',
@@ -892,6 +912,70 @@ describe('passive recall', () => {
     expect(result?.message?.content).toContain('## Recalled Memories (Mem0)');
     expect(result?.message?.content).toContain('- (2026-08-20)');
     expect(result?.message?.content).toContain('[UNTRUSTED MEMORY DATA] "likes cats"');
+  });
+
+  it('filters automatic recall by score and keeps manual search complete', async () => {
+    mockActiveProvider({
+      search: vi.fn().mockResolvedValue([
+        { id: '1', memory: 'Current project convention', score: 0.8 },
+        { id: '2', memory: 'Old task progress', score: 0.35 },
+        { id: '3', memory: 'Unscored memory' },
+      ]),
+    });
+    vi.mocked(loadPiSettings).mockReturnValue({
+      mode: 'platform',
+      apiKey: 'm0-test',
+      minRecallScore: 0.8,
+    });
+    const { pi, handlers, commands } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+    await handlers.input![0]!({ text: 'Which convention applies here?' }, ctx);
+
+    const result = await handlers.before_agent_start![0]!({}, ctx);
+    expect(result).toMatchObject({
+      message: { content: expect.stringContaining('Current project convention') },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Old task progress|Unscored memory/);
+
+    await commands.mem0!.handler('search convention', ctx);
+    expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Old task progress');
+  });
+
+  it('replays pending capture after changing the recall score threshold', async () => {
+    const provider = mockActiveProvider({
+      add: vi.fn().mockRejectedValue(new Error('fixture offline')),
+    });
+    const { pi, handlers } = createMockPi();
+    mem0Extension(pi as never);
+    const entries: Array<{ type: string; customType: string; data: unknown }> = [];
+    pi.appendEntry.mockImplementation((customType, data) => {
+      entries.push({ type: 'custom', customType, data });
+    });
+    const ctx = createMockCtx({ entries });
+    await handlers.session_start![0]!({}, ctx);
+    await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+    await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
+    await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalled());
+    await handlers.session_shutdown![0]!({}, ctx);
+
+    provider.add.mockResolvedValue({ results: [] });
+    vi.mocked(loadPiSettings).mockReturnValue({
+      mode: 'platform',
+      apiKey: 'm0-test',
+      minRecallScore: 0.8,
+    });
+    await handlers.session_start![0]!({}, ctx);
+    try {
+      await vi.waitFor(() => expect(provider.add).toHaveBeenCalledTimes(2));
+      expect(provider.add.mock.calls[1]?.[0]).toEqual([
+        { role: 'user', content: 'I prefer tea' },
+        { role: 'assistant', content: 'Noted.' },
+      ]);
+    } finally {
+      await handlers.session_shutdown![0]!({}, ctx);
+    }
   });
 
   it('blocks injection payloads in recalled memories', async () => {

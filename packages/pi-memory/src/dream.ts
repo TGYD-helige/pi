@@ -2,6 +2,7 @@ import { mkdir, open, opendir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
+import { redactMemoryText } from '@amaster.ai/pi-shared/threat-patterns';
 import {
   migrateSessionEntries,
   parseSessionEntries,
@@ -15,7 +16,7 @@ import {
   runConsolidation,
 } from './consolidation.js';
 import { type DreamScanCursor, readDreamingState, writeDreamingState } from './dreaming-state.js';
-import { historyExcerpt } from './history-text.js';
+import { evidenceExcerpt, historyExcerpt, MAX_EVIDENCE_RESULTS_PER_TURN } from './history-text.js';
 
 export interface DreamingConfig {
   enabled?: boolean;
@@ -449,6 +450,7 @@ function sessionEntriesToTurns(
         id: string;
         userMessage: string;
         assistantParts: string[];
+        toolResults: Extract<SessionMessageEntry['message'], { role: 'toolResult' }>[];
         provider: string;
         model: string;
         completedAt: number;
@@ -464,8 +466,17 @@ function sessionEntriesToTurns(
       id: pending.id,
       sessionId,
       conversationId: sessionId,
-      userMessage: historyExcerpt(pending.userMessage, 8000),
+      userMessage: historyExcerpt(redactMemoryText(pending.userMessage), 8000),
       assistantMessage: historyExcerpt(pending.assistantParts.join('\n'), 8000),
+      ...(pending.toolResults.length
+        ? {
+            toolResults: pending.toolResults.map((result) => ({
+              toolName: result.toolName,
+              isError: result.isError,
+              excerpt: evidenceExcerpt(messageText(result)),
+            })),
+          }
+        : {}),
       model: { provider: pending.provider, model: pending.model },
       createdAt: new Date(pending.completedAt).toISOString(),
     });
@@ -478,32 +489,47 @@ function sessionEntriesToTurns(
       flush();
       pending = {
         id: entry.id,
-        userMessage: messageText(entry),
+        userMessage: messageText(entry.message),
         assistantParts: [],
+        toolResults: [],
         provider: 'unknown',
         model: 'unknown',
         completedAt: messageTimestamp(entry),
       };
     } else if (entry.message.role === 'assistant' && pending) {
-      const text = messageText(entry);
+      const text = messageText(entry.message);
       if (text) pending.assistantParts.push(text);
       pending.provider = entry.message.provider;
       pending.model = entry.message.model;
       pending.completedAt = messageTimestamp(entry);
+    } else if (
+      entry.message.role === 'toolResult' &&
+      pending &&
+      typeof entry.message.toolName === 'string' &&
+      /^[a-zA-Z0-9._:-]{1,128}$/.test(entry.message.toolName) &&
+      typeof entry.message.isError === 'boolean'
+    ) {
+      if (pending.toolResults.length === MAX_EVIDENCE_RESULTS_PER_TURN) pending.toolResults.shift();
+      pending.toolResults.push(entry.message);
     }
   }
   flush();
   return turns;
 }
 
-function messageText(entry: SessionMessageEntry): string {
-  if (!('content' in entry.message)) return '';
-  const content = entry.message.content;
+function messageText(message: SessionMessageEntry['message']): string {
+  if (!('content' in message)) return '';
+  const content = message.content;
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
     .filter((block): block is { type: 'text'; text: string } =>
-      Boolean(block && typeof block === 'object' && block.type === 'text' && 'text' in block),
+      Boolean(
+        block &&
+          typeof block === 'object' &&
+          block.type === 'text' &&
+          typeof block.text === 'string',
+      ),
     )
     .map((block) => block.text)
     .join('\n');
