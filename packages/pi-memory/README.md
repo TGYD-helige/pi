@@ -149,7 +149,7 @@ On session start, pi-memory checks whether enough Pi session history has accumul
 
 3. **Consolidation** — An agentic loop (using pi-agent-core) reviews recent Pi sessions and updates `MEMORY.md`/`USER.md` via the memory tools. Follows a 4-phase prompt: Orient → Gather recent signal → Consolidate → Verify and report.
 
-When a correction needs verification, the consolidation agent can look up a turn from its current scan batch. Each turn provides a bounded user excerpt. When tool evidence is enabled, it also provides up to three results from explicitly approved tool names, including their text excerpts and success or failure. The lookup masks common credential patterns, omits recognized stack traces, and checks excerpts for injection patterns before returning them. As with the existing conversation excerpts, evidence returned to dreaming can be processed by the configured model provider.
+When a correction needs verification, the consolidation agent can look up a turn shown in its current transcript preview. The lookup uses the same preview, with a smaller output limit when needed. When tool evidence is enabled, it also provides up to three results from explicitly approved tool names, including their text excerpts and success or failure. The lookup masks common credential patterns, omits recognized stack traces, and checks excerpts for injection patterns before returning them. As with the existing conversation excerpts, evidence returned to dreaming can be processed by the configured model provider.
 
 ### Configuration
 

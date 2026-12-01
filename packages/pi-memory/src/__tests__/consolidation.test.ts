@@ -324,6 +324,63 @@ describe('consolidation', () => {
       }
     });
 
+    it('only returns evidence for displayed turns and does not expand their transcript', async () => {
+      const provider = registerFauxProvider({ provider: 'pi-memory-visible-evidence' });
+      const model = provider.getModel();
+      const turns: DreamTurn[] = Array.from({ length: 32 }, (_, session) =>
+        Array.from({ length: 5 }, (_, turn) => ({
+          id: `turn-${turn}`,
+          sessionId: `session-${session}`,
+          conversationId: `session-${session}`,
+          userMessage: `Shown opening. ${'detail '.repeat(35)}unshown-user-text ${'details '.repeat(150)}`,
+          assistantMessage: 'Checked.',
+          model: { provider: model.provider, model: model.id },
+          createdAt: '2026-06-20T10:00:00Z',
+        })),
+      ).flat();
+      provider.setResponses([
+        (context) => {
+          const prompt = JSON.stringify(context.messages);
+          expect(prompt).toContain('turn turn-0');
+          expect(prompt).not.toContain('unshown-user-text');
+          return fauxAssistantMessage(
+            fauxToolCall('dream_read_evidence', { sessionId: 'session-0', turnId: 'turn-2' }),
+            { stopReason: 'toolUse' },
+          );
+        },
+        (context) => {
+          expect(context.messages.at(-1)).toMatchObject({
+            content: [{ text: '{"kind":"turn_unavailable"}' }],
+          });
+          return fauxAssistantMessage(
+            fauxToolCall('dream_read_evidence', { sessionId: 'session-0', turnId: 'turn-0' }),
+            { stopReason: 'toolUse' },
+          );
+        },
+        (context) => {
+          const evidence = JSON.stringify(context.messages.at(-1));
+          expect(evidence).toContain('Shown opening.');
+          expect(evidence).not.toContain('unshown-user-text');
+          return fauxAssistantMessage('No memory change needed.');
+        },
+      ]);
+      try {
+        await expect(
+          runConsolidation({
+            memoryDir,
+            turns,
+            modelConfig: { provider: model.provider, model: model.id },
+            modelRegistry: {
+              find: () => model,
+              getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+            },
+          }),
+        ).resolves.toBe(true);
+      } finally {
+        provider.unregister();
+      }
+    });
+
     it('bounds and redacts evidence supplied by a direct consolidation caller', async () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-bounded-evidence' });
       const model = provider.getModel();
