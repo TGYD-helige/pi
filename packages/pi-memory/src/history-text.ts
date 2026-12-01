@@ -11,13 +11,25 @@ export function historyExcerpt(text: string, maxChars: number): string {
   return `${text.slice(0, head)}${marker}${text.slice(-(maxChars - marker.length - head))}`;
 }
 
+function isStackFrame(line: string): boolean {
+  const prefix = /^[ \t]+at /.exec(line);
+  if (!prefix) return false;
+  const frame = line.slice(prefix[0].length).trimEnd();
+  const openParen = frame.lastIndexOf('(');
+  const location = openParen !== -1 && frame.endsWith(')') ? frame.slice(openParen + 1, -1) : frame;
+  return (
+    /^(?:native|<anonymous>|index \d+)$/.test(location) ||
+    /^(?:file:|node:|https?:\/\/|\/|[A-Za-z]:\\).*:\d+:\d+$/.test(location)
+  );
+}
+
 export function evidenceExcerpt(text: string): string {
-  const redacted = redactMemoryText(text)
-    .replace(/^Traceback \(most recent call last\):[\s\S]*/m, '[Traceback omitted]')
-    .replace(
-      /^[ \t]+at (?:[^\r\n]*\()?(?:(?:file:|node:|https?:\/\/|\/|[A-Za-z]:\\)[^\r\n]*:\d+:\d+|native|<anonymous>|index \d+)\)?[ \t]*$/gm,
-      '',
-    );
-  const excerpt = historyExcerpt(redacted, 1000);
+  const redacted = redactMemoryText(text).replace(
+    /^Traceback \(most recent call last\):[\s\S]*/m,
+    '[Traceback omitted]',
+  );
+  // Redact before clipping so truncation cannot remove credential delimiters.
+  const lines = historyExcerpt(redacted, 4000).split(/\r?\n/);
+  const excerpt = historyExcerpt(lines.filter((line) => !isStackFrame(line)).join('\n'), 1000);
   return scanForThreats(excerpt, 'strict').length ? '[Excerpt blocked]' : excerpt;
 }

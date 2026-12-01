@@ -234,7 +234,9 @@ describe('consolidation', () => {
         isError: false,
         timestamp,
       });
-      session.appendMessage(fauxAssistantMessage('I checked the project requirement.'));
+      session.appendMessage(
+        fauxAssistantMessage('I checked the project requirement. api_key=assistant-test-only'),
+      );
       const store = new MemoryStore({ dir: memoryDir });
       await store.add('memory', 'The project requires Node 22.');
       provider.setResponses([
@@ -242,6 +244,7 @@ describe('consolidation', () => {
           const prompt = JSON.stringify(context.messages);
           expect(prompt).toContain(turnId);
           expect(prompt).not.toContain('Required Node major: 24');
+          expect(prompt).not.toContain('assistant-test-only');
           return fauxAssistantMessage(
             fauxToolCall('dream_read_evidence', {
               sessionId: available ? session.getSessionId() : 'other-session',
@@ -319,7 +322,7 @@ describe('consolidation', () => {
           expect(evidence.toolResults).toHaveLength(3);
           expect(evidence.toolResults[2].excerpt.length).toBeLessThanOrEqual(1000);
           expect(result.content[0].text).not.toMatch(
-            /fixture-secret-value|fixture-client-value|fixture-db-value/,
+            /fixture-secret-value|fixture-client-value|fixture-db-value|fixture-aws-value|fixture-private-value|fixture-access-value/,
           );
           expect(result.content[0].text).not.toMatch(/fixture_trace\.py|verify\.js/);
           expect(evidence.toolResults[2].excerpt).toContain('at least Node 24 is required');
@@ -343,7 +346,7 @@ describe('consolidation', () => {
                 toolResults: Array.from({ length: 6 }, () => ({
                   toolName: 'check',
                   isError: false,
-                  excerpt: `{"api_key":"fixture-secret-value","clientSecret":"fixture-client-value"} postgresql://app:fixture-db-value@db.example.test/app\n    at least Node 24 is required\n    at the scheduled time 12:34:56\n    at verify (/example/verify.js:12:4)\n${'details '.repeat(2000)}\nTraceback (most recent call last):\n  File "fixture_trace.py", line 12, in verify`,
+                  excerpt: `{"api_key":"fixture-secret-value","clientSecret":"fixture-client-value"} postgresql://app:fixture-db-value@db.example.test/app\nAWS_SECRET_ACCESS_KEY=fixture-aws-value private-key=fixture-private-value {"access_key":"fixture-access-value"}\n    at least Node 24 is required\n    at the scheduled time 12:34:56\n    at verify (/example/verify.js:12:4)\n${'details '.repeat(2000)}\nTraceback (most recent call last):\n  File "fixture_trace.py", line 12, in verify`,
                 })),
               },
             ],

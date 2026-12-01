@@ -467,7 +467,7 @@ function sessionEntriesToTurns(
       sessionId,
       conversationId: sessionId,
       userMessage: historyExcerpt(redactMemoryText(pending.userMessage), 8000),
-      assistantMessage: historyExcerpt(pending.assistantParts.join('\n'), 8000),
+      assistantMessage: historyExcerpt(redactMemoryText(pending.assistantParts.join('\n')), 8000),
       ...(pending.toolResults.length
         ? {
             toolResults: pending.toolResults.map((result) => ({
