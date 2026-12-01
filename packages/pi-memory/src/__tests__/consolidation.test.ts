@@ -200,9 +200,11 @@ describe('consolidation', () => {
     });
 
     it.each([
-      true,
-      false,
-    ])('corrects persisted memory only when the recorded turn is available (%s)', async (available) => {
+      'allowed',
+      'unavailable',
+      'disabled',
+    ])('corrects persisted memory only with available approved evidence (%s)', async (mode) => {
+      const available = mode !== 'unavailable';
       const provider = registerFauxProvider({ provider: 'pi-memory-dream-evidence' });
       const model = provider.getModel();
       const sessionDir = path.join(memoryDir, 'sessions');
@@ -231,6 +233,14 @@ describe('consolidation', () => {
         content: [
           { type: 'text', text: 'Required Node major: 24. {"token":"private-fixture-token"}' },
         ],
+        isError: false,
+        timestamp,
+      });
+      session.appendMessage({
+        role: 'toolResult',
+        toolName: 'unapproved_tool',
+        toolCallId: 'unapproved-tool',
+        content: [{ type: 'text', text: 'Unapproved result' }],
         isError: false,
         timestamp,
       });
@@ -263,6 +273,13 @@ describe('consolidation', () => {
             expect(result).not.toContain('Required Node major: 24');
             return fauxAssistantMessage('The original memory was preserved.');
           }
+          if (mode === 'disabled') {
+            expect(context.messages.at(-1)).toMatchObject({
+              content: [{ text: expect.stringContaining('"toolResults":[]') }],
+            });
+            return fauxAssistantMessage('The original memory was preserved.');
+          }
+          expect(result).not.toContain('unapproved_tool');
           expect(result).toContain('check_runtime');
           expect(result).not.toContain('Preparation step 0');
           expect(context.messages.at(-1)).toMatchObject({
@@ -288,6 +305,9 @@ describe('consolidation', () => {
             memoryDir,
             dreaming: {
               minTurnsSinceLastRun: 1,
+              ...(mode === 'disabled'
+                ? {}
+                : { toolEvidenceTools: ['prepare_runtime', 'status_only', 'check_runtime'] }),
               model: { provider: model.provider, model: model.id },
             },
             modelRegistry: {
@@ -297,7 +317,7 @@ describe('consolidation', () => {
           }),
         ).resolves.toBe(true);
         expect(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8')).toBe(
-          available ? 'The project requires Node 24.' : 'The project requires Node 22.',
+          mode === 'allowed' ? 'The project requires Node 24.' : 'The project requires Node 22.',
         );
       } finally {
         provider.unregister();
@@ -308,11 +328,16 @@ describe('consolidation', () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-bounded-evidence' });
       const model = provider.getModel();
       provider.setResponses([
-        () =>
-          fauxAssistantMessage(
-            fauxToolCall('dream_read_evidence', { sessionId: 'project', turnId: 'turn' }),
+        (context) => {
+          const prompt = JSON.stringify(context.messages);
+          expect(prompt).toContain('### Session ~1');
+          expect(prompt).toContain('turn ~1');
+          expect(prompt).toContain('Check the configuration.');
+          return fauxAssistantMessage(
+            fauxToolCall('dream_read_evidence', { sessionId: '~1', turnId: '~1' }),
             { stopReason: 'toolUse' },
-          ),
+          );
+        },
         (context) => {
           const result = context.messages.at(-1);
           if (result?.role !== 'toolResult' || result.content[0]?.type !== 'text') {
@@ -336,8 +361,8 @@ describe('consolidation', () => {
             memoryDir,
             turns: [
               {
-                id: 'turn',
-                sessionId: 'project',
+                id: 't'.repeat(8000),
+                sessionId: 's'.repeat(8000),
                 conversationId: 'project',
                 userMessage: 'Check the configuration.',
                 assistantMessage: 'Checked.',

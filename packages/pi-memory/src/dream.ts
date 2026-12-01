@@ -25,6 +25,8 @@ export interface DreamingConfig {
   /** @deprecated Use minTurnsSinceLastRun. */
   minSessionsSinceLastRun?: number;
   model?: { provider: string; model: string };
+  /** Tool names whose recorded text may be sent to the dreaming model. */
+  toolEvidenceTools?: readonly string[];
 }
 
 export interface RunDreamOptions {
@@ -214,6 +216,11 @@ async function readDreamInputs(
       options.sessionDir,
       lastConsolidatedAt,
       options.includeGlobalSessions ?? false,
+      new Set(
+        Array.isArray(options.dreaming?.toolEvidenceTools)
+          ? options.dreaming.toolEvidenceTools
+          : [],
+      ),
       signal,
       cursor,
     ).catch((error) => {
@@ -258,6 +265,7 @@ async function scanPiSessionTurns(
   sessionDir: string | undefined,
   lastConsolidatedAt: string | null,
   includeGlobalSessions: boolean,
+  toolEvidenceTools: ReadonlySet<string>,
   signal?: AbortSignal,
   cursor?: DreamScanCursor,
 ) {
@@ -413,7 +421,12 @@ async function scanPiSessionTurns(
           branch.push(leaf);
           leaf = leaf.parentId ? byId.get(leaf.parentId) : undefined;
         }
-        const recovered = sessionEntriesToTurns(branch.reverse(), header.id, since);
+        const recovered = sessionEntriesToTurns(
+          branch.reverse(),
+          header.id,
+          since,
+          toolEvidenceTools,
+        );
         const chars = recovered.reduce(
           (n, turn) => n + turn.userMessage.length + turn.assistantMessage.length,
           0,
@@ -443,6 +456,7 @@ function sessionEntriesToTurns(
   entries: SessionEntry[],
   sessionId: string,
   since: number | undefined,
+  toolEvidenceTools: ReadonlySet<string>,
 ): DreamTurn[] {
   const turns: DreamTurn[] = [];
   let pending:
@@ -506,6 +520,7 @@ function sessionEntriesToTurns(
       entry.message.role === 'toolResult' &&
       pending &&
       typeof entry.message.toolName === 'string' &&
+      toolEvidenceTools.has(entry.message.toolName) &&
       /^[a-zA-Z0-9._:-]{1,128}$/.test(entry.message.toolName) &&
       typeof entry.message.isError === 'boolean'
     ) {

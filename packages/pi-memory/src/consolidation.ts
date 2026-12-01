@@ -87,7 +87,25 @@ Read back both targets. Check that distinct valid facts survived, corrections re
 
 Finish when every candidate is saved, already represented, excluded by the policy, or explicitly blocked. Briefly report changes and unresolved blockers. If nothing meaningful changed, say so and leave memory untouched.`;
 
+function withLookupIds(turns: readonly DreamTurn[]): DreamTurn[] {
+  const aliases = new Map<string, string>();
+  return turns.map((turn, index) => {
+    let sessionId = turn.sessionId;
+    if (!/^[\w.-]{1,48}$/.test(sessionId)) {
+      const alias = aliases.get(sessionId) ?? `~${aliases.size + 1}`;
+      aliases.set(sessionId, alias);
+      sessionId = alias;
+    }
+    const id = /^[\w.-]{1,32}$/.test(turn.id) ? turn.id : `~${index + 1}`;
+    return sessionId === turn.sessionId && id === turn.id ? turn : { ...turn, sessionId, id };
+  });
+}
+
 export function buildConsolidationUserPrompt(turns: DreamTurn[]): string {
+  return formatConsolidationUserPrompt(withLookupIds(turns));
+}
+
+function formatConsolidationUserPrompt(turns: DreamTurn[]): string {
   if (turns.length === 0) {
     return 'No recent conversations to review. Call memory_read to check current state and verify everything is still accurate.';
   }
@@ -185,14 +203,15 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
   signal?.throwIfAborted();
 
   const tools = createMemoryTools(store);
-  const userPrompt = buildConsolidationUserPrompt(turns);
+  const lookupTurns = withLookupIds(turns);
+  const userPrompt = formatConsolidationUserPrompt(lookupTurns);
 
   const modelErrors = createModelErrorCapture();
   const agent = new Agent({
     initialState: {
       systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
       model: model as never,
-      tools: [...(tools as never[]), createDreamEvidenceTool(turns)],
+      tools: [...(tools as never[]), createDreamEvidenceTool(lookupTurns)],
     },
     streamFn: (m, c, streamOpts) => {
       const existingSignal = (streamOpts as { signal?: AbortSignal } | undefined)?.signal;

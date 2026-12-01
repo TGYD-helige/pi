@@ -121,7 +121,8 @@ export default function memoryExtension(
       ? AbortSignal.any([ctx.signal, controller.signal])
       : controller.signal;
     systemPromptSnapshot = '';
-    const fileConfig = loadSettings(ctx.cwd, isProjectTrusted(ctx));
+    const projectTrusted = isProjectTrusted(ctx);
+    const fileConfig = loadSettings(ctx.cwd, projectTrusted);
     const config = resolveConfig({ ...fileConfig, ...injectedConfig });
 
     try {
@@ -159,6 +160,12 @@ export default function memoryExtension(
         });
       }
 
+      const { toolEvidenceTools: configuredEvidenceTools, ...dreaming } = config.dreaming ?? {};
+      // A project setting cannot authorize export of tool results from the session store.
+      const toolEvidenceTools =
+        projectTrusted && !injectedConfig?.dreaming && configuredEvidenceTools !== undefined
+          ? loadSettings(ctx.cwd)?.dreaming?.toolEvidenceTools
+          : configuredEvidenceTools;
       void runDream({
         includeGlobalSessions:
           !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
@@ -166,7 +173,14 @@ export default function memoryExtension(
         modelRegistry: ctx.modelRegistry as never,
         ...(ctx.model ? { currentModel: ctx.model } : {}),
         sessionDir: ctx.sessionManager.getSessionDir(),
-        ...(config.dreaming ? { dreaming: config.dreaming } : {}),
+        ...(config.dreaming
+          ? {
+              dreaming: {
+                ...dreaming,
+                ...(toolEvidenceTools ? { toolEvidenceTools } : {}),
+              },
+            }
+          : {}),
         signal,
       }).catch((error) => {
         if (signal.aborted) return;

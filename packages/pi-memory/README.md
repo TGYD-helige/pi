@@ -149,7 +149,7 @@ On session start, pi-memory checks whether enough Pi session history has accumul
 
 3. **Consolidation** — An agentic loop (using pi-agent-core) reviews recent Pi sessions and updates `MEMORY.md`/`USER.md` via the memory tools. Follows a 4-phase prompt: Orient → Gather recent signal → Consolidate → Verify and report.
 
-When a correction needs verification, the consolidation agent can look up a turn from its current scan batch. Each turn provides a bounded user excerpt and up to three tool-result excerpts with their tool names and success or failure, when available. The lookup masks common credential patterns, omits recognized stack traces, and checks excerpts for injection patterns before returning them. As with the existing conversation excerpts, evidence returned to dreaming can be processed by the configured model provider.
+When a correction needs verification, the consolidation agent can look up a turn from its current scan batch. Each turn provides a bounded user excerpt. When tool evidence is enabled, it also provides up to three results from explicitly approved tool names, including their text excerpts and success or failure. The lookup masks common credential patterns, omits recognized stack traces, and checks excerpts for injection patterns before returning them. As with the existing conversation excerpts, evidence returned to dreaming can be processed by the configured model provider.
 
 ### Configuration
 
@@ -172,6 +172,8 @@ Add to `settings.json` under the `pi-memory` key:
 ```
 
 All fields are optional with sensible defaults. The `model` field accepts any provider/model pair known to Pi, including built-in models, `models.json` entries and providers registered by extensions. Without `model`, dreaming uses `openai/gpt-4.1-mini` when its credentials are available and otherwise the active session model. `minSessionsSinceLastRun` is accepted as a deprecated alias for `minTurnsSinceLastRun`.
+
+Tool-result evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. Project settings cannot grant this permission. Approve tools only if their result text can be shared with the configured dreaming model provider. The default global store can read sessions from multiple projects.
 
 Set `"enabled": false` to disable background dreaming.
 

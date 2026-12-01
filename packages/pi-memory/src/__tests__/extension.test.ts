@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -97,11 +97,27 @@ describe('memoryExtension', () => {
     await new Promise((resolve) => setImmediate(resolve));
   });
 
-  it('scans global sessions only for the default global store', async () => {
+  it.each([
+    false,
+    true,
+  ])('uses the global store and denies project-only tool evidence (%s)', async (projectSettings) => {
     const dir = path.join(TEST_ROOT, `global-${Date.now()}`);
     const previousHome = process.env.PI_AGENT_HOME;
+    const previousConfig = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_AGENT_HOME = dir;
+    process.env.PI_CODING_AGENT_DIR = dir;
     try {
+      if (projectSettings) {
+        mkdirSync(path.join(dir, '.pi'), { recursive: true });
+        writeFileSync(
+          path.join(dir, '.pi', 'settings.json'),
+          JSON.stringify({
+            'pi-memory': {
+              dreaming: { minHoursSinceLastRun: 12, toolEvidenceTools: ['project-tool'] },
+            },
+          }),
+        );
+      }
       const eventHandlers: Record<
         string,
         Array<(event: unknown, ctx: unknown) => Promise<void>>
@@ -118,6 +134,7 @@ describe('memoryExtension', () => {
       };
       const ctx = {
         cwd: dir,
+        isProjectTrusted: () => true,
         sessionManager: {
           getSessionDir: () => path.join(dir, 'sessions'),
           getBranch: () => [],
@@ -133,6 +150,7 @@ describe('memoryExtension', () => {
 
       expect(runDreamMock).toHaveBeenCalledWith({
         includeGlobalSessions: true,
+        ...(projectSettings ? { dreaming: { minHoursSinceLastRun: 12 } } : {}),
         signal: expect.any(AbortSignal),
         memoryDir: path.join(dir, 'memories'),
         modelRegistry: ctx.modelRegistry,
@@ -141,6 +159,8 @@ describe('memoryExtension', () => {
     } finally {
       if (previousHome === undefined) delete process.env.PI_AGENT_HOME;
       else process.env.PI_AGENT_HOME = previousHome;
+      if (previousConfig === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousConfig;
     }
   });
 });
