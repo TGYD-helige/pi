@@ -5,7 +5,10 @@
  * update entries. Follows a 4-phase prompt: Orient → Gather → Consolidate → Prune.
  */
 
-import { createModelErrorCapture, SafeToolError } from '@amaster.ai/pi-shared';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createModelErrorCapture, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import {
   type ModelRequestAuth,
   type ModelRequestRegistry,
@@ -13,13 +16,16 @@ import {
 } from '@amaster.ai/pi-shared/models';
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
+import { type DreamDraftChanges, saveDreamDraft } from './dream-draft.js';
 import { MEMORY_GUIDANCE } from './guidance.js';
 import { evidenceExcerpt, historyExcerpt, MAX_EVIDENCE_RESULTS_PER_TURN } from './history-text.js';
-import { MemoryStore } from './store.js';
+import { ENTRY_DELIMITER, MemoryStore, sameMemoryEntries } from './store.js';
 import { createMemoryTools, preserveMemoryToolFailure } from './tools.js';
 
 const MAX_CONSOLIDATION_TURNS = 8;
 const MIN_TURN_PREVIEW_CHARS = 80;
+const MEMORY_FILES = { memory: 'MEMORY.md', user: 'USER.md' } as const;
+const DRAFT_TARGETS = ['memory', 'user'] as const;
 
 export interface DreamToolResult {
   toolName: string;
@@ -54,6 +60,11 @@ export interface ConsolidationOptions {
   modelRegistry: ConsolidationModelRegistry;
   signal?: AbortSignal;
   maxTurns?: number;
+  /** With a project key, write only an isolated draft for human review. */
+  evidenceDraftProjectKey?: string;
+  /** Recheck tool evidence permission before each model request in a draft. */
+  authorizeEvidence?: (signal?: AbortSignal) => Promise<boolean>;
+  evidenceMemoryLimits?: { memoryCharLimit: number; userCharLimit: number };
 }
 
 export const CONSOLIDATION_SYSTEM_PROMPT = `You are a memory consolidation assistant performing a "dream" — a reflective pass over recent conversations to synthesize durable knowledge into long-term memory.
@@ -126,7 +137,7 @@ export function buildConsolidationUserPrompt(turns: DreamTurn[]): string {
   return formatConsolidationUserPrompt(withLookupIds(turns)).prompt;
 }
 
-function formatConsolidationUserPrompt(turns: DreamTurn[]) {
+function formatConsolidationUserPrompt(turns: DreamTurn[], includeToolResults = true) {
   const presented: PresentedTurn[] = [];
   if (turns.length === 0) {
     return {
@@ -158,6 +169,7 @@ function formatConsolidationUserPrompt(turns: DreamTurn[]) {
       entries,
       Math.floor(remaining / count),
       presented,
+      includeToolResults,
     );
     selected.push(excerpt);
     remaining -= excerpt.length;
@@ -172,6 +184,7 @@ function formatSessionTurns(
   turns: DreamTurn[],
   remaining: number,
   presented: PresentedTurn[],
+  includeToolResults: boolean,
 ): string {
   const sessionLabel = `### Session ${sessionId}\n`;
   remaining -= sessionLabel.length;
@@ -180,14 +193,15 @@ function formatSessionTurns(
   const visible = turns.filter((_, index) => index === 0 || index > turns.length - maxPreviews);
   const excerpts: string[] = [];
   for (const [index, turn] of visible.toReversed().entries()) {
-    const label = `turn ${turn.id}${turn.toolResults?.length ? ' [tools]' : ''}\n`;
+    const toolResults = includeToolResults ? (turn.toolResults ?? []) : [];
+    const label = `turn ${turn.id}${toolResults.length ? ' [tools]' : ''}\n`;
     const body = `User: ${turn.userMessage}\nObserved: ${turn.createdAt}\nAssistant: ${turn.assistantMessage}`;
     const minimum = label.length + 2;
     if (minimum > remaining) continue;
     const budget = Math.max(minimum, Math.floor(remaining / (visible.length - index)));
     const preview = historyExcerpt(body, budget - label.length - 2);
     const excerpt = `${label}${preview}\n\n`;
-    presented.push({ sessionId, id: turn.id, preview, toolResults: turn.toolResults ?? [] });
+    presented.push({ sessionId, id: turn.id, preview, toolResults });
     excerpts.push(excerpt);
     remaining -= excerpt.length;
   }
@@ -224,9 +238,13 @@ function createDreamEvidenceTool(turns: readonly PresentedTurn[]) {
 }
 
 export async function runConsolidation(opts: ConsolidationOptions): Promise<boolean> {
-  const { memoryDir, turns, modelConfig, modelRegistry, signal, maxTurns } = opts;
+  const { memoryDir, turns, modelConfig, modelRegistry, signal, evidenceDraftProjectKey } = opts;
 
   signal?.throwIfAborted();
+  const draft = evidenceDraftProjectKey !== undefined;
+  const { prompt, presented } = formatConsolidationUserPrompt(withLookupIds(turns), draft);
+  if (draft && !presented.some((turn) => turn.toolResults.length > 0)) return true;
+
   const model = modelRegistry.find(modelConfig.provider, modelConfig.model);
   if (!model) return false;
 
@@ -234,21 +252,86 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
   signal?.throwIfAborted();
   if (!auth.ok) return false;
 
-  const store = new MemoryStore({ dir: memoryDir });
-  await store.loadFromDisk();
+  const live = new MemoryStore({ dir: memoryDir, ...(draft ? opts.evidenceMemoryLimits : {}) });
+  await live.loadFromDisk();
   signal?.throwIfAborted();
 
+  if (evidenceDraftProjectKey === undefined) {
+    await runConsolidationAgent(opts, { model, auth, store: live, prompt, presented });
+    return true;
+  }
+
+  // All tools share a private store before the model can see any tool evidence.
+  const stagingDir = await mkdtemp(join(tmpdir(), 'pi-memory-dream-'));
+  try {
+    const before = { memory: live.getEntries('memory'), user: live.getEntries('user') };
+    for (const target of DRAFT_TARGETS) {
+      await writeFile(
+        join(stagingDir, MEMORY_FILES[target]),
+        before[target].join(ENTRY_DELIMITER),
+        {
+          mode: 0o600,
+        },
+      );
+    }
+    const store = new MemoryStore({ dir: stagingDir, ...opts.evidenceMemoryLimits });
+    await store.loadFromDisk();
+    signal?.throwIfAborted();
+    await runConsolidationAgent(opts, { model, auth, store, prompt, presented });
+
+    const changes: DreamDraftChanges = {};
+    for (const target of DRAFT_TARGETS) {
+      const after = (await store.read(target)).entries;
+      if (!sameMemoryEntries(before[target], after)) {
+        changes[target] = { before: before[target], after };
+      }
+    }
+    signal?.throwIfAborted();
+    await saveDreamDraft(memoryDir, evidenceDraftProjectKey, changes, signal);
+    return true;
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => {
+      console.error('[pi-memory] unable to remove dreaming draft workspace');
+    });
+  }
+}
+
+async function runConsolidationAgent(
+  {
+    modelRegistry,
+    signal,
+    maxTurns,
+    evidenceDraftProjectKey,
+    authorizeEvidence,
+  }: ConsolidationOptions,
+  {
+    model,
+    auth,
+    store,
+    prompt,
+    presented,
+  }: {
+    model: unknown;
+    auth: ModelRequestAuth;
+    store: MemoryStore;
+    prompt: string;
+    presented: PresentedTurn[];
+  },
+): Promise<void> {
+  const draft = evidenceDraftProjectKey !== undefined;
   const tools = createMemoryTools(store);
-  const { prompt: userPrompt, presented } = formatConsolidationUserPrompt(withLookupIds(turns));
 
   const modelErrors = createModelErrorCapture();
+  let authorizationError: ValidationError | undefined;
   const agent = new Agent({
     initialState: {
-      systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
+      systemPrompt: draft
+        ? `${CONSOLIDATION_SYSTEM_PROMPT}\n\nThis run writes changes to a draft for human review.`
+        : CONSOLIDATION_SYSTEM_PROMPT,
       model: model as never,
       tools: [...(tools as never[]), createDreamEvidenceTool(presented)],
     },
-    streamFn: (m, c, streamOpts) => {
+    streamFn: async (m, c, streamOpts) => {
       const existingSignal = (streamOpts as { signal?: AbortSignal } | undefined)?.signal;
       const options = {
         ...streamOpts,
@@ -257,6 +340,18 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
           ? { signal: existingSignal ? AbortSignal.any([existingSignal, signal]) : signal }
           : {}),
       };
+      if (draft) {
+        options.signal?.throwIfAborted();
+        const authorized = await authorizeEvidence?.(options.signal);
+        options.signal?.throwIfAborted();
+        if (!authorized) {
+          authorizationError = new ValidationError(
+            'Dreaming tool evidence is no longer approved for this model. Check the user or agent settings before retrying.',
+            'configuration_error',
+          );
+          throw authorizationError;
+        }
+      }
       return modelErrors.run(() => streamModelRequest(modelRegistry, m, c, options, auth));
     },
     afterToolCall: preserveMemoryToolFailure,
@@ -278,11 +373,12 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     signal?.throwIfAborted();
-    await agent.prompt(userPrompt);
+    await agent.prompt(prompt);
   } finally {
     signal?.removeEventListener('abort', onAbort);
   }
   signal?.throwIfAborted();
+  if (authorizationError) throw authorizationError;
   const last = agent.state.messages.filter((message) => message.role === 'assistant').at(-1);
   if (last?.role === 'assistant' && (last.stopReason === 'error' || last.stopReason === 'aborted'))
     throw modelErrors.error(
@@ -296,5 +392,11 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
       undefined,
       'A memory tool failed; consolidation may be incomplete. Inspect memory before retrying any writes; the checkpoint was not advanced.',
     );
-  return true;
+  if (draft && (last?.role !== 'assistant' || last.stopReason !== 'stop')) {
+    throw new SafeToolError(
+      'Memory consolidation',
+      undefined,
+      'Draft consolidation did not finish. The draft was not saved and the checkpoint was not advanced.',
+    );
+  }
 }

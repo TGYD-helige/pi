@@ -1,11 +1,17 @@
 import { existsSync, rmSync } from 'node:fs';
-import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDream } from '../dream.js';
+import {
+  discardDreamDraft,
+  dreamProjectKey,
+  readDreamDraft,
+  saveDreamDraft,
+} from '../dream-draft.js';
 import { readDreamingState, writeDreamingState } from '../dreaming-state.js';
 
 const { runConsolidationMock, metadata, openFile, readDirectory } = vi.hoisted(() => ({
@@ -32,13 +38,12 @@ describe('runDream', () => {
   let session: SessionManager;
   let originalAgentDir: string | undefined;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     readDirectory.mockClear();
     metadata.mockClear();
     openFile.mockClear();
     originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-    home = path.join(tmpdir(), 'pi-memory-dream-test');
-    rmSync(home, { recursive: true, force: true });
+    home = await mkdtemp(path.join(tmpdir(), 'pi-memory-dream-test-'));
     process.env.PI_CODING_AGENT_DIR = path.join(home, 'pi-agent');
     sessionDir = path.join(home, 'sessions');
     session = SessionManager.create(home, sessionDir, { id: 'dream-test' });
@@ -495,7 +500,7 @@ describe('runDream', () => {
     await expect(runDream(options)).resolves.toBe(true);
   });
 
-  it('reads global transcripts and keeps tool evidence in the active project', async () => {
+  it('scans previously skipped evidence after switching projects while the global gate stays closed', async () => {
     const projectA = SessionManager.create(path.join(home, 'project-a'), undefined, {
       id: 'project-a',
     });
@@ -504,53 +509,209 @@ describe('runDream', () => {
     });
     appendTurn(projectA, 1);
     appendTurn(projectB, 2);
-    for (const project of [projectA, projectB]) {
-      project.appendMessage(
-        fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'check-runtime' }), {
-          stopReason: 'toolUse',
+    for (const project of [projectA, projectB]) appendEvidence(project);
+
+    const options = {
+      dreaming: {
+        minHoursSinceLastRun: 24,
+        minTurnsSinceLastRun: 2,
+        model: { provider: 'test', model: 'test-model' },
+        toolEvidenceTools: ['check_runtime'],
+      },
+      includeGlobalSessions: true,
+      memoryDir: path.join(home, 'global-memories'),
+      modelRegistry: modelRegistry(),
+    };
+    await expect(runDream({ ...options, sessionDir: projectA.getSessionDir() })).resolves.toBe(
+      true,
+    );
+    const ordinary = runConsolidationMock.mock.calls[0]![0];
+    expect(ordinary.turns).toHaveLength(2);
+    expect(ordinary.turns.map((turn: { sessionId: string }) => turn.sessionId).sort()).toEqual([
+      'project-a',
+      'project-b',
+    ]);
+    expect(ordinary.turns.every((turn: { toolResults?: unknown }) => !turn.toolResults)).toBe(true);
+    const evidenceCall = (index: number, sessionId: string) => {
+      const call = runConsolidationMock.mock.calls[index]![0];
+      expect(call.evidenceDraftProjectKey).toEqual(expect.any(String));
+      expect(call.turns).toEqual([
+        expect.objectContaining({
+          sessionId,
+          toolResults: [expect.objectContaining({ toolName: 'check_runtime' })],
         }),
-      );
-      project.appendMessage({
-        role: 'toolResult',
-        toolName: 'check_runtime',
-        toolCallId: 'check-runtime',
-        content: [{ type: 'text', text: 'Checked.' }],
-        isError: false,
-        timestamp: Date.now(),
-      });
-    }
+      ]);
+      return call.evidenceDraftProjectKey;
+    };
+    const firstProjectKey = evidenceCall(1, 'project-a');
+    const globalProgress = await readDreamingState(options.memoryDir);
+
+    await expect(runDream({ ...options, sessionDir: projectB.getSessionDir() })).resolves.toBe(
+      true,
+    );
+    expect(evidenceCall(2, 'project-b')).not.toBe(firstProjectKey);
+    expect(await readDreamingState(options.memoryDir)).toEqual(globalProgress);
+
+    await expect(runDream({ ...options, sessionDir: projectB.getSessionDir() })).resolves.toBe(
+      false,
+    );
+    expect(runConsolidationMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips evidence discovery when approval is revoked during ordinary consolidation', async () => {
+    const options = evidenceOptions(path.join(home, 'memories'), sessionDir);
+    appendEvidence(session);
+    const refresh = vi.fn().mockResolvedValue({
+      model: options.dreaming.model,
+      toolNames: ['check_runtime'],
+    });
+    runConsolidationMock.mockImplementationOnce(async () => {
+      refresh.mockResolvedValue(undefined);
+      return true;
+    });
 
     await expect(
       runDream({
-        dreaming: {
-          minHoursSinceLastRun: 0,
-          minTurnsSinceLastRun: 2,
-          model: { provider: 'test', model: 'test-model' },
-          toolEvidenceTools: ['check_runtime'],
-        },
-        includeGlobalSessions: true,
-        memoryDir: path.join(home, 'global-memories'),
-        modelRegistry: modelRegistry(),
-        sessionDir: projectA.getSessionDir(),
+        ...options,
+        dreaming: { ...options.dreaming, minTurnsSinceLastRun: 1 },
+        reloadToolEvidenceApproval: refresh,
       }),
     ).resolves.toBe(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(runConsolidationMock).toHaveBeenCalledTimes(1);
+    expect(openFile.mock.calls.filter(([file]) => file === session.getSessionFile())).toHaveLength(
+      1,
+    );
+    expect(
+      (await readDreamingState(options.memoryDir, dreamProjectKey(sessionDir))).lastConsolidatedAt,
+    ).toBeNull();
+  });
 
-    expect(runConsolidationMock).toHaveBeenCalledWith(
+  it('ignores linked session files when scanning active project evidence', async () => {
+    const options = evidenceOptions(path.join(home, 'memories'), sessionDir);
+    const other = SessionManager.create(path.join(home, 'other-project'), undefined, {
+      id: 'linked-session',
+    });
+    appendTurn(other, 2);
+    appendEvidence(other);
+    await symlink(other.getSessionFile()!, path.join(sessionDir, 'linked-session.jsonl'));
+    await writeDreamingState(
+      { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 0 },
+      options.memoryDir,
+    );
+
+    await expect(runDream(options)).resolves.toBe(false);
+    expect(runConsolidationMock).not.toHaveBeenCalled();
+  });
+
+  it('continues past a full page without approved results and waits for draft review', async () => {
+    const options = evidenceOptions(path.join(home, 'memories'), sessionDir);
+    const projectKey = dreamProjectKey(sessionDir);
+    const older = Date.now() - 60_000;
+    await writeDreamingState(
+      { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 0 },
+      options.memoryDir,
+    );
+    for (let index = 1; index < 16; index++) {
+      const plain = SessionManager.create(home, sessionDir, { id: `without-evidence-${index}` });
+      appendTurn(plain, index);
+      await utimes(plain.getSessionFile()!, older / 1000, older / 1000);
+    }
+    await utimes(session.getSessionFile()!, older / 1000, older / 1000);
+    const eligible = SessionManager.create(home, sessionDir, { id: 'with-evidence' });
+    appendTurn(eligible, 17);
+    appendEvidence(eligible);
+
+    await expect(runDream(options)).resolves.toBe(false);
+    expect(runConsolidationMock).not.toHaveBeenCalled();
+    const savedPage = await readDreamingState(options.memoryDir, projectKey);
+    expect(savedPage.scanCursor).toBeDefined();
+
+    const changes = { memory: { before: [], after: ['Keep project notes.'] } };
+    await saveDreamDraft(options.memoryDir, projectKey, changes);
+    const pending = await readDreamDraft(options.memoryDir, projectKey);
+    expect(pending?.changes).toEqual(changes);
+    await expect(runDream(options)).resolves.toBe(false);
+    expect(runConsolidationMock).not.toHaveBeenCalled();
+    expect(await readDreamDraft(options.memoryDir, projectKey)).toEqual(pending);
+    expect(await readDreamingState(options.memoryDir, projectKey)).toEqual(savedPage);
+
+    await discardDreamDraft(options.memoryDir, projectKey, pending!.id);
+    await expect(runDream(options)).resolves.toBe(true);
+    expect(runConsolidationMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        turns: expect.arrayContaining([
-          expect.objectContaining({
-            sessionId: 'project-a',
-            toolResults: [expect.objectContaining({ toolName: 'check_runtime' })],
-          }),
-          expect.objectContaining({ sessionId: 'project-b' }),
-        ]),
+        evidenceDraftProjectKey: projectKey,
+        turns: [expect.objectContaining({ sessionId: 'with-evidence' })],
       }),
     );
-    const turns = runConsolidationMock.mock.calls[0]![0].turns as Array<{
-      sessionId: string;
-      toolResults?: unknown;
-    }>;
-    expect(turns.find((turn) => turn.sessionId === 'project-b')?.toolResults).toBeUndefined();
+    expect((await readDreamingState(options.memoryDir, projectKey)).scanCursor).toBeUndefined();
+  });
+
+  it.each([
+    'failure',
+    'cancellation',
+  ])('keeps eligible evidence available for a retry after %s', async (kind) => {
+    const options = evidenceOptions(path.join(home, 'memories'), sessionDir);
+    const projectKey = dreamProjectKey(sessionDir);
+    await writeDreamingState(
+      { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 0 },
+      options.memoryDir,
+    );
+    appendEvidence(session);
+    const previous = await readDreamingState(options.memoryDir, projectKey);
+    const controller = new AbortController();
+    if (kind === 'cancellation') {
+      runConsolidationMock.mockImplementationOnce(async () => {
+        controller.abort();
+        return true;
+      });
+    } else {
+      runConsolidationMock.mockResolvedValueOnce(false);
+    }
+
+    await expect(runDream({ ...options, signal: controller.signal })).resolves.toBe(false);
+    expect(await readDreamingState(options.memoryDir, projectKey)).toEqual(previous);
+    await expect(runDream(options)).resolves.toBe(true);
+    expect(runConsolidationMock.mock.calls.map(([call]) => call.turns[0].id)).toEqual([
+      runConsolidationMock.mock.calls[0]![0].turns[0].id,
+      runConsolidationMock.mock.calls[0]![0].turns[0].id,
+    ]);
+    expect(
+      (await readDreamingState(options.memoryDir, projectKey)).lastConsolidatedAt,
+    ).not.toBeNull();
+  });
+
+  it('keeps an uncooperative draft request single-flight after the deadline', async () => {
+    const options = evidenceOptions(path.join(home, 'memories'), sessionDir);
+    await writeDreamingState(
+      { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 0 },
+      options.memoryDir,
+    );
+    appendEvidence(session);
+    const projectKey = dreamProjectKey(sessionDir);
+    const before = await readDreamingState(options.memoryDir, projectKey);
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    const timeoutMock = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 120_000 ? deadline.signal : timeout(ms)));
+    let finish!: (completed: boolean) => void;
+    runConsolidationMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+
+    const run = runDream(options);
+    await vi.waitFor(() => expect(runConsolidationMock).toHaveBeenCalledTimes(1));
+    deadline.abort();
+    await expect(run).resolves.toBe(false);
+    expect(runConsolidationMock.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(await readDreamingState(options.memoryDir, projectKey)).toEqual(before);
+    await expect(runDream(options)).resolves.toBe(false);
+    expect(runConsolidationMock).toHaveBeenCalledTimes(1);
+
+    finish(true);
+    await vi.waitFor(() => expect(existsSync(`${options.memoryDir}.lock`)).toBe(false));
+    timeoutMock.mockRestore();
+    await expect(runDream(options)).resolves.toBe(true);
+    expect(runConsolidationMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -558,19 +719,7 @@ describe('runDream', () => {
     'approved-active',
     'other-active',
   ])('keeps normal model selection when checking tool evidence permission (%s)', async (selection) => {
-    session.appendMessage(
-      fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'check-runtime' }), {
-        stopReason: 'toolUse',
-      }),
-    );
-    session.appendMessage({
-      role: 'toolResult',
-      toolName: 'check_runtime',
-      toolCallId: 'check-runtime',
-      content: [{ type: 'text', text: 'Checked.' }],
-      isError: false,
-      timestamp: Date.now(),
-    });
+    appendEvidence(session);
     const registry = modelRegistry();
     registry.hasConfiguredAuth.mockReturnValue(selection === 'default');
     const provider = selection === 'other-active' ? 'other' : 'approved';
@@ -594,10 +743,16 @@ describe('runDream', () => {
 
     const [{ modelConfig, turns }] = runConsolidationMock.mock.calls[0]!;
     expect(modelConfig).toEqual(expectedModel);
+    expect(turns[0].toolResults).toBeUndefined();
     if (selection === 'approved-active') {
-      expect(turns[0].toolResults).toMatchObject([{ toolName: 'check_runtime' }]);
+      expect(runConsolidationMock).toHaveBeenCalledTimes(2);
+      expect(runConsolidationMock.mock.calls[1]![0]).toMatchObject({
+        modelConfig: expectedModel,
+        evidenceDraftProjectKey: dreamProjectKey(sessionDir),
+        turns: [{ toolResults: [{ toolName: 'check_runtime' }] }],
+      });
     } else {
-      expect(turns[0].toolResults).toBeUndefined();
+      expect(runConsolidationMock).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -814,6 +969,36 @@ function modelRegistry() {
     hasConfiguredAuth: vi.fn((_model: unknown) => true),
     streamSimple: vi.fn(),
   };
+}
+
+function evidenceOptions(memoryDir: string, sessionDir: string) {
+  return {
+    dreaming: {
+      minHoursSinceLastRun: 24,
+      minTurnsSinceLastRun: 2,
+      model: { provider: 'test', model: 'test-model' },
+      toolEvidenceTools: ['check_runtime'],
+    },
+    memoryDir,
+    modelRegistry: modelRegistry(),
+    sessionDir,
+  };
+}
+
+function appendEvidence(session: SessionManager) {
+  session.appendMessage(
+    fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'check-runtime' }), {
+      stopReason: 'toolUse',
+    }),
+  );
+  session.appendMessage({
+    role: 'toolResult',
+    toolName: 'check_runtime',
+    toolCallId: 'check-runtime',
+    content: [{ type: 'text', text: 'Checked.' }],
+    isError: false,
+    timestamp: Date.now(),
+  });
 }
 
 function appendTurn(session: SessionManager, index: number, timestamp = Date.parse('2020-01-01')) {

@@ -91,9 +91,19 @@ Session frequency counts the first search attempt even when it returns no matche
 
 When `autoRecall` is `false`, no automatic search is started and `recallFrequency` has no runtime effect. It does not affect manual `mem0_memory` or `/mem0 search` calls.
 
-Set `minRecallScore` to a finite number to inject only automatic recall results whose backend score meets or exceeds it. With a threshold configured, results without a finite score are skipped. An omitted threshold preserves the existing behavior. Choose a threshold for the configured backend and embedding model. The filter uses the scores already returned by search and adds no model request. An invalid threshold disables automatic recall for the session and reports a warning. Capture, pending replay, and manual searches remain available. The threshold is ignored when automatic recall is off.
+To limit automatic recall by backend score, set a finite `minRecallScore` in the top-level `pi-memory-mem0-recall` section of `settings.json`.
 
-Before starting an older version that lacks `minRecallScore`, remove that key from the effective settings. Then resume the original sessions to replay pending captures. Older versions include the key in the capture identity hash. Removing it allows those versions to match and replay existing entries when the other capture settings are unchanged.
+```json
+{
+  "pi-memory-mem0-recall": {
+    "minRecallScore": 0.8
+  }
+}
+```
+
+Automatic recall injects results with a finite score at or above the threshold. Leave the setting unset to include unscored results. Choose a threshold for the configured backend and embedding model. The filter uses the scores already returned by search and adds no model request. A malformed recall section or an invalid threshold disables automatic recall for the session and reports a warning. Capture, pending replay, and manual searches remain available. The threshold is ignored when automatic recall is off.
+
+Older versions with durable capture ignore the recall section and can replay pending captures when you resume the original session with the same capture settings. If you tried the preview with `pi-memory-mem0.minRecallScore`, move that key to `pi-memory-mem0-recall` in each settings file where you added it.
 
 ## Architecture (Embedded Mode)
 
@@ -320,7 +330,6 @@ The configured vector store always owns persistence. To request an intentionally
 | `agentId` | string | — | Optional agent scope. Supports environment interpolation |
 | `userIdScope` | `"project"` \| `"exact"` | `"project"` | Append the cwd hash or use `userId` verbatim |
 | `topK` | integer greater than `0` | `5` | Max results for automatic recall and `mem0_memory` search; use `autoRecall: false` to disable automatic recall |
-| `minRecallScore` | finite number | unset | Minimum backend score for automatic injection only. Unscored results are skipped when set. |
 | `useRegistryKeys` | boolean | `true` | Whether OSS mode resolves keys from pi registry |
 | `oss.customInstructions` | string | — | Additional Mem0 fact-extraction instructions; does not modify pi's system prompt |
 | `oss.llm` | object | DeepSeek `deepseek-flash` | OSS extraction model |
@@ -329,6 +338,8 @@ The configured vector store always owns persistence. To request an intentionally
 | `oss.historyStore` | object | SQLite at `<home>/memories/mem0-history.db` | Custom mem0 history store config |
 | `oss.historyDbPath` | string | `<home>/memories/mem0-history.db` | Shortcut for SQLite history DB path |
 | `oss.disableHistory` | boolean | `false` | Disable mem0 operation history |
+
+The separate `pi-memory-mem0-recall` section accepts the optional finite number `minRecallScore` for automatic injection.
 
 Embedded and self-hosted modes read and write the exact `userId` + `agentId` scope; Platform mode reads the user and agent entity scopes with OR because Mem0 Platform stores them as separate records. Existing memories with a null `agent_id` are not backfilled automatically.
 

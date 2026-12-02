@@ -64,8 +64,6 @@ export interface Mem0ExtensionConfig {
   userIdScope?: MemoryUserIdScope;
   /** Max results for automatic recall and mem0_memory search. Must be an integer greater than 0. Default: 5 */
   topK?: number;
-  /** Minimum backend score for automatic recall; unset keeps all matches. */
-  minRecallScore?: number;
 
   /**
    * When true (default), embedded mode will attempt to resolve API keys from

@@ -9,6 +9,8 @@ export const ENTRY_DELIMITER = '\n§\n';
 
 export type MemoryTarget = 'memory' | 'user';
 
+export type MemoryDraftChange = { before: string[]; after: string[] };
+
 export type MemoryStoreOptions = {
   /** Directory where MEMORY.md and USER.md live. */
   dir: string;
@@ -289,6 +291,33 @@ export class MemoryStore {
     return this.successResponse(target);
   }
 
+  /** Apply a reviewed snapshot only while the live entries still match its base. */
+  async applyDreamChange(
+    target: MemoryTarget,
+    { before, after }: MemoryDraftChange,
+  ): Promise<'applied' | 'already_applied' | 'conflict' | 'invalid'> {
+    if (!isCanonicalMemoryEntries(before) || !isCanonicalMemoryEntries(after)) return 'invalid';
+    return this.withFileLock(target, async () => {
+      const drift = await this.reloadTarget(target);
+      if (drift) return 'conflict';
+      const current = this.entriesFor(target);
+      if (sameMemoryEntries(current, after)) return 'already_applied';
+      if (!sameMemoryEntries(current, before)) return 'conflict';
+
+      const content = after.join(ENTRY_DELIMITER);
+      const existing = new Set(current);
+      if (
+        content.length > this.charLimit(target) ||
+        after.some((entry) => !existing.has(entry) && firstThreatMessage(entry, 'strict'))
+      )
+        return 'invalid';
+
+      await writeFileAtomic(this.pathFor(target), content, { mode: 0o600 });
+      this.setEntries(target, [...after]);
+      return 'applied';
+    });
+  }
+
   // -- internals -----------------------------------------------------------
 
   private pathFor(target: MemoryTarget): string {
@@ -449,6 +478,24 @@ function dedupe<T>(arr: T[]): T[] {
   return Array.from(new Set(arr));
 }
 
+export function sameMemoryEntries(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((entry, index) => entry === b[index]);
+}
+
+export function isCanonicalMemoryEntries(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  for (const entry of value) {
+    if (
+      typeof entry !== 'string' ||
+      entry.length === 0 ||
+      entry !== entry.trim() ||
+      entry.includes(ENTRY_DELIMITER)
+    )
+      return false;
+  }
+  return new Set(value).size === value.length;
+}
+
 async function readEntriesFile(p: string): Promise<string[]> {
   let raw: string;
   try {
@@ -511,13 +558,24 @@ function driftError(filePath: string, bakPath: string): MemoryDriftError {
   };
 }
 
-export async function writeFileAtomic(target: string, content: string): Promise<void> {
+export async function writeFileAtomic(
+  target: string,
+  content: string,
+  { mode, signal }: { mode?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+  signal?.throwIfAborted();
   const dir = path.dirname(target);
   // ensure the dir exists synchronously before tempfile creation
   mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.mem_${randomBytes(6).toString('hex')}.tmp`);
+  const file = await fs.open(tmp, 'wx', mode);
   try {
-    await fs.writeFile(tmp, content, { encoding: 'utf-8' });
+    try {
+      await fs.writeFile(file, content, { encoding: 'utf-8', signal });
+    } finally {
+      await file.close();
+    }
+    signal?.throwIfAborted();
     await fs.rename(tmp, target);
   } catch (err) {
     try {
