@@ -2,7 +2,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dreamProjectKey, readDreamDraft, saveDreamDraft } from '../dream-draft.js';
 import memoryExtension from '../extension.js';
 import { MemoryStore } from '../store.js';
 
@@ -23,78 +22,6 @@ describe('memoryExtension', () => {
 
   afterEach(() => {
     rmSync(TEST_ROOT, { recursive: true, force: true });
-  });
-
-  it('reviews and applies a Dreaming draft only for the active project and exact ID', async () => {
-    const dir = path.join(TEST_ROOT, 'dream-draft');
-    const projectDir = path.join(dir, 'sessions');
-    let sessionDir = projectDir;
-    const eventHandlers: Record<string, (event: unknown, ctx: unknown) => Promise<void>> = {};
-    const commands: Record<string, { handler: (args: string, ctx: unknown) => Promise<void> }> = {};
-    const pi = {
-      on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => {
-        eventHandlers[event] = handler;
-      },
-      registerTool: vi.fn(),
-      registerCommand: (name: string, command: (typeof commands)[string]) => {
-        commands[name] = command;
-      },
-      appendEntry: vi.fn(),
-    };
-    const ctx = {
-      cwd: dir,
-      sessionManager: {
-        getSessionDir: () => sessionDir,
-        getBranch: () => [],
-        getEntries: () => [],
-        getSessionId: () => 'draft-review-test',
-      },
-      ui: { notify: vi.fn(), setStatus: vi.fn() },
-      modelRegistry: {},
-    };
-    const store = new MemoryStore({ dir });
-    memoryExtension(pi as never, {
-      store,
-      dreaming: { model: { provider: 'fixture', model: 'dream' }, toolEvidenceTools: ['check'] },
-    });
-    await eventHandlers.session_start!({}, ctx);
-    const command = commands.memory!;
-
-    await command.handler('dream', ctx);
-
-    expect(ctx.ui.notify).toHaveBeenCalledWith('No Dreaming draft for this project.', 'info');
-    const existing = 'The cache uses the first schema.';
-    const proposed = 'The cache uses the second schema.';
-    await store.add('memory', existing);
-    const projectKey = dreamProjectKey(projectDir);
-    await saveDreamDraft(dir, projectKey, { memory: { before: [existing], after: [proposed] } });
-    const draft = await readDreamDraft(dir, projectKey);
-    expect(draft).toBeDefined();
-    const id = draft!.id;
-
-    runDreamMock.mockResolvedValueOnce(true);
-    await eventHandlers.session_start!({}, ctx);
-    await vi.waitFor(() =>
-      expect(ctx.ui.notify).toHaveBeenCalledWith(
-        'Dreaming draft ready for review. Run /memory dream.',
-        'info',
-      ),
-    );
-    await command.handler('dream', ctx);
-    expect(ctx.ui.notify).toHaveBeenLastCalledWith(
-      expect.stringContaining(`${existing}"\nProposed\n"${proposed}`),
-      'info',
-    );
-    await command.handler('dream apply other-draft memory', ctx);
-    expect((await store.read('memory')).entries).toEqual([existing]);
-    sessionDir = path.join(dir, 'other-project');
-    await command.handler(`dream apply ${id} memory`, ctx);
-    expect((await store.read('memory')).entries).toEqual([existing]);
-
-    sessionDir = projectDir;
-    await command.handler(`dream apply ${id} memory`, ctx);
-    expect((await store.read('memory')).entries).toEqual([proposed]);
-    expect(await readDreamDraft(dir, projectKey)).toBeUndefined();
   });
 
   it('starts dreaming and ignores late failures after session shutdown', async () => {

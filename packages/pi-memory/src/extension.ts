@@ -13,13 +13,6 @@ import {
   type ExtractionRunner,
 } from './background-extraction.js';
 import { type DreamingConfig, runDream } from './dream.js';
-import {
-  applyDreamDraft,
-  type DreamDraft,
-  discardDreamDraft,
-  dreamProjectKey,
-  readDreamDraft,
-} from './dream-draft.js';
 import { MEMORY_GUIDANCE } from './guidance.js';
 import { MemoryStore } from './store.js';
 import { scanForThreats } from './threat-patterns.js';
@@ -29,100 +22,6 @@ const SETTINGS_KEY = 'pi-memory';
 const STATUS_KEY = 'pi-memory';
 const SNAPSHOT_ENTRY = 'pi-memory:system-prompt-snapshot';
 const MAX_SNAPSHOT_CHARS = 50_000;
-const MAX_DRAFT_PREVIEW_BYTES = 50 * 1024;
-const DRAFT_COMMAND = 'Usage: /memory dream [apply <id> <memory|user> | discard <id>]';
-
-function formatDraftEntries(entries: string[]): string[] {
-  if (entries.length === 0) return ['(empty)'];
-  return entries.map((entry) =>
-    JSON.stringify(entry).replace(
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-      (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`,
-    ),
-  );
-}
-
-function formatDraftPreview(draft: DreamDraft): string {
-  const lines = [`Dreaming draft ${draft.id}`];
-  for (const target of ['memory', 'user'] as const) {
-    const change = draft.changes[target];
-    if (!change || draft.applied.includes(target)) continue;
-    lines.push(
-      '',
-      target === 'memory' ? 'MEMORY.md' : 'USER.md',
-      'Before',
-      ...formatDraftEntries(change.before),
-      'Proposed',
-      ...formatDraftEntries(change.after),
-      `Apply with /memory dream apply ${draft.id} ${target}`,
-    );
-  }
-  lines.push('', `Discard pending changes with /memory dream discard ${draft.id}`);
-  return lines.join('\n');
-}
-
-async function handleDreamCommand(args: string, ctx: ExtensionContext, store: MemoryStore) {
-  const sessionDir = ctx.sessionManager.getSessionDir();
-  if (!sessionDir) {
-    ctx.ui.notify('This session has no project history directory.', 'warning');
-    return;
-  }
-  const projectKey = dreamProjectKey(sessionDir);
-  try {
-    if (!args) {
-      const draft = await readDreamDraft(store.dir, projectKey);
-      if (!draft) {
-        ctx.ui.notify('No Dreaming draft for this project.', 'info');
-        return;
-      }
-      const preview = formatDraftPreview(draft);
-      if (Buffer.byteLength(preview) > MAX_DRAFT_PREVIEW_BYTES) {
-        ctx.ui.notify(
-          `Dreaming draft ${draft.id} exceeds the preview limit. Discard it with /memory dream discard ${draft.id}.`,
-          'warning',
-        );
-        return;
-      }
-      ctx.ui.notify(preview, 'info');
-      return;
-    }
-    const [action, id, target, ...extra] = args.split(/\s+/);
-    if (action === 'discard' && id && target === undefined) {
-      const discarded = await discardDreamDraft(store.dir, projectKey, id);
-      ctx.ui.notify(
-        discarded ? 'Dreaming draft discarded.' : 'No matching Dreaming draft for this project.',
-        discarded ? 'info' : 'warning',
-      );
-      return;
-    }
-    if (action !== 'apply' || !id || (target !== 'memory' && target !== 'user') || extra.length) {
-      ctx.ui.notify(DRAFT_COMMAND, 'warning');
-      return;
-    }
-    const result = await applyDreamDraft(store, projectKey, id, target);
-    const messages = {
-      applied: 'Dreaming draft applied to',
-      already_applied: 'Dreaming draft was already applied to',
-      missing: 'No matching Dreaming draft for this project.',
-      target_missing: 'This Dreaming draft has no changes for that target.',
-      conflict:
-        'Memory changed after this draft was created. Review current memory before editing.',
-      invalid: 'This Dreaming draft exceeds the current memory limits or contains invalid entries.',
-    };
-    if (result === 'applied' || result === 'already_applied') {
-      ctx.ui.notify(
-        `${messages[result]} ${target === 'memory' ? 'MEMORY.md' : 'USER.md'}.`,
-        'info',
-      );
-    } else {
-      ctx.ui.notify(messages[result], 'warning');
-    }
-  } catch (error) {
-    const failure = describeToolError('Manage Dreaming draft', error);
-    console.error(`[pi-memory] Dreaming draft command failed (${failure.errorCategory})`);
-    ctx.ui.notify(failure.error, 'warning');
-  }
-}
 
 function captureSnapshot(store: MemoryStore): string {
   const memory = store.formatForSystemPrompt('memory');
@@ -298,42 +197,31 @@ export default function memoryExtension(
         });
         return getToolEvidenceApproval(settings.dreaming);
       };
-      const evidenceMemoryLimits = {
-        memoryCharLimit: store.memoryCharLimit,
-        userCharLimit: store.userCharLimit,
-      };
-      const memoryDir = store.dir;
-      const sessionDir = ctx.sessionManager.getSessionDir();
       void runDream({
         includeGlobalSessions:
           !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
-        memoryDir,
+        memoryDir: store.dir,
         modelRegistry: ctx.modelRegistry as never,
         ...(ctx.model ? { currentModel: ctx.model } : {}),
-        sessionDir,
+        sessionDir: ctx.sessionManager.getSessionDir(),
         ...(config.dreaming ? { dreaming } : {}),
         ...(toolEvidenceApproval
           ? {
               toolEvidenceApproval,
-              evidenceMemoryLimits,
+              evidenceMemoryLimits: {
+                memoryCharLimit: store.memoryCharLimit,
+                userCharLimit: store.userCharLimit,
+              },
               ...(injectedConfig?.dreaming ? {} : { reloadToolEvidenceApproval }),
             }
           : {}),
         signal,
-      })
-        .then(async (completed) => {
-          if (!completed || !toolEvidenceApproval || !sessionDir || signal.aborted) return;
-          const draft = await readDreamDraft(memoryDir, dreamProjectKey(sessionDir));
-          if (draft && !signal.aborted) {
-            ctx.ui.notify('Dreaming draft ready for review. Run /memory dream.', 'info');
-          }
-        })
-        .catch((error) => {
-          if (signal.aborted) return;
-          const failure = describeToolError('Background memory dream', error);
-          console.error(`[pi-memory] ${failure.errorCategory}: ${failure.error}`);
-          ctx.ui.notify(failure.error, 'warning');
-        });
+      }).catch((error) => {
+        if (signal.aborted) return;
+        const failure = describeToolError('Background memory dream', error);
+        console.error(`[pi-memory] ${failure.errorCategory}: ${failure.error}`);
+        ctx.ui.notify(failure.error, 'warning');
+      });
     } catch (err) {
       ctx.ui.setStatus(STATUS_KEY, 'memory: unavailable');
       const failure = describeToolError('Initialize memory', err);
@@ -384,10 +272,9 @@ export default function memoryExtension(
   });
 
   pi.registerCommand('memory', {
-    description:
-      'Manage persistent memory. Subcommands: status, read, add, replace, remove, dream.',
+    description: 'Manage persistent memory. Subcommands: status, read, add, replace, remove.',
     getArgumentCompletions: (prefix) => {
-      const subcommands = ['status', 'read', 'add', 'replace', 'remove', 'dream'];
+      const subcommands = ['status', 'read', 'add', 'replace', 'remove'];
       const matches = subcommands.filter((s) => s.startsWith(prefix.trim().toLowerCase()));
       return matches.map((s) => ({ label: s, value: s }));
     },
@@ -402,11 +289,6 @@ export default function memoryExtension(
       const rest = parts.slice(1).join(' ').trim();
 
       switch (subcommand) {
-        case 'dream': {
-          await handleDreamCommand(rest, ctx, store);
-          break;
-        }
-
         case 'status': {
           const memResult = await store.read('memory');
           const userResult = await store.read('user');
@@ -513,7 +395,7 @@ export default function memoryExtension(
 
         default:
           ctx.ui.notify(
-            'Unknown subcommand. Available: status, read, add, replace, remove, dream.',
+            'Unknown subcommand. Available: status, read, add, replace, remove.',
             'warning',
           );
       }

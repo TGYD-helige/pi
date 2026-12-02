@@ -19,7 +19,6 @@ import {
   runConsolidation,
 } from '../consolidation.js';
 import { runDream } from '../dream.js';
-import { dreamProjectKey, readDreamDraft } from '../dream-draft.js';
 import { MemoryStore } from '../store.js';
 
 describe('consolidation', () => {
@@ -79,7 +78,7 @@ describe('consolidation', () => {
     it.each([
       false,
       true,
-    ])('cancels an in-flight Agent without publishing a late write (draft: %s)', async (draft) => {
+    ])('cancels an in-flight Agent without applying a late write (outcomes: %s)', async (includeOutcomes) => {
       const provider = registerFauxProvider({ provider: 'pi-memory-cancel-consolidation' });
       const model = provider.getModel();
       const controller = new AbortController();
@@ -93,26 +92,8 @@ describe('consolidation', () => {
         entered = resolve;
       });
       provider.setResponses([
-        ...(draft
-          ? [
-              () =>
-                fauxAssistantMessage(
-                  fauxToolCall('memory_add', {
-                    target: 'memory',
-                    content: 'The example project uses Node 24.',
-                  }),
-                  { stopReason: 'toolUse' },
-                ),
-            ]
-          : []),
-        async (context, options) => {
+        async (_context, options) => {
           providerSignal = options?.signal;
-          if (draft)
-            expect(context.messages.at(-1)).toMatchObject({
-              role: 'toolResult',
-              toolName: 'memory_add',
-              isError: false,
-            });
           entered();
           await blocked;
           return fauxAssistantMessage(
@@ -123,13 +104,10 @@ describe('consolidation', () => {
         () => fauxAssistantMessage('Saved.'),
       ]);
       try {
-        const projectKey = dreamProjectKey(memoryDir);
         const pending = runConsolidation({
           memoryDir,
-          ...(draft
-            ? { evidenceDraftProjectKey: projectKey, authorizeEvidence: async () => true }
-            : {}),
-          turns: draft
+          ...(includeOutcomes ? { authorizeEvidence: async () => true } : {}),
+          turns: includeOutcomes
             ? [
                 {
                   id: 'verify',
@@ -139,9 +117,7 @@ describe('consolidation', () => {
                   assistantMessage: 'Checked.',
                   createdAt: '2026-06-20T10:00:00Z',
                   model: { provider: model.provider, model: model.id },
-                  toolResults: [
-                    { toolName: 'check_runtime', isError: false, excerpt: 'Required Node 24.' },
-                  ],
+                  toolResults: [{ toolName: 'check_runtime', isError: false }],
                 },
               ]
             : [],
@@ -160,7 +136,6 @@ describe('consolidation', () => {
         await expect(readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8')).rejects.toMatchObject({
           code: 'ENOENT',
         });
-        if (draft) await expect(readDreamDraft(memoryDir, projectKey)).resolves.toBeUndefined();
         expect(cancelled).toBe(true);
       } finally {
         release();
@@ -174,7 +149,6 @@ describe('consolidation', () => {
     ])('stops before replaying tool evidence when authorization is %s', async (reason) => {
       const provider = registerFauxProvider({ provider: 'pi-memory-evidence-approval' });
       const model = provider.getModel();
-      const projectKey = dreamProjectKey(memoryDir);
       const controller = new AbortController();
       let approved = true;
       const authorizeEvidence = vi.fn(async (signal?: AbortSignal) => {
@@ -186,7 +160,7 @@ describe('consolidation', () => {
       });
       provider.setResponses([
         (context) => {
-          expect(JSON.stringify(context.messages)).not.toContain('Required Node major: 24.');
+          expect(JSON.stringify(context.messages)).not.toContain('check_runtime');
           approved = false;
           return fauxAssistantMessage(
             fauxToolCall('dream_read_evidence', { sessionId: 'session', turnId: 'verify' }),
@@ -199,7 +173,6 @@ describe('consolidation', () => {
         await expect(
           runConsolidation({
             memoryDir,
-            evidenceDraftProjectKey: projectKey,
             authorizeEvidence,
             signal: controller.signal,
             turns: [
@@ -211,13 +184,7 @@ describe('consolidation', () => {
                 assistantMessage: 'Checked.',
                 createdAt: '2026-06-20T10:00:00Z',
                 model: { provider: model.provider, model: model.id },
-                toolResults: [
-                  {
-                    toolName: 'check_runtime',
-                    isError: false,
-                    excerpt: 'Required Node major: 24.',
-                  },
-                ],
+                toolResults: [{ toolName: 'check_runtime', isError: false }],
               },
             ],
             modelConfig: { provider: model.provider, model: model.id },
@@ -233,7 +200,9 @@ describe('consolidation', () => {
         );
         expect(authorizeEvidence).toHaveBeenCalledTimes(2);
         expect(provider.state.callCount).toBe(1);
-        await expect(readDreamDraft(memoryDir, projectKey)).resolves.toBeUndefined();
+        await expect(readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8')).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
       } finally {
         provider.unregister();
       }
@@ -267,26 +236,77 @@ describe('consolidation', () => {
       }
     });
 
-    it('executes memory tools and preserves their results through the real Agent loop', async () => {
+    it('uses the configured live memory limit during the evidence pass', async () => {
+      const provider = registerFauxProvider({ provider: 'pi-memory-limited-consolidation' });
+      const model = provider.getModel();
+      provider.setResponses([
+        () =>
+          fauxAssistantMessage(
+            fauxToolCall('memory_add', {
+              target: 'memory',
+              content: 'The project requires versioned backend contracts.',
+            }),
+            { stopReason: 'toolUse' },
+          ),
+        () => fauxAssistantMessage('Finished.'),
+      ]);
+      try {
+        await expect(
+          runConsolidation({
+            memoryDir,
+            memoryLimits: { memoryCharLimit: 40, userCharLimit: 100 },
+            authorizeEvidence: async () => true,
+            turns: [
+              {
+                id: 'verify',
+                sessionId: 'session',
+                conversationId: 'session',
+                userMessage: 'For the record, our project requires versioned backend contracts.',
+                assistantMessage: 'Understood.',
+                createdAt: '2026-06-20T10:00:00Z',
+                model: { provider: model.provider, model: model.id },
+                toolResults: [{ toolName: 'check_contracts', isError: false }],
+              },
+            ],
+            modelConfig: { provider: model.provider, model: model.id },
+            modelRegistry: {
+              find: () => model,
+              getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+            },
+          }),
+        ).rejects.toThrow(/memory tool failed/);
+        const live = new MemoryStore({ dir: memoryDir });
+        expect((await live.read('memory')).entries).toEqual([]);
+      } finally {
+        provider.unregister();
+      }
+    });
+
+    it('persists an explicit user correction through the normal consolidation loop', async () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-test' });
       const model = provider.getModel();
-      const authorizeEvidence = vi.fn(async () => false);
+      const store = new MemoryStore({ dir: memoryDir });
+      const before = 'The user normally prefers PDF reports.';
+      const after = 'The user normally prefers plain text reports.';
+      const correction = 'Correction for future reports: I normally want plain text, not PDF.';
+      await store.add('user', before);
       provider.setResponses([
         (context, options) => {
           expect(getCurrentSystemPrompt(context.messages)).toBe(CONSOLIDATION_SYSTEM_PROMPT);
           expect(getCurrentTools(context.messages).map((tool) => tool.name)).toContain(
-            'memory_add',
+            'memory_replace',
           );
           expect(options).toMatchObject({ apiKey: 'test-key' });
+          expect(JSON.stringify(context.messages)).toContain(correction);
           return fauxAssistantMessage(
-            fauxToolCall('memory_add', { target: 'memory', content: 'The project uses Node 24.' }),
+            fauxToolCall('memory_replace', { target: 'user', oldText: before, newContent: after }),
             { stopReason: 'toolUse' },
           );
         },
         (context) => {
           expect(context.messages.at(-1)).toMatchObject({
             role: 'toolResult',
-            toolName: 'memory_add',
+            toolName: 'memory_replace',
             isError: false,
           });
           return fauxAssistantMessage('Saved.');
@@ -296,8 +316,17 @@ describe('consolidation', () => {
         expect(
           await runConsolidation({
             memoryDir,
-            turns: [],
-            authorizeEvidence,
+            turns: [
+              {
+                id: 'turn',
+                sessionId: 'session',
+                conversationId: 'session',
+                userMessage: correction,
+                assistantMessage: 'Understood.',
+                createdAt: '2026-06-20T10:00:00Z',
+                model: { provider: model.provider, model: model.id },
+              },
+            ],
             modelConfig: { provider: model.provider, model: model.id },
             modelRegistry: {
               find: () => model,
@@ -305,35 +334,19 @@ describe('consolidation', () => {
             },
           }),
         ).toBe(true);
-        expect(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8')).toContain(
-          'The project uses Node 24.',
-        );
+        expect(await readFile(path.join(memoryDir, 'USER.md'), 'utf8')).toBe(after);
         expect(provider.state.callCount).toBe(2);
-        expect(authorizeEvidence).not.toHaveBeenCalled();
       } finally {
         provider.unregister();
       }
     });
 
-    it.each([
-      'allowed',
-      'unavailable',
-      'disabled',
-      'model-error',
-    ])('keeps approved evidence changes in a separate completed draft (%s)', async (mode) => {
-      const available = mode !== 'unavailable';
+    it('exposes only recorded execution status from matched approved calls in the project pass', async () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-dream-evidence' });
       const model = provider.getModel();
       const sessionDir = path.join(memoryDir, 'sessions');
       const session = SessionManager.create(memoryDir, sessionDir);
       const timestamp = Date.now();
-      session.appendMessage({ role: 'user', content: 'Earlier request.', timestamp });
-      session.appendMessage(
-        fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'earlier-call' }), {
-          stopReason: 'toolUse',
-          timestamp,
-        }),
-      );
       const turnId = session.appendMessage({
         role: 'user',
         content: 'Verify the project Node requirement.',
@@ -342,174 +355,76 @@ describe('consolidation', () => {
       session.appendMessage(
         fauxAssistantMessage(
           [
-            ...Array.from({ length: 3 }, (_, i) =>
-              fauxToolCall(
-                i === 2 ? 'status_only' : 'prepare_runtime',
-                {},
-                { id: `prepare-runtime-${i}` },
-              ),
-            ),
-            fauxToolCall('check_runtime', {}, { id: 'check-runtime' }),
-            fauxToolCall('unapproved_tool', {}, { id: 'unapproved-tool' }),
-            fauxToolCall('check_runtime', {}, { id: 'ambiguous-call' }),
-            fauxToolCall('check_runtime', {}, { id: 'ambiguous-call' }),
+            fauxToolCall('check_runtime', { query: 'Original arguments.' }, { id: 'runtime' }),
+            fauxToolCall('check_status', {}, { id: 'status' }),
+            fauxToolCall('unapproved_tool', {}, { id: 'other' }),
           ],
           { stopReason: 'toolUse', timestamp },
         ),
       );
-      for (let i = 0; i < 3; i++) {
-        session.appendMessage({
-          role: 'toolResult',
-          toolName: i === 2 ? 'status_only' : 'prepare_runtime',
-          toolCallId: `prepare-runtime-${i}`,
-          content: i === 2 ? [] : [{ type: 'text', text: `Preparation step ${i}` }],
-          isError: i === 2,
-          timestamp,
-        });
-      }
-      session.appendMessage({
-        role: 'toolResult',
-        toolName: 'check_runtime',
-        toolCallId: 'check-runtime',
-        content: [
-          { type: 'text', text: 'Required Node major: 24. {"token":"private-fixture-token"}' },
-        ],
-        isError: false,
-        timestamp,
-      });
-      session.appendMessage({
-        role: 'toolResult',
-        toolName: 'unapproved_tool',
-        toolCallId: 'unapproved-tool',
-        content: [{ type: 'text', text: 'Unapproved result' }],
-        isError: false,
-        timestamp,
-      });
-      for (const [toolCallId, toolName, text] of [
-        ['orphaned-call', 'check_runtime', 'Orphaned result'],
-        ['check-runtime', 'check_runtime', 'Duplicate result'],
-        ['unapproved-tool', 'check_runtime', 'Mismatched result'],
-        ['earlier-call', 'check_runtime', 'Earlier turn result'],
-        ['ambiguous-call', 'check_runtime', 'Ambiguous invocation result'],
+      for (const [toolName, toolCallId, isError] of [
+        ['check_runtime', 'runtime', false],
+        ['check_status', 'status', true],
+        ['check_status', 'orphan', false],
+        ['unapproved_tool', 'other', false],
       ] as const) {
         session.appendMessage({
           role: 'toolResult',
           toolName,
           toolCallId,
-          content: [{ type: 'text', text }],
-          isError: false,
+          content: [{ type: 'text', text: 'Unverified result text.' }],
+          details: { output: 'Original output.' },
+          isError,
           timestamp,
         });
       }
-      session.appendMessage(
-        fauxAssistantMessage('I checked the project requirement. api_key=assistant-test-only'),
-      );
-      const store = new MemoryStore({ dir: memoryDir });
-      await store.add('memory', 'The project requires Node 22.');
-      await store.add('user', 'The user prefers concise release notes.');
+      session.appendMessage(fauxAssistantMessage('I checked the project requirement.'));
       provider.setResponses([
-        ...(mode === 'disabled'
-          ? []
-          : [
-              (context: Context) => {
-                const prompt = JSON.stringify(context.messages);
-                expect(prompt).toContain(turnId);
-                expect(prompt).not.toMatch(/\[tools\]|Required Node major: 24/);
-                return fauxAssistantMessage('No direct transcript changes.');
-              },
-            ]),
         (context) => {
           const prompt = JSON.stringify(context.messages);
           expect(prompt).toContain(turnId);
-          expect(prompt).not.toContain('Required Node major: 24');
-          expect(prompt).not.toContain('assistant-test-only');
+          expect(prompt).not.toContain('[tools]');
+          return fauxAssistantMessage('No transcript changes.');
+        },
+        (context) => {
+          expect(JSON.stringify(context.messages)).toContain(`turn ${turnId} [tools]`);
           return fauxAssistantMessage(
-            fauxToolCall('dream_read_evidence', {
-              sessionId: available ? session.getSessionId() : 'other-session',
-              turnId,
-            }),
+            fauxToolCall('dream_read_evidence', { sessionId: session.getSessionId(), turnId }),
             { stopReason: 'toolUse' },
           );
         },
         (context) => {
-          const result = JSON.stringify(context.messages.at(-1));
-          if (!available) {
-            expect(context.messages.at(-1)).toMatchObject({
-              isError: false,
-              content: [{ text: '{"kind":"turn_unavailable"}' }],
-            });
-            expect(result).not.toContain('Required Node major: 24');
-            return fauxAssistantMessage('The original memory was preserved.');
+          const result = context.messages.at(-1);
+          if (result?.role !== 'toolResult' || result.content[0]?.type !== 'text') {
+            throw new Error('Expected text evidence');
           }
-          if (mode === 'disabled') {
-            expect(context.messages.at(-1)).toMatchObject({
-              content: [{ text: expect.stringContaining('"toolResults":[]') }],
-            });
-            return fauxAssistantMessage('The original memory was preserved.');
-          }
-          expect(result).not.toMatch(
-            /unapproved_tool|Orphaned result|Duplicate result|Mismatched result|Earlier turn result|Ambiguous invocation result/,
+          expect(JSON.parse(result.content[0].text).toolResults).toEqual([
+            { toolName: 'check_runtime', isError: false },
+            { toolName: 'check_status', isError: true },
+          ]);
+          expect(JSON.stringify(context.messages)).not.toMatch(
+            /Unverified result text|Original output|Original arguments/,
           );
-          expect(result).toContain('check_runtime');
-          expect(result).not.toContain('Preparation step 0');
-          expect(context.messages.at(-1)).toMatchObject({
-            content: [{ text: expect.stringContaining('"toolName":"status_only","isError":true') }],
-          });
-          expect(result).toContain('Required Node major: 24');
-          expect(result).not.toContain('private-fixture-token');
-          return fauxAssistantMessage(
-            fauxToolCall('memory_replace', {
-              target: 'memory',
-              oldText: 'The project requires Node 22.',
-              newContent: 'The project requires Node 24.',
-            }),
-            { stopReason: 'toolUse' },
-          );
-        },
-        () => {
-          if (mode === 'model-error')
-            throw new Error('Fixture model failure after the draft edit.');
-          return fauxAssistantMessage('Proposed a correction to the Node requirement.');
+          return fauxAssistantMessage('No memory change needed.');
         },
       ]);
       try {
-        const result = runDream({
-          sessionDir,
-          memoryDir,
-          dreaming: {
-            minTurnsSinceLastRun: 1,
-            ...(mode === 'disabled'
-              ? {}
-              : { toolEvidenceTools: ['prepare_runtime', 'status_only', 'check_runtime'] }),
-            model: { provider: model.provider, model: model.id },
-          },
-          modelRegistry: {
-            find: () => model,
-            getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
-          },
-        });
-        if (mode === 'model-error') {
-          await expect(result).rejects.toThrow(/consolidation model failed/i);
-        } else {
-          await expect(result).resolves.toBe(true);
-        }
-        expect(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8')).toBe(
-          'The project requires Node 22.',
-        );
-        expect(await readFile(path.join(memoryDir, 'USER.md'), 'utf8')).toBe(
-          'The user prefers concise release notes.',
-        );
-        const draft = await readDreamDraft(memoryDir, dreamProjectKey(sessionDir));
-        if (mode === 'allowed') {
-          expect(draft?.changes).toEqual({
-            memory: {
-              before: ['The project requires Node 22.'],
-              after: ['The project requires Node 24.'],
+        await expect(
+          runDream({
+            sessionDir,
+            memoryDir,
+            dreaming: {
+              minTurnsSinceLastRun: 1,
+              toolEvidenceTools: ['check_runtime', 'check_status'],
+              model: { provider: model.provider, model: model.id },
             },
-          });
-        } else {
-          expect(draft).toBeUndefined();
-        }
+            modelRegistry: {
+              find: () => model,
+              getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+            },
+          }),
+        ).resolves.toBe(true);
+        expect(provider.state.callCount).toBe(3);
       } finally {
         provider.unregister();
       }
@@ -575,15 +490,23 @@ describe('consolidation', () => {
     it.each([
       false,
       true,
-    ])('bounds and redacts evidence only in an isolated draft (draft: %s)', async (draft) => {
+    ])('projects only bounded approved tool outcomes (%s)', async (approved) => {
       const provider = registerFauxProvider({ provider: 'pi-memory-bounded-evidence' });
       const model = provider.getModel();
+      const extraResult = {
+        toolName: 'check_runtime',
+        isError: false,
+        excerpt: 'Unverified result text.',
+        details: { output: 'Original output.' },
+        arguments: { query: 'Original arguments.' },
+      };
       provider.setResponses([
         (context) => {
           const prompt = JSON.stringify(context.messages);
           expect(prompt).toContain('### Session ~1');
-          expect(prompt).toContain('turn ~1');
-          expect(prompt).toContain('Check the configuration.');
+          expect(prompt).toContain(approved ? 'turn ~1 [tools]' : 'turn ~1');
+          expect(prompt.includes('[tools]')).toBe(approved);
+          expect(prompt).not.toContain('Unverified result text.');
           return fauxAssistantMessage(
             fauxToolCall('dream_read_evidence', { sessionId: '~1', turnId: '~1' }),
             { stopReason: 'toolUse' },
@@ -595,18 +518,17 @@ describe('consolidation', () => {
             throw new Error('Expected text evidence');
           }
           const evidence = JSON.parse(result.content[0].text);
-          if (!draft) {
-            expect(evidence.toolResults).toEqual([]);
-            return fauxAssistantMessage('No memory change needed.');
-          }
-          expect(evidence.toolResults).toHaveLength(3);
-          expect(evidence.toolResults[2].excerpt.length).toBeLessThanOrEqual(1000);
-          expect(result.content[0].text).not.toMatch(
-            /fixture-secret-value|fixture-client-value|fixture-db-value|fixture-aws-value|fixture-private-value|fixture-access-value/,
+          expect(evidence.toolResults).toEqual(
+            approved
+              ? [
+                  { toolName: 'check_runtime', isError: false },
+                  { toolName: 'check_status', isError: true },
+                ]
+              : [],
           );
-          expect(result.content[0].text).not.toMatch(/fixture_trace\.py|verify\.js/);
-          expect(evidence.toolResults[2].excerpt).toContain('at least Node 24 is required');
-          expect(evidence.toolResults[2].excerpt).toContain('at the scheduled time 12:34:56');
+          expect(result.content[0].text).not.toMatch(
+            /Unverified result text|Original output|Original arguments/,
+          );
           return fauxAssistantMessage('No memory change needed.');
         },
       ]);
@@ -614,9 +536,7 @@ describe('consolidation', () => {
         await expect(
           runConsolidation({
             memoryDir,
-            ...(draft
-              ? { evidenceDraftProjectKey: 'a'.repeat(64), authorizeEvidence: async () => true }
-              : {}),
+            ...(approved ? { authorizeEvidence: async () => true } : {}),
             turns: [
               {
                 id: 't'.repeat(8000),
@@ -626,11 +546,12 @@ describe('consolidation', () => {
                 assistantMessage: 'Checked.',
                 createdAt: new Date().toISOString(),
                 model: { provider: model.provider, model: model.id },
-                toolResults: Array.from({ length: 6 }, () => ({
-                  toolName: 'check',
-                  isError: false,
-                  excerpt: `{"api_key":"fixture-secret-value","clientSecret":"fixture-client-value"} postgresql://app:fixture-db-value@db.example.test/app\nAWS_SECRET_ACCESS_KEY=fixture-aws-value private-key=fixture-private-value {"access_key":"fixture-access-value"}\n    at least Node 24 is required\n    at the scheduled time 12:34:56\n    at verify (/example/verify.js:12:4)\n${'details '.repeat(2000)}\nTraceback (most recent call last):\n  File "fixture_trace.py", line 12, in verify`,
-                })),
+                toolResults: [
+                  { toolName: 'previous', isError: false },
+                  extraResult,
+                  { toolName: 'invalid name', isError: false },
+                  { toolName: 'check_status', isError: true },
+                ],
               },
             ],
             modelConfig: { provider: model.provider, model: model.id },
@@ -640,6 +561,7 @@ describe('consolidation', () => {
             },
           }),
         ).resolves.toBe(true);
+        expect(provider.state.callCount).toBe(2);
       } finally {
         provider.unregister();
       }
@@ -823,7 +745,7 @@ describe('consolidation', () => {
           sessionId: `c5c92e26-1782-49d9-85ff-${String(i).padStart(12, '0')}`,
           conversationId: 'conv',
           userMessage: `${id === 'older' ? 'Use pnpm. ' : ''}${'detail '.repeat(1400)}`,
-          toolResults: [{ toolName: 'check', isError: false, excerpt: 'Confirmed' }],
+          toolResults: [{ toolName: 'check', isError: false }],
           assistantMessage: `Finished ${id}.`,
           model: { provider: 'test', model: 'test-model' },
           createdAt: '2026-06-20T10:00:00Z',

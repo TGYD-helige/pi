@@ -13,17 +13,19 @@ import {
 import lockfile from 'proper-lockfile';
 import {
   type ConsolidationModelRegistry,
+  type DreamToolResult,
   type DreamTurn,
+  isEvidenceToolName,
   runConsolidation,
 } from './consolidation.js';
-import { dreamProjectKey, readDreamDraft } from './dream-draft.js';
 import {
   type DreamingState,
   type DreamScanCursor,
+  dreamProjectKey,
   readDreamingState,
   writeDreamingState,
 } from './dreaming-state.js';
-import { evidenceExcerpt, historyExcerpt, MAX_EVIDENCE_RESULTS_PER_TURN } from './history-text.js';
+import { historyExcerpt, MAX_EVIDENCE_RESULTS_PER_TURN } from './history-text.js';
 
 export interface DreamingConfig {
   enabled?: boolean;
@@ -32,7 +34,7 @@ export interface DreamingConfig {
   /** @deprecated Use minTurnsSinceLastRun. */
   minSessionsSinceLastRun?: number;
   model?: { provider: string; model: string };
-  /** Tool names whose recorded text may be sent to the dreaming model. */
+  /** Tool names whose recorded execution status may be sent to the dreaming model. */
   toolEvidenceTools?: readonly string[];
 }
 
@@ -47,6 +49,7 @@ export interface RunDreamOptions {
   toolEvidenceApproval?: ToolEvidenceApproval;
   /** Refresh user or host approval before reading and sending tool evidence. */
   reloadToolEvidenceApproval?: (signal?: AbortSignal) => Promise<ToolEvidenceApproval | undefined>;
+  /** Limits of the live store used by the tool evidence pass. */
   evidenceMemoryLimits?: { memoryCharLimit: number; userCharLimit: number };
   memoryDir: string;
   modelRegistry: ConsolidationModelRegistry;
@@ -63,7 +66,6 @@ const DEFAULT_MIN_HOURS = 24;
 const DEFAULT_MIN_TURNS = 5;
 const DEFAULT_MODEL = { provider: 'openai', model: 'gpt-4.1-mini' };
 const PROJECT_EVIDENCE_TIMEOUT_MS = 120_000;
-const EVIDENCE_TOOL_NAME = /^[a-zA-Z0-9._:-]{1,128}$/;
 
 type PendingDreamWork = { active?: Promise<unknown> };
 type ProjectEvidence = {
@@ -71,7 +73,7 @@ type ProjectEvidence = {
   authorize: (signal?: AbortSignal) => Promise<boolean>;
 };
 
-/** Run ordinary consolidation and check for project evidence ready for a draft. */
+/** Run ordinary consolidation and scan approved tool outcomes for the active project. */
 export async function runDream(options: RunDreamOptions): Promise<boolean> {
   const config = options.dreaming ?? {};
   if (config.enabled === false || options.signal?.aborted) return false;
@@ -98,11 +100,7 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     candidate?.model.provider === modelConfig.provider &&
     candidate.model.model === modelConfig.model;
   const approvedTools = new Set(
-    matchesSelectedModel(approval)
-      ? approval.toolNames.filter(
-          (name) => typeof name === 'string' && EVIDENCE_TOOL_NAME.test(name),
-        )
-      : [],
+    matchesSelectedModel(approval) ? approval.toolNames.filter(isEvidenceToolName) : [],
   );
   const authorizeEvidence = async (signal?: AbortSignal): Promise<boolean> => {
     if (signal?.aborted) return false;
@@ -152,9 +150,6 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         const elapsed = now - new Date(state.lastConsolidatedAt).getTime();
         if (elapsed < minHours * 60 * 60 * 1000) return undefined;
       }
-      if (signal?.aborted) return undefined;
-      if (evidenceProjectKey && (await readDreamDraft(options.memoryDir, evidenceProjectKey)))
-        return undefined;
       return { state, now };
     };
     const plan =
@@ -219,10 +214,9 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         ...(signal ? { signal } : {}),
         ...(evidenceProjectKey
           ? {
-              evidenceDraftProjectKey: evidenceProjectKey,
               authorizeEvidence,
               ...(options.evidenceMemoryLimits
-                ? { evidenceMemoryLimits: options.evidenceMemoryLimits }
+                ? { memoryLimits: options.evidenceMemoryLimits }
                 : {}),
             }
           : {}),
@@ -235,7 +229,7 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     return Boolean(succeeded && (await saveProgress()));
   }
   try {
-    // Snapshot a draft after any ordinary writes made by this invocation.
+    // Run ordinary consolidation before the active project's separate evidence pass.
     const ordinary = await runPass().then(
       (completed) => ({ completed }),
       (error: unknown) => ({ error }),
@@ -254,7 +248,7 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         console.error('[pi-memory] unable to release dreaming lock');
       }
     };
-    // Keep uncancellable reads and draft requests single-flight after the caller stops waiting.
+    // Keep uncancellable reads and evidence requests single-flight after the caller stops waiting.
     if (pending.active) void pending.active.then(unlock, unlock);
     else await unlock();
   }
@@ -610,7 +604,7 @@ function sessionEntriesToTurns(
         id: string;
         userMessage: string;
         assistantParts: string[];
-        toolResults: Extract<SessionMessageEntry['message'], { role: 'toolResult' }>[];
+        toolResults: DreamToolResult[];
         provider: string;
         model: string;
         completedAt: number;
@@ -629,15 +623,7 @@ function sessionEntriesToTurns(
       sourceFile,
       userMessage: historyExcerpt(redactMemoryText(pending.userMessage), 8000),
       assistantMessage: historyExcerpt(redactMemoryText(pending.assistantParts.join('\n')), 8000),
-      ...(pending.toolResults.length
-        ? {
-            toolResults: pending.toolResults.map((result) => ({
-              toolName: result.toolName,
-              isError: result.isError,
-              excerpt: evidenceExcerpt(messageText(result)),
-            })),
-          }
-        : {}),
+      ...(pending.toolResults.length ? { toolResults: pending.toolResults } : {}),
       model: { provider: pending.provider, model: pending.model },
       createdAt: new Date(pending.completedAt).toISOString(),
     });
@@ -679,19 +665,24 @@ function sessionEntriesToTurns(
       pending &&
       typeof entry.message.toolName === 'string' &&
       typeof entry.message.toolCallId === 'string' &&
-      pendingToolCalls.get(entry.message.toolCallId) === entry.message.toolName &&
-      typeof entry.message.isError === 'boolean'
+      pendingToolCalls.get(entry.message.toolCallId) === entry.message.toolName
     ) {
       pendingToolCalls.set(entry.message.toolCallId, null);
+      if (typeof entry.message.isError !== 'boolean') continue;
       if (pending.toolResults.length === MAX_EVIDENCE_RESULTS_PER_TURN) pending.toolResults.shift();
-      pending.toolResults.push(entry.message);
+      pending.toolResults.push({
+        toolName: entry.message.toolName,
+        isError: entry.message.isError,
+      });
     }
   }
   flush();
   return turns;
 }
 
-function messageText(message: SessionMessageEntry['message']): string {
+function messageText(
+  message: Extract<SessionMessageEntry['message'], { role: 'user' | 'assistant' }>,
+): string {
   if (!('content' in message)) return '';
   const content = message.content;
   if (typeof content === 'string') return content;

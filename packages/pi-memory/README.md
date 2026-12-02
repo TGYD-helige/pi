@@ -149,15 +149,9 @@ On session start, pi-memory checks whether enough Pi session history has accumul
 
 3. **Consolidation** — An agentic loop (using pi-agent-core) reviews recent Pi sessions and updates `MEMORY.md`/`USER.md` via the memory tools. Follows a 4-phase prompt: Orient → Gather recent signal → Consolidate → Verify and report.
 
-When a correction needs verification, the consolidation agent can look up a turn shown in its current transcript preview. The lookup uses the same preview, with a smaller output limit when needed. An optional project-specific pass can also retrieve up to three results from explicitly approved tools. Each result must match a recorded call in the same turn by tool name and call ID. Results include text excerpts and success or failure. The lookup masks common credential patterns, omits recognized stack traces, and checks excerpts for injection patterns before returning them. The configured model provider processes the evidence.
+To correct a saved fact, tell Pi what it got wrong and what it should remember in the conversation. Pi can update the entry using its normal memory tools. Dreaming also considers explicit user corrections in session history.
 
-### Review tool evidence drafts
-
-The tool-evidence pass works on a private copy of memory. It saves proposed changes as a draft for the active project. The stored memory changes only after you approve a target.
-
-- `/memory dream` shows the draft ID, the entries at the time of the scan, and the proposed entries for each pending target.
-- `/memory dream apply <id> <memory|user>` approves one target. If that file has changed since the proposal was generated, review current memory before editing.
-- `/memory dream discard <id>` discards the remaining proposal. After applying every proposed target or discarding the draft, the next eligible startup can continue the project's evidence scan.
+The consolidation agent can look up a turn shown in its current transcript preview. The lookup uses the same preview, with a smaller output limit when needed. An optional project-specific pass can also retrieve the names and recorded success or failure of up to three approved tool calls. Each result must match a recorded call in the same turn by tool name and call ID. The lookup omits tool-result text, arguments, and details. A recorded outcome describes execution status. Claims about the underlying facts need support from the conversation.
 
 ### Configuration
 
@@ -181,9 +175,9 @@ Add to `settings.json` under the `pi-memory` key:
 
 All fields are optional with sensible defaults. The `model` field accepts any provider/model pair known to Pi, including built-in models, `models.json` entries and providers registered by extensions. Without `model`, dreaming uses `openai/gpt-4.1-mini` when its credentials are available and otherwise the active session model. `minSessionsSinceLastRun` is accepted as a deprecated alias for `minTurnsSinceLastRun`.
 
-Tool-result evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. In the same settings, specify the exact destination with `dreaming.model`. Dreaming selects its model using the model settings above. Tool evidence is available when that model matches the approved provider and model. The pass checks permission again before sending each model request. Project settings cannot grant tool-evidence permission. Approve tools only if their result text can be shared with that provider.
+Tool-outcome evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. In the same settings, specify the exact destination with `dreaming.model`. Dreaming selects its model using the model settings above. Tool evidence is available when that model matches the approved provider and model. The pass checks permission again before sending each model request. Project settings cannot grant tool-evidence permission.
 
-Tool-result evidence comes only from regular files in the active project session directory. Each project keeps its own evidence checkpoint. The first eligible visit can process bounded historical turns even if the global transcript pass already reviewed them. The evidence pass uses its own `minHoursSinceLastRun` interval and a two-minute deadline. It continues unfinished pages at the next startup and can propose a correction from one eligible turn. Adding an approved tool applies to history the project has yet to scan with evidence enabled. A pending draft pauses further evidence processing for that project.
+Tool outcomes come only from regular files in the active project session directory. Each project keeps its own evidence checkpoint. The first eligible visit can process bounded historical turns even if the global transcript pass already reviewed them. The evidence pass uses its own `minHoursSinceLastRun` interval and a two-minute deadline. It continues unfinished pages at the next startup. Adding an approved tool applies to history the project has yet to scan with evidence enabled.
 
 Set `"enabled": false` to disable background dreaming.
 

@@ -1,9 +1,10 @@
 /**
  * Dreaming state persistence — tracks when the last consolidation ran.
  */
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { SafeToolError } from '@amaster.ai/pi-shared';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { writeFileAtomic } from './store.js';
@@ -20,6 +21,10 @@ export interface DreamingState {
 }
 
 const MAX_EVIDENCE_STATE_BYTES = 32 * 1024;
+
+export function dreamProjectKey(sessionDir: string): string {
+  return createHash('sha256').update(resolve(sessionDir)).digest('hex');
+}
 
 function statePath(memoryDir?: string, evidenceProjectKey?: string): string {
   const directory = memoryDir ?? join(resolveHome(), 'memories');
