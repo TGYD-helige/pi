@@ -221,10 +221,10 @@ export function toPiToolResult(
         ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
         : [
             actionableRecovery?.recovery,
-            !actionableRecovery ? upstreamHint : undefined,
+            !actionableRecovery && !preflight ? upstreamHint : undefined,
             actionableRecovery?.nextCall
               ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-              : !actionableRecovery && upstreamNextCall !== undefined
+              : !actionableRecovery && !preflight && upstreamNextCall !== undefined
                 ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
                 : undefined,
           ]
@@ -264,6 +264,7 @@ export function toPiToolResult(
       delete metadata.next_call;
     }
     if (preflight) {
+      if (!actionableRecovery?.nextCall) delete metadata.next_call;
       delete metadata.effect;
       delete metadata.delivery;
       delete metadata.escalation;

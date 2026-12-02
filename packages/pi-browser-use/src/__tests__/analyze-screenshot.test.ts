@@ -174,15 +174,19 @@ describe('handleAnalyzeScreenshot', () => {
     }
   });
 
-  it('bounds oversized raw error text in both content and structuredContent', async () => {
+  it('bounds oversized raw error text in UTF-8 bytes across content and structuredContent', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const huge = 'x'.repeat(20_000);
+      const huge = '错'.repeat(4096);
       const client = createMockClient();
       client.callTool.mockRejectedValueOnce(new Error(huge));
       const result = await handleAnalyzeScreenshot(client, mockVisionCaller('unused'), {});
       expect(result.isError).toBe(true);
-      expect(result.content[0]?.text.length).toBeLessThan(5_000);
+      const cause = (result.structuredContent as { cause?: string } | undefined)?.cause;
+      expect(typeof cause).toBe('string');
+      expect(Buffer.byteLength(cause!, 'utf8')).toBeLessThanOrEqual(4096);
+      expect(cause).not.toContain('\uFFFD');
+      expect(Buffer.byteLength(result.content[0]?.text ?? '', 'utf8')).toBeLessThan(5_000);
       expect(log.mock.calls.flat().join('\n').length).toBeLessThan(5_000);
     } finally {
       log.mockRestore();

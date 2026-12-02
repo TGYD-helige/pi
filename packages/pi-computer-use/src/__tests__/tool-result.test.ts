@@ -685,7 +685,7 @@ describe('toPiToolResult', () => {
     expect(result.details?.next_call).toBeUndefined();
   });
 
-  it('strips execution metadata from details when a preflight check prevented dispatch', () => {
+  it('strips execution metadata and inspection next_call when a preflight check prevented dispatch', () => {
     const result = toPiToolResult(
       {
         isError: true,
@@ -693,6 +693,8 @@ describe('toPiToolResult', () => {
           effect: 'unverifiable',
           delivery: { mode: 'background', delivered_count: 1 },
           escalation: { target: 'page', reason: 'effect_unconfirmed' },
+          hint: 'Retry the inspection call.',
+          next_call: { tool: 'get_window_state', arguments: {} },
           message: 'preflight blocked',
         },
       },
@@ -703,6 +705,8 @@ describe('toPiToolResult', () => {
       },
     );
     expect(result.structuredContent?.error.message).toBe('The action was not dispatched.');
+    expect(result.structuredContent?.error.recovery).toBe('Inspect current state before retrying.');
+    expect(result.details?.next_call).toBeUndefined();
     expect(result.details?.effect).toBeUndefined();
     expect(result.details?.delivery).toBeUndefined();
     expect(result.details?.escalation).toBeUndefined();
