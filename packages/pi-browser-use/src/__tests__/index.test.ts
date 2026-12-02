@@ -649,9 +649,13 @@ describe('browserUseExtension', () => {
         });
       expect(result).toMatchObject({
         isError: true,
-        structuredContent: { errorCategory: category },
+        structuredContent: {
+          errorCategory: category,
+          ...(kind !== 'empty'
+            ? { error: { cause: { message: expect.stringContaining('test-token') } } }
+            : {}),
+        },
       });
-      expect(JSON.stringify(result)).not.toContain('test-token');
       expect(JSON.stringify(result)).not.toContain('Fields:');
     });
 
@@ -732,7 +736,7 @@ describe('browserUseExtension', () => {
       ['HTTP 403: test-token', 'http_error'],
       ['Timed out after 5000 ms: test-token', 'timeout'],
       ['test-token', 'request_failed'],
-    ])('sanitizes explicit upstream failures before converting content: %s', async (message, category) => {
+    ])('preserves explicit upstream failures in Cause: %s', async (message, category) => {
       await startExtension();
       mockCallTool.mockResolvedValueOnce({
         isError: true,
@@ -747,9 +751,22 @@ describe('browserUseExtension', () => {
         .execute('call-1', {}, undefined, undefined, {});
       expect(result).toMatchObject({
         isError: true,
-        structuredContent: { errorCategory: category },
+        content: [
+          {
+            type: 'text',
+            text: expect.stringContaining(`Cause (chrome-devtools-mcp): ${message}`),
+          },
+        ],
+        structuredContent: {
+          errorCategory: category,
+          error: {
+            cause: {
+              source: 'chrome-devtools-mcp',
+              message,
+            },
+          },
+        },
       });
-      expect(JSON.stringify(result)).not.toMatch(/test-token|stack trace|private body/);
     });
 
     it('forwards the Pi abort signal during visual screenshot capture', async () => {
@@ -928,12 +945,12 @@ describe('browserUseExtension', () => {
       });
     });
 
-    test('filters extra text in an unrecognized driver diagnostic', async () => {
+    test('preserves unrecognized driver diagnostic text in Cause', async () => {
       mockCallTool.mockResolvedValueOnce({
         content: [
           {
             type: 'text',
-            text: 'Error: No snapshot found for page 1. Use take_snapshot to capture one. private-token',
+            text: 'Error: No snapshot found for page 1. Use take_snapshot to capture one. extra detail',
           },
         ],
         isError: true,
@@ -944,12 +961,20 @@ describe('browserUseExtension', () => {
         .execute('call', {}, undefined, undefined, {});
       expect(result).toMatchObject({
         isError: true,
-        structuredContent: { error: { code: 'browser_click_failed' } },
+        structuredContent: {
+          error: {
+            code: 'browser_click_failed',
+            cause: {
+              source: 'chrome-devtools-mcp',
+              message:
+                'Error: No snapshot found for page 1. Use take_snapshot to capture one. extra detail',
+            },
+          },
+        },
       });
-      expect(JSON.stringify(result)).not.toContain('private-token');
     });
 
-    test('passes isError through from upstream result', async () => {
+    test('passes isError and upstream error text through from upstream result', async () => {
       mockCallTool.mockResolvedValueOnce({
         content: [{ type: 'text', text: 'Error: element not found' }],
         isError: true,
@@ -964,7 +989,9 @@ describe('browserUseExtension', () => {
       };
 
       expect(result.content[0]!.text).toContain('Browser tool failed');
-      expect(result.content[0]!.text).not.toContain('element not found');
+      expect(result.content[0]!.text).toContain(
+        'Cause (chrome-devtools-mcp): Error: element not found',
+      );
       expect(result.isError).toBe(true);
     });
 

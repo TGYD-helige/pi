@@ -365,8 +365,9 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         const result = agentToolErrorResult({
           code: failure.errorCategory,
           message: failure.error,
+          ...(failure.cause ? { cause: { message: failure.cause } } : {}),
         });
-        const { error: _message, ...metadata } = failure;
+        const { error: _message, cause: _cause, ...metadata } = failure;
         return {
           ...result,
           details: failure,

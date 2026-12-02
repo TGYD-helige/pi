@@ -913,6 +913,7 @@ export async function serveBrowserSession(
           ...(error instanceof BrowserSessionError || error instanceof BrowserToolNotDispatched
             ? {
                 error: error.message,
+                ...(error.upstreamMessage ? { cause: error.upstreamMessage } : {}),
                 ...(error.code ? { code: error.code } : {}),
                 ...classifyError(error),
               }

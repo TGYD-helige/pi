@@ -82,7 +82,7 @@ describe('createSchedulerTools', () => {
 
   it('does not misreport a create timeout as invalid configuration', async () => {
     const scheduler = {
-      create: vi.fn().mockRejectedValue(new DOMException('secret-token', 'TimeoutError')),
+      create: vi.fn().mockRejectedValue(new DOMException('store lock timeout', 'TimeoutError')),
     } as unknown as TaskScheduler;
     const tool = createSchedulerTools(scheduler).find((tool) => tool.name === 'scheduler_create')!;
     const result = await tool.execute(
@@ -93,7 +93,8 @@ describe('createSchedulerTools', () => {
       { sessionManager: { getSessionId: () => 's1' } } as never,
     );
     expect(result.structuredContent).toHaveProperty('errorCategory', 'timeout');
-    expect(JSON.stringify(result)).not.toMatch(/secret-token|Check the schedule/);
+    expect(result.structuredContent).toHaveProperty('error.cause.message', 'store lock timeout');
+    expect(JSON.stringify(result)).not.toContain('Check the schedule');
   });
 
   it('keeps oversized created tasks available for later updates', async () => {

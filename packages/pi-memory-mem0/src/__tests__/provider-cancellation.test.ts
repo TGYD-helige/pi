@@ -54,7 +54,7 @@ describe('Self-hosted Mem0 failure categories', () => {
       const error = await provider.search('fixture', { userId: 'fixture' }).catch((error) => error);
       expect(classifyError(error).errorCategory).toBe('network_error');
       expect(error.message).not.toContain('invalid response');
-      expect(JSON.stringify(error)).not.toContain('secret-token');
+      expect(error.upstreamMessage).toBe('secret-token');
     } finally {
       globalThis.fetch = original;
     }

@@ -542,14 +542,14 @@ describe('image_generate execute error surfaces are sanitized', () => {
       expect(result.isError).toBe(true);
       const toolText = result.content.map((c) => c.text).join('\n');
       const logged = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
-      for (const surface of [toolText, logged]) {
-        expect(surface).not.toContain('X-Amz-Signature');
-        expect(surface).not.toContain('SECRET');
-        expect(surface).not.toContain('USERTOKEN');
-        expect(surface).not.toContain('token=');
-        expect(surface).not.toContain('ECONNREFUSED');
-      }
-      // The stderr line is the terse, body-free category summary.
+      expect(logged).not.toContain('X-Amz-Signature');
+      expect(logged).not.toContain('SECRET');
+      expect(logged).not.toContain('USERTOKEN');
+      expect(logged).not.toContain('token=');
+      expect(logged).not.toContain('ECONNREFUSED');
+      // Tool result preserves the upstream fetch failure in Cause while stderr stays terse.
+      expect(toolText).toContain('Cause:');
+      expect(toolText).toContain('ECONNREFUSED');
       expect(logged).toContain('generated image download failed');
     } finally {
       errSpy.mockRestore();
@@ -644,11 +644,10 @@ describe('image_generate execute error surfaces are sanitized', () => {
       expect(toolText).not.toMatch(/failed unexpectedly/i);
       // stderr carries a real, greppable category — not an empty "unexpected".
       expect(logged).toContain('create the output directory failed');
-      // No absolute path leaks to either surface.
-      for (const surface of [toolText, logged]) {
-        expect(surface).not.toContain(badOutputDir);
-        expect(surface).not.toContain(cwd);
-      }
+      expect(logged).not.toContain(badOutputDir);
+      expect(logged).not.toContain(cwd);
+      expect(toolText).toContain('Cause:');
+      expect(toolText).toContain('ENOTDIR');
     } finally {
       errSpy.mockRestore();
     }

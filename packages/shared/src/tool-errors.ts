@@ -90,6 +90,93 @@ export function classifyError(error: unknown): ErrorClassification {
   return { errorCategory: fallback };
 }
 
+export function extractErrorCause(error: unknown, limit = 4096): string | undefined {
+  if (error instanceof SafeToolError) {
+    return error.upstreamMessage ? error.upstreamMessage.slice(0, limit) : undefined;
+  }
+  if (error instanceof Error) {
+    let value: unknown = error;
+    for (let depth = 0; depth < 4 && value !== undefined; depth++) {
+      if (value instanceof SafeToolError) {
+        return value.upstreamMessage ? value.upstreamMessage.slice(0, limit) : undefined;
+      }
+      if (value instanceof Error) {
+        const stderr =
+          'stderr' in value && typeof value.stderr === 'string' ? value.stderr.trim() : '';
+        const msg = typeof value.message === 'string' ? value.message.trim() : '';
+        if (stderr && (!msg || !msg.includes(stderr))) {
+          const combined = msg ? `${msg}: ${stderr}` : stderr;
+          return combined.slice(0, limit);
+        }
+        if (msg) return msg.slice(0, limit);
+        value = value.cause;
+        continue;
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed ? trimmed.slice(0, limit) : undefined;
+      }
+      break;
+    }
+    return undefined;
+  }
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    return trimmed ? trimmed.slice(0, limit) : undefined;
+  }
+  if (error && typeof error === 'object') {
+    const record = error as Record<string, unknown>;
+    const text =
+      typeof record.message === 'string'
+        ? record.message.trim()
+        : typeof record.error === 'string'
+          ? record.error.trim()
+          : '';
+    return text ? text.slice(0, limit) : undefined;
+  }
+  return undefined;
+}
+
+export function extractMcpErrorText(
+  result: {
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+  },
+  limit = 4096,
+): string | undefined {
+  const parts: string[] = [];
+  let remaining = limit;
+  for (const item of result.content ?? []) {
+    if (item.type !== 'text' || !item.text || remaining <= 0) continue;
+    const chunk = item.text.trim().slice(0, remaining);
+    if (!chunk) continue;
+    parts.push(chunk);
+    remaining -= chunk.length + 1;
+  }
+  const joined = parts.join('\n').trim();
+  if (joined) return joined.slice(0, limit);
+
+  const sc = result.structuredContent;
+  if (!sc || typeof sc !== 'object') return undefined;
+  for (const candidate of [sc.refusal, sc.error]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().slice(0, limit);
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      const rec = candidate as Record<string, unknown>;
+      if (typeof rec.message === 'string' && rec.message.trim()) {
+        const code = typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : undefined;
+        return (code ? `${code}: ${rec.message.trim()}` : rec.message.trim()).slice(0, limit);
+      }
+    }
+  }
+  if (typeof sc.errorMessage === 'string' && sc.errorMessage.trim()) {
+    return sc.errorMessage.trim().slice(0, limit);
+  }
+  if (typeof sc.message === 'string' && sc.message.trim()) {
+    return sc.message.trim().slice(0, limit);
+  }
+  return undefined;
+}
+
 export function describeMcpError(
   operation: string,
   result: {
@@ -98,12 +185,7 @@ export function describeMcpError(
   },
   recoveryHint?: string,
 ) {
-  const message = (result.content ?? [])
-    .slice(0, 4)
-    .filter((item) => item.type === 'text')
-    .map((item) => item.text?.slice(0, 1024) ?? '')
-    .join('\n')
-    .slice(0, 1024);
+  const message = extractMcpErrorText(result) ?? '';
   return describeToolError(
     operation,
     Object.assign(new Error(message), {
@@ -117,7 +199,13 @@ export function describeMcpError(
 
 export function describeToolError(operation: string, error: unknown, recoveryHint?: string) {
   const classification = classifyError(error);
-  if (error instanceof SafeToolError) return { error: error.message, ...classification };
+  if (error instanceof SafeToolError) {
+    return {
+      error: error.message,
+      ...classification,
+      ...(error.upstreamMessage ? { cause: error.upstreamMessage } : {}),
+    };
+  }
   const { errorCategory, httpStatus } = classification;
   const reason =
     errorCategory === 'timeout'
@@ -134,23 +222,31 @@ export function describeToolError(operation: string, error: unknown, recoveryHin
       : httpStatus === 429
         ? 'Rate limited; wait before retrying.'
         : 'Check provider availability and the request before retrying.');
-  return { error: `${operation} ${reason}. ${hint}`, ...classification };
+  const wrapped = `${operation} ${reason}. ${hint}`;
+  const cause = extractErrorCause(error);
+  return {
+    error: wrapped,
+    ...classification,
+    ...(cause && cause !== wrapped ? { cause } : {}),
+  };
 }
 
-/** A sanitized exception retains classification without retaining the raw cause. */
+/** A thin error wrapper that retains classification alongside the bounded upstream message. */
 export class SafeToolError extends Error implements ErrorClassification {
   readonly errorCategory: ErrorCategory;
   readonly httpStatus?: number;
+  readonly upstreamMessage?: string;
   constructor(operation: string, error: unknown, recoveryHint?: string) {
     const failure = describeToolError(operation, error, recoveryHint);
-    super(failure.error);
+    super(failure.error, error instanceof Error ? { cause: error } : undefined);
     this.name = 'SafeToolError';
     this.errorCategory = failure.errorCategory;
     if (failure.httpStatus) this.httpStatus = failure.httpStatus;
+    if (failure.cause) this.upstreamMessage = failure.cause;
   }
 }
 
-/** Only use fixed, vetted validation messages here, never raw provider text. */
+/** Validation error carrying a direct actionable message without an upstream cause. */
 export class ValidationError extends SafeToolError {
   override readonly errorCategory: 'configuration_error' | 'invalid_request' | 'invalid_response';
   constructor(message: string, category: ValidationError['errorCategory'] = 'invalid_request') {
@@ -161,13 +257,13 @@ export class ValidationError extends SafeToolError {
   }
 }
 
-/** Recover only the surviving category from an Agent terminal message. */
+/** Wrap an Agent terminal error message while retaining the original upstream error text. */
 export function modelResponseError(
   operation: string,
   message: { stopReason?: string; errorMessage?: string },
   recoveryHint?: string,
 ): SafeToolError {
-  const error = new Error(message.errorMessage?.slice(0, 1024) ?? '');
+  const error = new Error(message.errorMessage?.slice(0, 4096) ?? '');
   if (message.stopReason === 'aborted') error.name = 'AbortError';
   return new SafeToolError(operation, error, recoveryHint);
 }
@@ -224,7 +320,11 @@ export function createModelErrorCapture() {
       const surviving = modelResponseError(operation, message, recoveryHint);
       return failure &&
         (failure.errorCategory === 'timeout' || surviving.errorCategory === 'request_failed')
-        ? new SafeToolError(operation, Object.assign(new Error(), failure), recoveryHint)
+        ? new SafeToolError(
+            operation,
+            Object.assign(new Error(message.errorMessage?.slice(0, 4096) ?? ''), failure),
+            recoveryHint,
+          )
         : surviving;
     },
   };
@@ -311,15 +411,15 @@ function errorLine(text: string, limit = 2048): string {
     .trim();
 }
 
-/** Accept only diagnostics already vetted by the plugin's error boundary. */
+/** Format a tool error using the unified agent-facing error contract. */
 export function agentToolErrorResult(error: AgentToolError) {
   const safe: AgentToolError = {
     code: /^[a-z0-9_]{1,128}$/i.test(error.code) ? error.code : 'tool_failed',
     message: errorLine(error.message) || 'Tool operation failed.',
-    ...(error.cause
+    ...(error.cause?.message && errorLine(error.cause.message, 4096)
       ? {
           cause: {
-            message: errorLine(error.cause.message),
+            message: errorLine(error.cause.message, 4096),
             ...(error.cause.source ? { source: errorLine(error.cause.source, 128) } : {}),
             ...(error.cause.code ? { code: errorLine(error.cause.code, 128) } : {}),
           },
@@ -383,6 +483,7 @@ export function withAgentToolErrors<Args extends unknown[], Result extends ToolR
             ? `${tool.name}_failed`
             : failure.errorCategory,
         message: failure.error,
+        ...(failure.cause ? { cause: { message: failure.cause } } : {}),
       });
       result = {
         ...formatted,
@@ -416,19 +517,23 @@ export function withAgentToolErrors<Args extends unknown[], Result extends ToolR
       const fields = data ?? (result.details as Record<string, unknown> | undefined);
       const text = result.content.find((item) => item.type === 'text')?.text;
       const category = fields?.errorCategory;
+      const rawCause =
+        typeof fields?.cause === 'string' && fields.cause.trim() ? fields.cause.trim() : undefined;
       formatted = agentToolErrorResult({
         code:
           typeof category === 'string' && category !== 'request_failed'
             ? category
             : `${tool.name}_failed`,
         message: typeof error === 'string' ? error : text || 'Tool operation failed.',
+        ...(rawCause ? { cause: { message: rawCause } } : {}),
       });
     }
     if (legacy) throw new Error(formatted.content[0]!.text);
+    const { cause: _rawCause, ...restData } = (data ?? {}) as Record<string, unknown>;
     return {
       ...result,
       ...formatted,
-      structuredContent: { ...data, ...formatted.structuredContent },
+      structuredContent: { ...restData, ...formatted.structuredContent },
     };
   };
 }

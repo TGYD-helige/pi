@@ -101,7 +101,7 @@ describe('toPiToolResult', () => {
       ),
       recovery: expect.stringContaining('current target state'),
     });
-    expect(JSON.stringify(result)).not.toMatch(/private-data|stale_element_token/);
+    expect(result.structuredContent?.error.recovery).not.toContain('computer_use_get_window_state');
   });
 
   it.each([
@@ -140,62 +140,71 @@ describe('toPiToolResult', () => {
     ['browser_input_incomplete', 'do not automatically repeat the full input'],
     ['browser_binding_ambiguous', 'more than one browser target'],
     ['browser_origin_outside_scope', 'outside the approved scope'],
-  ])('retains fixed recovery for %s while removing the driver payload', (code, hint) => {
+  ])('retains fixed recovery for %s while preserving upstream cause', (code, hint) => {
     const result = toPiToolResult(
       {
-        content: [{ type: 'text', text: `refused (${code}): test-token` }],
+        content: [{ type: 'text', text: `refused (${code}): driver reason` }],
         structuredContent: {
           status: 'refused',
           refusal: {
             code,
-            message: 'test-token',
+            message: 'driver reason',
             detail: {
-              continuation: 'test-token',
-              next_call: { tool: 'run_script', arguments: { secret: 'test-token' } },
+              continuation: 'cont-1',
             },
           },
         },
       },
       'get_browser_state',
       undefined,
-      { target_id: 'target-1', tab_id: 'tab-1', session: 'checkout', continuation: 'test-token' },
+      { target_id: 'target-1', tab_id: 'tab-1', session: 'checkout', continuation: 'cont-1' },
     );
     expect(result.isError).toBe(true);
     expect(result.details?.code).toBe(code);
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining(hint),
     });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining(`Cause (Cua Driver): refused (${code}): driver reason`),
+    });
     if (code === 'browser_ref_stale')
       expect(result.content[0]).toMatchObject({
         text: expect.stringContaining('computer_use_get_browser_state'),
       });
-    expect(JSON.stringify(result)).not.toContain('test-token');
-    expect(JSON.stringify(result)).not.toContain('run_script');
     expect(JSON.stringify(result)).not.toContain('outcome is unknown');
   });
 
-  it('reports an unrecognized driver refusal without exposing its code or payload', () => {
+  it('preserves unrecognized driver refusal code and message in Cause', () => {
     const result = toPiToolResult(
       {
-        content: [{ type: 'text', text: 'refused (driver_private_code): test-token' }],
+        content: [{ type: 'text', text: 'refused (driver_custom_code): window is minimized' }],
         structuredContent: {
           status: 'refused',
-          refusal: { code: 'driver_private_code', message: 'test-token' },
+          refusal: { code: 'driver_custom_code', message: 'window is minimized' },
         },
       },
       'page',
     );
     expect(result).toMatchObject({
       isError: true,
-      details: { status: 'refused' },
-      content: [{ type: 'text', text: '[driver_request_refused] Cua Driver refused the request.' }],
+      details: { status: 'refused', code: 'driver_custom_code' },
+      structuredContent: {
+        error: {
+          code: 'driver_custom_code',
+          message: 'Cua Driver refused the request.',
+          cause: {
+            source: 'Cua Driver',
+            code: 'driver_custom_code',
+            message: 'refused (driver_custom_code): window is minimized',
+          },
+        },
+      },
     });
-    expect(JSON.stringify(result)).not.toMatch(/driver_private_code|test-token/);
   });
 
   it.each([
     ['session_not_started', 'session_not_started'],
-    ['private_driver_code', 'driver_request_refused'],
+    ['driver_custom_code', 'driver_custom_code'],
   ])('preserves refusal from error text alongside generic structured metadata (%s)', (code, expected) => {
     const result = toPiToolResult(
       {
@@ -205,7 +214,7 @@ describe('toPiToolResult', () => {
           { type: 'text', text: 'Invocation failed.' },
           {
             type: 'text',
-            text: JSON.stringify({ status: 'refused', code, message: 'private payload' }),
+            text: JSON.stringify({ status: 'refused', code, message: 'driver detail' }),
           },
         ],
       },
@@ -214,9 +223,14 @@ describe('toPiToolResult', () => {
     expect(result).toMatchObject({
       isError: true,
       details: { status: 'refused' },
-      structuredContent: { error: { code: expected, message: 'Cua Driver refused the request.' } },
+      structuredContent: {
+        error: {
+          code: expected,
+          message: 'Cua Driver refused the request.',
+          cause: { source: 'Cua Driver', message: expect.stringContaining('Invocation failed.') },
+        },
+      },
     });
-    expect(JSON.stringify(result)).not.toMatch(/private payload|private_driver_code/);
   });
 
   it('recognizes the exact missing-target diagnostic in a separate text block', () => {
@@ -303,7 +317,9 @@ describe('toPiToolResult', () => {
       });
     }
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(recoveryTool) });
-    expect(JSON.stringify(result)).not.toContain('private-cua-payload');
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining('Cause (Cua Driver): private-cua-payload'),
+    });
     if (['window_id_not_found', 'stale_element_token', 'session_ended'].includes(code)) {
       expect(result.details).toMatchObject({ status: 'refused' });
       expect(JSON.stringify(result)).not.toContain('outcome is unknown');
@@ -382,7 +398,7 @@ describe('toPiToolResult', () => {
       ),
     });
     expect(JSON.stringify(result)).toContain('Inspect the current target state before retrying');
-    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+    expect(result.structuredContent?.error.recovery).not.toContain('computer_use_get_window_state');
   });
 
   it.each([
@@ -401,7 +417,7 @@ describe('toPiToolResult', () => {
       message: expect.stringContaining('execution outcome is unknown'),
       recovery: 'Inspect the current target state before retrying any action.',
     });
-    expect(JSON.stringify(result)).not.toMatch(/stale_element_token|computer_use_get_window_state/);
+    expect(result.structuredContent?.error.recovery).not.toContain('computer_use_get_window_state');
   });
 
   it.each([
@@ -451,33 +467,32 @@ describe('toPiToolResult', () => {
     });
     expect(result.details).toMatchObject({ status: 'refused' });
     expect(JSON.stringify(result)).not.toContain('outcome is unknown');
-    expect(JSON.stringify(result)).not.toMatch(/private-cua-payload|run_script/);
+    expect(result.structuredContent?.error.recovery).not.toContain('run_script');
   });
 
   it.each([
     undefined,
     'checkout',
-  ])('sanitizes a real driver refusal and preserves caller session %s', (session) => {
+  ])('preserves real driver refusal cause and caller session %s', (session) => {
     const result = toPiToolResult(
       {
-        content: [{ type: 'text', text: 'refused (browser_requires_setup): test-token' }],
+        content: [{ type: 'text', text: 'refused (browser_requires_setup): debug port closed' }],
         structuredContent: {
           status: 'refused',
           refusal: {
             code: 'browser_requires_setup',
-            message: 'test-token',
+            message: 'debug port closed',
             detail: {
               next_call: {
                 tool: 'browser_prepare',
                 arguments: {
                   pid: 123,
                   window_id: 456,
-                  session: 'test-token',
+                  session: 'ignored-session',
                   strategy: { kind: 'existing_profile' },
                   allow_launch: true,
                 },
               },
-              private: 'test-token',
             },
           },
         },
@@ -487,7 +502,7 @@ describe('toPiToolResult', () => {
       { session },
     );
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result)).not.toContain('test-token');
+    expect(result.structuredContent?.error.cause?.message).toContain('debug port closed');
     expect(result.details?.next_call).toEqual({
       tool: 'browser_prepare',
       arguments: {
@@ -578,7 +593,7 @@ describe('toPiToolResult', () => {
       'get_browser_state',
     );
     expect(JSON.stringify(result)).toContain('browser_prepare');
-    expect(JSON.stringify(result)).not.toContain('test-token');
+    expect(result.structuredContent?.error.cause?.message).toBe(`${code}: test-token`);
     expect(result.details).toMatchObject({
       code,
       next_call: {
@@ -586,10 +601,10 @@ describe('toPiToolResult', () => {
         arguments: { pid: 123, window_id: 456, strategy: { kind: 'existing_profile' } },
       },
     });
-    expect(JSON.stringify(result)).not.toContain('allow_launch');
+    expect(result.structuredContent?.error.recovery).not.toContain('allow_launch');
   });
 
-  it('reads a bounded JSON setup refusal while removing its private fields', () => {
+  it('reads a bounded JSON setup refusal and preserves setup next_call', () => {
     const payload = {
       error: {
         code: 'browser_requires_setup',
@@ -598,7 +613,6 @@ describe('toPiToolResult', () => {
             tool: 'browser_prepare',
             arguments: { pid: 1, window_id: 2, strategy: { kind: 'existing_profile' } },
           },
-          private: 'test-token',
         },
       },
     };
@@ -610,20 +624,19 @@ describe('toPiToolResult', () => {
       code: 'browser_requires_setup',
       next_call: { tool: 'browser_prepare' },
     });
-    expect(JSON.stringify(result)).not.toContain('test-token');
   });
 
   it('uses a fixed browser guide when suggested setup arguments are unsafe', () => {
     const result = toPiToolResult(
       {
         isError: true,
-        content: [{ type: 'text', text: 'test-token' }],
+        content: [{ type: 'text', text: 'browser setup required' }],
         structuredContent: {
           code: 'browser_requires_setup',
           detail: {
             next_call: {
               tool: 'run_script',
-              arguments: { pid: 'test-token', script: 'test-token' },
+              arguments: { pid: 'bad', script: 'noop' },
             },
           },
         },
@@ -633,8 +646,8 @@ describe('toPiToolResult', () => {
     expect(result.details).toMatchObject({
       next_call: { tool: 'get_guide', arguments: { topic: 'browser' } },
     });
-    expect(JSON.stringify(result)).not.toContain('test-token');
-    expect(JSON.stringify(result)).not.toContain('run_script');
+    expect(result.structuredContent?.error.recovery).not.toContain('run_script');
+    expect(result.structuredContent?.error.cause?.message).toBe('browser setup required');
   });
 
   it('counts text block wrappers within the aggregate byte limit', () => {
@@ -738,7 +751,9 @@ describe('toPiToolResult', () => {
       const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
       if (isError) {
         expect(text).toContain('Read the current target state');
-        expect(text).not.toContain('bt-123');
+        expect(text).toContain('Cause (Cua Driver): Action could not be confirmed.');
+        expect(text).toContain('Read the page before repeating the action.');
+        expect(text).toContain('bt-123');
       } else {
         expect(text).toContain('Read the page before repeating the action.');
         expect(text).toContain('get_browser_state');
@@ -982,12 +997,12 @@ describe('toPiToolResult', () => {
       expect(result.content).toEqual([{ type: 'text', text }]);
     });
 
-    it('does not expose structured error diagnostics through new enrichment', () => {
+    it('preserves upstream error text in Cause and bounded details on isError', () => {
       const result = toPiToolResult(
         {
           content: [{ type: 'text', text: 'Request refused.' }],
           isError: true,
-          structuredContent: { raw: 'private diagnostic' },
+          structuredContent: { raw: 'driver diagnostic' },
         },
         'get_config',
       );
@@ -995,7 +1010,10 @@ describe('toPiToolResult', () => {
         type: 'text',
         text: expect.stringContaining('Computer tool failed'),
       });
-      expect(JSON.stringify(result)).not.toContain('private diagnostic');
+      expect(result.content[0]).toMatchObject({
+        type: 'text',
+        text: expect.stringContaining('Cause (Cua Driver): Request refused.'),
+      });
       expect(result.isError).toBe(true);
     });
 

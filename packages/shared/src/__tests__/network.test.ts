@@ -242,11 +242,13 @@ describe('DNS error preservation', () => {
   it('keeps transient DNS failures distinct from public-destination rejection', async () => {
     const error = await assertPublicHttpUrl('https://fixture.invalid', {
       lookup: async () => {
-        throw Object.assign(new Error('secret-token'), { code: 'EAI_AGAIN' });
+        throw Object.assign(new Error('getaddrinfo EAI_AGAIN fixture.invalid'), {
+          code: 'EAI_AGAIN',
+        });
       },
     }).catch((error) => error);
     expect(classifyError(error).errorCategory).toBe('network_error');
     expect(error.message).not.toContain('must use a public');
-    expect(JSON.stringify(error)).not.toContain('secret-token');
+    expect(error.upstreamMessage).toBe('getaddrinfo EAI_AGAIN fixture.invalid');
   });
 });

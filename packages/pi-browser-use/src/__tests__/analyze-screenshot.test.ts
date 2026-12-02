@@ -100,10 +100,13 @@ describe('handleAnalyzeScreenshot', () => {
     const result = await handleAnalyzeScreenshot(client, caller, {});
     expect(result).toMatchObject({
       isError: true,
-      structuredContent: { errorCategory: 'timeout', phase: 'capture' },
+      structuredContent: {
+        errorCategory: 'timeout',
+        phase: 'capture',
+        cause: 'TimeoutError: test-token',
+      },
     });
     expect(caller).not.toHaveBeenCalled();
-    expect(JSON.stringify(result)).not.toContain('test-token');
   });
 
   it.each([
@@ -116,7 +119,7 @@ describe('handleAnalyzeScreenshot', () => {
       'not registered',
     ],
     ['request timed out; private-token', 'vision', 'timed out', 'timed out'],
-  ])('explains %s without returning the underlying response', async (message, phase, marker, reason) => {
+  ])('explains %s and preserves upstream cause while keeping logs concise', async (message, phase, marker, reason) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const result = await handleAnalyzeScreenshot(
@@ -125,9 +128,10 @@ describe('handleAnalyzeScreenshot', () => {
         {},
       );
       expect(result.content[0]?.text).toContain(marker);
+      expect(result.structuredContent).toMatchObject({ cause: message });
       expect(log.mock.calls.flat().join('\n')).toContain(`phase=${phase}`);
       expect(log.mock.calls.flat().join('\n')).toContain(reason);
-      expect(JSON.stringify([result, log.mock.calls])).not.toContain('private-token');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-token');
     } finally {
       log.mockRestore();
     }
@@ -137,28 +141,28 @@ describe('handleAnalyzeScreenshot', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const client = createMockClient();
-      client.callTool.mockRejectedValueOnce(new TypeError('private-token'));
+      client.callTool.mockRejectedValueOnce(new TypeError('socket closed'));
       const result = await handleAnalyzeScreenshot(client, mockVisionCaller('unused'), {});
       expect(result.content[0]?.text).toContain('capture');
       expect(result.content[0]?.text).toContain('TypeError');
-      expect(JSON.stringify([result, log.mock.calls])).not.toContain('private-token');
+      expect(result.content[0]?.text).toContain('socket closed');
     } finally {
       log.mockRestore();
     }
   });
 
-  it('logs bounded failure classification without the provider response or credentials', async () => {
+  it('logs bounded failure classification while preserving upstream cause in structuredContent', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const caller = failingVisionCaller(
-        '400 invalid max_tokens; Bearer private-token; raw response',
-      );
+      const caller = failingVisionCaller('400 invalid max_tokens; raw response');
       const result = await handleAnalyzeScreenshot(createMockClient(), caller, {});
       expect(result.isError).toBe(true);
       expect(log).toHaveBeenCalledWith(
         '[pi-browser-use] visual analysis failed (phase=vision, status=400, category=http, fields=max_tokens): HTTP 400: Request parameters or input were rejected.',
       );
-      expect(JSON.stringify(result)).not.toContain('private-token');
+      expect(result.structuredContent).toMatchObject({
+        cause: '400 invalid max_tokens; raw response',
+      });
     } finally {
       log.mockRestore();
     }

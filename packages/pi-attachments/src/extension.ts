@@ -481,5 +481,6 @@ function attachmentFailure(name: string, error: unknown): string {
     'This attachment was not inspected. Restore file access or provide it again before drawing conclusions from its contents.',
   );
   console.error(`[pi-attachments] attachment unavailable (category=${failure.errorCategory})`);
-  return `## Attachment unavailable: ${escapeMarkdown(name.slice(0, 256))}\n${failure.error}`;
+  const detail = failure.cause ? `${failure.error}\nCause: ${failure.cause}` : failure.error;
+  return `## Attachment unavailable: ${escapeMarkdown(name.slice(0, 256))}\n${detail}`;
 }

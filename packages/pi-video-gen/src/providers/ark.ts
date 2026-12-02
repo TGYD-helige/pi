@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -8,6 +9,7 @@ import {
   providerLabel,
   redactUrl,
   safeBasename,
+  throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type {
@@ -86,10 +88,11 @@ function ambiguousSubmitError(style: 'ark' | 'sand', error?: unknown): Ambiguous
   );
 }
 
-async function portraitPrivacyError(res: Response): Promise<VideoGenError | undefined> {
+function portraitPrivacyError(bodyText: string | undefined): VideoGenError | undefined {
+  if (!bodyText) return undefined;
   let code: unknown;
   try {
-    const json = (await res.json()) as { error?: { code?: unknown }; code?: unknown };
+    const json = JSON.parse(bodyText) as { error?: { code?: unknown }; code?: unknown };
     code = json.error?.code ?? json.code;
   } catch {
     return undefined;
@@ -103,6 +106,7 @@ async function portraitPrivacyError(res: Response): Promise<VideoGenError | unde
   return new VideoGenError(
     'Seedance rejected an ordinary reference containing a recognizable real person. Select a preset avatar or an Active authorized-person Asset ID in the current Volcengine account/project, then pass it through referenceAssets.',
     `ark submit: ${code}`,
+    new Error(bodyText),
   );
 }
 
@@ -190,13 +194,17 @@ export const arkAdapter: VideoProviderAdapter = {
     }
 
     if (!res.ok) {
+      const bodyText = await readErrorBodyText(res, 4096);
       if (res.status >= 500)
-        throw ambiguousSubmitError(style, Object.assign(new Error(), { status: res.status }));
+        throw ambiguousSubmitError(
+          style,
+          Object.assign(new Error(bodyText ?? ''), { status: res.status }),
+        );
       if (style === 'ark' && res.status === 400) {
-        const privacyError = await portraitPrivacyError(res);
+        const privacyError = portraitPrivacyError(bodyText);
         if (privacyError) throw privacyError;
       }
-      throw httpStatusError(style, 'submit', res.status);
+      throw httpStatusError(style, 'submit', res.status, bodyText);
     }
 
     let taskId: string | undefined;
@@ -246,7 +254,7 @@ export const arkAdapter: VideoProviderAdapter = {
     } catch (error) {
       throw networkError(style, 'inspect', error);
     }
-    if (!res.ok) throw httpStatusError(style, 'inspect', res.status);
+    if (!res.ok) await throwHttpStatusError(res, style, 'inspect');
 
     const json = (await res.json()) as {
       status?: string;

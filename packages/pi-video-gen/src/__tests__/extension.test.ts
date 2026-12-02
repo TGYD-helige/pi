@@ -1828,9 +1828,11 @@ describe('pi-video-gen extension', () => {
       const result = await tools
         .get('video_generate')!
         .execute('c1', VALID_GENERATE_PARAMS, undefined, undefined, fakeCtx(cwd));
-      const surface = `${result.content[0]!.text}\n${stderr.mock.calls.flat().join('\n')}`;
-      expect(surface).not.toContain('secret-prompt');
-      expect(surface).not.toContain('token=abc');
+      const logged = stderr.mock.calls.flat().join('\n');
+      expect(logged).not.toContain('secret-prompt');
+      expect(logged).not.toContain('token=abc');
+      expect(result.content[0]!.text).toContain('Cause:');
+      expect(result.content[0]!.text).toContain('rejected secret-prompt');
       const manifest = JSON.parse(
         readFileSync(
           join(cwd, '.video-gen', 'single', String(result.details?.jobId), 'manifest.json'),

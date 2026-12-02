@@ -104,9 +104,12 @@ describe('completeOnce', () => {
         ),
       ).toBeNull();
       expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ errorCategory: 'http_error', httpStatus: 503 }),
+        expect.objectContaining({
+          errorCategory: 'http_error',
+          httpStatus: 503,
+          cause: expect.stringContaining('body read'),
+        }),
       );
-      expect(JSON.stringify(onError.mock.calls)).not.toContain('test-token');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -237,8 +240,12 @@ describe('completeOnce', () => {
           onError,
         ),
       ).toBeNull();
-      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ errorCategory: category }));
-      expect(JSON.stringify(onError.mock.calls)).not.toContain('test-token');
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorCategory: category,
+          cause: expect.stringContaining(message),
+        }),
+      );
     } finally {
       provider.unregister();
     }
@@ -265,8 +272,9 @@ describe('completeOnce', () => {
           onError,
         ),
       ).toBeNull();
-      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ errorCategory: 'cancelled' }));
-      expect(JSON.stringify(onError.mock.calls)).not.toContain('test-token');
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ errorCategory: 'cancelled', cause: 'test-token' }),
+      );
     } finally {
       provider.unregister();
     }

@@ -634,6 +634,6 @@ describe('Ark submit body failures', () => {
       .catch((error) => error);
     expect(error).toBeInstanceOf(AmbiguousSubmitError);
     expect(classifyError(error).errorCategory).toBe('timeout');
-    expect(JSON.stringify(error)).not.toContain('secret-token');
+    expect(error.upstreamMessage).toBe('secret-token');
   });
 });

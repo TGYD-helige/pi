@@ -389,3 +389,65 @@ export function readResponsePrefix(
 ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   return readLimitedResponse(response, maxBytes, true);
 }
+
+/** Read a bounded text excerpt from an HTTP error response body without throwing or stalling. */
+export async function readErrorBodyText(
+  response: Response,
+  maxBytes = 4096,
+  timeoutMs = 500,
+): Promise<string | undefined> {
+  if (!response.body) {
+    try {
+      const text = (await response.text()).trim();
+      return text ? text.slice(0, maxBytes) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{ done: true; value: undefined }>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      void reader.cancel().catch(() => {});
+      resolve({ done: true, value: undefined });
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    for (;;) {
+      const result = await Promise.race([reader.read(), timeoutPromise]);
+      if (timedOut || result.done) break;
+      const value = result.value;
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total = maxBytes;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+  } finally {
+    if (timer) clearTimeout(timer);
+    reader.releaseLock();
+  }
+
+  if (total === 0) return undefined;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(bytes).trim();
+  return text || undefined;
+}

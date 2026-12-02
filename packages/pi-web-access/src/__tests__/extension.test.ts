@@ -174,9 +174,8 @@ describe('piWebToolExtension - tool registration', () => {
         structuredContent: { error: { code: 'timeout' }, errorCategory: 'timeout' },
       });
       expect(log).toHaveBeenCalledWith(expect.stringContaining('category=timeout'));
-      expect(JSON.stringify([result, log.mock.calls])).not.toMatch(
-        /private-token|private\.invalid/,
-      );
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-token|private\.invalid/);
+      expect(result.structuredContent.error.cause?.message).toContain('private-token');
     } finally {
       log.mockRestore();
     }
@@ -217,7 +216,8 @@ describe('piWebToolExtension - tool registration', () => {
       );
       expect(result.structuredContent.errorCategory).toBe(category);
       expect(result.structuredContent.httpStatus).toBe(status);
-      expect(JSON.stringify([result, log.mock.calls])).not.toContain('private-token');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-token');
+      expect(result.structuredContent.error.cause?.message).toContain('private-token');
       if (category !== 'timeout') expect(result.content[0].text).not.toContain('timed out');
     } finally {
       log.mockRestore();
@@ -461,12 +461,12 @@ describe('piWebToolExtension - tool registration', () => {
     });
   });
 
-  it('returns safe structured errors without raw provider data', async () => {
+  it('returns structured errors with upstream provider cause', async () => {
     mockLoadSettings.mockReturnValue({
       search: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'key' } },
     });
-    mockSearch.mockRejectedValue(new Error('HTTP 401: Bearer private-token'));
+    mockSearch.mockRejectedValue(new Error('HTTP 401: Invalid API key'));
     const pi = createMockPi();
     piWebToolExtension(pi as any);
     await pi.triggerSessionStart();
@@ -481,8 +481,8 @@ describe('piWebToolExtension - tool registration', () => {
     expect(result.structuredContent.error).toMatchObject({
       code: 'http_error',
       message: expect.stringContaining('HTTP 401'),
+      cause: { message: 'HTTP 401: Invalid API key' },
     });
-    expect(JSON.stringify(result)).not.toContain('private-token');
   });
 
   it('registers web_search when search.provider is configured with key', async () => {

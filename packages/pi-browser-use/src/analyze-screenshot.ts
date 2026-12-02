@@ -291,7 +291,14 @@ export async function handleAnalyzeScreenshot(
       '408': 'Service request timed out.',
       '429': 'Service rate limit or quota was exceeded.',
     };
-    let reason = error instanceof SafeToolError ? error.message : `Unexpected ${errorType}.`;
+    const upstreamDetail =
+      error instanceof SafeToolError ? error.upstreamMessage : errorMsg.trim() || undefined;
+    let reason =
+      error instanceof SafeToolError
+        ? error.message
+        : errorMsg.trim()
+          ? `${errorType}: ${errorMsg.trim()}`
+          : `Unexpected ${errorType}.`;
     if (category === 'cancelled') reason = 'Request was cancelled.';
     if (category === 'timeout') reason = 'Request timed out.';
     if (category === 'network') reason = 'Could not connect to the service.';
@@ -325,7 +332,12 @@ export async function handleAnalyzeScreenshot(
     const message = `${fallbackMsg}\nFailure at ${phase}: ${reason}${fields.length ? ` Fields: ${fields.join(', ')}.` : ''}`;
     return {
       content: [{ type: 'text', text: message }],
-      structuredContent: { error: message, ...failure, phase },
+      structuredContent: {
+        error: message,
+        ...(upstreamDetail && upstreamDetail !== reason ? { cause: upstreamDetail } : {}),
+        ...failure,
+        phase,
+      },
       isError: true,
     };
   }
