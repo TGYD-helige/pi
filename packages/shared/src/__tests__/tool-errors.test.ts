@@ -372,6 +372,23 @@ describe('tool errors', () => {
     const urlDescribed = describeToolError('Provider request', urlCredErr);
     expect(urlDescribed.cause).toContain('must not contain embedded username or password');
     expect(urlDescribed.cause).not.toContain('top-secret');
+
+    const malformedUrlCredErr = new TypeError(
+      'Failed to parse URL from https://alice:top-secret@bad host:99999/v1',
+    );
+    const malformedCredDescribed = describeToolError('Provider request', malformedUrlCredErr);
+    expect(malformedCredDescribed.cause).toContain(
+      'must not contain embedded username or password',
+    );
+    expect(malformedCredDescribed.cause).not.toContain('top-secret');
+
+    const malformedPathAtErr = new TypeError(
+      'Failed to parse URL from https://bad host/users/alice@example.com',
+    );
+    const malformedPathDescribed = describeToolError('Provider request', malformedPathAtErr);
+    expect(malformedPathDescribed.cause).toBe(
+      'Failed to parse URL from https://bad host/users/alice@example.com',
+    );
   });
 
   it('sanitizes >4 KB local invalid header errors before truncating and preserves upstream HTTP bodies', async () => {

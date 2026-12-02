@@ -484,7 +484,7 @@ describe('image_generate execute error surfaces are sanitized', () => {
     if (!tool) throw new Error('tool not registered');
     return (await tool.execute('call-1', params, undefined, undefined, {
       cwd,
-    })) as { content: Array<{ text: string }>; isError?: boolean };
+    })) as { content: Array<{ text: string }>; structuredContent?: unknown; isError?: boolean };
   };
 
   beforeEach(() => {
@@ -648,6 +648,38 @@ describe('image_generate execute error surfaces are sanitized', () => {
       expect(logged).not.toContain(cwd);
       expect(toolText).toContain('Cause:');
       expect(toolText).toContain('ENOTDIR');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('returns a fixed config error without leaking credentials when baseUrl is malformed and contains userinfo', async () => {
+    const cwd = makeProject({
+      defaultModel: 'gpt-image-2',
+      providers: {
+        openai: {
+          apiKey: 'sk-ok',
+          baseUrl: 'https://alice:super-secret-pass@bad host:99999/v1',
+        },
+      },
+    });
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await runExecute(cwd, { prompt: 'a red cube' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      const toolText = result.content.map((c) => c.text).join('\n');
+      const serialized = JSON.stringify(result.structuredContent ?? {});
+      const logged = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(toolText).toContain('not a valid HTTP(S) URL');
+      expect(toolText).not.toContain('super-secret-pass');
+      expect(toolText).not.toContain('alice');
+      expect(serialized).not.toContain('super-secret-pass');
+      expect(serialized).not.toContain('alice');
+      expect(logged).not.toContain('super-secret-pass');
     } finally {
       errSpy.mockRestore();
     }
