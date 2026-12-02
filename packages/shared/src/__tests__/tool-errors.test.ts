@@ -354,23 +354,56 @@ describe('tool errors', () => {
     expect(formatted.structuredContent.error.cause!.message).not.toContain('\uFFFD');
   });
 
-  it('replaces local invalid header TypeError text so configured credentials are never echoed', () => {
-    const error = new TypeError(
+  it('replaces local invalid header and URL-credentials error text even when flattened from TypeError', () => {
+    const typeErr = new TypeError(
       'Headers.append: "Bearer sk-secret-123\ninjected" is an invalid header value.',
     );
-    const described = describeToolError('Provider request', error);
-    expect(described.cause).toContain('Invalid HTTP request header value');
-    expect(described.cause).not.toContain('sk-secret-123');
+    const stringifiedErr = new Error(
+      'Headers.append: "Bearer sk-secret-456\ninjected" is an invalid header value.',
+    );
+    const urlCredErr = new Error(
+      'Request cannot be constructed from a URL that includes credentials: https://alice:top-secret@example.com/v1',
+    );
+    for (const err of [typeErr, stringifiedErr]) {
+      const described = describeToolError('Provider request', err);
+      expect(described.cause).toContain('Invalid HTTP request header value');
+      expect(described.cause).not.toContain('sk-secret');
+    }
+    const urlDescribed = describeToolError('Provider request', urlCredErr);
+    expect(urlDescribed.cause).toContain('must not contain embedded username or password');
+    expect(urlDescribed.cause).not.toContain('top-secret');
   });
 
-  it('preserves captured transport timeout diagnostics when the SDK flattens the terminal message', async () => {
+  it('preserves captured transport diagnostics and does not turn an aborted turn into network_error', async () => {
     const errors = createModelErrorCapture();
     const fetchOpts = errors.fetchOptions('openai-completions', async () => {
       throw new DOMException('socket read timed out after 5000ms', 'TimeoutError');
     });
     await expect(fetchOpts.fetch!('https://example.com')).rejects.toThrow('socket read timed out');
-    const failure = errors.error('Model', { stopReason: 'error', errorMessage: 'Request aborted' });
-    expect(failure.errorCategory).toBe('timeout');
-    expect(failure.upstreamMessage).toBe('socket read timed out after 5000ms');
+    const timeoutFailure = errors.error('Model', {
+      stopReason: 'error',
+      errorMessage: 'Request aborted',
+    });
+    expect(timeoutFailure.errorCategory).toBe('timeout');
+    expect(timeoutFailure.upstreamMessage).toBe('socket read timed out after 5000ms');
+
+    const unclassifiedOpts = errors.fetchOptions('openai-completions', async () => {
+      throw new Error('TLS handshake failed: self-signed cert');
+    });
+    await expect(unclassifiedOpts.fetch!('https://example.com')).rejects.toThrow('TLS handshake');
+    const unclassifiedFailure = errors.error('Model', {
+      stopReason: 'error',
+      errorMessage: 'fetch failed',
+    });
+    expect(unclassifiedFailure.errorCategory).toBe('request_failed');
+    expect(unclassifiedFailure.upstreamMessage).toBe('TLS handshake failed: self-signed cert');
+
+    const resetOpts = errors.fetchOptions('openai-completions', async () => {
+      throw Object.assign(new Error('connection reset by peer'), { code: 'ECONNRESET' });
+    });
+    await expect(resetOpts.fetch!('https://example.com')).rejects.toThrow('connection reset');
+    const abortedFailure = errors.error('Model', { stopReason: 'aborted' });
+    expect(abortedFailure.errorCategory).toBe('cancelled');
+    expect(abortedFailure.upstreamMessage).toBe('connection reset by peer');
   });
 });

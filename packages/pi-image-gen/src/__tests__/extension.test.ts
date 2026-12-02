@@ -712,4 +712,29 @@ describe('image_generate credential validation', () => {
     expect(error.message).toContain('invalid control characters');
     expect(error.message).not.toContain('sk-newline-secret-999');
   });
+
+  it('rejects a baseUrl containing embedded username/password before calling fetch without echoing credentials', async () => {
+    const fetchSpy = vi.fn();
+    const { generateImage } = await import('../generate.js');
+    const error = await generateImage(
+      { prompt: 'a red cube' },
+      {
+        cwd: process.cwd(),
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+        settings: {
+          defaultModel: 'gpt-image-2.6',
+          providers: {
+            openai: {
+              apiKey: 'sk-ok',
+              baseUrl: 'https://alice:super-secret-pass@api.openai.com/v1',
+            },
+          },
+        },
+      },
+    ).catch((err) => err);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('embedded username or password');
+    expect(error.message).not.toContain('super-secret-pass');
+  });
 });

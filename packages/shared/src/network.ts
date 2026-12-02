@@ -451,6 +451,6 @@ export async function readErrorBodyText(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const text = new TextDecoder().decode(bytes).trim();
+  const text = new TextDecoder().decode(bytes, { stream: true }).trim();
   return text || undefined;
 }

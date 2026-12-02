@@ -93,8 +93,14 @@ export function classifyError(error: unknown): ErrorClassification {
 const LOCAL_INVALID_HEADER_ERROR =
   /(?:Headers\.(?:append|set):[\s\S]*invalid header value|Invalid character in header content)/i;
 
+const LOCAL_URL_CREDENTIALS_ERROR =
+  /Request cannot be constructed from a URL that includes credentials/i;
+
 const SAFE_INVALID_HEADER_CAUSE =
   'Invalid HTTP request header value (check configured API key or custom headers for line breaks or control characters).';
+
+const SAFE_URL_CREDENTIALS_CAUSE =
+  'Invalid provider baseUrl: URL must not contain embedded username or password credentials.';
 
 /** Bound a string to at most `maxBytes` UTF-8 bytes without splitting Unicode code points. */
 export function truncateUtf8Bytes(text: string, maxBytes: number): string {
@@ -111,28 +117,35 @@ export function truncateUtf8Bytes(text: string, maxBytes: number): string {
   return out;
 }
 
-function sanitizeLocalHeaderError(error: Error, message: string): string {
-  if (error instanceof TypeError && LOCAL_INVALID_HEADER_ERROR.test(message)) {
+function sanitizeLocalCredentialError(message: string): string {
+  if (LOCAL_INVALID_HEADER_ERROR.test(message)) {
     return SAFE_INVALID_HEADER_CAUSE;
+  }
+  if (LOCAL_URL_CREDENTIALS_ERROR.test(message)) {
+    return SAFE_URL_CREDENTIALS_CAUSE;
   }
   return message;
 }
 
 export function extractErrorCause(error: unknown, limit = 4096): string | undefined {
   if (error instanceof SafeToolError) {
-    return error.upstreamMessage ? truncateUtf8Bytes(error.upstreamMessage, limit) : undefined;
+    return error.upstreamMessage
+      ? truncateUtf8Bytes(sanitizeLocalCredentialError(error.upstreamMessage), limit)
+      : undefined;
   }
   if (error instanceof Error) {
     let value: unknown = error;
     for (let depth = 0; depth < 4 && value !== undefined; depth++) {
       if (value instanceof SafeToolError) {
-        return value.upstreamMessage ? truncateUtf8Bytes(value.upstreamMessage, limit) : undefined;
+        return value.upstreamMessage
+          ? truncateUtf8Bytes(sanitizeLocalCredentialError(value.upstreamMessage), limit)
+          : undefined;
       }
       if (value instanceof Error) {
         const stderr =
           'stderr' in value && typeof value.stderr === 'string' ? value.stderr.trim() : '';
         const rawMsg = typeof value.message === 'string' ? value.message.trim() : '';
-        const msg = rawMsg ? sanitizeLocalHeaderError(value, rawMsg) : '';
+        const msg = rawMsg ? sanitizeLocalCredentialError(rawMsg) : '';
         if (stderr && !msg.includes(stderr)) {
           const combined = msg ? `${msg}: ${stderr}` : stderr;
           return truncateUtf8Bytes(combined, limit);
@@ -143,7 +156,9 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
       }
       if (typeof value === 'string') {
         const trimmed = value.trim();
-        return trimmed ? truncateUtf8Bytes(trimmed, limit) : undefined;
+        return trimmed
+          ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed), limit)
+          : undefined;
       }
       break;
     }
@@ -151,7 +166,7 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
   }
   if (typeof error === 'string') {
     const trimmed = error.trim();
-    return trimmed ? truncateUtf8Bytes(trimmed, limit) : undefined;
+    return trimmed ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed), limit) : undefined;
   }
   if (error && typeof error === 'object') {
     const record = error as Record<string, unknown>;
@@ -161,7 +176,7 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
         : typeof record.error === 'string'
           ? record.error.trim()
           : '';
-    return text ? truncateUtf8Bytes(text, limit) : undefined;
+    return text ? truncateUtf8Bytes(sanitizeLocalCredentialError(text), limit) : undefined;
   }
   return undefined;
 }
@@ -371,13 +386,22 @@ export function createModelErrorCapture() {
           recoveryHint,
         );
       }
+      if (surviving.errorCategory === 'request_failed' && capturedCause) {
+        return new SafeToolError(
+          operation,
+          Object.assign(new Error(truncateUtf8Bytes(capturedCause, 4096)), {
+            errorCategory: 'request_failed' as const,
+          }),
+          recoveryHint,
+        );
+      }
       if (!surviving.upstreamMessage && capturedCause) {
         return new SafeToolError(
           operation,
-          Object.assign(
-            new Error(truncateUtf8Bytes(capturedCause, 4096)),
-            failure ?? { errorCategory: surviving.errorCategory },
-          ),
+          Object.assign(new Error(truncateUtf8Bytes(capturedCause, 4096)), {
+            errorCategory: surviving.errorCategory,
+            ...(surviving.httpStatus ? { httpStatus: surviving.httpStatus } : {}),
+          }),
           recoveryHint,
         );
       }

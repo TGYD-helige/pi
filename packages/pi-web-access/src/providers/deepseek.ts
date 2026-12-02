@@ -46,13 +46,13 @@ export class DeepSeekProvider extends BaseProvider {
       return (await response.json()) as T;
     } catch (error) {
       console.error(`[pi-web-access] DeepSeek ${endpoint} request failed`);
-      requestSignal.throwIfAborted();
       if (
         error instanceof Error &&
         /^DeepSeek (search|fetch) API error \d+(?:\.|: )/.test(error.message)
       ) {
         throw error;
       }
+      requestSignal.throwIfAborted();
       throw new SafeToolError(`DeepSeek ${endpoint} request`, error);
     }
   }
