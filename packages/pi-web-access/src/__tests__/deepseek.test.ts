@@ -114,7 +114,7 @@ describe('DeepSeek Search and Fetch', () => {
   it.each([
     'search',
     'fetch',
-  ] as const)('sanitizes %s HTTP and network failures', async (operation) => {
+  ] as const)('preserves %s HTTP body and network cause while keeping logs concise', async (operation) => {
     const run = () =>
       operation === 'search'
         ? search({ query: 'Pi' }, settings)
@@ -122,9 +122,11 @@ describe('DeepSeek Search and Fetch', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       request.mockResolvedValueOnce({ ok: false, status: 401, text: async () => 'secret-token' });
-      await expect(run()).rejects.toThrow(`DeepSeek ${operation} API error 401.`);
+      await expect(run()).rejects.toThrow(`DeepSeek ${operation} API error 401: secret-token`);
       request.mockRejectedValueOnce(new Error('secret-token'));
-      await expect(run()).rejects.toThrow(`DeepSeek ${operation} request failed.`);
+      const networkError = await run().catch((err) => err);
+      expect(networkError.message).toContain(`DeepSeek ${operation} request failed.`);
+      expect(networkError.upstreamMessage).toBe('secret-token');
       expect(JSON.stringify(log.mock.calls)).not.toContain('secret-token');
     } finally {
       log.mockRestore();

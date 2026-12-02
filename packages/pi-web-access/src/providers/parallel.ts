@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider, SearchParams, SearchResponse } from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
 
@@ -57,7 +58,17 @@ export class ParallelProvider extends BaseProvider {
         signal: requestSignal,
       });
       if (!sessionId) sessionId = response.headers.get('Mcp-Session-Id') ?? undefined;
-      if (!response.ok) throw new Error(`Parallel MCP request failed (${response.status}).`);
+      if (!response.ok) {
+        const bodyText = await readErrorBodyText(response, 4096);
+        throw Object.assign(
+          new Error(
+            bodyText
+              ? `Parallel MCP request failed (${response.status}): ${bodyText}`
+              : `Parallel MCP request failed (${response.status}).`,
+          ),
+          { status: response.status },
+        );
+      }
       if (notification && response.status === 202) return undefined;
       const text = await response.text();
       if (notification && !text.trim()) return undefined;

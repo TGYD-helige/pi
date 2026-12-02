@@ -1,4 +1,4 @@
-import { SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
+import { readErrorBodyText, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import type { FetchResponse, ResolvedProvider, SearchParams, SearchResponse } from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
 
@@ -32,14 +32,24 @@ export class DeepSeekProvider extends BaseProvider {
           signal: requestSignal,
         },
       );
-      if (!response.ok) throw new Error(`DeepSeek ${endpoint} API error ${response.status}.`);
+      if (!response.ok) {
+        const bodyText = await readErrorBodyText(response, 4096);
+        throw Object.assign(
+          new Error(
+            bodyText
+              ? `DeepSeek ${endpoint} API error ${response.status}: ${bodyText}`
+              : `DeepSeek ${endpoint} API error ${response.status}.`,
+          ),
+          { status: response.status },
+        );
+      }
       return (await response.json()) as T;
     } catch (error) {
       console.error(`[pi-web-access] DeepSeek ${endpoint} request failed`);
       requestSignal.throwIfAborted();
       if (
         error instanceof Error &&
-        /^DeepSeek (search|fetch) API error \d+\.$/.test(error.message)
+        /^DeepSeek (search|fetch) API error \d+(?:\.|: )/.test(error.message)
       ) {
         throw error;
       }

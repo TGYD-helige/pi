@@ -686,3 +686,30 @@ describe('buildImageGuidelines', () => {
     expect(seedream).not.toContain('aspectRatio');
   });
 });
+
+describe('image_generate credential validation', () => {
+  it('rejects an API key containing embedded newlines before calling fetch without echoing the key', async () => {
+    const fetchSpy = vi.fn();
+    const { generateImage } = await import('../generate.js');
+    const error = await generateImage(
+      { prompt: 'a red cube' },
+      {
+        cwd: process.cwd(),
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+        settings: {
+          defaultModel: 'gpt-image-2.6',
+          providers: {
+            openai: {
+              apiKey: 'sk-newline-secret-999\ninjected-header',
+              baseUrl: 'https://api.openai.com/v1',
+            },
+          },
+        },
+      },
+    ).catch((err) => err);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('invalid control characters');
+    expect(error.message).not.toContain('sk-newline-secret-999');
+  });
+});

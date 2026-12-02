@@ -227,7 +227,7 @@ describe('tool errors', () => {
     ).toThrow();
     const failure = errors.error('Model', { stopReason: 'error', errorMessage: 'fetch failed' });
     expect(failure.errorCategory).toBe('network_error');
-    expect(failure.upstreamMessage).toBe('fetch failed');
+    expect(failure.upstreamMessage).toBe('connection reset by peer');
     errors.run(() => {});
     expect(errors.error('Model', { stopReason: 'error' }).errorCategory).toBe('request_failed');
   });
@@ -334,5 +334,43 @@ describe('tool errors', () => {
     const error = new Error('secret');
     error.cause = error;
     expect(classifyError(error).errorCategory).toBe('request_failed');
+  });
+
+  it('bounds multibyte causes to 4 KB in UTF-8 bytes without splitting characters', () => {
+    const huge = '错'.repeat(4096);
+    const described = describeToolError('Provider request', new Error(huge));
+    expect(typeof described.cause).toBe('string');
+    expect(Buffer.byteLength(described.cause!, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(described.cause).not.toContain('\uFFFD');
+
+    const formatted = agentToolErrorResult({
+      code: 'provider_failed',
+      message: 'Provider failed.',
+      cause: { message: huge },
+    });
+    expect(
+      Buffer.byteLength(formatted.structuredContent.error.cause!.message, 'utf8'),
+    ).toBeLessThanOrEqual(4096);
+    expect(formatted.structuredContent.error.cause!.message).not.toContain('\uFFFD');
+  });
+
+  it('replaces local invalid header TypeError text so configured credentials are never echoed', () => {
+    const error = new TypeError(
+      'Headers.append: "Bearer sk-secret-123\ninjected" is an invalid header value.',
+    );
+    const described = describeToolError('Provider request', error);
+    expect(described.cause).toContain('Invalid HTTP request header value');
+    expect(described.cause).not.toContain('sk-secret-123');
+  });
+
+  it('preserves captured transport timeout diagnostics when the SDK flattens the terminal message', async () => {
+    const errors = createModelErrorCapture();
+    const fetchOpts = errors.fetchOptions('openai-completions', async () => {
+      throw new DOMException('socket read timed out after 5000ms', 'TimeoutError');
+    });
+    await expect(fetchOpts.fetch!('https://example.com')).rejects.toThrow('socket read timed out');
+    const failure = errors.error('Model', { stopReason: 'error', errorMessage: 'Request aborted' });
+    expect(failure.errorCategory).toBe('timeout');
+    expect(failure.upstreamMessage).toBe('socket read timed out after 5000ms');
   });
 });

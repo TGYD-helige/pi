@@ -518,6 +518,7 @@ export {
   extractMcpErrorText,
   modelResponseError,
   SafeToolError,
+  truncateUtf8Bytes,
   ValidationError,
   withAgentToolErrors,
 } from './tool-errors.js';

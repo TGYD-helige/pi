@@ -73,6 +73,18 @@ export async function generateImage(
   const resolved = resolveModel(requested, options.settings);
   if ('error' in resolved) throw new ImageGenError(resolved.error, 'model did not resolve');
 
+  if (
+    (resolved.provider.apiKey && /[\r\n\0]/.test(resolved.provider.apiKey)) ||
+    Object.entries(resolved.provider.headers ?? {}).some(
+      ([k, v]) => /[\r\n\0]/.test(k) || /[\r\n\0]/.test(v),
+    )
+  ) {
+    throw new ImageGenError(
+      `Provider "${resolved.provider.id}" credentials or custom headers contain invalid control characters (such as a newline). Fix the API key or header values in settings or environment variables.`,
+      'invalid provider header configuration',
+    );
+  }
+
   // Pre-flight guards only against parameter combinations our adapters would
   // silently drop (see capabilities.ts) — documented numeric limits are
   // schema-description advice, and the provider's error is the backstop.

@@ -712,6 +712,23 @@ describe('toPiToolResult', () => {
     expect(result.details?.escalation).toBeUndefined();
   });
 
+  it('does not promote mutating retry guidance when execution outcome is unknown', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        content: [{ type: 'text', text: 'Action could not be confirmed.' }],
+        structuredContent: {
+          hint: 'Retry the click immediately.',
+          next_call: { tool: 'click', arguments: { x: 10, y: 20 } },
+        },
+      },
+      'click',
+    );
+    expect(result.structuredContent?.error.message).toContain('execution outcome is unknown');
+    expect(result.structuredContent?.error.recovery).toBeUndefined();
+    expect(result.details?.next_call).toBeUndefined();
+  });
+
   it('counts text block wrappers within the aggregate byte limit', () => {
     const result = toPiToolResult(
       {

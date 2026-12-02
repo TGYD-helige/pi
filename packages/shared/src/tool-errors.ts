@@ -90,31 +90,60 @@ export function classifyError(error: unknown): ErrorClassification {
   return { errorCategory: fallback };
 }
 
+const LOCAL_INVALID_HEADER_ERROR =
+  /(?:Headers\.(?:append|set):[\s\S]*invalid header value|Invalid character in header content)/i;
+
+const SAFE_INVALID_HEADER_CAUSE =
+  'Invalid HTTP request header value (check configured API key or custom headers for line breaks or control characters).';
+
+/** Bound a string to at most `maxBytes` UTF-8 bytes without splitting Unicode code points. */
+export function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = '';
+  let bytes = 0;
+  for (const char of text) {
+    const charBytes = Buffer.byteLength(char, 'utf8');
+    if (bytes + charBytes > maxBytes) break;
+    out += char;
+    bytes += charBytes;
+  }
+  return out;
+}
+
+function sanitizeLocalHeaderError(error: Error, message: string): string {
+  if (error instanceof TypeError && LOCAL_INVALID_HEADER_ERROR.test(message)) {
+    return SAFE_INVALID_HEADER_CAUSE;
+  }
+  return message;
+}
+
 export function extractErrorCause(error: unknown, limit = 4096): string | undefined {
   if (error instanceof SafeToolError) {
-    return error.upstreamMessage ? error.upstreamMessage.slice(0, limit) : undefined;
+    return error.upstreamMessage ? truncateUtf8Bytes(error.upstreamMessage, limit) : undefined;
   }
   if (error instanceof Error) {
     let value: unknown = error;
     for (let depth = 0; depth < 4 && value !== undefined; depth++) {
       if (value instanceof SafeToolError) {
-        return value.upstreamMessage ? value.upstreamMessage.slice(0, limit) : undefined;
+        return value.upstreamMessage ? truncateUtf8Bytes(value.upstreamMessage, limit) : undefined;
       }
       if (value instanceof Error) {
         const stderr =
           'stderr' in value && typeof value.stderr === 'string' ? value.stderr.trim() : '';
-        const msg = typeof value.message === 'string' ? value.message.trim() : '';
-        if (stderr && (!msg || !msg.includes(stderr))) {
+        const rawMsg = typeof value.message === 'string' ? value.message.trim() : '';
+        const msg = rawMsg ? sanitizeLocalHeaderError(value, rawMsg) : '';
+        if (stderr && !msg.includes(stderr)) {
           const combined = msg ? `${msg}: ${stderr}` : stderr;
-          return combined.slice(0, limit);
+          return truncateUtf8Bytes(combined, limit);
         }
-        if (msg) return msg.slice(0, limit);
+        if (msg) return truncateUtf8Bytes(msg, limit);
         value = value.cause;
         continue;
       }
       if (typeof value === 'string') {
         const trimmed = value.trim();
-        return trimmed ? trimmed.slice(0, limit) : undefined;
+        return trimmed ? truncateUtf8Bytes(trimmed, limit) : undefined;
       }
       break;
     }
@@ -122,7 +151,7 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
   }
   if (typeof error === 'string') {
     const trimmed = error.trim();
-    return trimmed ? trimmed.slice(0, limit) : undefined;
+    return trimmed ? truncateUtf8Bytes(trimmed, limit) : undefined;
   }
   if (error && typeof error === 'object') {
     const record = error as Record<string, unknown>;
@@ -132,7 +161,7 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
         : typeof record.error === 'string'
           ? record.error.trim()
           : '';
-    return text ? text.slice(0, limit) : undefined;
+    return text ? truncateUtf8Bytes(text, limit) : undefined;
   }
   return undefined;
 }
@@ -145,34 +174,39 @@ export function extractMcpErrorText(
   limit = 4096,
 ): string | undefined {
   const parts: string[] = [];
-  let remaining = limit;
+  let remainingBytes = limit;
   for (const item of result.content ?? []) {
-    if (item.type !== 'text' || !item.text || remaining <= 0) continue;
-    const chunk = item.text.trim().slice(0, remaining);
+    if (item.type !== 'text' || !item.text || remainingBytes <= 0) continue;
+    const chunk = truncateUtf8Bytes(item.text.trim(), remainingBytes);
     if (!chunk) continue;
     parts.push(chunk);
-    remaining -= chunk.length + 1;
+    remainingBytes -= Buffer.byteLength(chunk, 'utf8') + 1;
   }
   const joined = parts.join('\n').trim();
-  if (joined) return joined.slice(0, limit);
+  if (joined) return truncateUtf8Bytes(joined, limit);
 
   const sc = result.structuredContent;
   if (!sc || typeof sc !== 'object') return undefined;
   for (const candidate of [sc.refusal, sc.error]) {
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().slice(0, limit);
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return truncateUtf8Bytes(candidate.trim(), limit);
+    }
     if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
       const rec = candidate as Record<string, unknown>;
       if (typeof rec.message === 'string' && rec.message.trim()) {
         const code = typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : undefined;
-        return (code ? `${code}: ${rec.message.trim()}` : rec.message.trim()).slice(0, limit);
+        return truncateUtf8Bytes(
+          code ? `${code}: ${rec.message.trim()}` : rec.message.trim(),
+          limit,
+        );
       }
     }
   }
   if (typeof sc.errorMessage === 'string' && sc.errorMessage.trim()) {
-    return sc.errorMessage.trim().slice(0, limit);
+    return truncateUtf8Bytes(sc.errorMessage.trim(), limit);
   }
   if (typeof sc.message === 'string' && sc.message.trim()) {
-    return sc.message.trim().slice(0, limit);
+    return truncateUtf8Bytes(sc.message.trim(), limit);
   }
   return undefined;
 }
@@ -263,21 +297,27 @@ export function modelResponseError(
   message: { stopReason?: string; errorMessage?: string },
   recoveryHint?: string,
 ): SafeToolError {
-  const error = new Error(message.errorMessage?.slice(0, 4096) ?? '');
+  const error = new Error(
+    message.errorMessage ? truncateUtf8Bytes(message.errorMessage, 4096) : '',
+  );
   if (message.stopReason === 'aborted') error.name = 'AbortError';
   return new SafeToolError(operation, error, recoveryHint);
 }
 
-/** Keep only verified transport metadata before a provider serializes its exception. */
+/** Keep verified transport metadata and captured diagnostic text before a provider serializes its exception. */
 export function createModelErrorCapture() {
   let failure: ErrorClassification | undefined;
+  let capturedCause: string | undefined;
   const record = (error: unknown) => {
     const classified = classifyError(error);
     if (classified.errorCategory !== 'request_failed') failure = { ...failure, ...classified };
+    const cause = extractErrorCause(error);
+    if (cause) capturedCause = cause;
   };
   return {
     run<T>(request: () => T): T {
       failure = undefined;
+      capturedCause = undefined;
       try {
         return request();
       } catch (error) {
@@ -298,6 +338,7 @@ export function createModelErrorCapture() {
       return {
         fetch: async (...args: Parameters<typeof globalThis.fetch>) => {
           failure = undefined;
+          capturedCause = undefined;
           try {
             const response = await fetchImpl(...args);
             failure =
@@ -318,14 +359,29 @@ export function createModelErrorCapture() {
       recoveryHint?: string,
     ): SafeToolError {
       const surviving = modelResponseError(operation, message, recoveryHint);
-      return failure &&
+      const rawMessage = message.errorMessage?.trim() ?? '';
+      if (
+        failure &&
         (failure.errorCategory === 'timeout' || surviving.errorCategory === 'request_failed')
-        ? new SafeToolError(
-            operation,
-            Object.assign(new Error(message.errorMessage?.slice(0, 4096) ?? ''), failure),
-            recoveryHint,
-          )
-        : surviving;
+      ) {
+        const preferredCause = capturedCause || rawMessage;
+        return new SafeToolError(
+          operation,
+          Object.assign(new Error(truncateUtf8Bytes(preferredCause, 4096)), failure),
+          recoveryHint,
+        );
+      }
+      if (!surviving.upstreamMessage && capturedCause) {
+        return new SafeToolError(
+          operation,
+          Object.assign(
+            new Error(truncateUtf8Bytes(capturedCause, 4096)),
+            failure ?? { errorCategory: surviving.errorCategory },
+          ),
+          recoveryHint,
+        );
+      }
+      return surviving;
     },
   };
 }
@@ -405,10 +461,7 @@ export const agentToolErrorSchema = {
 } as const;
 
 function errorLine(text: string, limit = 2048): string {
-  return text
-    .slice(0, limit)
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
+  return truncateUtf8Bytes(text.replace(/[\r\n]+/g, ' ').trim(), limit).trim();
 }
 
 /** Format a tool error using the unified agent-facing error contract. */

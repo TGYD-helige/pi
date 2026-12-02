@@ -337,14 +337,13 @@ describe('browserUseExtension', () => {
         expect(result.content[0]!.text).toMatch(
           /^\[browser_tools_failed\] Browser tool discovery failed/,
         );
+        expect(result.content[0]!.text).toContain('Cause: spawn /opt/secret/chrome ENOENT');
         expect(notify).toHaveBeenCalledWith(
-          expect.stringContaining('Browser tool discovery failed'),
+          expect.stringContaining('Cause: spawn /opt/secret/chrome ENOENT'),
           'error',
         );
         expect(log).toHaveBeenCalledWith(expect.stringContaining('tool discovery failed'));
-        expect(JSON.stringify([result, notify.mock.calls, log.mock.calls])).not.toContain(
-          '/opt/secret',
-        );
+        expect(JSON.stringify(log.mock.calls)).not.toContain('/opt/secret');
       } finally {
         log.mockRestore();
         await shutdownExtension();

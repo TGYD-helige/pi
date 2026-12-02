@@ -3,6 +3,7 @@ import {
   createModelErrorCapture,
   describeMcpError,
   SafeToolError,
+  truncateUtf8Bytes,
   ValidationError,
 } from '@amaster.ai/pi-shared';
 /**
@@ -23,19 +24,10 @@ import { sessionRefusalResult } from './session-control.js';
 
 const MAX_UPSTREAM_DETAIL_BYTES = 4096;
 
-function truncateUtf8Bytes(text: string, maxBytes: number): string | undefined {
+function boundUpstreamDetail(text: string): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  if (Buffer.byteLength(trimmed, 'utf8') <= maxBytes) return trimmed;
-  let out = '';
-  let bytes = 0;
-  for (const char of trimmed) {
-    const charBytes = Buffer.byteLength(char, 'utf8');
-    if (bytes + charBytes > maxBytes) break;
-    out += char;
-    bytes += charBytes;
-  }
-  return out || undefined;
+  return truncateUtf8Bytes(trimmed, MAX_UPSTREAM_DETAIL_BYTES) || undefined;
 }
 
 /** System prompt for the vision analysis model. */
@@ -311,9 +303,9 @@ export async function handleAnalyzeScreenshot(
     const upstreamDetail =
       error instanceof SafeToolError
         ? error.upstreamMessage
-          ? truncateUtf8Bytes(error.upstreamMessage, MAX_UPSTREAM_DETAIL_BYTES)
+          ? boundUpstreamDetail(error.upstreamMessage)
           : undefined
-        : truncateUtf8Bytes(errorMsg, MAX_UPSTREAM_DETAIL_BYTES);
+        : boundUpstreamDetail(errorMsg);
     let reason = error instanceof SafeToolError ? error.message : `Unexpected ${errorType}.`;
     if (category === 'cancelled') reason = 'Request was cancelled.';
     if (category === 'timeout') reason = 'Request timed out.';

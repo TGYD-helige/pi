@@ -1,4 +1,9 @@
-import { agentToolErrorResult, describeMcpError, extractMcpErrorText } from '@amaster.ai/pi-shared';
+import {
+  agentToolErrorResult,
+  describeMcpError,
+  extractMcpErrorText,
+  truncateUtf8Bytes,
+} from '@amaster.ai/pi-shared';
 import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
@@ -8,6 +13,26 @@ import {
 const MAX_RESULT_BYTES = DEFAULT_MAX_BYTES - 2 * 1024;
 const MAX_DETAILS_BYTES = 18 * 1024;
 const SERIALIZATION_OVERHEAD_BYTES = 1_024;
+
+const READ_ONLY_INSPECTION_TOOLS = new Set([
+  'get_browser_state',
+  'get_window_state',
+  'list_windows',
+  'list_sessions',
+  'get_session',
+  'get_guide',
+  'get_config',
+  'get_clipboard',
+  'get_screen_info',
+  'screenshot',
+  'verify_state',
+]);
+
+function isReadOnlyNextCall(value: unknown): boolean {
+  const rec = asRecord(value);
+  const tool = typeof rec?.tool === 'string' ? rec.tool.replace(/^computer_use_/, '') : '';
+  return READ_ONLY_INSPECTION_TOOLS.has(tool);
+}
 
 export interface McpContentItem {
   type: string;
@@ -216,15 +241,17 @@ export function toPiToolResult(
         : (baseReason ?? (observation || undefined));
     const upstreamHint = typeof envelope?.hint === 'string' ? envelope.hint.trim() : undefined;
     const upstreamNextCall = envelope?.next_call;
+    const allowUpstreamGuidance =
+      !actionableRecovery && !preflight && (rejected || isReadOnlyNextCall(upstreamNextCall));
     const guidance =
       (outcomeUncertain && !cleanupRecovery
         ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
         : [
             actionableRecovery?.recovery,
-            !actionableRecovery && !preflight ? upstreamHint : undefined,
+            allowUpstreamGuidance ? upstreamHint : undefined,
             actionableRecovery?.nextCall
               ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-              : !actionableRecovery && !preflight && upstreamNextCall !== undefined
+              : allowUpstreamGuidance && upstreamNextCall !== undefined
                 ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
                 : undefined,
           ]
@@ -261,6 +288,9 @@ export function toPiToolResult(
       ...(actionableRecovery?.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
     };
     if (actionableRecovery && !actionableRecovery.nextCall) {
+      delete metadata.next_call;
+    }
+    if (!actionableRecovery && !rejected && !isReadOnlyNextCall(metadata.next_call)) {
       delete metadata.next_call;
     }
     if (preflight) {
@@ -813,7 +843,7 @@ function extractUpstreamFailureText(
   nonJsonBlocks: readonly string[],
 ): string | undefined {
   if (nonJsonBlocks.length > 0) {
-    return nonJsonBlocks.join('\n').slice(0, 4096);
+    return truncateUtf8Bytes(nonJsonBlocks.join('\n'), 4096) || undefined;
   }
 
   for (const record of candidateRecords) {
@@ -835,9 +865,11 @@ function extractUpstreamFailureText(
             : undefined;
     if (rawMessage) {
       if (isExplicitRefusal(record) && rawCode) {
-        return `refused (${rawCode}): ${rawMessage}`.slice(0, 4096);
+        return truncateUtf8Bytes(`refused (${rawCode}): ${rawMessage}`, 4096) || undefined;
       }
-      return (rawCode ? `${rawCode}: ${rawMessage}` : rawMessage).slice(0, 4096);
+      return (
+        truncateUtf8Bytes(rawCode ? `${rawCode}: ${rawMessage}` : rawMessage, 4096) || undefined
+      );
     }
   }
 

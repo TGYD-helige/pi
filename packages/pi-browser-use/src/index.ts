@@ -652,9 +652,18 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
       ) {
         const discoveryError = await retryDiscovery(signal);
         if (discoveryError) {
+          const text = discoveryError.cause
+            ? `${discoveryError.error}\nCause: ${discoveryError.cause}`
+            : discoveryError.error;
           return {
-            content: [{ type: 'text' as const, text: discoveryError }],
+            content: [{ type: 'text' as const, text }],
             details: undefined,
+            structuredContent: {
+              error: discoveryError.error,
+              ...(discoveryError.cause ? { cause: discoveryError.cause } : {}),
+              errorCategory: discoveryError.errorCategory,
+              ...(discoveryError.httpStatus ? { httpStatus: discoveryError.httpStatus } : {}),
+            },
             isError: true,
           };
         }
@@ -709,7 +718,12 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
       async handler(args, ctx) {
         const discoveryError = await retryDiscovery(ctx.signal);
         if (discoveryError) {
-          ctx.ui.notify(discoveryError, 'error');
+          ctx.ui.notify(
+            discoveryError.cause
+              ? `${discoveryError.error}\nCause: ${discoveryError.cause}`
+              : discoveryError.error,
+            'error',
+          );
           return;
         }
         const group = String(args ?? '')
@@ -754,8 +768,10 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
     return attempt;
   }
 
-  /** Retry discovery when no groups exist; returns a safe message on failure. */
-  async function retryDiscovery(signal?: AbortSignal): Promise<string | undefined> {
+  /** Retry discovery when no groups exist; returns a described failure on error. */
+  async function retryDiscovery(
+    signal?: AbortSignal,
+  ): Promise<ReturnType<typeof describeToolError> | undefined> {
     if (toolGroups.size > 0) return;
     try {
       await discoverUpstreamTools(signal);
@@ -767,7 +783,7 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
         'Check that Chrome and chrome-devtools-mcp can start, then retry.',
       );
       console.error(`[pi-browser-use] tool discovery failed (category=${failure.errorCategory})`);
-      return failure.error;
+      return failure;
     }
   }
 

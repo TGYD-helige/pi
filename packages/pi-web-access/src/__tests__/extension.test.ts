@@ -810,4 +810,44 @@ describe('piWebToolExtension - web_search output formatting', () => {
     expect(text).toContain('### Sources');
     expect(text).toContain('[https://example.com/](https://example.com/)');
   });
+
+  it('preserves upstream HTTP error body text from DeepSeek search failures', async () => {
+    mockLoadSettings.mockReturnValue({
+      search: { provider: 'deepseek' },
+      providers: { deepseek: { apiKey: 'fixture', baseUrl: 'https://api.deepseek.com' } },
+    } as any);
+    const actual = await vi.importActual<typeof import('../search.js')>('../search.js');
+    mockSearch.mockImplementationOnce(actual.search);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: { message: 'invalid search filter syntax' } }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pi = createMockPi();
+      piWebToolExtension(pi as any);
+      await pi.triggerSessionStart();
+      const result = await (pi.tools.find((tool) => tool.name === 'web_search') as any).execute(
+        'id',
+        { query: 'Pi' },
+        undefined,
+        undefined,
+        {},
+      );
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent.httpStatus).toBe(400);
+      expect(result.structuredContent.error.cause?.message).toContain(
+        'invalid search filter syntax',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+    }
+  });
 });
