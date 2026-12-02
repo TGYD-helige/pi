@@ -176,13 +176,13 @@ describe('memoryExtension', () => {
         ...(projectSettings
           ? {
               dreaming: {
-                model: projectModel,
+                ...(mode === 'omitted-model' ? {} : { model: projectModel }),
                 minHoursSinceLastRun: 12,
-                ...(mode === 'same-model' || mode === 'omitted-model'
-                  ? { toolEvidenceTools: ['approved-tool'] }
-                  : {}),
               },
             }
+          : {}),
+        ...(mode !== 'default' && mode !== 'project-only'
+          ? { toolEvidenceApproval: { model: approvedModel, toolNames: ['approved-tool'] } }
           : {}),
         signal: expect.any(AbortSignal),
         memoryDir: path.join(dir, 'memories'),

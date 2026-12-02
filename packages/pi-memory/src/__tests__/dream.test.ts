@@ -553,6 +553,54 @@ describe('runDream', () => {
     expect(turns.find((turn) => turn.sessionId === 'project-b')?.toolResults).toBeUndefined();
   });
 
+  it.each([
+    'default',
+    'approved-active',
+    'other-active',
+  ])('keeps normal model selection when checking tool evidence permission (%s)', async (selection) => {
+    session.appendMessage(
+      fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'check-runtime' }), {
+        stopReason: 'toolUse',
+      }),
+    );
+    session.appendMessage({
+      role: 'toolResult',
+      toolName: 'check_runtime',
+      toolCallId: 'check-runtime',
+      content: [{ type: 'text', text: 'Checked.' }],
+      isError: false,
+      timestamp: Date.now(),
+    });
+    const registry = modelRegistry();
+    registry.hasConfiguredAuth.mockReturnValue(selection === 'default');
+    const provider = selection === 'other-active' ? 'other' : 'approved';
+    const expectedModel =
+      selection === 'default'
+        ? { provider: 'openai', model: 'gpt-4.1-mini' }
+        : { provider, model: 'test-model' };
+    await expect(
+      runDream({
+        dreaming: { minTurnsSinceLastRun: 1 },
+        memoryDir: path.join(home, 'memories'),
+        modelRegistry: registry,
+        currentModel: { provider, id: 'test-model' },
+        toolEvidenceApproval: {
+          model: { provider: 'approved', model: 'test-model' },
+          toolNames: ['check_runtime'],
+        },
+        sessionDir,
+      }),
+    ).resolves.toBe(true);
+
+    const [{ modelConfig, turns }] = runConsolidationMock.mock.calls[0]!;
+    expect(modelConfig).toEqual(expectedModel);
+    if (selection === 'approved-active') {
+      expect(turns[0].toolResults).toMatchObject([{ toolName: 'check_runtime' }]);
+    } else {
+      expect(turns[0].toolResults).toBeUndefined();
+    }
+  });
+
   it('discovers symlink project directories in the global session root', async () => {
     const root = path.join(home, 'pi-agent', 'sessions');
     await mkdir(root, { recursive: true });

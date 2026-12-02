@@ -31,6 +31,11 @@ export interface DreamingConfig {
 
 export interface RunDreamOptions {
   dreaming?: DreamingConfig;
+  /** Approval from user or host settings, checked against the selected model. */
+  toolEvidenceApproval?: {
+    model: NonNullable<DreamingConfig['model']>;
+    toolNames: readonly string[];
+  };
   memoryDir: string;
   modelRegistry: ConsolidationModelRegistry;
   /** Active session model; replaces the default model when `dreaming.model` is unset and Pi has no default credentials. */
@@ -62,6 +67,17 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
   }
   if (!model) return false;
 
+  const approval =
+    options.toolEvidenceApproval ??
+    (config.model && Array.isArray(config.toolEvidenceTools)
+      ? { model: config.model, toolNames: config.toolEvidenceTools }
+      : undefined);
+  const toolEvidenceTools = new Set(
+    approval?.model.provider === modelConfig.provider && approval.model.model === modelConfig.model
+      ? approval.toolNames
+      : [],
+  );
+
   await mkdir(options.memoryDir, { recursive: true });
 
   let release: (() => Promise<void>) | undefined;
@@ -91,6 +107,7 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
       options,
       state.lastConsolidatedAt,
       model,
+      toolEvidenceTools,
       discovery,
       state.scanCursor,
     );
@@ -201,6 +218,7 @@ async function readDreamInputs(
   options: RunDreamOptions,
   lastConsolidatedAt: string | null,
   model: unknown,
+  toolEvidenceTools: ReadonlySet<string>,
   discovery: { active?: Promise<unknown> },
   cursor?: DreamScanCursor,
 ) {
@@ -216,11 +234,7 @@ async function readDreamInputs(
       options.sessionDir,
       lastConsolidatedAt,
       options.includeGlobalSessions ?? false,
-      new Set(
-        options.dreaming?.model && Array.isArray(options.dreaming.toolEvidenceTools)
-          ? options.dreaming.toolEvidenceTools
-          : [],
-      ),
+      toolEvidenceTools,
       signal,
       cursor,
     ).catch((error) => {

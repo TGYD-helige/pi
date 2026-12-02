@@ -166,17 +166,11 @@ export default function memoryExtension(
         projectTrusted && !injectedConfig?.dreaming && config.dreaming
           ? loadSettings(ctx.cwd)?.dreaming
           : config.dreaming;
-      const model =
-        dreaming.model ??
-        (Array.isArray(approvedDreaming?.toolEvidenceTools) &&
+      const toolEvidenceApproval =
+        approvedDreaming?.model &&
+        Array.isArray(approvedDreaming.toolEvidenceTools) &&
         approvedDreaming.toolEvidenceTools.length
-          ? approvedDreaming.model
-          : undefined);
-      const toolEvidenceTools =
-        model &&
-        approvedDreaming?.model?.provider === model.provider &&
-        approvedDreaming?.model?.model === model.model
-          ? approvedDreaming.toolEvidenceTools
+          ? { model: approvedDreaming.model, toolNames: approvedDreaming.toolEvidenceTools }
           : undefined;
       void runDream({
         includeGlobalSessions:
@@ -185,15 +179,8 @@ export default function memoryExtension(
         modelRegistry: ctx.modelRegistry as never,
         ...(ctx.model ? { currentModel: ctx.model } : {}),
         sessionDir: ctx.sessionManager.getSessionDir(),
-        ...(config.dreaming
-          ? {
-              dreaming: {
-                ...dreaming,
-                ...(model ? { model } : {}),
-                ...(toolEvidenceTools ? { toolEvidenceTools } : {}),
-              },
-            }
-          : {}),
+        ...(config.dreaming ? { dreaming } : {}),
+        ...(toolEvidenceApproval ? { toolEvidenceApproval } : {}),
         signal,
       }).catch((error) => {
         if (signal.aborted) return;
