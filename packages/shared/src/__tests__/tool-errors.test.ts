@@ -374,6 +374,63 @@ describe('tool errors', () => {
     expect(urlDescribed.cause).not.toContain('top-secret');
   });
 
+  it('sanitizes >4 KB local invalid header errors before truncating and preserves upstream HTTP bodies', async () => {
+    const hugeSecret = `sk-HTTP 401-${'a'.repeat(5000)}`;
+    const hugeHeaderError = `Headers.append: "Bearer ${hugeSecret}\ninjected" is an invalid header value.`;
+
+    const modelErr = modelResponseError('Model', {
+      stopReason: 'error',
+      errorMessage: hugeHeaderError,
+    });
+    expect(modelErr.upstreamMessage).toContain('Invalid HTTP request header value');
+    expect(modelErr.upstreamMessage).not.toContain('sk-HTTP');
+    expect(modelErr.upstreamMessage).not.toContain('aaaa');
+
+    const directErr = describeToolError('Model', new Error(hugeHeaderError));
+    expect(directErr.cause).toContain('Invalid HTTP request header value');
+    expect(directErr.cause).not.toContain('sk-HTTP');
+
+    const upstreamStatusErr = Object.assign(
+      new Error('Headers.append: "upstream-token" is an invalid header value.'),
+      { status: 400 },
+    );
+    const describedStatus = describeToolError('Provider request', upstreamStatusErr);
+    expect(describedStatus.errorCategory).toBe('http_error');
+    expect(describedStatus.httpStatus).toBe(400);
+    expect(describedStatus.cause).toBe(
+      'Headers.append: "upstream-token" is an invalid header value.',
+    );
+
+    const prefixedHttpErr = modelResponseError('Provider request', {
+      stopReason: 'error',
+      errorMessage: 'HTTP 400: Headers.append: "upstream-token" is an invalid header value.',
+    });
+    expect(prefixedHttpErr.errorCategory).toBe('http_error');
+    expect(prefixedHttpErr.httpStatus).toBe(400);
+    expect(prefixedHttpErr.upstreamMessage).toBe(
+      'HTTP 400: Headers.append: "upstream-token" is an invalid header value.',
+    );
+
+    const capture = createModelErrorCapture();
+    const fetchOpts = capture.fetchOptions(
+      'openai-completions',
+      async () =>
+        new Response('Headers.append: "upstream-token" is an invalid header value.', {
+          status: 400,
+        }),
+    );
+    await fetchOpts.fetch!('https://example.com');
+    const capturedHttpErr = capture.error('Model', {
+      stopReason: 'error',
+      errorMessage: 'Headers.append: "upstream-token" is an invalid header value.',
+    });
+    expect(capturedHttpErr.errorCategory).toBe('http_error');
+    expect(capturedHttpErr.httpStatus).toBe(400);
+    expect(capturedHttpErr.upstreamMessage).toBe(
+      'Headers.append: "upstream-token" is an invalid header value.',
+    );
+  });
+
   it('preserves captured transport diagnostics and does not turn an aborted turn into network_error', async () => {
     const errors = createModelErrorCapture();
     const fetchOpts = errors.fetchOptions('openai-completions', async () => {

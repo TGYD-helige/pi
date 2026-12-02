@@ -727,6 +727,33 @@ describe('toPiToolResult', () => {
     expect(result.structuredContent?.error.message).toContain('execution outcome is unknown');
     expect(result.structuredContent?.error.recovery).toBeUndefined();
     expect(result.details?.next_call).toBeUndefined();
+    expect(result.details?.hint).toBeUndefined();
+  });
+
+  it('keeps read-only inspection next_call while omitting unverified upstream hint when execution outcome is unknown', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        content: [{ type: 'text', text: 'Action could not be confirmed.' }],
+        structuredContent: {
+          hint: 'Retry the click immediately.',
+          next_call: { tool: 'get_window_state', arguments: { pid: 1 } },
+        },
+      },
+      'click',
+    );
+    const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+    expect(result.structuredContent?.error.message).toContain('execution outcome is unknown');
+    expect(result.structuredContent?.error.recovery).toBe(
+      'Suggested call: {"tool":"get_window_state","arguments":{"pid":1}}',
+    );
+    expect(text).toContain('Suggested call: {"tool":"get_window_state","arguments":{"pid":1}}');
+    expect(text).not.toContain('Retry the click immediately.');
+    expect(result.details?.next_call).toEqual({
+      tool: 'get_window_state',
+      arguments: { pid: 1 },
+    });
+    expect(result.details?.hint).toBeUndefined();
   });
 
   it('counts text block wrappers within the aggregate byte limit', () => {
@@ -831,7 +858,8 @@ describe('toPiToolResult', () => {
       if (isError) {
         expect(text).toContain('Read the current target state');
         expect(text).toContain('Cause (Cua Driver): Action could not be confirmed.');
-        expect(text).toContain('Read the page before repeating the action.');
+        expect(text).not.toContain('Read the page before repeating the action.');
+        expect(text).toContain('get_browser_state');
         expect(text).toContain('bt-123');
       } else {
         expect(text).toContain('Read the page before repeating the action.');

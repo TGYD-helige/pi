@@ -91,10 +91,10 @@ export function classifyError(error: unknown): ErrorClassification {
 }
 
 const LOCAL_INVALID_HEADER_ERROR =
-  /(?:Headers\.(?:append|set):[\s\S]*invalid header value|Invalid character in header content)/i;
+  /^(?:(?:TypeError|Error)(?:\s*\[[A-Z0-9_]+\])?:\s*)?(?:Headers\.(?:append|set):[\s\S]*invalid header value|Invalid character in header content)/i;
 
 const LOCAL_URL_CREDENTIALS_ERROR =
-  /Request cannot be constructed from a URL that includes credentials/i;
+  /^(?:(?:TypeError|Error)(?:\s*\[[A-Z0-9_]+\])?:\s*)?Request cannot be constructed from a URL that includes credentials\b/i;
 
 const SAFE_INVALID_HEADER_CAUSE =
   'Invalid HTTP request header value (check configured API key or custom headers for line breaks or control characters).';
@@ -117,20 +117,41 @@ export function truncateUtf8Bytes(text: string, maxBytes: number): string {
   return out;
 }
 
-function sanitizeLocalCredentialError(message: string): string {
-  if (LOCAL_INVALID_HEADER_ERROR.test(message)) {
+function hasExplicitHttpResponse(error: unknown): boolean {
+  let value = error;
+  for (let depth = 0; depth < 4 && value !== undefined; depth++) {
+    if (!value || typeof value !== 'object') break;
+    const record = value as Record<string, unknown>;
+    if (record.errorCategory === 'http_error') return true;
+    const status = record.status ?? record.statusCode ?? record.httpStatus;
+    if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600) {
+      return true;
+    }
+    value = value instanceof Error ? value.cause : undefined;
+  }
+  return false;
+}
+
+function sanitizeLocalCredentialError(message: string, isHttpResponse = false): string {
+  if (isHttpResponse) return message;
+  const trimmed = message.trim();
+  if (LOCAL_INVALID_HEADER_ERROR.test(trimmed)) {
     return SAFE_INVALID_HEADER_CAUSE;
   }
-  if (LOCAL_URL_CREDENTIALS_ERROR.test(message)) {
+  if (LOCAL_URL_CREDENTIALS_ERROR.test(trimmed)) {
     return SAFE_URL_CREDENTIALS_CAUSE;
   }
   return message;
 }
 
 export function extractErrorCause(error: unknown, limit = 4096): string | undefined {
+  const isHttpResponse = hasExplicitHttpResponse(error);
   if (error instanceof SafeToolError) {
     return error.upstreamMessage
-      ? truncateUtf8Bytes(sanitizeLocalCredentialError(error.upstreamMessage), limit)
+      ? truncateUtf8Bytes(
+          sanitizeLocalCredentialError(error.upstreamMessage, isHttpResponse),
+          limit,
+        )
       : undefined;
   }
   if (error instanceof Error) {
@@ -138,14 +159,17 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
     for (let depth = 0; depth < 4 && value !== undefined; depth++) {
       if (value instanceof SafeToolError) {
         return value.upstreamMessage
-          ? truncateUtf8Bytes(sanitizeLocalCredentialError(value.upstreamMessage), limit)
+          ? truncateUtf8Bytes(
+              sanitizeLocalCredentialError(value.upstreamMessage, isHttpResponse),
+              limit,
+            )
           : undefined;
       }
       if (value instanceof Error) {
         const stderr =
           'stderr' in value && typeof value.stderr === 'string' ? value.stderr.trim() : '';
         const rawMsg = typeof value.message === 'string' ? value.message.trim() : '';
-        const msg = rawMsg ? sanitizeLocalCredentialError(rawMsg) : '';
+        const msg = rawMsg ? sanitizeLocalCredentialError(rawMsg, isHttpResponse) : '';
         if (stderr && !msg.includes(stderr)) {
           const combined = msg ? `${msg}: ${stderr}` : stderr;
           return truncateUtf8Bytes(combined, limit);
@@ -157,7 +181,7 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
       if (typeof value === 'string') {
         const trimmed = value.trim();
         return trimmed
-          ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed), limit)
+          ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed, isHttpResponse), limit)
           : undefined;
       }
       break;
@@ -166,7 +190,9 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
   }
   if (typeof error === 'string') {
     const trimmed = error.trim();
-    return trimmed ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed), limit) : undefined;
+    return trimmed
+      ? truncateUtf8Bytes(sanitizeLocalCredentialError(trimmed, isHttpResponse), limit)
+      : undefined;
   }
   if (error && typeof error === 'object') {
     const record = error as Record<string, unknown>;
@@ -176,7 +202,9 @@ export function extractErrorCause(error: unknown, limit = 4096): string | undefi
         : typeof record.error === 'string'
           ? record.error.trim()
           : '';
-    return text ? truncateUtf8Bytes(sanitizeLocalCredentialError(text), limit) : undefined;
+    return text
+      ? truncateUtf8Bytes(sanitizeLocalCredentialError(text, isHttpResponse), limit)
+      : undefined;
   }
   return undefined;
 }
@@ -312,9 +340,8 @@ export function modelResponseError(
   message: { stopReason?: string; errorMessage?: string },
   recoveryHint?: string,
 ): SafeToolError {
-  const error = new Error(
-    message.errorMessage ? truncateUtf8Bytes(message.errorMessage, 4096) : '',
-  );
+  const sanitized = message.errorMessage ? sanitizeLocalCredentialError(message.errorMessage) : '';
+  const error = new Error(sanitized ? truncateUtf8Bytes(sanitized, 4096) : '');
   if (message.stopReason === 'aborted') error.name = 'AbortError';
   return new SafeToolError(operation, error, recoveryHint);
 }
@@ -379,7 +406,9 @@ export function createModelErrorCapture() {
         failure &&
         (failure.errorCategory === 'timeout' || surviving.errorCategory === 'request_failed')
       ) {
-        const preferredCause = capturedCause || rawMessage;
+        const isHttpFailure = failure.errorCategory === 'http_error';
+        const preferredCause =
+          capturedCause || sanitizeLocalCredentialError(rawMessage, isHttpFailure);
         return new SafeToolError(
           operation,
           Object.assign(new Error(truncateUtf8Bytes(preferredCause, 4096)), failure),

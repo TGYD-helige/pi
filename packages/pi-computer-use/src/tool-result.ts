@@ -241,17 +241,18 @@ export function toPiToolResult(
         : (baseReason ?? (observation || undefined));
     const upstreamHint = typeof envelope?.hint === 'string' ? envelope.hint.trim() : undefined;
     const upstreamNextCall = envelope?.next_call;
-    const allowUpstreamGuidance =
+    const allowUpstreamHint = !actionableRecovery && !preflight && rejected;
+    const allowUpstreamNextCall =
       !actionableRecovery && !preflight && (rejected || isReadOnlyNextCall(upstreamNextCall));
     const guidance =
       (outcomeUncertain && !cleanupRecovery
         ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
         : [
             actionableRecovery?.recovery,
-            allowUpstreamGuidance ? upstreamHint : undefined,
+            allowUpstreamHint ? upstreamHint : undefined,
             actionableRecovery?.nextCall
               ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-              : allowUpstreamGuidance && upstreamNextCall !== undefined
+              : allowUpstreamNextCall && upstreamNextCall !== undefined
                 ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
                 : undefined,
           ]
@@ -292,6 +293,9 @@ export function toPiToolResult(
     }
     if (!actionableRecovery && !rejected && !isReadOnlyNextCall(metadata.next_call)) {
       delete metadata.next_call;
+    }
+    if (!allowUpstreamHint) {
+      delete metadata.hint;
     }
     if (preflight) {
       if (!actionableRecovery?.nextCall) delete metadata.next_call;
