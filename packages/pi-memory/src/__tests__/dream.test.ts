@@ -2,6 +2,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDream } from '../dream.js';
@@ -504,6 +505,11 @@ describe('runDream', () => {
     appendTurn(projectA, 1);
     appendTurn(projectB, 2);
     for (const project of [projectA, projectB]) {
+      project.appendMessage(
+        fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'check-runtime' }), {
+          stopReason: 'toolUse',
+        }),
+      );
       project.appendMessage({
         role: 'toolResult',
         toolName: 'check_runtime',

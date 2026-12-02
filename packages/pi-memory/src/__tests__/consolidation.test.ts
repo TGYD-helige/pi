@@ -210,12 +210,36 @@ describe('consolidation', () => {
       const sessionDir = path.join(memoryDir, 'sessions');
       const session = SessionManager.create(memoryDir, sessionDir);
       const timestamp = Date.now();
+      session.appendMessage({ role: 'user', content: 'Earlier request.', timestamp });
+      session.appendMessage(
+        fauxAssistantMessage(fauxToolCall('check_runtime', {}, { id: 'earlier-call' }), {
+          stopReason: 'toolUse',
+          timestamp,
+        }),
+      );
       const turnId = session.appendMessage({
         role: 'user',
         content: 'Verify the project Node requirement.',
         timestamp,
       });
-      session.appendMessage(fauxAssistantMessage(fauxToolCall('check_runtime', {})));
+      session.appendMessage(
+        fauxAssistantMessage(
+          [
+            ...Array.from({ length: 3 }, (_, i) =>
+              fauxToolCall(
+                i === 2 ? 'status_only' : 'prepare_runtime',
+                {},
+                { id: `prepare-runtime-${i}` },
+              ),
+            ),
+            fauxToolCall('check_runtime', {}, { id: 'check-runtime' }),
+            fauxToolCall('unapproved_tool', {}, { id: 'unapproved-tool' }),
+            fauxToolCall('check_runtime', {}, { id: 'ambiguous-call' }),
+            fauxToolCall('check_runtime', {}, { id: 'ambiguous-call' }),
+          ],
+          { stopReason: 'toolUse', timestamp },
+        ),
+      );
       for (let i = 0; i < 3; i++) {
         session.appendMessage({
           role: 'toolResult',
@@ -244,6 +268,22 @@ describe('consolidation', () => {
         isError: false,
         timestamp,
       });
+      for (const [toolCallId, toolName, text] of [
+        ['orphaned-call', 'check_runtime', 'Orphaned result'],
+        ['check-runtime', 'check_runtime', 'Duplicate result'],
+        ['unapproved-tool', 'check_runtime', 'Mismatched result'],
+        ['earlier-call', 'check_runtime', 'Earlier turn result'],
+        ['ambiguous-call', 'check_runtime', 'Ambiguous invocation result'],
+      ] as const) {
+        session.appendMessage({
+          role: 'toolResult',
+          toolName,
+          toolCallId,
+          content: [{ type: 'text', text }],
+          isError: false,
+          timestamp,
+        });
+      }
       session.appendMessage(
         fauxAssistantMessage('I checked the project requirement. api_key=assistant-test-only'),
       );
@@ -279,7 +319,9 @@ describe('consolidation', () => {
             });
             return fauxAssistantMessage('The original memory was preserved.');
           }
-          expect(result).not.toContain('unapproved_tool');
+          expect(result).not.toMatch(
+            /unapproved_tool|Orphaned result|Duplicate result|Mismatched result|Earlier turn result|Ambiguous invocation result/,
+          );
           expect(result).toContain('check_runtime');
           expect(result).not.toContain('Preparation step 0');
           expect(context.messages.at(-1)).toMatchObject({

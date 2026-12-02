@@ -472,6 +472,7 @@ function sessionEntriesToTurns(
   toolEvidenceTools?: ReadonlySet<string>,
 ): DreamTurn[] {
   const turns: DreamTurn[] = [];
+  const pendingToolCalls = new Map<string, string | null>();
   let pending:
     | {
         id: string;
@@ -515,6 +516,7 @@ function sessionEntriesToTurns(
     if (entry.type !== 'message') continue;
     if (entry.message.role === 'user') {
       flush();
+      pendingToolCalls.clear();
       pending = {
         id: entry.id,
         userMessage: messageText(entry.message),
@@ -530,14 +532,28 @@ function sessionEntriesToTurns(
       pending.provider = entry.message.provider;
       pending.model = entry.message.model;
       pending.completedAt = messageTimestamp(entry);
+      if (toolEvidenceTools?.size && Array.isArray(entry.message.content)) {
+        for (const block of entry.message.content) {
+          if (block.type !== 'toolCall' || typeof block.id !== 'string' || !block.id) continue;
+          const approved =
+            typeof block.name === 'string' &&
+            /^[a-zA-Z0-9._:-]{1,128}$/.test(block.name) &&
+            toolEvidenceTools.has(block.name);
+          pendingToolCalls.set(
+            block.id,
+            approved && !pendingToolCalls.has(block.id) ? block.name : null,
+          );
+        }
+      }
     } else if (
       entry.message.role === 'toolResult' &&
       pending &&
       typeof entry.message.toolName === 'string' &&
-      toolEvidenceTools?.has(entry.message.toolName) &&
-      /^[a-zA-Z0-9._:-]{1,128}$/.test(entry.message.toolName) &&
+      typeof entry.message.toolCallId === 'string' &&
+      pendingToolCalls.get(entry.message.toolCallId) === entry.message.toolName &&
       typeof entry.message.isError === 'boolean'
     ) {
+      pendingToolCalls.set(entry.message.toolCallId, null);
       if (pending.toolResults.length === MAX_EVIDENCE_RESULTS_PER_TURN) pending.toolResults.shift();
       pending.toolResults.push(entry.message);
     }
