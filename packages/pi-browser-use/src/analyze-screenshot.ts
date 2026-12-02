@@ -295,12 +295,7 @@ export async function handleAnalyzeScreenshot(
       error instanceof SafeToolError
         ? error.upstreamMessage?.trim().slice(0, 4096) || undefined
         : errorMsg.trim().slice(0, 4096) || undefined;
-    let reason =
-      error instanceof SafeToolError
-        ? error.message
-        : upstreamDetail
-          ? `${errorType}: ${upstreamDetail}`
-          : `Unexpected ${errorType}.`;
+    let reason = error instanceof SafeToolError ? error.message : `Unexpected ${errorType}.`;
     if (category === 'cancelled') reason = 'Request was cancelled.';
     if (category === 'timeout') reason = 'Request timed out.';
     if (category === 'network') reason = 'Could not connect to the service.';
@@ -332,12 +327,15 @@ export async function handleAnalyzeScreenshot(
       : 'Visual analysis failed. Use accessibility tree elements instead.';
 
     const message = `${fallbackMsg}\nFailure at ${phase}: ${reason}${fields.length ? ` Fields: ${fields.join(', ')}.` : ''}`;
-    const cause = upstreamDetail && !reason.includes(upstreamDetail) ? upstreamDetail : undefined;
+    const displayCause =
+      upstreamDetail && !reason.includes(upstreamDetail) ? upstreamDetail : undefined;
     return {
-      content: [{ type: 'text', text: cause ? `${message}\nCause: ${cause}` : message }],
+      content: [
+        { type: 'text', text: displayCause ? `${message}\nCause: ${displayCause}` : message },
+      ],
       structuredContent: {
         error: message,
-        ...(cause ? { cause } : {}),
+        ...(upstreamDetail ? { cause: upstreamDetail } : {}),
         ...failure,
         phase,
       },

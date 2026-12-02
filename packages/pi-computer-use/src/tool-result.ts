@@ -200,7 +200,7 @@ export function toPiToolResult(
             : failure.errorCategory === 'request_failed'
               ? 'driver_tool_failed'
               : failure.errorCategory);
-    const rawUpstreamText = extractUpstreamFailureText(result, envelope, nonJsonBlocks);
+    const rawUpstreamText = extractUpstreamFailureText(result, candidateRecords, nonJsonBlocks);
     const observation = structuredFieldLines(
       {
         effect: failureMetadata.effect,
@@ -263,7 +263,13 @@ export function toPiToolResult(
     if (actionableRecovery && !actionableRecovery.nextCall) {
       delete metadata.next_call;
     }
+    if (preflight) {
+      delete metadata.effect;
+      delete metadata.delivery;
+      delete metadata.escalation;
+    }
     if (outcomeUncertain) {
+      if (!cleanupRecovery) delete metadata.next_call;
       if (metadata.status === 'refused') delete metadata.status;
       if (metadata.effect === 'refused') delete metadata.effect;
     }
@@ -802,33 +808,36 @@ type DriverRecovery = {
 
 function extractUpstreamFailureText(
   result: McpToolResult,
-  envelope: Record<string, unknown> | undefined,
+  candidateRecords: readonly (Record<string, unknown> | undefined)[],
   nonJsonBlocks: readonly string[],
 ): string | undefined {
   if (nonJsonBlocks.length > 0) {
     return nonJsonBlocks.join('\n').slice(0, 4096);
   }
 
-  const upstreamError = asRecord(envelope?.refusal) ?? asRecord(envelope?.error);
-  const rawCode =
-    typeof upstreamError?.code === 'string' && upstreamError.code.trim()
-      ? upstreamError.code.trim()
-      : typeof envelope?.code === 'string' && envelope.code.trim()
-        ? envelope.code.trim()
-        : undefined;
-  const rawMessage =
-    typeof upstreamError?.message === 'string' && upstreamError.message.trim()
-      ? upstreamError.message.trim()
-      : typeof envelope?.error === 'string' && envelope.error.trim()
-        ? envelope.error.trim()
-        : typeof envelope?.message === 'string' && envelope.message.trim()
-          ? envelope.message.trim()
+  for (const record of candidateRecords) {
+    if (!record) continue;
+    const upstreamError = asRecord(record.refusal) ?? asRecord(record.error);
+    const rawCode =
+      typeof upstreamError?.code === 'string' && upstreamError.code.trim()
+        ? upstreamError.code.trim()
+        : typeof record.code === 'string' && record.code.trim()
+          ? record.code.trim()
           : undefined;
-  if (rawMessage) {
-    if (isExplicitRefusal(envelope) && rawCode) {
-      return `refused (${rawCode}): ${rawMessage}`.slice(0, 4096);
+    const rawMessage =
+      typeof upstreamError?.message === 'string' && upstreamError.message.trim()
+        ? upstreamError.message.trim()
+        : typeof record.error === 'string' && record.error.trim()
+          ? record.error.trim()
+          : typeof record.message === 'string' && record.message.trim()
+            ? record.message.trim()
+            : undefined;
+    if (rawMessage) {
+      if (isExplicitRefusal(record) && rawCode) {
+        return `refused (${rawCode}): ${rawMessage}`.slice(0, 4096);
+      }
+      return (rawCode ? `${rawCode}: ${rawMessage}` : rawMessage).slice(0, 4096);
     }
-    return (rawCode ? `${rawCode}: ${rawMessage}` : rawMessage).slice(0, 4096);
   }
 
   return extractMcpErrorText(result, 4096);

@@ -650,6 +650,64 @@ describe('toPiToolResult', () => {
     expect(result.structuredContent?.error.cause?.message).toBe('browser setup required');
   });
 
+  it('extracts upstream message from parsed text envelopes when structuredContent is only a generic wrapper', () => {
+    const paddedJson = JSON.stringify({
+      padding: 'p'.repeat(5000),
+      error: { code: 'driver_custom_error', message: 'actionable text envelope diagnostic' },
+    });
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: { code: 'tool_invocation_failed' },
+        content: [{ type: 'text', text: paddedJson }],
+      },
+      'get_window_state',
+    );
+    expect(result.structuredContent?.error.cause?.message).toBe(
+      'driver_custom_error: actionable text envelope diagnostic',
+    );
+  });
+
+  it('strips copied next_call from details when execution outcome is uncertain', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          effect: 'unverifiable',
+          code: 'driver_timeout',
+          message: 'operation timed out after dispatch',
+          next_call: { tool: 'click', arguments: { x: 10, y: 20 } },
+        },
+      },
+      'click',
+    );
+    expect(result.structuredContent?.error.message).toContain('execution outcome is unknown');
+    expect(result.details?.next_call).toBeUndefined();
+  });
+
+  it('strips execution metadata from details when a preflight check prevented dispatch', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        structuredContent: {
+          effect: 'unverifiable',
+          delivery: { mode: 'background', delivered_count: 1 },
+          escalation: { target: 'page', reason: 'effect_unconfirmed' },
+          message: 'preflight blocked',
+        },
+      },
+      'click',
+      {
+        notDispatched: 'The action was not dispatched.',
+        recovery: 'Inspect current state before retrying.',
+      },
+    );
+    expect(result.structuredContent?.error.message).toBe('The action was not dispatched.');
+    expect(result.details?.effect).toBeUndefined();
+    expect(result.details?.delivery).toBeUndefined();
+    expect(result.details?.escalation).toBeUndefined();
+  });
+
   it('counts text block wrappers within the aggregate byte limit', () => {
     const result = toPiToolResult(
       {

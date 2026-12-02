@@ -141,11 +141,16 @@ describe('handleAnalyzeScreenshot', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const client = createMockClient();
-      client.callTool.mockRejectedValueOnce(new TypeError('socket closed'));
+      client.callTool.mockRejectedValueOnce(new TypeError('socket closed\ninternal stack detail'));
       const result = await handleAnalyzeScreenshot(client, mockVisionCaller('unused'), {});
       expect(result.content[0]?.text).toContain('capture');
       expect(result.content[0]?.text).toContain('TypeError');
-      expect(result.content[0]?.text).toContain('socket closed');
+      expect(result.content[0]?.text).toContain('Cause: socket closed\ninternal stack detail');
+      expect(result.structuredContent).toMatchObject({
+        cause: 'socket closed\ninternal stack detail',
+      });
+      expect(log.mock.calls.flat().join('\n')).not.toContain('socket closed');
+      expect(log.mock.calls.flat().join('\n')).not.toContain('internal stack detail');
     } finally {
       log.mockRestore();
     }
