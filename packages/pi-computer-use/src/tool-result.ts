@@ -244,17 +244,24 @@ export function toPiToolResult(
     const allowUpstreamHint = !actionableRecovery && !preflight && rejected;
     const allowUpstreamNextCall =
       !actionableRecovery && !preflight && (rejected || isReadOnlyNextCall(upstreamNextCall));
+    const suggestedUpstreamCall =
+      allowUpstreamNextCall && upstreamNextCall !== undefined
+        ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
+        : undefined;
     const guidance =
       (outcomeUncertain && !cleanupRecovery
-        ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
+        ? [
+            preflight?.recovery ?? 'Inspect the current target state before retrying any action.',
+            suggestedUpstreamCall,
+          ]
+            .filter((part): part is string => Boolean(part))
+            .join(' ')
         : [
             actionableRecovery?.recovery,
             allowUpstreamHint ? upstreamHint : undefined,
             actionableRecovery?.nextCall
               ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-              : allowUpstreamNextCall && upstreamNextCall !== undefined
-                ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
-                : undefined,
+              : suggestedUpstreamCall,
           ]
             .filter((part): part is string => Boolean(part))
             .join(' ')) || preflight?.recovery;
@@ -279,7 +286,31 @@ export function toPiToolResult(
         : undefined) ??
       (typeof errorContext === 'string' ? errorContext : undefined) ??
       (rejected ? 'Cua Driver refused the request.' : failure.error);
-    const boundedDetails = boundStructuredContent(result.structuredContent);
+    const stripSuppressedDetails = (target: Record<string, unknown>) => {
+      if (actionableRecovery && !actionableRecovery.nextCall) {
+        delete target.next_call;
+      }
+      if (!actionableRecovery && !rejected && !isReadOnlyNextCall(target.next_call)) {
+        delete target.next_call;
+      }
+      if (!allowUpstreamHint) {
+        delete target.hint;
+      }
+      if (preflight) {
+        if (!actionableRecovery?.nextCall) delete target.next_call;
+        delete target.effect;
+        delete target.delivery;
+        delete target.escalation;
+      }
+      if (outcomeUncertain) {
+        if (!cleanupRecovery && !allowUpstreamNextCall) delete target.next_call;
+        if (target.status === 'refused') delete target.status;
+        if (target.effect === 'refused') delete target.effect;
+      }
+    };
+    const sanitizedDetails = result.structuredContent ? { ...result.structuredContent } : undefined;
+    if (sanitizedDetails) stripSuppressedDetails(sanitizedDetails);
+    const boundedDetails = boundStructuredContent(sanitizedDetails);
     const metadata: Record<string, unknown> = {
       ...(boundedDetails ?? {}),
       ...(preflight ? {} : failureMetadata),
@@ -288,26 +319,7 @@ export function toPiToolResult(
       ...(actionableRecovery?.metadata ?? {}),
       ...(actionableRecovery?.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
     };
-    if (actionableRecovery && !actionableRecovery.nextCall) {
-      delete metadata.next_call;
-    }
-    if (!actionableRecovery && !rejected && !isReadOnlyNextCall(metadata.next_call)) {
-      delete metadata.next_call;
-    }
-    if (!allowUpstreamHint) {
-      delete metadata.hint;
-    }
-    if (preflight) {
-      if (!actionableRecovery?.nextCall) delete metadata.next_call;
-      delete metadata.effect;
-      delete metadata.delivery;
-      delete metadata.escalation;
-    }
-    if (outcomeUncertain) {
-      if (!cleanupRecovery) delete metadata.next_call;
-      if (metadata.status === 'refused') delete metadata.status;
-      if (metadata.effect === 'refused') delete metadata.effect;
-    }
+    stripSuppressedDetails(metadata);
     const causeCode = upstreamCode ?? actionableRecovery?.code;
     return {
       ...agentToolErrorResult({

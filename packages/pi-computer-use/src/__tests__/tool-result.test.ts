@@ -756,6 +756,74 @@ describe('toPiToolResult', () => {
     expect(result.details?.hint).toBeUndefined();
   });
 
+  it('exercises the uncertain-outcome branch for mutating vs read-only next_call with effect=unverifiable', () => {
+    const mutating = toPiToolResult(
+      {
+        isError: true,
+        content: [{ type: 'text', text: 'Action could not be confirmed.' }],
+        structuredContent: {
+          effect: 'unverifiable',
+          hint: 'Retry the click immediately.',
+          next_call: { tool: 'click', arguments: { x: 10, y: 20 } },
+        },
+      },
+      'click',
+    );
+    expect(mutating.structuredContent?.error.message).toBe(
+      'Cua Driver reported a failure, and the execution outcome is unknown.',
+    );
+    expect(mutating.structuredContent?.error.recovery).toBe(
+      'Inspect the current target state before retrying any action.',
+    );
+    expect(mutating.details?.next_call).toBeUndefined();
+    expect(mutating.details?.hint).toBeUndefined();
+
+    const readOnly = toPiToolResult(
+      {
+        isError: true,
+        content: [{ type: 'text', text: 'Action could not be confirmed.' }],
+        structuredContent: {
+          effect: 'unverifiable',
+          hint: 'Retry the click immediately.',
+          next_call: { tool: 'get_window_state', arguments: { pid: 1 } },
+        },
+      },
+      'click',
+    );
+    const readOnlyText = readOnly.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+    expect(readOnly.structuredContent?.error.message).toBe(
+      'Cua Driver reported a failure, and the execution outcome is unknown.',
+    );
+    expect(readOnly.structuredContent?.error.recovery).toBe(
+      'Inspect the current target state before retrying any action. Suggested call: {"tool":"get_window_state","arguments":{"pid":1}}',
+    );
+    expect(readOnlyText).not.toContain('Retry the click immediately.');
+    expect(readOnly.details?.next_call).toEqual({
+      tool: 'get_window_state',
+      arguments: { pid: 1 },
+    });
+    expect(readOnly.details?.hint).toBeUndefined();
+  });
+
+  it('strips suppressed fields before bounding oversized details previews', () => {
+    const result = toPiToolResult(
+      {
+        isError: true,
+        content: [{ type: 'text', text: 'Action could not be confirmed.' }],
+        structuredContent: {
+          effect: 'unverifiable',
+          hint: 'Retry the click immediately.',
+          next_call: { tool: 'click', arguments: { x: 10, y: 20 } },
+          blob: 'x'.repeat(40_000),
+        },
+      },
+      'click',
+    );
+    const serializedDetails = JSON.stringify(result.details ?? {});
+    expect(serializedDetails).not.toContain('Retry the click immediately.');
+    expect(serializedDetails).not.toContain('"next_call"');
+  });
+
   it('counts text block wrappers within the aggregate byte limit', () => {
     const result = toPiToolResult(
       {
