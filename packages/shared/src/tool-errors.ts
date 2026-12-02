@@ -90,11 +90,18 @@ export function classifyError(error: unknown): ErrorClassification {
   return { errorCategory: fallback };
 }
 
-const LOCAL_INVALID_HEADER_ERROR =
-  /^(?:(?:TypeError|Error)(?:\s*\[[A-Z0-9_]+\])?:\s*)?(?:Headers\.(?:append|set):[\s\S]*invalid header value|Invalid character in header content)/i;
+const LOCAL_ERROR_PREFIX =
+  '(?:(?:Connection error\\.?|fetch failed)(?::\\s*|\\s+))*(?:(?:TypeError|Error)(?:\\s*\\[[A-Z0-9_]+\\])?:\\s*)?';
 
-const LOCAL_URL_CREDENTIALS_ERROR =
-  /^(?:(?:TypeError|Error)(?:\s*\[[A-Z0-9_]+\])?:\s*)?(?:Request cannot be constructed from a URL that includes credentials\b|Failed to parse URL from [a-z][a-z0-9+.-]*:\/\/[^/\r\n]*@)/i;
+const LOCAL_INVALID_HEADER_ERROR = new RegExp(
+  `^${LOCAL_ERROR_PREFIX}(?:Headers\\.(?:append|set):[\\s\\S]*invalid header value|Invalid character in header content)`,
+  'i',
+);
+
+const LOCAL_URL_CREDENTIALS_ERROR = new RegExp(
+  `^${LOCAL_ERROR_PREFIX}(?:Request cannot be constructed from a URL that includes credentials\\b|Failed to parse URL from [a-z][a-z0-9+.-]*:\\/\\/[^/\\r\\n]*@)`,
+  'i',
+);
 
 const SAFE_INVALID_HEADER_CAUSE =
   'Invalid HTTP request header value (check configured API key or custom headers for line breaks or control characters).';

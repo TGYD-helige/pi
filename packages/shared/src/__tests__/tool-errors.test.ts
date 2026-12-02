@@ -389,6 +389,34 @@ describe('tool errors', () => {
     expect(malformedPathDescribed.cause).toBe(
       'Failed to parse URL from https://bad host/users/alice@example.com',
     );
+
+    const prefixedConnCredErr = modelResponseError('Vision model request', {
+      stopReason: 'error',
+      errorMessage:
+        'Connection error.: Request cannot be constructed from a URL that includes credentials: https://alice:top-secret@example.com/v1',
+    });
+    expect(prefixedConnCredErr.upstreamMessage).toContain(
+      'must not contain embedded username or password',
+    );
+    expect(prefixedConnCredErr.upstreamMessage).not.toContain('top-secret');
+
+    const prefixedConnMalformedErr = modelResponseError('Vision model request', {
+      stopReason: 'error',
+      errorMessage:
+        'Connection error.: Failed to parse URL from https://alice:top-secret@bad host/v1',
+    });
+    expect(prefixedConnMalformedErr.upstreamMessage).toContain(
+      'must not contain embedded username or password',
+    );
+    expect(prefixedConnMalformedErr.upstreamMessage).not.toContain('top-secret');
+
+    const prefixedConnHeaderErr = modelResponseError('Vision model request', {
+      stopReason: 'error',
+      errorMessage:
+        'Connection error.: Headers.append: "Bearer sk-secret-789\ninjected" is an invalid header value.',
+    });
+    expect(prefixedConnHeaderErr.upstreamMessage).toContain('Invalid HTTP request header value');
+    expect(prefixedConnHeaderErr.upstreamMessage).not.toContain('sk-secret-789');
   });
 
   it('sanitizes >4 KB local invalid header errors before truncating and preserves upstream HTTP bodies', async () => {

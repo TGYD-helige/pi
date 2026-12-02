@@ -392,6 +392,23 @@ describe('handleAnalyzeScreenshot', () => {
     expect(result.content[0]!.text).toMatch(/^Visual Analysis Result:/);
     expect(result.content[0]!.text).toContain('Found button at (100, 200)');
   });
+
+  test('omits embedded URL credentials when SDK wraps a local URL error with Connection error prefix', async () => {
+    const client = createMockClient();
+    const caller = failingVisionCaller(
+      'Connection error.: Request cannot be constructed from a URL that includes credentials: https://alice:super-secret-pass@example.com/v1',
+    );
+    const result = await handleAnalyzeScreenshot(client, caller, {
+      instruction: 'Find button',
+    });
+
+    expect(result.isError).toBe(true);
+    const text = result.content[0]!.text;
+    const serialized = JSON.stringify(result.structuredContent ?? {});
+    expect(text).toContain('must not contain embedded username or password');
+    expect(text).not.toContain('super-secret-pass');
+    expect(serialized).not.toContain('super-secret-pass');
+  });
 });
 
 describe('createFetchVisionCaller', () => {

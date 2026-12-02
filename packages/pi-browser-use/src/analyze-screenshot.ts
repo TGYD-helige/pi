@@ -2,8 +2,8 @@ import {
   classifyError,
   createModelErrorCapture,
   describeMcpError,
+  extractErrorCause,
   SafeToolError,
-  truncateUtf8Bytes,
   ValidationError,
 } from '@amaster.ai/pi-shared';
 /**
@@ -23,12 +23,6 @@ import type { DevToolsClient } from './index.js';
 import { sessionRefusalResult } from './session-control.js';
 
 const MAX_UPSTREAM_DETAIL_BYTES = 4096;
-
-function boundUpstreamDetail(text: string): string | undefined {
-  const trimmed = text.trim();
-  if (!trimmed) return undefined;
-  return truncateUtf8Bytes(trimmed, MAX_UPSTREAM_DETAIL_BYTES) || undefined;
-}
 
 /** System prompt for the vision analysis model. */
 export const VISUAL_SYSTEM_PROMPT = `You are a Visual Analysis Agent. You receive a screenshot of a browser page and an instruction.
@@ -300,12 +294,7 @@ export async function handleAnalyzeScreenshot(
       '408': 'Service request timed out.',
       '429': 'Service rate limit or quota was exceeded.',
     };
-    const upstreamDetail =
-      error instanceof SafeToolError
-        ? error.upstreamMessage
-          ? boundUpstreamDetail(error.upstreamMessage)
-          : undefined
-        : boundUpstreamDetail(errorMsg);
+    const upstreamDetail = extractErrorCause(error, MAX_UPSTREAM_DETAIL_BYTES);
     let reason = error instanceof SafeToolError ? error.message : `Unexpected ${errorType}.`;
     if (category === 'cancelled') reason = 'Request was cancelled.';
     if (category === 'timeout') reason = 'Request timed out.';
