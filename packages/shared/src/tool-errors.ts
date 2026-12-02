@@ -58,6 +58,9 @@ export function classifyError(error: unknown): ErrorClassification {
     const status =
       (value as Error & { status?: unknown; statusCode?: unknown }).status ??
       (value as Error & { statusCode?: unknown }).statusCode;
+    if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600) {
+      return { errorCategory: 'http_error', httpStatus: status };
+    }
     const message = typeof value.message === 'string' ? value.message.slice(0, 1024) : '';
     // Providers can serialize exceptions before Agent sees them; retain only recognizable categories.
     if (
@@ -72,13 +75,10 @@ export function classifyError(error: unknown): ErrorClassification {
       )
     )
       fallback = 'cancelled';
-    const httpStatus =
-      typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600
-        ? status
-        : Number(
-            message.match(/(?:^|HTTP[ :]+|API error[ :]+)([45]\d{2})\b/)?.[1] ??
-              message.match(/^Mem0 request failed \(([45]\d{2})\)\.$/)?.[1],
-          );
+    const httpStatus = Number(
+      message.match(/(?:^|HTTP[ :]+|API error[ :]+)([45]\d{2})\b/)?.[1] ??
+        message.match(/^Mem0 request failed \(([45]\d{2})\)\.$/)?.[1],
+    );
     if (httpStatus) return { errorCategory: 'http_error', httpStatus };
     if (
       ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(

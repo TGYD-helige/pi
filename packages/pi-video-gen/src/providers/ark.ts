@@ -95,7 +95,9 @@ function portraitPrivacyError(bodyText: string | undefined): VideoGenError | und
     const json = JSON.parse(bodyText) as { error?: { code?: unknown }; code?: unknown };
     code = json.error?.code ?? json.code;
   } catch {
-    return undefined;
+    code = bodyText.match(
+      /"code"\s*:\s*"(Input(?:Image|Video)SensitiveContentDetected\.PrivacyInformation)"/,
+    )?.[1];
   }
   if (
     code !== 'InputImageSensitiveContentDetected.PrivacyInformation' &&

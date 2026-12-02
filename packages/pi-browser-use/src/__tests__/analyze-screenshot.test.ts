@@ -163,6 +163,22 @@ describe('handleAnalyzeScreenshot', () => {
       expect(result.structuredContent).toMatchObject({
         cause: '400 invalid max_tokens; raw response',
       });
+      expect(result.content[0]?.text).toContain('Cause: 400 invalid max_tokens; raw response');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('bounds oversized raw error text in both content and structuredContent', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const huge = 'x'.repeat(20_000);
+      const client = createMockClient();
+      client.callTool.mockRejectedValueOnce(new Error(huge));
+      const result = await handleAnalyzeScreenshot(client, mockVisionCaller('unused'), {});
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text.length).toBeLessThan(5_000);
+      expect(log.mock.calls.flat().join('\n').length).toBeLessThan(5_000);
     } finally {
       log.mockRestore();
     }

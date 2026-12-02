@@ -115,7 +115,9 @@ export function toPiToolResult(
   const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
     const preflight = typeof errorContext === 'object' ? errorContext : undefined;
-    const { textBlocks, textEnvelopes, incomplete } = readFailureText(result.content ?? []);
+    const { textBlocks, nonJsonBlocks, textEnvelopes, incomplete } = readFailureText(
+      result.content ?? [],
+    );
     const failure = describeMcpError(
       'Computer tool',
       result,
@@ -198,7 +200,7 @@ export function toPiToolResult(
             : failure.errorCategory === 'request_failed'
               ? 'driver_tool_failed'
               : failure.errorCategory);
-    const rawUpstreamText = extractUpstreamFailureText(result, envelope, textBlocks);
+    const rawUpstreamText = extractUpstreamFailureText(result, envelope, nonJsonBlocks);
     const observation = structuredFieldLines(
       {
         effect: failureMetadata.effect,
@@ -801,11 +803,8 @@ type DriverRecovery = {
 function extractUpstreamFailureText(
   result: McpToolResult,
   envelope: Record<string, unknown> | undefined,
-  textBlocks: readonly string[],
+  nonJsonBlocks: readonly string[],
 ): string | undefined {
-  const nonJsonBlocks = textBlocks
-    .map((block) => block.trim())
-    .filter((block) => block.length > 0 && !(block.startsWith('{') && parseFailureRecord(block)));
   if (nonJsonBlocks.length > 0) {
     return nonJsonBlocks.join('\n').slice(0, 4096);
   }
@@ -844,13 +843,21 @@ function readFailureText(content: NonNullable<McpToolResult['content']>) {
     .map((item) => item.text ?? '');
   let unread = 0;
   const textEnvelopes: Record<string, unknown>[] = [];
+  const nonJsonBlocks: string[] = [];
   for (const block of blocks) {
+    const trimmed = block.trim();
     if (block.length > maxJsonChars) {
       unread++;
-    } else if (block.trimStart().startsWith('{')) {
-      const record = parseFailureRecord(block);
+      if (trimmed) nonJsonBlocks.push(trimmed.slice(0, 4096));
+    } else if (trimmed.startsWith('{')) {
+      const record = parseFailureRecord(trimmed);
       if (record) textEnvelopes.push(record);
-      else unread++;
+      else {
+        unread++;
+        nonJsonBlocks.push(trimmed.slice(0, 4096));
+      }
+    } else if (trimmed) {
+      nonJsonBlocks.push(trimmed.slice(0, 4096));
     }
   }
   // Retain support for a single JSON object split across multiple blocks.
@@ -863,11 +870,13 @@ function readFailureText(content: NonNullable<McpToolResult['content']>) {
     const record = parseFailureRecord(blocks.join('\n'));
     if (record) {
       textEnvelopes.push(record);
+      nonJsonBlocks.length = 0;
       unread = 0;
     }
   }
   return {
     textBlocks: blocks.map((block) => block.slice(0, 4096)),
+    nonJsonBlocks,
     textEnvelopes,
     incomplete: unread > 0 || content.length > maxBlocks,
   };

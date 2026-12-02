@@ -405,40 +405,43 @@ export async function readErrorBodyText(
     }
   }
 
-  const reader = response.body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const chunks: Uint8Array[] = [];
   let total = 0;
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<{ done: true; value: undefined }>((resolve) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      void reader.cancel().catch(() => {});
-      resolve({ done: true, value: undefined });
-    }, timeoutMs);
-    timer.unref?.();
-  });
 
   try {
+    reader = response.body.getReader();
+    const activeReader = reader;
+    const timeoutPromise = new Promise<{ done: true; value: undefined }>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        void activeReader.cancel().catch(() => {});
+        resolve({ done: true, value: undefined });
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
     for (;;) {
-      const result = await Promise.race([reader.read(), timeoutPromise]);
+      const result = await Promise.race([activeReader.read(), timeoutPromise]);
       if (timedOut || result.done) break;
       const value = result.value;
       const remaining = maxBytes - total;
       if (value.byteLength > remaining) {
         chunks.push(value.subarray(0, remaining));
         total = maxBytes;
-        await reader.cancel().catch(() => {});
+        void activeReader.cancel().catch(() => {});
         break;
       }
       chunks.push(value);
       total += value.byteLength;
     }
   } catch {
-    await reader.cancel().catch(() => {});
+    void reader?.cancel().catch(() => {});
   } finally {
     if (timer) clearTimeout(timer);
-    reader.releaseLock();
+    reader?.releaseLock();
   }
 
   if (total === 0) return undefined;

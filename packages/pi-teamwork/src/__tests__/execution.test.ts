@@ -66,6 +66,30 @@ describe('piTeamworkExtension execution', () => {
     await handlers.get('session_shutdown')!({}, {});
   });
 
+  it('falls back to stdout when Multica CLI stderr is whitespace-only', async () => {
+    const exec = vi.fn(async (_command, args) => {
+      if (args[0] === 'issue') return { stdout: 'error from stdout', stderr: '   \n', code: 1 };
+      return { stdout: '{}', stderr: '', code: 0 };
+    });
+    const { tools, handlers, start } = setup(exec);
+    await start();
+    await new Promise((resolve) => setImmediate(resolve));
+    const result = await tools.get('issue_get')!.execute('call', { id: 'one' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'multica_command_failed',
+          cause: {
+            source: 'Multica CLI',
+            message: 'Exited with status 1: error from stdout',
+          },
+        },
+      },
+    });
+    await handlers.get('session_shutdown')!({}, {});
+  });
+
   afterEach(() => vi.restoreAllMocks());
   it('stops the issue write sequence on caller cancellation without cancelling other calls', async () => {
     const controller = new AbortController();

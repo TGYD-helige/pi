@@ -292,12 +292,14 @@ export async function handleAnalyzeScreenshot(
       '429': 'Service rate limit or quota was exceeded.',
     };
     const upstreamDetail =
-      error instanceof SafeToolError ? error.upstreamMessage : errorMsg.trim() || undefined;
+      error instanceof SafeToolError
+        ? error.upstreamMessage?.trim().slice(0, 4096) || undefined
+        : errorMsg.trim().slice(0, 4096) || undefined;
     let reason =
       error instanceof SafeToolError
         ? error.message
-        : errorMsg.trim()
-          ? `${errorType}: ${errorMsg.trim()}`
+        : upstreamDetail
+          ? `${errorType}: ${upstreamDetail}`
           : `Unexpected ${errorType}.`;
     if (category === 'cancelled') reason = 'Request was cancelled.';
     if (category === 'timeout') reason = 'Request timed out.';
@@ -330,11 +332,12 @@ export async function handleAnalyzeScreenshot(
       : 'Visual analysis failed. Use accessibility tree elements instead.';
 
     const message = `${fallbackMsg}\nFailure at ${phase}: ${reason}${fields.length ? ` Fields: ${fields.join(', ')}.` : ''}`;
+    const cause = upstreamDetail && !reason.includes(upstreamDetail) ? upstreamDetail : undefined;
     return {
-      content: [{ type: 'text', text: message }],
+      content: [{ type: 'text', text: cause ? `${message}\nCause: ${cause}` : message }],
       structuredContent: {
         error: message,
-        ...(upstreamDetail && upstreamDetail !== reason ? { cause: upstreamDetail } : {}),
+        ...(cause ? { cause } : {}),
         ...failure,
         phase,
       },

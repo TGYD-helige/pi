@@ -290,7 +290,7 @@ export class MulticaAdapter implements TeamworkProvider {
     this.execution?.signal?.throwIfAborted();
     if (this.execution && Date.now() >= this.execution.deadline)
       throw new DOMException('Teamwork operation timed out.', 'TimeoutError');
-    if (code !== 0) throw new MulticaExitError(code, stderr || stdout);
+    if (code !== 0) throw new MulticaExitError(code, stderr?.trim() || stdout);
     return stdout;
   }
 }

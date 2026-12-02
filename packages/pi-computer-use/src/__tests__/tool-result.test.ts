@@ -997,6 +997,26 @@ describe('toPiToolResult', () => {
       expect(result.content).toEqual([{ type: 'text', text }]);
     });
 
+    it('extracts parsed JSON error message even when valid JSON exceeds 4096 chars', () => {
+      const largeJson = JSON.stringify({
+        status: 'refused',
+        padding: 'x'.repeat(5000),
+        error: { code: 'custom_refusal', message: 'actual failure reason' },
+      });
+      const result = toPiToolResult(
+        { isError: true, content: [{ type: 'text', text: largeJson }] },
+        'click',
+      );
+      expect(result.structuredContent?.error).toMatchObject({
+        code: 'custom_refusal',
+        cause: {
+          source: 'Cua Driver',
+          code: 'custom_refusal',
+          message: 'refused (custom_refusal): actual failure reason',
+        },
+      });
+    });
+
     it('preserves upstream error text in Cause and bounded details on isError', () => {
       const result = toPiToolResult(
         {

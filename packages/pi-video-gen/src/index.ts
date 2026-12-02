@@ -147,13 +147,16 @@ function errorDetails(
 }
 
 function errResult(text: string, details: Record<string, unknown> = {}): TextResult {
+  const cause =
+    typeof details.cause === 'string' && details.cause.trim() ? details.cause.trim() : undefined;
+  const renderedText = cause && !text.includes(cause) ? `${text}\nCause: ${cause}` : text;
   const data = boundStructuredContent({
     ...details,
     error: truncateHead(text, { maxBytes: 2048, maxLines: 100 }).content,
   });
   return {
     isError: true,
-    content: [{ type: 'text', text: boundToolText(text) }],
+    content: [{ type: 'text', text: boundToolText(renderedText) }],
     details: boundDetails(details),
     structuredContent: data,
   };
@@ -166,7 +169,21 @@ function boundToolText(text: string): string {
 
 function boundDetails(details: Record<string, unknown>): Record<string, unknown> {
   try {
-    return Buffer.byteLength(JSON.stringify(details)) <= 2048 ? details : { truncated: true };
+    if (Buffer.byteLength(JSON.stringify(details)) <= 2048) return details;
+    if (typeof details.cause === 'string') {
+      const { cause, ...rest } = details;
+      const restBytes = Buffer.byteLength(JSON.stringify(rest));
+      if (restBytes <= 2048) {
+        const remaining = 2048 - restBytes - 32;
+        if (remaining > 32) {
+          const trimmed = truncateHead(cause, { maxBytes: remaining, maxLines: 20 }).content;
+          const candidate = { ...rest, cause: trimmed };
+          if (Buffer.byteLength(JSON.stringify(candidate)) <= 2048) return candidate;
+        }
+        return rest;
+      }
+    }
+    return { truncated: true };
   } catch {
     return { truncated: true };
   }

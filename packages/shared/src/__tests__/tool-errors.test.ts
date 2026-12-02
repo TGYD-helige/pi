@@ -319,6 +319,17 @@ describe('tool errors', () => {
     expect(result.error).not.toContain('retry later');
   });
 
+  it('preserves explicit HTTP status even when the response body mentions a timeout', () => {
+    const error = Object.assign(new Error('The request timed out'), { status: 504 });
+    expect(classifyError(error)).toEqual({ errorCategory: 'http_error', httpStatus: 504 });
+    const described = describeToolError('Provider request', error);
+    expect(described).toMatchObject({
+      errorCategory: 'http_error',
+      httpStatus: 504,
+      cause: 'The request timed out',
+    });
+  });
+
   it('bounds cyclic causes', () => {
     const error = new Error('secret');
     error.cause = error;

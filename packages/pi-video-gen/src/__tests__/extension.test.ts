@@ -1846,6 +1846,34 @@ describe('pi-video-gen extension', () => {
     }
   });
 
+  it('keeps recovery jobId in details and renders Cause when provider error body exceeds 2048 bytes', async () => {
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({ 'pi-video-gen': { providers: { ark: { apiKey: 'k' } } } }),
+    );
+    await startSession(cwd);
+    const largeErrorBody = `{"error":{"message":"${'upstream-detail '.repeat(220)}"}}`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(largeErrorBody, { status: 400 })),
+    );
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await tools
+        .get('video_generate')!
+        .execute('c-long', VALID_GENERATE_PARAMS, undefined, undefined, fakeCtx(cwd));
+      expect(result.isError).toBe(true);
+      expect(result.details).toHaveProperty('jobId');
+      expect(result.details).not.toEqual({ truncated: true });
+      expect(result.content[0]!.text).toContain('Cause:');
+      expect(result.content[0]!.text).toContain('upstream-detail');
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('/video-gen compose runs C0 end-to-end with real clips', async () => {
     const { execFileSync } = await import('node:child_process');
     const { createRequire } = await import('node:module');

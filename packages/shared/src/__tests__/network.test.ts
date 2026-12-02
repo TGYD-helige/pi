@@ -3,6 +3,7 @@ import {
   assertPublicHttpUrl,
   type DnsLookup,
   hostFromUrl,
+  readErrorBodyText,
   readResponseBytes,
   safeFetch,
   trustedHostsFromUrls,
@@ -250,5 +251,25 @@ describe('DNS error preservation', () => {
     expect(classifyError(error).errorCategory).toBe('network_error');
     expect(error.message).not.toContain('must use a public');
     expect(error.upstreamMessage).toBe('getaddrinfo EAI_AGAIN fixture.invalid');
+  });
+});
+
+describe('readErrorBodyText', () => {
+  it('returns undefined without throwing when the response body is already locked', async () => {
+    const response = new Response('body text', { status: 500 });
+    const lockedReader = response.body!.getReader();
+    try {
+      await expect(readErrorBodyText(response, 1024, 200)).resolves.toBeUndefined();
+    } finally {
+      lockedReader.releaseLock();
+    }
+  });
+
+  it('returns the bounded prefix without stalling when a cloned tee branch overflows', async () => {
+    const response = new Response('a'.repeat(4096), { status: 500 });
+    const unreadClone = response.clone();
+    const excerpt = await readErrorBodyText(response, 64, 200);
+    expect(excerpt).toBe('a'.repeat(64));
+    await unreadClone.body?.cancel();
   });
 });
