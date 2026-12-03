@@ -79,12 +79,12 @@ describe('cli startup', () => {
     expect(result.content).toContainEqual({ type: 'image', data: 'image', mimeType: 'image/png' });
     expect(result.isError).not.toBe(true);
   });
-  it('sanitizes explicit MCP failures on the standalone route', async () => {
+  it('preserves upstream MCP error details on the standalone route', async () => {
     await mockHandlers[0]!({}, {});
     mockCliCall.mockResolvedValueOnce({
       isError: true,
-      content: [{ type: 'text', text: 'TimeoutError: test-token' }],
-      structuredContent: { body: 'test-token' },
+      content: [{ type: 'text', text: 'TimeoutError: navigation exceeded 30000ms' }],
+      structuredContent: { body: 'unused' },
     });
     const result = await mockHandlers[1]!(
       { params: { name: 'browser_take_snapshot', arguments: {} } },
@@ -92,9 +92,17 @@ describe('cli startup', () => {
     );
     expect(result).toMatchObject({
       isError: true,
-      structuredContent: { errorCategory: 'timeout' },
+      structuredContent: {
+        errorCategory: 'timeout',
+        error: {
+          code: 'timeout',
+          cause: {
+            source: 'chrome-devtools-mcp',
+            message: 'TimeoutError: navigation exceeded 30000ms',
+          },
+        },
+      },
     });
-    expect(JSON.stringify(result)).not.toContain('test-token');
   });
 
   it('logs diagnostic categories without raw errors or credentials', () => {

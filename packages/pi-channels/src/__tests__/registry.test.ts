@@ -9,18 +9,18 @@ vi.mock('@amaster.ai/pi-shared', async (importOriginal) => ({
 }));
 
 describe('ChannelRegistry', () => {
-  it('returns a safe timeout and ambiguous delivery outcome', async () => {
+  it('returns timeout classification, ambiguous delivery outcome, and upstream cause', async () => {
     const registry = new ChannelRegistry();
     registry.register('fixture', {
       direction: 'outgoing',
       send: async () => {
-        throw new DOMException('secret-token', 'TimeoutError');
+        throw new DOMException('gateway read timeout', 'TimeoutError');
       },
     } as any);
     const result = await registry.send({ adapter: 'fixture', recipient: 'room', text: 'hello' });
     expect(result).toHaveProperty('errorCategory', 'timeout');
     expect(result.error).toContain('Delivery may have completed');
-    expect(JSON.stringify(result)).not.toContain('secret-token');
+    expect(result).toHaveProperty('cause', 'gateway read timeout');
   });
 
   beforeEach(() => {
@@ -123,9 +123,9 @@ describe('ChannelRegistry', () => {
     expect(init.signal?.aborted).toBe(true);
   });
 
-  it('does not return webhook response bodies to callers', async () => {
+  it('preserves bounded webhook response bodies in cause on HTTP failure', async () => {
     safeFetchMock.mockResolvedValue(
-      new Response('remote response contains secret material', { status: 500 }),
+      new Response('upstream webhook rejected payload', { status: 500 }),
     );
     const registry = new ChannelRegistry();
     await registry.loadConfig({ adapters: { webhook: { type: 'webhook' } } }, '/workspace');
@@ -136,8 +136,12 @@ describe('ChannelRegistry', () => {
       text: 'hello',
     });
 
-    expect(result).toMatchObject({ ok: false, errorCategory: 'http_error', httpStatus: 500 });
-    expect(JSON.stringify(result)).not.toContain('secret material');
+    expect(result).toMatchObject({
+      ok: false,
+      errorCategory: 'http_error',
+      httpStatus: 500,
+      cause: 'Webhook request failed with HTTP 500: upstream webhook rejected payload',
+    });
   });
 
   it('logs bounded metadata without message text or raw adapter errors', async () => {

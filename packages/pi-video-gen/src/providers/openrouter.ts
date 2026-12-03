@@ -1,11 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
   safeBasename,
+  throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type {
@@ -125,9 +127,12 @@ export const openrouterAdapter: VideoProviderAdapter = {
       throw ambiguousSubmitError(error);
     }
     if (!res.ok) {
+      const bodyText = await readErrorBodyText(res, 4096);
       if (res.status >= 500)
-        throw ambiguousSubmitError(Object.assign(new Error(), { status: res.status }));
-      throw httpStatusError('openrouter', 'submit', res.status);
+        throw ambiguousSubmitError(
+          Object.assign(new Error(bodyText ?? ''), { status: res.status }),
+        );
+      throw httpStatusError('openrouter', 'submit', res.status, bodyText);
     }
 
     let taskId: string | undefined;
@@ -166,7 +171,7 @@ export const openrouterAdapter: VideoProviderAdapter = {
     } catch (error) {
       throw networkError('openrouter', 'inspect', error);
     }
-    if (!res.ok) throw httpStatusError('openrouter', 'inspect', res.status);
+    if (!res.ok) await throwHttpStatusError(res, 'openrouter', 'inspect');
 
     const json = (await res.json()) as {
       status?: string;

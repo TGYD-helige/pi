@@ -401,6 +401,7 @@ export class BrowserSessionClient {
       });
       const result = (await response.json()) as {
         error?: string;
+        cause?: string;
         code?: SessionRefusalCode;
         errorCategory?: string;
         httpStatus?: number;
@@ -411,7 +412,7 @@ export class BrowserSessionClient {
           typeof result.error === 'string'
             ? result.error.slice(0, 512)
             : 'Browser session operation failed.',
-          Object.assign(new Error(), {
+          Object.assign(new Error(typeof result.cause === 'string' ? result.cause : ''), {
             errorCategory: result.errorCategory,
             httpStatus: result.httpStatus,
           }),

@@ -221,10 +221,12 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
           'Inspect the existing memory file before retrying a write.',
         );
         console.error(`[pi-memory] ${tool.name} failed (category=${failure.errorCategory})`);
-        const data = boundStructuredContent({ success: false, ...failure });
+        const { cause: rawCause, ...restFailure } = failure;
+        const data = boundStructuredContent({ success: false, ...restFailure });
         const result = agentToolErrorResult({
           code: failure.errorCategory,
           message: failure.error,
+          ...(rawCause ? { cause: { message: rawCause } } : {}),
         });
         return {
           ...result,

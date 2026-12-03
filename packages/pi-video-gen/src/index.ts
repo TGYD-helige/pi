@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { open, readFile, rename } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { boundStructuredContent, classifyError, withAgentToolErrors } from '@amaster.ai/pi-shared';
+import {
+  boundStructuredContent,
+  classifyError,
+  extractErrorCause,
+  withAgentToolErrors,
+} from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { StringEnum } from '@earendil-works/pi-ai';
 import {
@@ -129,14 +134,29 @@ function okResult(text: string, details: Record<string, unknown> = {}): TextResu
   };
 }
 
+function errorDetails(
+  error: unknown,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const cause = extractErrorCause(error);
+  return {
+    ...classifyError(error),
+    ...(cause ? { cause } : {}),
+    ...extra,
+  };
+}
+
 function errResult(text: string, details: Record<string, unknown> = {}): TextResult {
+  const cause =
+    typeof details.cause === 'string' && details.cause.trim() ? details.cause.trim() : undefined;
+  const renderedText = cause && !text.includes(cause) ? `${text}\nCause: ${cause}` : text;
   const data = boundStructuredContent({
     ...details,
     error: truncateHead(text, { maxBytes: 2048, maxLines: 100 }).content,
   });
   return {
     isError: true,
-    content: [{ type: 'text', text: boundToolText(text) }],
+    content: [{ type: 'text', text: boundToolText(renderedText) }],
     details: boundDetails(details),
     structuredContent: data,
   };
@@ -149,7 +169,21 @@ function boundToolText(text: string): string {
 
 function boundDetails(details: Record<string, unknown>): Record<string, unknown> {
   try {
-    return Buffer.byteLength(JSON.stringify(details)) <= 2048 ? details : { truncated: true };
+    if (Buffer.byteLength(JSON.stringify(details)) <= 2048) return details;
+    if (typeof details.cause === 'string') {
+      const { cause, ...rest } = details;
+      const restBytes = Buffer.byteLength(JSON.stringify(rest));
+      if (restBytes <= 2048) {
+        const remaining = 2048 - restBytes - 32;
+        if (remaining > 32) {
+          const trimmed = truncateHead(cause, { maxBytes: remaining, maxLines: 20 }).content;
+          const candidate = { ...rest, cause: trimmed };
+          if (Buffer.byteLength(JSON.stringify(candidate)) <= 2048) return candidate;
+        }
+        return rest;
+      }
+    }
+    return { truncated: true };
   } catch {
     return { truncated: true };
   }
@@ -427,7 +461,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     try {
       referenceAssets = normalizeReferenceAssets(toolParams.referenceAssets);
     } catch (error) {
-      return errResult(errorMessageForUser(error), { ...classifyError(error) });
+      return errResult(errorMessageForUser(error), errorDetails(error));
     }
     // Structured prompt validation happens only on fresh submits — the resume
     // path (jobId) re-polls a frozen request and never re-reads the prompt.
@@ -827,12 +861,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       error instanceof RemoteTaskNotFoundError
         ? `Job ${jobId} is no longer visible to the provider, but the paid task may still exist. Its handle was preserved and this job will not resubmit automatically; check the provider console before starting another generation.`
         : errorMessageForUser(error),
-      {
-        ...classifyError(error),
+      errorDetails(error, {
         jobId,
         state: loadSingleJob(outputDir, jobId)?.state,
         taskId: existing?.handle?.taskId,
-      },
+      }),
     );
   };
 
@@ -949,10 +982,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       console.error(
         `[pi-video-gen] video_compose failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
       );
-      return errResult(errorMessageForUser(error), {
-        ...classifyError(error),
-        ...savedJobDetails(p.composeSpecPath, ctx),
-      });
+      return errResult(
+        errorMessageForUser(error),
+        errorDetails(error, savedJobDetails(p.composeSpecPath, ctx)),
+      );
     }
   };
 
@@ -1031,10 +1064,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       console.error(
         `[pi-video-gen] video_render failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
       );
-      return errResult(errorMessageForUser(error), {
-        ...classifyError(error),
-        ...savedJobDetails(p.renderSpecPath, ctx),
-      });
+      return errResult(
+        errorMessageForUser(error),
+        errorDetails(error, savedJobDetails(p.renderSpecPath, ctx)),
+      );
     }
   };
 
@@ -1097,7 +1130,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           console.error(
             `[pi-video-gen] video_generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
           );
-          return errResult(errorMessageForUser(error), { ...classifyError(error) });
+          return errResult(errorMessageForUser(error), errorDetails(error));
         }
       },
     });

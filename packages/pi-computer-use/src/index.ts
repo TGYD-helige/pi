@@ -897,7 +897,7 @@ function toolFailure(operation: string, error: unknown, dispatched = true) {
   if (!dispatched || error instanceof CuaDriverRequestNotDispatched) {
     const cause = describeToolError(
       'Cua Driver preflight',
-      Object.assign(new Error(), classifyError(error)),
+      error,
       'Check that the driver and target are available.',
     );
     console.error(`[pi-computer-use] preflight failed (category=${cause.errorCategory})`);
@@ -905,7 +905,7 @@ function toolFailure(operation: string, error: unknown, dispatched = true) {
       ...agentToolErrorResult({
         code: 'driver_preflight_failed',
         message: 'The requested action was not executed.',
-        cause: { source: 'Cua Driver', message: cause.error },
+        cause: { source: 'Cua Driver', message: cause.cause ?? cause.error },
       }),
       details: undefined,
     };

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -7,6 +8,7 @@ import {
   networkError,
   RemoteTaskNotFoundError,
   safeBasename,
+  throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type {
@@ -213,6 +215,7 @@ export const klingAdapter: VideoProviderAdapter = {
       return resolveAmbiguous(provider, fp, taskType, fetchImpl, signal, error);
     }
     if (!res.ok) {
+      const bodyText = await readErrorBodyText(res, 4096);
       if (res.status >= 500) {
         return resolveAmbiguous(
           provider,
@@ -220,10 +223,10 @@ export const klingAdapter: VideoProviderAdapter = {
           taskType,
           fetchImpl,
           signal,
-          Object.assign(new Error(), { status: res.status }),
+          Object.assign(new Error(bodyText ?? ''), { status: res.status }),
         );
       }
-      throw httpStatusError('kling', 'submit', res.status);
+      throw httpStatusError('kling', 'submit', res.status, bodyText);
     }
 
     // Body read/parse failures are JUST as ambiguous as a dead connection —
@@ -268,7 +271,7 @@ export const klingAdapter: VideoProviderAdapter = {
     } catch (error) {
       throw networkError('kling', 'inspect', error);
     }
-    if (!res.ok) throw httpStatusError('kling', 'inspect', res.status);
+    if (!res.ok) await throwHttpStatusError(res, 'kling', 'inspect');
 
     const json = (await res.json()) as KlingEnvelope<KlingTask[]>;
     const tasks = checkEnvelope(json, 'inspect');

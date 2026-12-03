@@ -643,10 +643,13 @@ function providerErrorResult(error: unknown) {
   );
   console.error(`[pi-teamwork] provider operation failed (category=${failure.errorCategory})`);
   if (error instanceof MulticaExitError) {
+    const detail = error.stderr
+      ? `Exited with status ${error.exitCode}: ${error.stderr}`
+      : `Exited with status ${error.exitCode}.`;
     const result = agentToolErrorResult({
       code: 'multica_command_failed',
       message: 'The teamwork operation failed.',
-      cause: { source: 'Multica CLI', message: `Exited with status ${error.exitCode}.` },
+      cause: { source: 'Multica CLI', message: detail },
       recovery: 'If this was a write, inspect issue state before retrying.',
     });
     return {

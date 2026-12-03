@@ -1,18 +1,22 @@
-import { classifyError, describeToolError, SafeToolError } from '@amaster.ai/pi-shared';
+import {
+  classifyError,
+  describeToolError,
+  extractErrorCause,
+  readErrorBodyText,
+  SafeToolError,
+} from '@amaster.ai/pi-shared';
 import type { VideoApiStyle } from './types.js';
 
 /**
- * Trust boundary for the whole extension, modeled on pi-image-gen's errors.ts.
- * Raw provider bodies — and plain `fs`/`fetch` errors, which embed absolute
- * paths, errno strings, or signed `?token=…` URLs — must reach NEITHER the
- * user/LLM surface NOR a log. Every EXPECTED failure is thrown as a
- * `VideoGenError`, the only value whose text is vetted body-free, carrying two
- * curated views: `message` (LLM-facing) and `logSummary` (stderr-facing).
+ * Structured error wrapper for pi-video-gen. Carries an actionable summary
+ * (`message`), a terse `logSummary` for stderr, and retains the bounded
+ * upstream cause (`upstreamMessage`) when an underlying provider or transport
+ * error triggered the failure.
  */
 export class VideoGenError extends SafeToolError {
   readonly logSummary: string;
   constructor(message: string, logSummary: string, cause?: unknown) {
-    super('Media operation', cause ?? new Error(message));
+    super('Media operation', cause);
     this.message = message;
     this.name = 'VideoGenError';
     this.logSummary = logSummary.split(/[\r\n]/, 1)[0] || 'video generation failed';
@@ -38,7 +42,7 @@ export class RetryableProviderError extends VideoGenError {}
 export class RemoteTaskFailedError extends VideoGenError {
   readonly providerMessage: string;
   constructor(message: string, logSummary: string, providerMessage: string) {
-    super(message, logSummary);
+    super(message, logSummary, providerMessage ? new Error(providerMessage) : undefined);
     this.providerMessage = providerMessage;
   }
 }
@@ -46,22 +50,19 @@ export class RemoteTaskFailedError extends VideoGenError {
 /** Marker for a persisted task handle the provider definitively cannot find. */
 export class RemoteTaskNotFoundError extends VideoGenError {}
 
-/** stderr sink: a VideoGenError's curated summary, else a fixed label. */
 export function toLogSummary(error: unknown): string {
   if (error instanceof VideoGenError) return error.logSummary;
   return error instanceof Error ? 'unexpected error' : 'unexpected non-error throw';
 }
 
-/** user/LLM sink: a VideoGenError's vetted message, else a fixed sentence. */
 export function errorMessageForUser(error: unknown): string {
   if (error instanceof VideoGenError) return error.message;
-  if (classifyError(error).errorCategory !== 'request_failed')
-    return describeToolError(
-      'Video generation',
-      error,
-      'Inspect the saved job and provider task before retrying; do not submit another generation automatically.',
-    ).error;
-  return 'Video generation failed unexpectedly. Inspect the saved job and provider task before retrying; report a pi-video-gen bug if it persists.';
+  const failure = describeToolError(
+    'Video generation',
+    error,
+    'Inspect the saved job and provider task before retrying; do not submit another generation automatically.',
+  );
+  return failure.cause ? `${failure.error} Cause: ${failure.cause}` : failure.error;
 }
 
 /**
@@ -108,11 +109,12 @@ export function missingKeyError(
   );
 }
 
-/** HTTP status error with NO response body attached (bodies may carry secrets). */
+/** HTTP status error that retains the bounded provider response body when available. */
 export function httpStatusError(
   style: VideoApiStyle,
   action: string,
   status: number,
+  bodyText?: string,
 ): VideoGenError {
   const hint =
     status === 401 || status === 403
@@ -129,15 +131,26 @@ export function httpStatusError(
   return new ErrorType(
     `${providerLabel(style)} ${action} failed with HTTP ${status}.${hint}`,
     `${providerLabel(style)} ${action} HTTP ${status}`,
-    Object.assign(new Error(), { status }),
+    Object.assign(new Error(bodyText ?? ''), { status }),
   );
 }
 
-/** Network-level failure (no HTTP status). Message stays free of error.message paths. */
+/** Read a bounded error response body and throw the corresponding HTTP status error. */
+export async function throwHttpStatusError(
+  res: Response,
+  style: VideoApiStyle,
+  action: string,
+): Promise<never> {
+  const bodyText = await readErrorBodyText(res, 4096);
+  throw httpStatusError(style, action, res.status, bodyText);
+}
+
+/** Network-level failure (no HTTP status) retaining the upstream error message. */
 export function networkError(style: VideoApiStyle, action: string, error?: unknown): VideoGenError {
+  const upstream = extractErrorCause(error);
   const networkCause =
     classifyError(error).errorCategory === 'request_failed'
-      ? Object.assign(new Error(), { code: 'UND_ERR_SOCKET' })
+      ? Object.assign(new Error(upstream ?? ''), { code: 'UND_ERR_SOCKET' })
       : error;
   const failure = describeToolError(
     `${providerLabel(style)} ${action}`,

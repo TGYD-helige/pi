@@ -260,8 +260,9 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): ToolDefinitio
         const result = agentToolErrorResult({
           code: failure.errorCategory,
           message: failure.error,
+          ...(failure.cause ? { cause: { message: failure.cause } } : {}),
         });
-        const { error, ...metadata } = failure;
+        const { error, cause: _cause, ...metadata } = failure;
         return {
           ...result,
           details: failure,

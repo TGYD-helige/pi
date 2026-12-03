@@ -1,4 +1,4 @@
-import { safeFetch, ValidationError } from '@amaster.ai/pi-shared';
+import { readErrorBodyText, safeFetch, ValidationError } from '@amaster.ai/pi-shared';
 import type {
   AdapterConfig,
   ChannelAdapter,
@@ -80,10 +80,15 @@ export function createWebhookAdapter(config: AdapterConfig): ChannelAdapter {
         },
         { maxRedirects: 0 },
       );
-      await response.body?.cancel().catch(() => {});
       if (!response.ok) {
-        throw new Error(`Webhook request failed with HTTP ${response.status}.`);
+        const bodyText = await readErrorBodyText(response, 4096);
+        throw new Error(
+          bodyText
+            ? `Webhook request failed with HTTP ${response.status}: ${bodyText}`
+            : `Webhook request failed with HTTP ${response.status}.`,
+        );
       }
+      await response.body?.cancel().catch(() => {});
     },
   };
 }

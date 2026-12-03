@@ -1,4 +1,4 @@
-import { SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
+import { readErrorBodyText, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 /**
  * Mem0 provider abstraction for Platform, embedded, and self-hosted REST modes.
  *
@@ -464,10 +464,19 @@ class SelfHostedProvider implements Mem0Provider {
         'Check connectivity and inspect stored memories before retrying a write.',
       );
     }
-    if (!response.ok)
-      throw Object.assign(new Error(`Mem0 request failed (${response.status}).`), {
-        status: response.status,
-      });
+    if (!response.ok) {
+      const bodyText = await readErrorBodyText(response, 4096);
+      throw Object.assign(
+        new Error(
+          bodyText
+            ? `Mem0 request failed (${response.status}): ${bodyText}`
+            : `Mem0 request failed (${response.status}).`,
+        ),
+        {
+          status: response.status,
+        },
+      );
+    }
     try {
       return await response.json();
     } catch (error) {

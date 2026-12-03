@@ -1,60 +1,44 @@
 import {
   classifyError,
   describeToolError,
+  extractErrorCause,
+  readErrorBodyText,
   readResponseBytes,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider } from './types.js';
 
 /**
- * Trust boundary for the whole extension. Raw provider bodies — and plain
- * `fs`/`fetch` errors, which embed absolute paths, errno strings, or signed
- * `?token=…` URLs — must reach NEITHER the user/LLM surface NOR a log. So every
- * EXPECTED failure is thrown as an `ImageGenError`, the only value whose text is
- * vetted body-free, carrying two curated views: `message` (LLM-facing, "what
- * happened + what to do") and `logSummary` (a terse provider/status/category
- * one-liner, e.g. `OpenAI HTTP 400 (bad-request)`). The sinks below surface
- * those views and redact anything else.
+ * Structured error wrapper for pi-image-gen. Carries an actionable summary
+ * (`message`), a terse `logSummary` for stderr, and retains the bounded
+ * upstream cause (`upstreamMessage`) when an underlying provider, network,
+ * download, or filesystem error triggered the failure.
  */
 export class ImageGenError extends SafeToolError {
   readonly logSummary: string;
   constructor(message: string, logSummary: string, cause?: unknown) {
-    super('Media operation', cause ?? new Error(message));
+    super('Media operation', cause);
     this.message = message;
     this.name = 'ImageGenError';
     this.logSummary = logSummary.split(/[\r\n]/, 1)[0] || 'image generation failed';
   }
 }
 
-/**
- * stderr sink: an ImageGenError's curated summary, else a fixed label. Anything
- * that isn't an ImageGenError is untrusted — an Error's `message` and its
- * (writable) `name` can carry a path, errno, signed URL, or a log-injection
- * newline, and a thrown non-Error is arbitrary — so we surface a constant string
- * and never read a single byte off the value.
- */
 export function toLogSummary(error: unknown): string {
   if (error instanceof ImageGenError) return error.logSummary;
   return error instanceof Error ? 'unexpected error' : 'unexpected non-error throw';
 }
 
-/** user/LLM sink: an ImageGenError's vetted message, else a fixed sentence. */
 export function errorMessageForUser(error: unknown): string {
   if (error instanceof ImageGenError) return error.message;
-  if (classifyError(error).errorCategory !== 'request_failed')
-    return describeToolError(
-      'Image generation',
-      error,
-      'Check whether the provider completed the request before retrying.',
-    ).error;
-  return 'Image generation failed unexpectedly. Check whether the provider completed the request before retrying; report a pi-image-gen bug if it persists.';
+  const failure = describeToolError(
+    'Image generation',
+    error,
+    'Check whether the provider completed the request before retrying.',
+  );
+  return failure.cause ? `${failure.error} Cause: ${failure.cause}` : failure.error;
 }
 
-/**
- * Reduce a URL to `scheme://host/path`, dropping the query (where signed
- * `?token=…` / `?X-Amz-Signature=…` credentials live), the fragment, and any
- * userinfo. Non-parseable input collapses to `<url>` so it can't smuggle bytes.
- */
 export function redactUrl(raw: string): string {
   try {
     const u = new URL(raw);
@@ -64,7 +48,6 @@ export function redactUrl(raw: string): string {
   }
 }
 
-/** Fixed-safe provider label for stderr; custom display names are user-controlled. */
 export function providerLogLabel(provider: ResolvedProvider): string {
   return provider.builtIn ? provider.name : 'Custom provider';
 }
@@ -77,7 +60,7 @@ export function missingKeyError(provider: ResolvedProvider): ImageGenError {
   );
 }
 
-/** Short, body-free category label for an HTTP status. */
+/** Short category label for an HTTP status. */
 function httpCategory(status: number): string {
   if (status === 401 || status === 403) return 'auth';
   if (status === 404) return 'not-found';
@@ -88,15 +71,22 @@ function httpCategory(status: number): string {
 }
 
 /**
- * Actionable, body-free error for a provider HTTP failure. The raw response body
- * (which can echo the prompt, credentials, a signed URL, or another tenant's
- * data) is never interpolated — only status + category leave this module.
+ * Actionable error for a provider HTTP failure, retaining the bounded upstream
+ * response body when available.
  */
-export function classifyHttpError(res: Response, provider: ResolvedProvider): ImageGenError {
+export function classifyHttpError(
+  res: Response,
+  provider: ResolvedProvider,
+  bodyText?: string,
+): ImageGenError {
   const where = providerLocator(provider);
   const summary = `${providerLogLabel(provider)} HTTP ${res.status} (${httpCategory(res.status)})`;
   const err = (message: string) =>
-    new ImageGenError(message, summary, Object.assign(new Error(), { status: res.status }));
+    new ImageGenError(
+      message,
+      summary,
+      Object.assign(new Error(bodyText ?? ''), { status: res.status }),
+    );
 
   if (res.status === 401 || res.status === 403) {
     return err(
@@ -126,19 +116,10 @@ export function classifyHttpError(res: Response, provider: ResolvedProvider): Im
   return err(`${provider.name} returned HTTP ${res.status}.`);
 }
 
-/** Release an unread HTTP error body, then throw its body-free classification. */
+/** Read a bounded HTTP error body, then throw its classified error with upstream cause. */
 export async function throwHttpError(res: Response, provider: ResolvedProvider): Promise<never> {
-  const error = classifyHttpError(res, provider);
-  await cancelResponseBody(res);
-  throw error;
-}
-
-async function cancelResponseBody(res: Response): Promise<void> {
-  try {
-    await res.body?.cancel();
-  } catch {
-    // Preserve the useful HTTP classification if best-effort connection cleanup fails.
-  }
+  const body = await readErrorBodyText(res, 4096);
+  throw classifyHttpError(res, provider, body);
 }
 
 /** Structured cancellation check; the writable name is compared, never logged. */
@@ -146,7 +127,7 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
-/** Short, body-free category label for a non-HTTP (network/parse) error. */
+/** Short category label for a non-HTTP (network/parse) error. */
 function networkCategory(error: unknown): string {
   const category = classifyError(error).errorCategory;
   if (category === 'timeout') return 'timeout';
@@ -163,20 +144,15 @@ function networkCategory(error: unknown): string {
   return 'network-error';
 }
 
-/**
- * Actionable, body-free error for a non-HTTP failure (timeout / DNS / abort).
- * The underlying message is used ONLY to classify the failure — it can carry the
- * full request URL (incl. a signed `?token=…`) or host internals, so it is never
- * reproduced. Only the provider name + derived category leave this module.
- */
 export function describeNetworkError(error: unknown, provider: ResolvedProvider): ImageGenError {
   const category = networkCategory(error);
   const summary = `${providerLogLabel(provider)} request failed (${category})`;
+  const upstream = extractErrorCause(error);
   const err = (message: string) =>
     new ImageGenError(
       message,
       summary,
-      Object.assign(new Error(), {
+      Object.assign(new Error(upstream ?? ''), {
         errorCategory:
           category === 'unreachable' || category === 'network-error' ? 'network_error' : category,
       }),
@@ -197,7 +173,6 @@ export function describeNetworkError(error: unknown, provider: ResolvedProvider)
   return err(`${provider.name} request failed because of a network error.`);
 }
 
-/** Read a successful provider body, converting mid-stream failures without echoing raw text. */
 export async function readBodyText(res: Response, provider: ResolvedProvider): Promise<string> {
   try {
     if (!res.body) return await res.text();
@@ -207,32 +182,28 @@ export async function readBodyText(res: Response, provider: ResolvedProvider): P
       throw new ImageGenError(
         `${provider.name} returned a response that exceeds the size ceiling.`,
         `${providerLogLabel(provider)} response too large`,
+        error,
       );
     }
     throw describeNetworkError(error, provider);
   }
 }
 
-/**
- * Body-free error for a failed image download (a caller-supplied URL or the
- * provider CDN URL, either of which may embed a signed `?token=…`). The URL is
- * always redacted and no raw fetch text / HTTP body is interpolated. `what` is a
- * fixed caller label. Pass `{ httpStatus }` for a non-OK response, or
- * `{ rejected }` with the raw thrown value for a fetch rejection (classify only).
- */
 export function describeDownloadError(
   what: string,
   url: string,
-  cause: { httpStatus: number } | { rejected: unknown },
+  cause: { httpStatus: number; bodyText?: string | undefined } | { rejected: unknown },
 ): ImageGenError {
   const where = redactUrl(url);
   if ('httpStatus' in cause) {
     return new ImageGenError(
       `Failed to download ${what} from ${where} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
       `${what} download failed (HTTP ${cause.httpStatus})`,
+      Object.assign(new Error(cause.bodyText ?? ''), { status: cause.httpStatus }),
     );
   }
   const category = networkCategory(cause.rejected);
+  const upstream = extractErrorCause(cause.rejected);
   return new ImageGenError(
     category === 'timeout'
       ? `Downloading ${what} from ${where} timed out. Retry the download when connectivity recovers.`
@@ -240,30 +211,23 @@ export function describeDownloadError(
         ? `Downloading ${what} from ${where} was cancelled.`
         : `Could not reach ${where} to download ${what}. Tell the user to verify the URL is reachable.`,
     `${what} download failed (${category})`,
-    Object.assign(new Error(), {
+    Object.assign(new Error(upstream ?? ''), {
       errorCategory:
         category === 'unreachable' || category === 'network-error' ? 'network_error' : category,
     }),
   );
 }
 
-/** Release an unread download error body, then throw its body-free classification. */
+/** Read a bounded download error body, then throw its classified error with upstream cause. */
 export async function throwDownloadHttpError(
   what: string,
   url: string,
   res: Response,
 ): Promise<never> {
-  const error = describeDownloadError(what, url, { httpStatus: res.status });
-  await cancelResponseBody(res);
-  throw error;
+  const bodyText = await readErrorBodyText(res, 4096);
+  throw describeDownloadError(what, url, { httpStatus: res.status, bodyText });
 }
 
-/**
- * Body-free error for a filesystem write failure (creating the output dir or
- * writing an image file). The raw fs error embeds the absolute path + errno, so
- * we classify by its `.code` (validated against an errno shape) into an
- * actionable, path-free hint. `what` is a fixed caller label.
- */
 export function describeWriteError(what: string, error: unknown): ImageGenError {
   const rawCode = (error as NodeJS.ErrnoException | undefined)?.code;
   const code = typeof rawCode === 'string' && /^E[A-Z]+$/.test(rawCode) ? rawCode : undefined;
@@ -278,10 +242,10 @@ export function describeWriteError(what: string, error: unknown): ImageGenError 
   return new ImageGenError(
     `Could not ${what} because ${reason}. Tell the user to check the configured output directory (pi-image-gen.outputDir or the tool's outputDir) points at a writable path.`,
     `${what} failed (${code ?? 'fs-error'})`,
+    error,
   );
 }
 
-/** Body-free error for a cancelled operation (`what` is a fixed caller label). */
 export function cancelledError(what: string): ImageGenError {
   return new ImageGenError(
     `${what} was cancelled.`,
