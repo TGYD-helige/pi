@@ -3,10 +3,10 @@ import {
   describeToolError,
   extractErrorCause,
   hostFromUrl,
+  readErrorBodyExcerpt,
   readErrorBodyText,
   readResponseBytes,
   SafeToolError,
-  truncateUtf8Bytes,
   ValidationError,
 } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider } from './types.js';
@@ -191,11 +191,8 @@ export function classifyHttpError(
 
 /** Read a bounded HTTP error body, then throw its classified error with upstream cause. */
 export async function throwHttpError(res: Response, provider: ResolvedProvider): Promise<never> {
-  const maxBytes = 4096;
-  // Look ahead by one UTF-8 code point to detect a cut even at a multibyte boundary.
-  const excerpt = await readErrorBodyText(res, maxBytes + 4);
-  const body = excerpt === undefined ? undefined : truncateUtf8Bytes(excerpt, maxBytes);
-  throw classifyHttpError(res, provider, body, body !== excerpt);
+  const { text, truncated } = await readErrorBodyExcerpt(res);
+  throw classifyHttpError(res, provider, text, truncated);
 }
 
 /** Structured cancellation check; the writable name is compared, never logged. */

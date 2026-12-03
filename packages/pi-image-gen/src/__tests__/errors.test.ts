@@ -94,6 +94,27 @@ describe('classifyHttpError', () => {
     await expect(throwHttpError(res, builtIn)).rejects.toThrow('under its content policy');
   });
 
+  it('preserves the policy code when the cutoff falls in whitespace', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","message":"reason'.padEnd(
+      4095,
+      'x',
+    );
+    const res = new Response(`${prefix}        more detail"}}`, { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toMatchObject({
+      message: expect.stringContaining('under its content policy'),
+      upstreamMessage: prefix,
+    });
+  });
+
+  it('keeps an illegal newline at the cutoff visible to JSON validation', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","message":"reason'.padEnd(
+      4095,
+      'x',
+    );
+    const res = new Response([prefix, 'more detail"}}'].join('\n'), { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
   it('does not treat quoted JSON inside a truncated provider message as an error code', async () => {
     const res = Response.json(
       {
