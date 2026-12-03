@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type CapturedTurn, CaptureQueue } from '../capture.js';
 import { createMem0Provider } from '../provider.js';
 
-const state = vi.hoisted(() => ({ timestamps: [] as string[], prompts: [] as string[] }));
+const state = vi.hoisted(() => ({ timestamps: [] as number[], prompts: [] as string[] }));
 vi.mock('mem0ai', () => ({
   MemoryClient: class {
     _fetchWithErrorHandling() {
       return Promise.resolve({});
     }
-    async add(_messages: unknown, options: { timestamp: string }) {
+    async add(_messages: unknown, options: { timestamp: number }) {
       state.timestamps.push(options.timestamp);
       return { results: [] };
     }
@@ -62,7 +62,8 @@ describe('CaptureQueue observation dates', () => {
     const queue = new CaptureQueue(provider, { userId: 'test-user' }, {}, save, [turn]);
     queue.start();
     await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith([]));
-    if (mode === 'platform') expect(state.timestamps).toEqual(['2026-10-01T10:00:00.000Z']);
+    if (mode === 'platform')
+      expect(state.timestamps).toEqual([Date.parse('2026-10-01T10:00:00.000Z') / 1000]);
     else
       expect(state.prompts).toEqual([
         '## Observation Date\n2026-10-01\n## Current Date\n2026-10-01',
