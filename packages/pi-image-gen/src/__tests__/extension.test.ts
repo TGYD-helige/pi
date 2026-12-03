@@ -576,6 +576,33 @@ describe('image_generate execute error surfaces are sanitized', () => {
     }
   });
 
+  it('keeps the download expiry error without exposing a JSON-escaped signed URL', async () => {
+    globalThis.fetch = async (input) => {
+      if (String(input).endsWith('/images/generations')) {
+        return Response.json({ data: [{ url: SIGNED_URL }] });
+      }
+      const body = JSON.stringify({ message: 'Signed URL expired', url: SIGNED_URL }).replaceAll(
+        '/',
+        '\\/',
+      );
+      return new Response(body, { status: 403, headers: { 'content-type': 'application/json' } });
+    };
+
+    const result = await runExecute(makeProject({ defaultModel: 'gpt-image-2' }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain('Signed URL expired');
+    expect(result.structuredContent).toMatchObject({
+      error: { cause: { message: expect.stringContaining('Signed URL expired') } },
+    });
+    for (const output of [
+      result.content[0]?.text ?? '',
+      JSON.stringify(result.structuredContent),
+    ]) {
+      expect(output.includes('X-Amz-Signature')).toBe(false);
+      expect(output.includes('USERTOKEN')).toBe(false);
+    }
+  });
+
   it('classifies a download body that breaks after headers — not a generic failure', async () => {
     // Generation returns a url-style result; the download response's headers
     // arrive OK (200) but the body read (arrayBuffer) rejects mid-stream. Before

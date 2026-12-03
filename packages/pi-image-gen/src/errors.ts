@@ -49,7 +49,9 @@ export function redactUrl(raw: string): string {
 }
 
 function redactDownloadUrls(message: string): string {
-  return message.replace(/https?:\/\/[^\s"'<>\\]+/gi, redactUrl);
+  return message.replace(/https?:(?:\\?\/){2}(?:\\\/|[^\s"'<>\\])+/gi, (url) =>
+    redactUrl(url.replaceAll('\\/', '/')),
+  );
 }
 
 export function providerLogLabel(provider: ResolvedProvider): string {
