@@ -73,7 +73,7 @@ export class BrowserSessionError extends SafeToolError {
     cause?: unknown,
     readonly code?: SessionRefusalCode,
   ) {
-    super('Browser session', cause ?? new Error(message));
+    super('Browser session', cause);
     this.message = message;
     this.name = 'BrowserSessionError';
   }
@@ -84,7 +84,11 @@ export function sessionRefusalResult(error: unknown) {
     (error instanceof BrowserSessionError || error instanceof BrowserToolNotDispatched) &&
     error.code
   )
-    return agentToolErrorResult({ code: error.code, message: error.message });
+    return agentToolErrorResult({
+      code: error.code,
+      message: error.message,
+      ...(error.upstreamMessage ? { cause: { message: error.upstreamMessage } } : {}),
+    });
 }
 
 export function scriptValue(value: unknown): unknown {

@@ -634,6 +634,25 @@ describe('Ark submit body failures', () => {
       .catch((error) => error);
     expect(error).toBeInstanceOf(AmbiguousSubmitError);
     expect(classifyError(error).errorCategory).toBe('timeout');
-    expect(JSON.stringify(error)).not.toContain('secret-token');
+    expect(error.upstreamMessage).toBe('secret-token');
+  });
+
+  it('recognizes Ark privacy error even when the 400 JSON body exceeds 4096 bytes', async () => {
+    const body = JSON.stringify({
+      error: {
+        code: 'InputImageSensitiveContentDetected.PrivacyInformation',
+        message: 'x'.repeat(5000),
+      },
+    });
+    const error = await arkAdapter
+      .submit(
+        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        'fixture',
+        { prompt: 'fixture' },
+        mockFetch(async () => new Response(body, { status: 400 })),
+      )
+      .catch((err) => err);
+    expect(error.message).toContain('preset avatar');
+    expect(error.logSummary).toContain('InputImageSensitiveContentDetected.PrivacyInformation');
   });
 });

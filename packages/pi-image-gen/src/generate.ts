@@ -73,6 +73,39 @@ export async function generateImage(
   const resolved = resolveModel(requested, options.settings);
   if ('error' in resolved) throw new ImageGenError(resolved.error, 'model did not resolve');
 
+  if (
+    (resolved.provider.apiKey && /[\r\n\0]/.test(resolved.provider.apiKey)) ||
+    Object.entries(resolved.provider.headers ?? {}).some(
+      ([k, v]) => /[\r\n\0]/.test(k) || /[\r\n\0]/.test(v),
+    )
+  ) {
+    throw new ImageGenError(
+      `Provider "${resolved.provider.id}" credentials or custom headers contain invalid control characters (such as a newline). Fix the API key or header values in settings or environment variables.`,
+      'invalid provider header configuration',
+    );
+  }
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(resolved.provider.baseUrl);
+  } catch {
+    throw new ImageGenError(
+      `Provider "${resolved.provider.id}" baseUrl is not a valid HTTP(S) URL. Check the configured baseUrl in settings.`,
+      'invalid provider baseUrl',
+    );
+  }
+  if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+    throw new ImageGenError(
+      `Provider "${resolved.provider.id}" baseUrl must use http:// or https://. Check the configured baseUrl in settings.`,
+      'invalid provider baseUrl protocol',
+    );
+  }
+  if (parsedBase.username || parsedBase.password) {
+    throw new ImageGenError(
+      `Provider "${resolved.provider.id}" baseUrl must not contain embedded username or password credentials. Configure credentials via apiKey or custom headers instead.`,
+      'invalid provider baseUrl credentials',
+    );
+  }
+
   // Pre-flight guards only against parameter combinations our adapters would
   // silently drop (see capabilities.ts) — documented numeric limits are
   // schema-description advice, and the provider's error is the backstop.

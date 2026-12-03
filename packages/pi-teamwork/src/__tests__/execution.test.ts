@@ -28,9 +28,9 @@ function setup(exec: ReturnType<typeof vi.fn>) {
   return { tools, handlers, start };
 }
 describe('piTeamworkExtension execution', () => {
-  it('keeps a provider timeout distinct from configuration failures', async () => {
+  it('keeps a provider timeout distinct from configuration failures and preserves upstream cause', async () => {
     const exec = vi.fn(async (_command, args) => {
-      if (args[0] === 'issue') throw new DOMException('secret-token', 'TimeoutError');
+      if (args[0] === 'issue') throw new DOMException('multica rpc timeout', 'TimeoutError');
       return { stdout: '{}', stderr: '', code: 0 };
     });
     const { tools, handlers, start } = setup(exec);
@@ -38,7 +38,55 @@ describe('piTeamworkExtension execution', () => {
     await new Promise((resolve) => setImmediate(resolve));
     const result = await tools.get('issue_get')!.execute('call', { id: 'one' });
     expect(result).toHaveProperty('structuredContent.errorCategory', 'timeout');
-    expect(JSON.stringify(result)).not.toContain('secret-token');
+    expect(result).toHaveProperty('structuredContent.error.cause.message', 'multica rpc timeout');
+    await handlers.get('session_shutdown')!({}, {});
+  });
+
+  it('preserves Multica CLI stderr in Cause on non-zero exit', async () => {
+    const exec = vi.fn(async (_command, args) => {
+      if (args[0] === 'issue') return { stdout: '', stderr: 'issue not found: one', code: 1 };
+      return { stdout: '{}', stderr: '', code: 0 };
+    });
+    const { tools, handlers, start } = setup(exec);
+    await start();
+    await new Promise((resolve) => setImmediate(resolve));
+    const result = await tools.get('issue_get')!.execute('call', { id: 'one' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'multica_command_failed',
+          cause: {
+            source: 'Multica CLI',
+            message: 'Exited with status 1: issue not found: one',
+          },
+        },
+      },
+    });
+    await handlers.get('session_shutdown')!({}, {});
+  });
+
+  it('falls back to stdout when Multica CLI stderr is whitespace-only', async () => {
+    const exec = vi.fn(async (_command, args) => {
+      if (args[0] === 'issue') return { stdout: 'error from stdout', stderr: '   \n', code: 1 };
+      return { stdout: '{}', stderr: '', code: 0 };
+    });
+    const { tools, handlers, start } = setup(exec);
+    await start();
+    await new Promise((resolve) => setImmediate(resolve));
+    const result = await tools.get('issue_get')!.execute('call', { id: 'one' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'multica_command_failed',
+          cause: {
+            source: 'Multica CLI',
+            message: 'Exited with status 1: error from stdout',
+          },
+        },
+      },
+    });
     await handlers.get('session_shutdown')!({}, {});
   });
 

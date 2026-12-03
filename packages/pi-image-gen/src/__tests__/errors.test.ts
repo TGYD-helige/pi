@@ -108,6 +108,14 @@ describe('classifyHttpError', () => {
     });
     expect(cancelled).toBe(true);
   });
+
+  it('preserves the upstream provider HTTP error body in upstreamMessage', async () => {
+    const res = new Response('{"error":{"message":"safety_system_rejected"}}', { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toMatchObject({
+      logSummary: 'OpenAI HTTP 400 (bad-request)',
+      upstreamMessage: '{"error":{"message":"safety_system_rejected"}}',
+    });
+  });
 });
 
 describe('describeNetworkError', () => {
@@ -313,19 +321,16 @@ describe('errorMessageForUser', () => {
     expect(errorMessageForUser(err)).toBe('defaultModel is not set. Configure it.');
   });
 
-  it('never echoes a plain Error message (path/errno) to the user', () => {
+  it('preserves plain Error message in cause alongside wrapper guidance', () => {
     const msg = errorMessageForUser(new Error(FS_LEAK));
-    expect(msg).not.toContain('/Users/alice');
-    expect(msg).not.toContain('ENOENT');
-    expect(msg).toMatch(/failed unexpectedly/i);
-    expect(msg).toMatch(/report.*pi-image-gen bug/i);
-    expect(msg).not.toMatch(/logs|stderr/i);
+    expect(msg).toContain('Image generation failed.');
+    expect(msg).toContain(`Cause: ${FS_LEAK}`);
   });
 
-  it('never echoes a non-Error throw to the user', () => {
+  it('preserves non-Error string throw in cause alongside wrapper guidance', () => {
     const msg = errorMessageForUser(SIGNED_URL_LEAK);
-    expect(msg).not.toContain('token=');
-    expect(msg).toMatch(/failed unexpectedly/i);
+    expect(msg).toContain('Image generation failed.');
+    expect(msg).toContain(`Cause: ${SIGNED_URL_LEAK}`);
   });
 });
 
@@ -407,14 +412,13 @@ describe('missingKeyError', () => {
   });
 });
 
-describe('safe timeout metadata', () => {
-  it('keeps a deadline identifiable after sanitizing an image download failure', () => {
+describe('timeout metadata', () => {
+  it('keeps deadline classification and upstream message on download failure', () => {
     const error = describeDownloadError('image input', 'https://example.com/image?token=secret', {
-      rejected: new DOMException('secret', 'TimeoutError'),
+      rejected: new DOMException('download timed out', 'TimeoutError'),
     });
     expect(error.message).toContain('timed out');
     expect(classifyError(error).errorCategory).toBe('timeout');
-    expect(error.cause).toBeUndefined();
-    expect(JSON.stringify(error)).not.toContain('token=secret');
+    expect(error.upstreamMessage).toBe('download timed out');
   });
 });

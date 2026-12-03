@@ -87,10 +87,20 @@ export function toToolContent(
       'The action may have completed. Inspect the current page before retrying.',
     );
     console.error(`[pi-browser-use] upstream tool failed (category=${failure.errorCategory})`);
+    const defaultCode = originalName.startsWith('browser_')
+      ? `${originalName}_failed`
+      : `browser_${originalName}_failed`;
+    const formatted = agentToolErrorResult({
+      code: failure.errorCategory === 'request_failed' ? defaultCode : failure.errorCategory,
+      message: failure.error,
+      ...(failure.cause
+        ? { cause: { source: 'chrome-devtools-mcp', message: failure.cause } }
+        : {}),
+    });
+    const { error: _errorText, cause: _rawCause, ...metadata } = failure;
     return {
-      content: [{ type: 'text', text: failure.error }],
-      structuredContent: failure,
-      isError: true,
+      ...formatted,
+      structuredContent: { ...metadata, ...formatted.structuredContent },
     };
   }
   const textContent = extractTextContent(result.content);

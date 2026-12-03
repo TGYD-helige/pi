@@ -38,10 +38,10 @@ async function execute(
 }
 
 describe('mem0_memory tool', () => {
-  it('retains timeout classification and write uncertainty without leaking provider data', async () => {
+  it('retains timeout classification, write uncertainty, and upstream cause', async () => {
     const tool = createTool(
       mockProvider({
-        add: vi.fn().mockRejectedValue(new DOMException('secret-token', 'TimeoutError')),
+        add: vi.fn().mockRejectedValue(new DOMException('mem0 deadline exceeded', 'TimeoutError')),
       }),
     );
     const result = await tool.execute(
@@ -56,7 +56,10 @@ describe('mem0_memory tool', () => {
       'text',
       expect.stringContaining('Inspect stored memories before retrying'),
     );
-    expect(JSON.stringify(result)).not.toContain('secret-token');
+    expect(result.content[0]).toHaveProperty(
+      'text',
+      expect.stringContaining('Cause: mem0 deadline exceeded'),
+    );
   });
 
   it('exposes bounded redacted records with stable IDs and typed errors', async () => {
@@ -90,17 +93,25 @@ describe('mem0_memory tool', () => {
     expect(tool.name).toBe('mem0_memory');
   });
 
-  it('does not leak raw provider diagnostics into either output channel', async () => {
+  it('preserves upstream provider diagnostics in structured error cause', async () => {
     const result = await execute(
       createTool(
         mockProvider({
-          search: vi.fn().mockRejectedValue(new Error('token=secret-provider-value')),
+          search: vi.fn().mockRejectedValue(new Error('upstream search index unavailable')),
         }),
       ),
       { action: 'search', query: 'pets' },
     );
-    expect(JSON.stringify(result)).not.toContain('secret-provider-value');
     expect(result.isError).toBe(true);
+    expect(result).toMatchObject({
+      structuredContent: {
+        error: {
+          code: 'request_failed',
+          cause: { message: 'upstream search index unavailable' },
+        },
+      },
+    });
+    expect(result.content[0]?.text).toContain('Cause: upstream search index unavailable');
   });
 
   it('returns isError when the provider is no longer active', async () => {

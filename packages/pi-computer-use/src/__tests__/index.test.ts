@@ -670,7 +670,6 @@ describe('computerUseExtension', () => {
         mockCtx,
       );
     expect(result).toMatchObject({ isError: true });
-    expect(JSON.stringify(result)).not.toContain('test-token');
     expect(result).toMatchObject({
       details: {
         next_call: {
@@ -790,9 +789,57 @@ describe('computerUseExtension', () => {
     expect(result).toMatchObject({
       isError: true,
       details: { status: 'refused', code },
-      structuredContent: { error: { code, recovery: expect.stringContaining(hint) } },
+      structuredContent: {
+        error: {
+          code,
+          cause: { source: 'Cua Driver', message: expect.stringContaining(driverText) },
+          recovery: expect.stringContaining(hint),
+        },
+      },
     });
-    expect(JSON.stringify(result)).not.toMatch(/execution outcome is unknown|private diagnostic/i);
+    expect(JSON.stringify(result)).not.toMatch(/execution outcome is unknown/i);
+  });
+
+  it('preserves run_script JS errors in Cause instead of hiding them behind driver_tool_failed', async () => {
+    await start({ confirmDangerousActions: false, confirmAppLaunch: false });
+    mockCallTool = (name) =>
+      name === 'run_script'
+        ? {
+            isError: true,
+            content: [{ type: 'text', text: 'TypeError: cua.nonExistentMethod is not a function' }],
+          }
+        : { content: [{ type: 'text', text: 'ok' }] };
+
+    const result = await tools
+      .get('computer_use_run_script')!
+      .execute(
+        'script-err',
+        { script: 'await cua.nonExistentMethod();' },
+        undefined,
+        undefined,
+        mockCtx,
+      );
+
+    expect(result).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: expect.stringContaining(
+            'Cause (Cua Driver): TypeError: cua.nonExistentMethod is not a function',
+          ),
+        },
+      ],
+      structuredContent: {
+        error: {
+          code: 'driver_tool_failed',
+          cause: {
+            source: 'Cua Driver',
+            message: 'TypeError: cua.nonExistentMethod is not a function',
+          },
+        },
+      },
+    });
   });
 
   it('marks a projected browser refusal as failed without exposing private diagnostics', async () => {
@@ -824,11 +871,19 @@ describe('computerUseExtension', () => {
     expect(result).toMatchObject({
       isError: true,
       details: { code: 'browser_ref_stale', effect: 'refused' },
+      structuredContent: {
+        error: {
+          code: 'browser_ref_stale',
+          cause: {
+            source: 'Cua Driver',
+            message: expect.stringContaining('refused (browser_ref_stale): private-driver-text'),
+          },
+        },
+      },
       content: expect.arrayContaining([
         { type: 'text', text: expect.stringContaining('computer_use_get_browser_state') },
       ]),
     });
-    expect(JSON.stringify(result)).not.toContain('private-driver-text');
   });
 
   it('offers the accessibility route when browser preparation cannot run in the background', async () => {
@@ -866,6 +921,15 @@ describe('computerUseExtension', () => {
     expect(result).toMatchObject({
       isError: true,
       details: { code: 'background_unavailable', escalation: { recommended: 'foreground' } },
+      structuredContent: {
+        error: {
+          code: 'background_unavailable',
+          cause: {
+            source: 'Cua Driver',
+            message: expect.stringContaining('browser_prepare refused: private-driver-text'),
+          },
+        },
+      },
       content: expect.arrayContaining([
         {
           type: 'text',
@@ -873,7 +937,6 @@ describe('computerUseExtension', () => {
         },
       ]),
     });
-    expect(JSON.stringify(result)).not.toContain('private-driver-text');
   });
 
   it('exposes isolated browser lifecycle to the model', async () => {
@@ -1024,7 +1087,6 @@ describe('computerUseExtension', () => {
     );
     expect(result).toMatchObject({ isError: true });
     expect(calls).not.toContain('browser_click');
-    expect(JSON.stringify(result)).not.toContain('test-token');
     expect(JSON.stringify(result)).toContain('was not executed');
     expect(JSON.stringify(result)).not.toContain('execution outcome is unknown');
     expect(JSON.stringify(result)).not.toContain('partially took effect');
@@ -1081,10 +1143,14 @@ describe('computerUseExtension', () => {
         error: {
           code: 'driver_preflight_failed',
           message: 'The requested action was not executed.',
+          cause: {
+            source: 'Cua Driver',
+            message: 'private dialog transport diagnostic',
+          },
         },
       },
     });
-    expect(JSON.stringify(result)).not.toMatch(/private dialog|outcome is unknown/);
+    expect(JSON.stringify(result)).not.toContain('outcome is unknown');
   });
 
   it('requests macOS permissions once on the first computer-use call', async () => {
@@ -1699,7 +1765,7 @@ describe('computerUseExtension', () => {
     expect(text).toContain('Read the current target state before retrying any action');
     expect(text).not.toContain('retry the tool');
     expect(text).not.toContain('Failed to connect');
-    expect(text).not.toContain('private upstream details');
+    expect(text).toContain('Cause: response lost after delivery: private upstream details');
     expect(notify).toHaveBeenCalledWith(expect.not.stringContaining('cannot connect'), 'warning');
   });
 
@@ -2448,25 +2514,31 @@ describe('computerUseExtension', () => {
   });
 
   it.each([
-    'permissions_pending: test-token',
-    'ax_not_granted test-token',
-    'HTTP 403: test-token',
-    'unknown test-token',
-  ])('cleans all returned MCP error fields: %s', async (message) => {
+    'permissions_pending: awaiting user grant',
+    'ax_not_granted: accessibility denied',
+    'HTTP 403: forbidden',
+    'unknown driver diagnostic',
+  ])('preserves upstream MCP error text alongside hints: %s', async (message) => {
     await start();
     mockCallTool = () => ({
       isError: true,
       content: [
         { type: 'text', text: message },
-        { type: 'image', data: 'test-token', mimeType: 'image/png' },
+        { type: 'image', data: 'base64-img', mimeType: 'image/png' },
       ],
-      structuredContent: { hint: 'test-token', raw: 'private diagnostic' },
+      structuredContent: { hint: 'upstream hint', raw: 'driver detail' },
     });
     const result = await tools
       .get('computer_use_check_permissions')!
       .execute('id', { prompt: false }, undefined, undefined, mockCtx);
-    expect(result).toMatchObject({ isError: true });
-    expect(JSON.stringify(result)).not.toMatch(/test-token|private diagnostic/);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          cause: { source: 'Cua Driver', message },
+        },
+      },
+    });
     if (message.startsWith('permissions_pending'))
       expect(JSON.stringify(result)).toContain('permissions_pending');
     if (message.startsWith('ax_')) expect(JSON.stringify(result)).toContain('Accessibility');

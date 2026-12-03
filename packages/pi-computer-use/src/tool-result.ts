@@ -1,4 +1,9 @@
-import { agentToolErrorResult, describeMcpError } from '@amaster.ai/pi-shared';
+import {
+  agentToolErrorResult,
+  describeMcpError,
+  extractMcpErrorText,
+  truncateUtf8Bytes,
+} from '@amaster.ai/pi-shared';
 import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
@@ -8,6 +13,26 @@ import {
 const MAX_RESULT_BYTES = DEFAULT_MAX_BYTES - 2 * 1024;
 const MAX_DETAILS_BYTES = 18 * 1024;
 const SERIALIZATION_OVERHEAD_BYTES = 1_024;
+
+const READ_ONLY_INSPECTION_TOOLS = new Set([
+  'get_browser_state',
+  'get_window_state',
+  'list_windows',
+  'list_sessions',
+  'get_session',
+  'get_guide',
+  'get_config',
+  'get_clipboard',
+  'get_screen_info',
+  'screenshot',
+  'verify_state',
+]);
+
+function isReadOnlyNextCall(value: unknown): boolean {
+  const rec = asRecord(value);
+  const tool = typeof rec?.tool === 'string' ? rec.tool.replace(/^computer_use_/, '') : '';
+  return READ_ONLY_INSPECTION_TOOLS.has(tool);
+}
 
 export interface McpContentItem {
   type: string;
@@ -115,7 +140,9 @@ export function toPiToolResult(
   const refused = isExplicitRefusal(result.structuredContent);
   if (result.isError || refused) {
     const preflight = typeof errorContext === 'object' ? errorContext : undefined;
-    const { textBlocks, textEnvelopes, incomplete } = readFailureText(result.content ?? []);
+    const { textBlocks, nonJsonBlocks, textEnvelopes, incomplete } = readFailureText(
+      result.content ?? [],
+    );
     const failure = describeMcpError(
       'Computer tool',
       result,
@@ -123,11 +150,10 @@ export function toPiToolResult(
     );
     const envelope = result.structuredContent ?? textEnvelopes[0];
     console.error(`[pi-computer-use] upstream tool failed (category=${failure.errorCategory})`);
-    const failureMetadata = safeFailureMetadata(envelope);
-    // A proxy can split the refusal code and delivery evidence across formats.
+    const failureMetadata = extractFailureMetadata(envelope);
     for (const textEnvelope of textEnvelopes) {
       if (textEnvelope === envelope) continue;
-      const textMetadata = safeFailureMetadata(textEnvelope);
+      const textMetadata = extractFailureMetadata(textEnvelope);
       if (!isAppliedEffect(failureMetadata.effect) && hasExecutionEffect(textMetadata.effect)) {
         failureMetadata.effect = textMetadata.effect;
       }
@@ -139,8 +165,6 @@ export function toPiToolResult(
     const executionObserved =
       hasExecutionEffect(reportedEffect) || hasDelivery(failureMetadata.delivery);
     const explicitRefusal = refused || textEnvelopes.some(isExplicitRefusal);
-    // Neither an explicit refusal nor an inferred one can rule out delivery
-    // when a failure block is unreadable.
     const outcomeUncertain = executionObserved || incomplete;
     if (outcomeUncertain && failureMetadata.effect === 'refused') {
       delete failureMetadata.effect;
@@ -172,40 +196,74 @@ export function toPiToolResult(
       actionableRecovery ??= driverFailureRecovery(undefined, textBlocks, toolName, originalArgs);
     }
     actionableRecovery = cleanupRecovery ?? actionableRecovery;
-    // The proxy can flatten an explicit rejection into a generic invocation error.
     const rejected =
       !outcomeUncertain &&
       !cleanupRecovery &&
       (explicitRefusal ||
         actionableRecovery?.rejected === true ||
         Boolean(actionableRecovery?.reason));
-    const metadata: Record<string, unknown> = {
-      // The inspection's effect and delivery do not describe the blocked action.
-      ...(preflight ? {} : failureMetadata),
-      ...(rejected ? { status: 'refused' } : {}),
-      ...(actionableRecovery
-        ? {
-            code: actionableRecovery.code,
-            ...actionableRecovery.metadata,
-            ...(actionableRecovery.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
-          }
-        : {}),
-    };
+    const candidateRecords = [envelope, ...textEnvelopes.filter((item) => item !== envelope)];
+    const upstreamCode = candidateRecords
+      .flatMap((record) => {
+        const err = asRecord(record?.refusal) ?? asRecord(record?.error);
+        return [err?.code, record?.code];
+      })
+      .find(
+        (item): item is string =>
+          typeof item === 'string' &&
+          /^[a-z0-9_]{1,128}$/i.test(item) &&
+          item !== 'tool_invocation_failed',
+      );
+    const code =
+      actionableRecovery?.code ??
+      (preflight
+        ? 'driver_preflight_failed'
+        : !outcomeUncertain && upstreamCode
+          ? upstreamCode
+          : rejected
+            ? 'driver_request_refused'
+            : failure.errorCategory === 'request_failed'
+              ? 'driver_tool_failed'
+              : failure.errorCategory);
+    const rawUpstreamText = extractUpstreamFailureText(result, candidateRecords, nonJsonBlocks);
     const observation = structuredFieldLines(
-      { effect: metadata.effect, delivery: metadata.delivery, escalation: metadata.escalation },
+      {
+        effect: failureMetadata.effect,
+        delivery: failureMetadata.delivery,
+        escalation: failureMetadata.escalation,
+      },
       '',
     ).join(' ');
-    const reason = actionableRecovery?.reason ?? observation;
+    const baseReason = rawUpstreamText ?? actionableRecovery?.reason;
+    const reason =
+      baseReason && observation && !baseReason.includes(observation)
+        ? `${baseReason} (${observation})`
+        : (baseReason ?? (observation || undefined));
+    const upstreamHint = typeof envelope?.hint === 'string' ? envelope.hint.trim() : undefined;
+    const upstreamNextCall = envelope?.next_call;
+    const allowUpstreamHint = !actionableRecovery && !preflight && rejected;
+    const allowUpstreamNextCall =
+      !actionableRecovery && !preflight && (rejected || isReadOnlyNextCall(upstreamNextCall));
+    const suggestedUpstreamCall =
+      allowUpstreamNextCall && upstreamNextCall !== undefined
+        ? `Suggested call: ${JSON.stringify(upstreamNextCall)}`
+        : undefined;
     const guidance =
       (outcomeUncertain && !cleanupRecovery
-        ? (preflight?.recovery ?? 'Inspect the current target state before retrying any action.')
+        ? [
+            preflight?.recovery ?? 'Inspect the current target state before retrying any action.',
+            suggestedUpstreamCall,
+          ]
+            .filter((part): part is string => Boolean(part))
+            .join(' ')
         : [
             actionableRecovery?.recovery,
+            allowUpstreamHint ? upstreamHint : undefined,
             actionableRecovery?.nextCall
               ? `Suggested call: ${JSON.stringify(actionableRecovery.nextCall)}`
-              : undefined,
+              : suggestedUpstreamCall,
           ]
-            .filter(Boolean)
+            .filter((part): part is string => Boolean(part))
             .join(' ')) || preflight?.recovery;
     const cleanupMessage =
       cleanupRecovery?.code === 'session_cleanup_pending'
@@ -214,9 +272,9 @@ export function toPiToolResult(
           ? 'The Driver session ended, but some resources still need cleanup.'
           : undefined;
     const effectMessage =
-      metadata.effect === 'confirmed'
+      failureMetadata.effect === 'confirmed'
         ? 'Cua Driver reported a failure after confirming the action took effect.'
-        : metadata.effect === 'partial'
+        : failureMetadata.effect === 'partial'
           ? 'Cua Driver reported that the action partially took effect.'
           : undefined;
     const message =
@@ -228,23 +286,50 @@ export function toPiToolResult(
         : undefined) ??
       (typeof errorContext === 'string' ? errorContext : undefined) ??
       (rejected ? 'Cua Driver refused the request.' : failure.error);
+    const stripSuppressedDetails = (target: Record<string, unknown>) => {
+      if (actionableRecovery && !actionableRecovery.nextCall) {
+        delete target.next_call;
+      }
+      if (!actionableRecovery && !rejected && !isReadOnlyNextCall(target.next_call)) {
+        delete target.next_call;
+      }
+      if (!allowUpstreamHint) {
+        delete target.hint;
+      }
+      if (preflight) {
+        if (!actionableRecovery?.nextCall) delete target.next_call;
+        delete target.effect;
+        delete target.delivery;
+        delete target.escalation;
+      }
+      if (outcomeUncertain) {
+        if (!cleanupRecovery && !allowUpstreamNextCall) delete target.next_call;
+        if (target.status === 'refused') delete target.status;
+        if (target.effect === 'refused') delete target.effect;
+      }
+    };
+    const sanitizedDetails = result.structuredContent ? { ...result.structuredContent } : undefined;
+    if (sanitizedDetails) stripSuppressedDetails(sanitizedDetails);
+    const boundedDetails = boundStructuredContent(sanitizedDetails);
+    const metadata: Record<string, unknown> = {
+      ...(boundedDetails ?? {}),
+      ...(preflight ? {} : failureMetadata),
+      ...(rejected ? { status: 'refused' } : {}),
+      code,
+      ...(actionableRecovery?.metadata ?? {}),
+      ...(actionableRecovery?.nextCall ? { next_call: actionableRecovery.nextCall } : {}),
+    };
+    stripSuppressedDetails(metadata);
+    const causeCode = upstreamCode ?? actionableRecovery?.code;
     return {
       ...agentToolErrorResult({
-        code:
-          actionableRecovery?.code ??
-          (preflight
-            ? 'driver_preflight_failed'
-            : rejected
-              ? 'driver_request_refused'
-              : failure.errorCategory === 'request_failed'
-                ? 'driver_tool_failed'
-                : failure.errorCategory),
+        code,
         message,
         ...(reason
           ? {
               cause: {
                 source: 'Cua Driver',
-                ...(actionableRecovery ? { code: actionableRecovery.code } : {}),
+                ...(causeCode ? { code: causeCode } : {}),
                 message: reason,
               },
             }
@@ -642,7 +727,7 @@ function buildEnrichment(toolName: string, result: McpToolResult): string | unde
   return parts.length > 0 ? `[pi-computer-use model-visible]\n${parts.join('\n')}` : undefined;
 }
 
-function safeFailureMetadata(value: Record<string, unknown> = {}): Record<string, unknown> {
+function extractFailureMetadata(value: Record<string, unknown> = {}): Record<string, unknown> {
   const pick = (item: unknown, allowed: string[]) =>
     typeof item === 'string' && allowed.includes(item) ? item : undefined;
   const delivery = value.delivery as { mode?: unknown; delivered_count?: unknown } | undefined;
@@ -768,6 +853,45 @@ type DriverRecovery = {
   metadata?: Record<string, unknown>;
 };
 
+function extractUpstreamFailureText(
+  result: McpToolResult,
+  candidateRecords: readonly (Record<string, unknown> | undefined)[],
+  nonJsonBlocks: readonly string[],
+): string | undefined {
+  if (nonJsonBlocks.length > 0) {
+    return truncateUtf8Bytes(nonJsonBlocks.join('\n'), 4096) || undefined;
+  }
+
+  for (const record of candidateRecords) {
+    if (!record) continue;
+    const upstreamError = asRecord(record.refusal) ?? asRecord(record.error);
+    const rawCode =
+      typeof upstreamError?.code === 'string' && upstreamError.code.trim()
+        ? upstreamError.code.trim()
+        : typeof record.code === 'string' && record.code.trim()
+          ? record.code.trim()
+          : undefined;
+    const rawMessage =
+      typeof upstreamError?.message === 'string' && upstreamError.message.trim()
+        ? upstreamError.message.trim()
+        : typeof record.error === 'string' && record.error.trim()
+          ? record.error.trim()
+          : typeof record.message === 'string' && record.message.trim()
+            ? record.message.trim()
+            : undefined;
+    if (rawMessage) {
+      if (isExplicitRefusal(record) && rawCode) {
+        return truncateUtf8Bytes(`refused (${rawCode}): ${rawMessage}`, 4096) || undefined;
+      }
+      return (
+        truncateUtf8Bytes(rawCode ? `${rawCode}: ${rawMessage}` : rawMessage, 4096) || undefined
+      );
+    }
+  }
+
+  return extractMcpErrorText(result, 4096);
+}
+
 function readFailureText(content: NonNullable<McpToolResult['content']>) {
   const maxBlocks = 4;
   const maxJsonChars = 64 * 1024;
@@ -777,13 +901,21 @@ function readFailureText(content: NonNullable<McpToolResult['content']>) {
     .map((item) => item.text ?? '');
   let unread = 0;
   const textEnvelopes: Record<string, unknown>[] = [];
+  const nonJsonBlocks: string[] = [];
   for (const block of blocks) {
+    const trimmed = block.trim();
     if (block.length > maxJsonChars) {
       unread++;
-    } else if (block.trimStart().startsWith('{')) {
-      const record = parseFailureRecord(block);
+      if (trimmed) nonJsonBlocks.push(trimmed.slice(0, 4096));
+    } else if (trimmed.startsWith('{')) {
+      const record = parseFailureRecord(trimmed);
       if (record) textEnvelopes.push(record);
-      else unread++;
+      else {
+        unread++;
+        nonJsonBlocks.push(trimmed.slice(0, 4096));
+      }
+    } else if (trimmed) {
+      nonJsonBlocks.push(trimmed.slice(0, 4096));
     }
   }
   // Retain support for a single JSON object split across multiple blocks.
@@ -796,11 +928,13 @@ function readFailureText(content: NonNullable<McpToolResult['content']>) {
     const record = parseFailureRecord(blocks.join('\n'));
     if (record) {
       textEnvelopes.push(record);
+      nonJsonBlocks.length = 0;
       unread = 0;
     }
   }
   return {
     textBlocks: blocks.map((block) => block.slice(0, 4096)),
+    nonJsonBlocks,
     textEnvelopes,
     incomplete: unread > 0 || content.length > maxBlocks,
   };

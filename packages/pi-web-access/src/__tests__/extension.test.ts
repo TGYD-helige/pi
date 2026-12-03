@@ -174,9 +174,8 @@ describe('piWebToolExtension - tool registration', () => {
         structuredContent: { error: { code: 'timeout' }, errorCategory: 'timeout' },
       });
       expect(log).toHaveBeenCalledWith(expect.stringContaining('category=timeout'));
-      expect(JSON.stringify([result, log.mock.calls])).not.toMatch(
-        /private-token|private\.invalid/,
-      );
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-token|private\.invalid/);
+      expect(result.structuredContent.error.cause?.message).toContain('private-token');
     } finally {
       log.mockRestore();
     }
@@ -217,7 +216,8 @@ describe('piWebToolExtension - tool registration', () => {
       );
       expect(result.structuredContent.errorCategory).toBe(category);
       expect(result.structuredContent.httpStatus).toBe(status);
-      expect(JSON.stringify([result, log.mock.calls])).not.toContain('private-token');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-token');
+      expect(result.structuredContent.error.cause?.message).toContain('private-token');
       if (category !== 'timeout') expect(result.content[0].text).not.toContain('timed out');
     } finally {
       log.mockRestore();
@@ -461,12 +461,12 @@ describe('piWebToolExtension - tool registration', () => {
     });
   });
 
-  it('returns safe structured errors without raw provider data', async () => {
+  it('returns structured errors with upstream provider cause', async () => {
     mockLoadSettings.mockReturnValue({
       search: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'key' } },
     });
-    mockSearch.mockRejectedValue(new Error('HTTP 401: Bearer private-token'));
+    mockSearch.mockRejectedValue(new Error('HTTP 401: Invalid API key'));
     const pi = createMockPi();
     piWebToolExtension(pi as any);
     await pi.triggerSessionStart();
@@ -481,8 +481,8 @@ describe('piWebToolExtension - tool registration', () => {
     expect(result.structuredContent.error).toMatchObject({
       code: 'http_error',
       message: expect.stringContaining('HTTP 401'),
+      cause: { message: 'HTTP 401: Invalid API key' },
     });
-    expect(JSON.stringify(result)).not.toContain('private-token');
   });
 
   it('registers web_search when search.provider is configured with key', async () => {
@@ -809,5 +809,45 @@ describe('piWebToolExtension - web_search output formatting', () => {
     expect(text).toContain('did not generate an answer');
     expect(text).toContain('### Sources');
     expect(text).toContain('[https://example.com/](https://example.com/)');
+  });
+
+  it('preserves upstream HTTP error body text from DeepSeek search failures', async () => {
+    mockLoadSettings.mockReturnValue({
+      search: { provider: 'deepseek' },
+      providers: { deepseek: { apiKey: 'fixture', baseUrl: 'https://api.deepseek.com' } },
+    } as any);
+    const actual = await vi.importActual<typeof import('../search.js')>('../search.js');
+    mockSearch.mockImplementationOnce(actual.search);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: { message: 'invalid search filter syntax' } }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pi = createMockPi();
+      piWebToolExtension(pi as any);
+      await pi.triggerSessionStart();
+      const result = await (pi.tools.find((tool) => tool.name === 'web_search') as any).execute(
+        'id',
+        { query: 'Pi' },
+        undefined,
+        undefined,
+        {},
+      );
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent.httpStatus).toBe(400);
+      expect(result.structuredContent.error.cause?.message).toContain(
+        'invalid search filter syntax',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+    }
   });
 });

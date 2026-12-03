@@ -484,7 +484,7 @@ describe('image_generate execute error surfaces are sanitized', () => {
     if (!tool) throw new Error('tool not registered');
     return (await tool.execute('call-1', params, undefined, undefined, {
       cwd,
-    })) as { content: Array<{ text: string }>; isError?: boolean };
+    })) as { content: Array<{ text: string }>; structuredContent?: unknown; isError?: boolean };
   };
 
   beforeEach(() => {
@@ -542,14 +542,14 @@ describe('image_generate execute error surfaces are sanitized', () => {
       expect(result.isError).toBe(true);
       const toolText = result.content.map((c) => c.text).join('\n');
       const logged = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
-      for (const surface of [toolText, logged]) {
-        expect(surface).not.toContain('X-Amz-Signature');
-        expect(surface).not.toContain('SECRET');
-        expect(surface).not.toContain('USERTOKEN');
-        expect(surface).not.toContain('token=');
-        expect(surface).not.toContain('ECONNREFUSED');
-      }
-      // The stderr line is the terse, body-free category summary.
+      expect(logged).not.toContain('X-Amz-Signature');
+      expect(logged).not.toContain('SECRET');
+      expect(logged).not.toContain('USERTOKEN');
+      expect(logged).not.toContain('token=');
+      expect(logged).not.toContain('ECONNREFUSED');
+      // Tool result preserves the upstream fetch failure in Cause while stderr stays terse.
+      expect(toolText).toContain('Cause:');
+      expect(toolText).toContain('ECONNREFUSED');
       expect(logged).toContain('generated image download failed');
     } finally {
       errSpy.mockRestore();
@@ -644,11 +644,42 @@ describe('image_generate execute error surfaces are sanitized', () => {
       expect(toolText).not.toMatch(/failed unexpectedly/i);
       // stderr carries a real, greppable category — not an empty "unexpected".
       expect(logged).toContain('create the output directory failed');
-      // No absolute path leaks to either surface.
-      for (const surface of [toolText, logged]) {
-        expect(surface).not.toContain(badOutputDir);
-        expect(surface).not.toContain(cwd);
-      }
+      expect(logged).not.toContain(badOutputDir);
+      expect(logged).not.toContain(cwd);
+      expect(toolText).toContain('Cause:');
+      expect(toolText).toContain('ENOTDIR');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('returns a fixed config error without leaking credentials when baseUrl is malformed and contains userinfo', async () => {
+    const cwd = makeProject({
+      defaultModel: 'gpt-image-2',
+      providers: {
+        openai: {
+          apiKey: 'sk-ok',
+          baseUrl: 'https://alice:super-secret-pass@bad host:99999/v1',
+        },
+      },
+    });
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await runExecute(cwd, { prompt: 'a red cube' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      const toolText = result.content.map((c) => c.text).join('\n');
+      const serialized = JSON.stringify(result.structuredContent ?? {});
+      const logged = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(toolText).toContain('not a valid HTTP(S) URL');
+      expect(toolText).not.toContain('super-secret-pass');
+      expect(toolText).not.toContain('alice');
+      expect(serialized).not.toContain('super-secret-pass');
+      expect(serialized).not.toContain('alice');
+      expect(logged).not.toContain('super-secret-pass');
     } finally {
       errSpy.mockRestore();
     }
@@ -685,5 +716,57 @@ describe('buildImageGuidelines', () => {
     const seedream = buildImageGuidelines(caps('ark', null, seedreamCaps)).join('\n');
     expect(seedream).not.toMatch(/`n` produces variants/);
     expect(seedream).not.toContain('aspectRatio');
+  });
+});
+
+describe('image_generate credential validation', () => {
+  it('rejects an API key containing embedded newlines before calling fetch without echoing the key', async () => {
+    const fetchSpy = vi.fn();
+    const { generateImage } = await import('../generate.js');
+    const error = await generateImage(
+      { prompt: 'a red cube' },
+      {
+        cwd: process.cwd(),
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+        settings: {
+          defaultModel: 'gpt-image-2.6',
+          providers: {
+            openai: {
+              apiKey: 'sk-newline-secret-999\ninjected-header',
+              baseUrl: 'https://api.openai.com/v1',
+            },
+          },
+        },
+      },
+    ).catch((err) => err);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('invalid control characters');
+    expect(error.message).not.toContain('sk-newline-secret-999');
+  });
+
+  it('rejects a baseUrl containing embedded username/password before calling fetch without echoing credentials', async () => {
+    const fetchSpy = vi.fn();
+    const { generateImage } = await import('../generate.js');
+    const error = await generateImage(
+      { prompt: 'a red cube' },
+      {
+        cwd: process.cwd(),
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+        settings: {
+          defaultModel: 'gpt-image-2.6',
+          providers: {
+            openai: {
+              apiKey: 'sk-ok',
+              baseUrl: 'https://alice:super-secret-pass@api.openai.com/v1',
+            },
+          },
+        },
+      },
+    ).catch((err) => err);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('embedded username or password');
+    expect(error.message).not.toContain('super-secret-pass');
   });
 });

@@ -317,5 +317,6 @@ function recipientForDisplay(recipient: string): string {
 }
 
 export function errorMessage(error: unknown): string {
-  return describeToolError('Channel operation', error).error;
+  const failure = describeToolError('Channel operation', error);
+  return failure.cause ? `${failure.error} Cause: ${failure.cause}` : failure.error;
 }

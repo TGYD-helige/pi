@@ -365,7 +365,10 @@ try {
   assert.equal(rejected.result.details?.status, 'refused');
   assert.equal(rejected.result.details?.code, 'browser_tab_required');
   assert.equal(rejected.result.structuredContent?.error?.code, 'browser_tab_required');
-  assert.equal(rejected.result.structuredContent?.error?.cause?.message, missingTabReason);
+  assert(
+    rejected.result.structuredContent?.error?.cause?.message?.includes(missingTabReason),
+    'The refusal cause must preserve the original missing-tab reason',
+  );
   const rejectedTarget = calls.get('missing-target');
   assert.equal(rejectedTarget?.toolName, stateTool);
   assert.equal(rejectedTarget.isError, true, 'Pi must mark the missing-target snapshot as failed');

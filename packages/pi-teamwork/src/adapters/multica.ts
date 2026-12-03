@@ -61,7 +61,14 @@ export async function initMulticaProvider(
   const run = async (stage: string, args: string[]) => {
     try {
       const result = await exec(binary, args);
-      if (result.code !== 0) throw new Error('CLI exited unsuccessfully');
+      if (result.code !== 0) {
+        const detail = result.stderr?.trim() || result.stdout?.trim();
+        throw new Error(
+          detail
+            ? `CLI exited with status ${result.code}: ${detail}`
+            : `CLI exited with status ${result.code}`,
+        );
+      }
       return result;
     } catch (error) {
       throw new SafeToolError(
@@ -93,9 +100,15 @@ export async function initMulticaProvider(
 }
 
 export class MulticaExitError extends SafeToolError {
-  constructor(readonly exitCode: number) {
-    super('Multica operation', undefined);
+  readonly stderr?: string;
+  constructor(
+    readonly exitCode: number,
+    stderr?: string,
+  ) {
+    const trimmed = stderr?.trim();
+    super('Multica operation', trimmed ? new Error(trimmed) : undefined);
     this.message = `Multica CLI exited with status ${exitCode}.`;
+    if (trimmed) this.stderr = trimmed;
   }
 }
 
@@ -271,13 +284,13 @@ export class MulticaAdapter implements TeamworkProvider {
     this.execution?.signal?.throwIfAborted();
     if (this.execution && Date.now() >= this.execution.deadline)
       throw new DOMException('Teamwork operation timed out.', 'TimeoutError');
-    const { stdout, code } = await (this.execution
+    const { stdout, stderr, code } = await (this.execution
       ? this.exec(this.binary, args, this.execution)
       : this.exec(this.binary, args));
     this.execution?.signal?.throwIfAborted();
     if (this.execution && Date.now() >= this.execution.deadline)
       throw new DOMException('Teamwork operation timed out.', 'TimeoutError');
-    if (code !== 0) throw new MulticaExitError(code);
+    if (code !== 0) throw new MulticaExitError(code, stderr?.trim() || stdout);
     return stdout;
   }
 }

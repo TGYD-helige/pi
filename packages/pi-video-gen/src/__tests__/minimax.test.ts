@@ -66,13 +66,13 @@ describe('minimaxAdapter.submit (v2)', () => {
         provider,
         'MiniMax-H3',
         { prompt: 'sea' },
-        mockFetch(() => Promise.reject(new DOMException('secret-token', 'TimeoutError'))),
+        mockFetch(() => Promise.reject(new DOMException('socket timeout', 'TimeoutError'))),
       )
       .catch((error) => error);
     expect(result).toBeInstanceOf(AmbiguousSubmitError);
     expect(classifyError(result).errorCategory).toBe('timeout');
     expect(result.message).toContain('MAY have created a paid task');
-    expect(JSON.stringify(result)).not.toContain('secret-token');
+    expect(result.upstreamMessage).toBe('socket timeout');
   });
 
   beforeEach(() => {

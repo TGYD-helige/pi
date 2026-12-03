@@ -187,7 +187,10 @@ export default function goalExtension(
     } catch (err) {
       const failure = describeToolError('Goal engine', err);
       console.error(`[pi-goal] engine failed (category=${failure.errorCategory})`);
-      ctx.ui.notify(failure.error, 'warning');
+      ctx.ui.notify(
+        failure.cause ? `${failure.error} Cause: ${failure.cause}` : failure.error,
+        'warning',
+      );
     } finally {
       engineRunning = false;
     }

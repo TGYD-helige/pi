@@ -1,4 +1,4 @@
-import { classifyError, withAgentToolErrors } from '@amaster.ai/pi-shared';
+import { classifyError, extractErrorCause, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { StringEnum } from '@earendil-works/pi-ai';
 import {
@@ -111,10 +111,6 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
             structuredContent: result,
           };
         } catch (error) {
-          // Both surfaces are sanitized (see errors.ts): errorMessageForUser
-          // returns an ImageGenError's vetted, body-free hint (and a generic
-          // sentence for any unexpected throw), while toLogSummary gives stderr a
-          // terse category. Neither echoes a raw fs/fetch error or response body.
           console.error(
             `[pi-image-gen] image_generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
           );
@@ -122,6 +118,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
             maxBytes: 2048,
             maxLines: 100,
           }).content;
+          const cause = extractErrorCause(error);
           return {
             content: [
               {
@@ -130,7 +127,11 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
               },
             ],
             details: undefined,
-            structuredContent: { error: errorText, ...classifyError(error) },
+            structuredContent: {
+              error: errorText,
+              ...(cause && cause !== errorText ? { cause } : {}),
+              ...classifyError(error),
+            },
             isError: true,
           };
         }
