@@ -84,7 +84,7 @@ function isContentPolicyCode(code: unknown): boolean {
 
 function parseTruncatedJson(text: string): unknown {
   let closing = '';
-  let suffixes = ['', 'null', '"":null'];
+  let suffixes = ['', ':null', 'null', '"":null', '0'];
   // Complete only the end of the input so native parsing still validates the prefix.
   for (const match of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]"]/g)) {
     const token = match[0];
@@ -110,6 +110,9 @@ function parseTruncatedJson(text: string): unknown {
       closing = closing.slice(1);
     }
   }
+  const token = /[a-z]+$/.exec(text)?.[0];
+  const literal = token && ['true', 'false', 'null'].find((value) => value.startsWith(token));
+  if (literal) suffixes.push(literal.slice(token.length));
   for (const suffix of suffixes) {
     try {
       return JSON.parse(text + suffix + closing);

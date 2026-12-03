@@ -106,6 +106,20 @@ describe('classifyHttpError', () => {
     });
   });
 
+  it('preserves a complete policy code at every cutoff through later JSON values', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","detail":"';
+    const suffix =
+      '","retryable":true,"transient":false,"result":null,"details":[-1.25e+12,{"message":"x"}]}}';
+    for (let cutoff = 0; cutoff < suffix.length; cutoff++) {
+      const body = prefix.padEnd(4096 - cutoff, 'x') + suffix;
+      const res = new Response(body, { status: 400 });
+      await expect(
+        throwHttpError(res, builtIn),
+        `cutoff after ${JSON.stringify(suffix.slice(0, cutoff))}`,
+      ).rejects.toThrow('under its content policy');
+    }
+  });
+
   it('keeps an illegal newline at the cutoff visible to JSON validation', async () => {
     const prefix = '{"error":{"code":"content_policy_violation","message":"reason'.padEnd(
       4095,
@@ -122,6 +136,13 @@ describe('classifyHttpError', () => {
       },
       { status: 400 },
     );
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
+  it('does not complete an unfinished policy code', async () => {
+    const tail = '","code":"content_policy_violation';
+    const prefix = '{"error":{"detail":"'.padEnd(4096 - tail.length, 'x') + tail;
+    const res = new Response([prefix, '_other"}}'].join(''), { status: 400 });
     await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
   });
 
