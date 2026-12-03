@@ -76,7 +76,7 @@ The extension and standalone MCP CLI share the same result processing: aggregate
 
 #### Attach to a running Chrome over CDP
 
-Use an existing connection for a Chrome instance that you or a browser host already manage. Supply the complete browser-level CDP URL in `BROWSER_CDP_URL` through the MCP client's subprocess environment. For a remote service, use its authenticated `wss://` URL and treat the full URL as a credential.
+Use an existing connection for a Chrome instance that you or a browser host already manage. Supply the complete browser-level CDP URL in `BROWSER_CDP_URL` through the MCP client's subprocess environment. For a remote service, use the complete `wss://` URL supplied by the host.
 
 ```json
 {
@@ -85,6 +85,8 @@ Use an existing connection for a Chrome instance that you or a browser host alre
   "session": { "enabled": false }
 }
 ```
+
+The environment variable keeps the URL out of the config file. The direct connection currently passes the resolved URL as an argument to the browser MCP subprocess, where it can be visible to anyone able to inspect that process. For a URL containing a credential, use an isolated host with access limited to trusted operators. Treat the full URL as a credential and revoke it when the test is done if the provider supports revocation.
 
 Start the standalone MCP server with `npx @amaster.ai/pi-browser-use --config path/to/config.json`. Call `browser_list_pages` to find the page ID, then pass that ID to page-scoped tools. On a fresh connection, list pages again before continuing.
 
