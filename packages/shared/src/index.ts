@@ -497,6 +497,7 @@ export {
   assertPublicHttpUrl,
   type DnsLookup,
   hostFromUrl,
+  readErrorBodyExcerpt,
   readErrorBodyText,
   readResponseBytes,
   readResponsePrefix,

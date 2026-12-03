@@ -74,6 +74,24 @@ Standalone `--config` supports `${ENV_VAR}` references in `wsEndpoint`, `browser
 
 The extension and standalone MCP CLI share the same result processing: aggregate text is bounded below 50 KiB / 2,000 lines with a truncation notice, and structured content uses the shared 12 KiB limiter. Screenshot image blocks and tool error status are preserved.
 
+#### Attach to a running Chrome over CDP
+
+Use an existing connection for a Chrome instance that you or a browser host already manage. Supply the complete browser-level CDP URL in `BROWSER_CDP_URL` through the MCP client's subprocess environment. For a remote service, use the complete `wss://` URL supplied by the host.
+
+```json
+{
+  "sessionMode": "existing",
+  "wsEndpoint": "${BROWSER_CDP_URL}",
+  "session": { "enabled": false }
+}
+```
+
+The environment variable keeps the URL out of the config file. The direct connection currently passes the resolved URL as an argument to the browser MCP subprocess, where it can be visible to anyone able to inspect that process. For a URL containing a credential, use an isolated host with access limited to trusted operators. Treat the full URL as a credential and revoke it when the test is done if the provider supports revocation.
+
+Start the standalone MCP server with `npx @amaster.ai/pi-browser-use --config path/to/config.json`. Call `browser_list_pages` to find the page ID, then pass that ID to page-scoped tools. On a fresh connection, list pages again before continuing.
+
+Stopping the MCP server detaches its client. The browser host decides whether Chrome and its tabs stay alive. A second MCP client can attach to the same open page if the host kept it running. A valid endpoint can also lead to a restarted Chrome with the same saved profile, so verify the tab and task state before continuing. See [Cloudbrowser's reconnect example](https://cloudbrowser.tv/docs/connections#reconnect) for one host where the endpoint stays valid across a runtime restart.
+
 ## Configuration
 
 ### Session Mode

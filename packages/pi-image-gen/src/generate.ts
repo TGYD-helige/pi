@@ -315,16 +315,10 @@ async function materialize(
       'non-URL image reference',
     );
   }
-  // Wrap the fetch: a raw rejection can reproduce the signed CDN URL in its
-  // message and reach a log via the plain-Error path. describeDownloadError
-  // redacts the URL (dropping ?token=…) and interpolates no raw fetch text.
   let res: Response;
   try {
     res = await safeFetch(raw.data.url, { signal: signal ?? null }, { trustedHosts });
   } catch (error) {
-    if (error instanceof Error && /public HTTP|redirect limit/i.test(error.message)) {
-      throw new ImageGenError(error.message, 'generated image rejected (unsafe URL)');
-    }
     throw describeDownloadError('generated image', raw.data.url, { rejected: error });
   }
   if (!res.ok) {
@@ -335,9 +329,6 @@ async function materialize(
   try {
     buf = await readResponseBytes(res, MAX_IMAGE_BYTES);
   } catch (error) {
-    if (error instanceof Error && /size ceiling/i.test(error.message)) {
-      throw new ImageGenError(error.message, 'generated image rejected (too large)');
-    }
     throw describeDownloadError('generated image', raw.data.url, { rejected: error });
   }
   const mimeType = sniffMime(buf);

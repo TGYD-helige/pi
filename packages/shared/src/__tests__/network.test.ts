@@ -3,6 +3,7 @@ import {
   assertPublicHttpUrl,
   type DnsLookup,
   hostFromUrl,
+  readErrorBodyExcerpt,
   readErrorBodyText,
   readResponseBytes,
   safeFetch,
@@ -271,5 +272,18 @@ describe('readErrorBodyText', () => {
     const excerpt = await readErrorBodyText(response, 64, 200);
     expect(excerpt).toBe('a'.repeat(64));
     await unreadClone.body?.cancel();
+  });
+});
+
+describe('readErrorBodyExcerpt', () => {
+  it.each([
+    ['abc ', false],
+    ['abc  ', true],
+    ['abc 🌱', true],
+  ])('reports the byte cutoff before trimming %j', async (body, truncated) => {
+    await expect(readErrorBodyExcerpt(new Response(body), 4)).resolves.toEqual({
+      text: 'abc ',
+      truncated,
+    });
   });
 });
