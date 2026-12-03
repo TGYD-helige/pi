@@ -48,6 +48,10 @@ export function redactUrl(raw: string): string {
   }
 }
 
+function redactDownloadUrls(message: string): string {
+  return message.replace(/https?:\/\/[^\s"'<>\\]+/gi, redactUrl);
+}
+
 export function providerLogLabel(provider: ResolvedProvider): string {
   return provider.builtIn ? provider.name : 'Custom provider';
 }
@@ -68,6 +72,22 @@ function httpCategory(status: number): string {
   if (status >= 500 && status < 600) return 'server-error';
   if (status === 400 || status === 422) return 'bad-request';
   return 'http-error';
+}
+
+function isContentPolicyRejection(bodyText: string): boolean {
+  try {
+    const body: unknown = JSON.parse(bodyText);
+    if (!body || typeof body !== 'object' || !('error' in body)) return false;
+    const error = body.error;
+    return (
+      !!error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'content_policy_violation'
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -109,8 +129,13 @@ export function classifyHttpError(
     );
   }
   if (res.status === 400 || res.status === 422) {
+    if (bodyText && isContentPolicyRejection(bodyText)) {
+      return err(
+        `${provider.name} rejected the request under its content policy (HTTP ${res.status}).`,
+      );
+    }
     return err(
-      `${provider.name} rejected the request (HTTP ${res.status}) — likely a bad parameter or unsupported model id. Tell the user the model name or size may not be supported by this provider.`,
+      `${provider.name} rejected the request (HTTP ${res.status}). Check the provider error before retrying.`,
     );
   }
   return err(`${provider.name} returned HTTP ${res.status}.`);
@@ -199,7 +224,9 @@ export function describeDownloadError(
     return new ImageGenError(
       `Failed to download ${what} from ${where} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
       `${what} download failed (HTTP ${cause.httpStatus})`,
-      Object.assign(new Error(cause.bodyText ?? ''), { status: cause.httpStatus }),
+      Object.assign(new Error(redactDownloadUrls(cause.bodyText ?? '')), {
+        status: cause.httpStatus,
+      }),
     );
   }
   const category = networkCategory(cause.rejected);
@@ -211,7 +238,7 @@ export function describeDownloadError(
         ? `Downloading ${what} from ${where} was cancelled.`
         : `Could not reach ${where} to download ${what}. Tell the user to verify the URL is reachable.`,
     `${what} download failed (${category})`,
-    Object.assign(new Error(upstream ?? ''), {
+    Object.assign(new Error(redactDownloadUrls(upstream ?? '')), {
       errorCategory:
         category === 'unreachable' || category === 'network-error' ? 'network_error' : category,
     }),

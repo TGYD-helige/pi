@@ -64,9 +64,9 @@ describe('classifyHttpError', () => {
     expect(message).toMatch(/transient/);
   });
 
-  it('400 hints at parameter / model id mismatch', () => {
+  it('400 directs the caller to the provider error', () => {
     const { message } = classifyHttpError(fakeRes(400), builtIn);
-    expect(message).toMatch(/bad parameter|unsupported model/i);
+    expect(message).toContain('Check the provider error before retrying.');
   });
 
   it('never carries a response body — not in the message, not in the summary', () => {
@@ -223,10 +223,14 @@ const FS_LEAK = "ENOENT: no such file or directory, open '/Users/alice/secret/ph
 const SIGNED_URL_LEAK = 'https://cdn.example.com/img.png?X-Amz-Signature=SECRET&token=USER';
 
 describe('describeDownloadError', () => {
-  it('redacts the signed query on an HTTP failure and stays body-free', () => {
-    const err = describeDownloadError('generated image', SIGNED_URL_LEAK, { httpStatus: 403 });
+  it('keeps the expiry reason and redacts the signed query on an HTTP failure', () => {
+    const err = describeDownloadError('generated image', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: JSON.stringify({ message: `Signed URL expired: ${SIGNED_URL_LEAK}` }),
+    });
     expect(err).toBeInstanceOf(ImageGenError);
-    for (const surface of [err.message, err.logSummary]) {
+    expect(err.upstreamMessage).toContain('Signed URL expired');
+    for (const surface of [err.message, err.logSummary, err.upstreamMessage ?? '']) {
       expect(surface).not.toContain('X-Amz-Signature');
       expect(surface).not.toContain('SECRET');
       expect(surface).not.toContain('token=');

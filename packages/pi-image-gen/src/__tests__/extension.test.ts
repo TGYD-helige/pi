@@ -521,6 +521,22 @@ describe('image_generate execute error surfaces are sanitized', () => {
     expect(result).toHaveProperty('structuredContent.provider', 'openai');
   });
 
+  it('keeps the provider cause without guessing model or size on a content policy rejection', async () => {
+    globalThis.fetch = async () =>
+      Response.json(
+        { error: { code: 'content_policy_violation', message: 'Rejected by the safety system.' } },
+        { status: 400 },
+      );
+
+    const result = await runExecute(makeProject({ defaultModel: 'gpt-image-2' }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text.split('\n')[0]).toContain(
+      'rejected the request under its content policy',
+    );
+    expect(result.content[0]?.text).toContain('content_policy_violation');
+    expect(result.content[0]?.text).not.toContain('model name or size');
+  });
+
   it('leaks neither the signed download URL nor a raw error to stderr or the tool result', async () => {
     // Generation returns a url-style result; the follow-up download rejects with
     // the full signed URL in its message — the exact plain-Error leak path.
@@ -550,6 +566,10 @@ describe('image_generate execute error surfaces are sanitized', () => {
       // Tool result preserves the upstream fetch failure in Cause while stderr stays terse.
       expect(toolText).toContain('Cause:');
       expect(toolText).toContain('ECONNREFUSED');
+      for (const surface of [toolText, JSON.stringify(result.structuredContent)]) {
+        expect(surface.includes('X-Amz-Signature')).toBe(false);
+        expect(surface.includes('USERTOKEN')).toBe(false);
+      }
       expect(logged).toContain('generated image download failed');
     } finally {
       errSpy.mockRestore();
