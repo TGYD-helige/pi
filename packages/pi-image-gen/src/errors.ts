@@ -82,9 +82,47 @@ function isContentPolicyCode(code: unknown): boolean {
   );
 }
 
+function parseTruncatedJson(text: string): unknown {
+  let closing = '';
+  let suffixes = ['', 'null', '"":null'];
+  // Complete only the end of the input so native parsing still validates the prefix.
+  for (const match of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]"]/g)) {
+    const token = match[0];
+    if (token === '"') {
+      const fragment = text.slice(match.index);
+      if (
+        [...fragment].some((char) => char.charCodeAt(0) < 32) ||
+        !/^"(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.test(
+          fragment,
+        )
+      ) {
+        return undefined;
+      }
+      // An unfinished string must never become an exact policy code.
+      text = `${text.slice(0, match.index)}"…"`;
+      suffixes = ['', ':null'];
+      break;
+    }
+    if (token === '{' || token === '[') {
+      closing = (token === '{' ? '}' : ']') + closing;
+    } else if (token === '}' || token === ']') {
+      if (token !== closing[0]) return undefined;
+      closing = closing.slice(1);
+    }
+  }
+  for (const suffix of suffixes) {
+    try {
+      return JSON.parse(text + suffix + closing);
+    } catch {
+      // The same cut can occur at an object key or a value.
+    }
+  }
+  return undefined;
+}
+
 function isContentPolicyRejection(bodyText: string, truncated: boolean): boolean {
   try {
-    const body: unknown = JSON.parse(bodyText);
+    const body: unknown = truncated ? parseTruncatedJson(bodyText) : JSON.parse(bodyText);
     if (!body || typeof body !== 'object') return false;
     const error = 'error' in body ? body.error : undefined;
     const code =
@@ -95,13 +133,7 @@ function isContentPolicyRejection(bodyText: string, truncated: boolean): boolean
           : undefined;
     return isContentPolicyCode(code);
   } catch {
-    // Accept a complete leading code when the bounded excerpt cuts off later fields.
-    return (
-      truncated &&
-      isContentPolicyCode(
-        /^\{\s*(?:"error"\s*:\s*\{\s*)?"code"\s*:\s*"([A-Za-z0-9_.]+)"\s*[,}]/.exec(bodyText)?.[1],
-      )
-    );
+    return false;
   }
 }
 
@@ -159,8 +191,10 @@ export function classifyHttpError(
 
 /** Read a bounded HTTP error body, then throw its classified error with upstream cause. */
 export async function throwHttpError(res: Response, provider: ResolvedProvider): Promise<never> {
-  const excerpt = await readErrorBodyText(res, 4100);
-  const body = excerpt === undefined ? undefined : truncateUtf8Bytes(excerpt, 4096);
+  const maxBytes = 4096;
+  // Look ahead by one UTF-8 code point to detect a cut even at a multibyte boundary.
+  const excerpt = await readErrorBodyText(res, maxBytes + 4);
+  const body = excerpt === undefined ? undefined : truncateUtf8Bytes(excerpt, maxBytes);
   throw classifyHttpError(res, provider, body, body !== excerpt);
 }
 

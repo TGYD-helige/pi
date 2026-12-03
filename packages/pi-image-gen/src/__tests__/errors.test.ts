@@ -79,12 +79,36 @@ describe('classifyHttpError', () => {
     expect(error.upstreamMessage).toBe(text);
   });
 
-  it('reports a complete policy code from a truncated provider response', async () => {
+  it.each([
+    { error: { code: 'content_policy_violation', message: 'x'.repeat(5000) } },
+    {
+      error: {
+        type: 'invalid_request_error',
+        code: 'content_policy_violation',
+        message: 'x'.repeat(5000),
+      },
+    },
+    { request_id: 'fixture', code: 'DataInspectionFailed', message: 'x'.repeat(5000) },
+  ])('reports a complete policy code from a truncated provider response', async (body) => {
+    const res = Response.json(body, { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('under its content policy');
+  });
+
+  it('does not treat quoted JSON inside a truncated provider message as an error code', async () => {
     const res = Response.json(
-      { error: { code: 'content_policy_violation', message: 'x'.repeat(5000) } },
+      {
+        error: { message: `{"code":"content_policy_violation"} ${'x'.repeat(5000)}` },
+      },
       { status: 400 },
     );
-    await expect(throwHttpError(res, builtIn)).rejects.toThrow('under its content policy');
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
+  it('does not classify a policy code in an invalid JSON prefix', async () => {
+    const res = new Response('{"error":{"code":"content_policy_violation",!'.padEnd(5000, 'x'), {
+      status: 400,
+    });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
   });
 
   it('never carries a response body — not in the message, not in the summary', () => {
