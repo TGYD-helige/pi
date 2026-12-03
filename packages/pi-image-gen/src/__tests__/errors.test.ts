@@ -79,6 +79,14 @@ describe('classifyHttpError', () => {
     expect(error.upstreamMessage).toBe(text);
   });
 
+  it('reports a complete policy code from a truncated provider response', async () => {
+    const res = Response.json(
+      { error: { code: 'content_policy_violation', message: 'x'.repeat(5000) } },
+      { status: 400 },
+    );
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('under its content policy');
+  });
+
   it('never carries a response body — not in the message, not in the summary', () => {
     // The body is not even passed in anymore; classification is status-only. Both
     // surfaces stay body-free so no prompt/credential/tenant data can leak.
@@ -251,22 +259,32 @@ describe('describeDownloadError', () => {
     expect(err.logSummary).toBe('generated image download failed (HTTP 403)');
   });
 
+  it('keeps expiry from an object storage XML error', () => {
+    const err = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: '<Error><Code>AccessDenied</Code><Message>Request has expired.</Message></Error>',
+    });
+    expect(err.upstreamMessage).toContain('Signed URL expired');
+  });
+
   it('does not infer an expired URL from a 403 alone', () => {
     const err = describeDownloadError('image input', SIGNED_URL_LEAK, {
       httpStatus: 403,
-      bodyText: 'Access denied',
+      bodyText: JSON.stringify({ message: 'Access denied', resource: '/assets/ExpiredToken.png' }),
     });
     expect(err.message).toContain('HTTP 403');
     expect(err.upstreamMessage).toBeUndefined();
   });
 
   it('keeps a network code from a nested transport error without forwarding its text', () => {
-    const upstream = Object.assign(new Error('private transport detail'), { code: 'ECONNREFUSED' });
+    const upstream = Object.assign(new Error('private transport detail'), { code: 'ETIMEDOUT' });
     const error = describeDownloadError('image input', SIGNED_URL_LEAK, {
-      rejected: new TypeError('fetch failed', { cause: upstream }),
+      rejected: new TypeError('fetch failed for https://cdn.example/ECONNREFUSED.png', {
+        cause: upstream,
+      }),
     });
-    expect(error.upstreamMessage).toBe('ECONNREFUSED');
-    expect(classifyError(error).errorCategory).toBe('network_error');
+    expect(error.upstreamMessage).toBe('ETIMEDOUT');
+    expect(classifyError(error).errorCategory).toBe('timeout');
   });
 
   it('never reproduces a fetch rejection that embeds the signed URL', () => {

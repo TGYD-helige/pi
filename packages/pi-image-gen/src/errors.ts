@@ -6,6 +6,7 @@ import {
   readErrorBodyText,
   readResponseBytes,
   SafeToolError,
+  truncateUtf8Bytes,
   ValidationError,
 } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider } from './types.js';
@@ -72,7 +73,16 @@ function httpCategory(status: number): string {
   return 'http-error';
 }
 
-function isContentPolicyRejection(bodyText: string): boolean {
+function isContentPolicyCode(code: unknown): boolean {
+  return (
+    typeof code === 'string' &&
+    /^(?:content_policy_violation|DataInspectionFailed|data_inspection_failed|(?:InputText|InputImage|OutputImage)(?:SensitiveContentDetected(?:\.(?:PolicyViolation|PrivacyInformation|DeepFake))?|RiskDetection))$/.test(
+      code,
+    )
+  );
+}
+
+function isContentPolicyRejection(bodyText: string, truncated: boolean): boolean {
   try {
     const body: unknown = JSON.parse(bodyText);
     if (!body || typeof body !== 'object') return false;
@@ -83,14 +93,15 @@ function isContentPolicyRejection(bodyText: string): boolean {
         : 'code' in body
           ? body.code
           : undefined;
+    return isContentPolicyCode(code);
+  } catch {
+    // Accept a complete leading code when the bounded excerpt cuts off later fields.
     return (
-      typeof code === 'string' &&
-      /^(?:content_policy_violation|DataInspectionFailed|data_inspection_failed|(?:InputText|InputImage|OutputImage)(?:SensitiveContentDetected(?:\.(?:PolicyViolation|PrivacyInformation|DeepFake))?|RiskDetection))$/.test(
-        code,
+      truncated &&
+      isContentPolicyCode(
+        /^\{\s*(?:"error"\s*:\s*\{\s*)?"code"\s*:\s*"([A-Za-z0-9_.]+)"\s*[,}]/.exec(bodyText)?.[1],
       )
     );
-  } catch {
-    return false;
   }
 }
 
@@ -102,6 +113,7 @@ export function classifyHttpError(
   res: Response,
   provider: ResolvedProvider,
   bodyText?: string,
+  truncated = false,
 ): ImageGenError {
   const where = providerLocator(provider);
   const summary = `${providerLogLabel(provider)} HTTP ${res.status} (${httpCategory(res.status)})`;
@@ -133,7 +145,7 @@ export function classifyHttpError(
     );
   }
   if (res.status === 400 || res.status === 422) {
-    if (bodyText && isContentPolicyRejection(bodyText)) {
+    if (bodyText && isContentPolicyRejection(bodyText, truncated)) {
       return err(
         `${provider.name} rejected the request under its content policy (HTTP ${res.status}).`,
       );
@@ -147,8 +159,9 @@ export function classifyHttpError(
 
 /** Read a bounded HTTP error body, then throw its classified error with upstream cause. */
 export async function throwHttpError(res: Response, provider: ResolvedProvider): Promise<never> {
-  const body = await readErrorBodyText(res, 4096);
-  throw classifyHttpError(res, provider, body);
+  const excerpt = await readErrorBodyText(res, 4100);
+  const body = excerpt === undefined ? undefined : truncateUtf8Bytes(excerpt, 4096);
+  throw classifyHttpError(res, provider, body, body !== excerpt);
 }
 
 /** Structured cancellation check; the writable name is compared, never logged. */
@@ -220,17 +233,44 @@ export async function readBodyText(res: Response, provider: ResolvedProvider): P
 
 function downloadNetworkCode(error: unknown): string | undefined {
   const codes =
-    /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)\b/;
-  for (let depth = 0; depth < 4; depth++) {
-    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
-      const code = error.code.match(codes)?.[0];
-      if (code === error.code) return code;
+    /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)$/;
+  const rejected = error;
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+    if ('code' in error && typeof error.code === 'string' && codes.test(error.code)) {
+      return error.code;
     }
-    const code = extractErrorCause(error, 1024)?.match(codes)?.[0];
-    if (code || !(error instanceof Error)) return code;
-    error = error.cause;
   }
-  return undefined;
+
+  const message = extractErrorCause(rejected, 1024);
+  const token = message?.match(/(?:^|\breason:\s*)([A-Z][A-Z0-9_]+)(?=$|[\s,;])/)?.[1];
+  return token && codes.test(token) ? token : undefined;
+}
+
+function downloadHasExpired(status: number, body: string): boolean {
+  if (status !== 400 && status !== 401 && status !== 403) return false;
+  const expiry = /^(?:Signed URL (?:has )?expired|Request has expired)(?:[.!:]|$)/i;
+  if (expiry.test(body)) return true;
+  if (/^(?:<\?xml[^>]*\?>\s*)?<Error[\s>]/i.test(body)) {
+    const code = /<Code>\s*([^<]+?)\s*<\/Code>/i.exec(body)?.[1];
+    const message = /<Message>\s*([^<]+?)\s*<\/Message>/i.exec(body)?.[1];
+    return code === 'ExpiredToken' || (message !== undefined && expiry.test(message));
+  }
+  try {
+    const payload: unknown = JSON.parse(body);
+    if (!payload || typeof payload !== 'object') return false;
+    const detail =
+      'error' in payload && payload.error && typeof payload.error === 'object'
+        ? payload.error
+        : payload;
+    return (
+      ('code' in detail && detail.code === 'ExpiredToken') ||
+      ('message' in detail &&
+        typeof detail.message === 'string' &&
+        expiry.test(detail.message.trim()))
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function describeDownloadError(
@@ -240,9 +280,7 @@ export function describeDownloadError(
 ): ImageGenError {
   const host = hostFromUrl(url)?.slice(0, 253) ?? 'the remote host';
   if ('httpStatus' in cause) {
-    const expired = /\b(?:Signed URL expired|Request has expired|ExpiredToken)\b/i.test(
-      cause.bodyText ?? '',
-    );
+    const expired = downloadHasExpired(cause.httpStatus, cause.bodyText ?? '');
     return new ImageGenError(
       `Failed to download ${what} from ${host} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
       `${what} download failed (HTTP ${cause.httpStatus})`,
