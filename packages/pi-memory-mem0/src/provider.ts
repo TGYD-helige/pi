@@ -298,12 +298,13 @@ class PlatformProvider implements Mem0Provider {
       ...(opts.agentId ? { agentId: opts.agentId } : {}),
     };
     if (opts.infer === false) addOpts.infer = false;
-    // Platform mem0 exposes a `timestamp` field on add(); pass observedAt
-    // through as an ISO string. (Embedded mode honors observedAt via prompt
-    // rewriting instead — see OSSProvider.add.)
+    // Platform mem0 exposes a `timestamp` field on add(); the v3 add endpoint
+    // only accepts Unix seconds and rejects ISO strings with HTTP 400.
+    // (Embedded mode honors observedAt via prompt rewriting instead — see
+    // OSSProvider.add.)
     if (opts.observedAt) {
       const d = new Date(opts.observedAt);
-      if (!Number.isNaN(d.getTime())) addOpts.timestamp = d.toISOString();
+      if (!Number.isNaN(d.getTime())) addOpts.timestamp = Math.floor(d.getTime() / 1000);
     }
     const result = await waitWithCancellation(
       this.runWithSignal(opts.signal, () => this.client!.add(messages, addOpts)),
