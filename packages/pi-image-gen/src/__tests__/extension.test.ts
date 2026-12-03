@@ -548,7 +548,9 @@ describe('image_generate execute error surfaces are sanitized', () => {
           headers: { 'content-type': 'application/json' },
         });
       }
-      throw new Error(`request to ${SIGNED_URL} failed, reason: ECONNREFUSED`);
+      throw new Error(
+        `request to ${SIGNED_URL} failed, reason: ECONNREFUSED; private-network-marker`,
+      );
     }) as typeof fetch;
     globalThis.fetch = fetchImpl;
 
@@ -569,6 +571,7 @@ describe('image_generate execute error surfaces are sanitized', () => {
       for (const surface of [toolText, JSON.stringify(result.structuredContent)]) {
         expect(surface.includes('X-Amz-Signature')).toBe(false);
         expect(surface.includes('USERTOKEN')).toBe(false);
+        expect(surface.includes('private-network-marker')).toBe(false);
       }
       expect(logged).toContain('generated image download failed');
     } finally {
@@ -576,14 +579,22 @@ describe('image_generate execute error surfaces are sanitized', () => {
     }
   });
 
-  it('keeps the download expiry error without exposing a JSON-escaped signed URL', async () => {
+  it.each([
+    ['plain JSON', (body: string) => body],
+    ['escaped slashes', (body: string) => body.replaceAll('/', '\\/')],
+    ['Unicode-escaped separator', (body: string) => body.replaceAll('&', '\\u0026')],
+  ])('keeps the expiry diagnostic and discards download credentials in %s', async (_, encode) => {
+    const assetUrl = SIGNED_URL.replace('/gen/', '/private-path-marker/');
     globalThis.fetch = async (input) => {
       if (String(input).endsWith('/images/generations')) {
-        return Response.json({ data: [{ url: SIGNED_URL }] });
+        return Response.json({ data: [{ url: assetUrl }] });
       }
-      const body = JSON.stringify({ message: 'Signed URL expired', url: SIGNED_URL }).replaceAll(
-        '/',
-        '\\/',
+      const body = encode(
+        JSON.stringify({
+          message: 'Signed URL expired',
+          url: assetUrl,
+          detail: 'private-response-marker',
+        }),
       );
       return new Response(body, { status: 403, headers: { 'content-type': 'application/json' } });
     };
@@ -594,12 +605,14 @@ describe('image_generate execute error surfaces are sanitized', () => {
     expect(result.structuredContent).toMatchObject({
       error: { cause: { message: expect.stringContaining('Signed URL expired') } },
     });
-    for (const output of [
-      result.content[0]?.text ?? '',
-      JSON.stringify(result.structuredContent),
+    const output = JSON.stringify(result);
+    for (const secret of [
+      'X-Amz-Signature',
+      'USERTOKEN',
+      'private-path-marker',
+      'private-response-marker',
     ]) {
-      expect(output.includes('X-Amz-Signature')).toBe(false);
-      expect(output.includes('USERTOKEN')).toBe(false);
+      expect(output.includes(secret)).toBe(false);
     }
   });
 

@@ -2,9 +2,11 @@ import {
   classifyError,
   describeToolError,
   extractErrorCause,
+  hostFromUrl,
   readErrorBodyText,
   readResponseBytes,
   SafeToolError,
+  ValidationError,
 } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider } from './types.js';
 
@@ -48,12 +50,6 @@ export function redactUrl(raw: string): string {
   }
 }
 
-function redactDownloadUrls(message: string): string {
-  return message.replace(/https?:(?:\\?\/){2}(?:\\\/|[^\s"'<>\\])+/gi, (url) =>
-    redactUrl(url.replaceAll('\\/', '/')),
-  );
-}
-
 export function providerLogLabel(provider: ResolvedProvider): string {
   return provider.builtIn ? provider.name : 'Custom provider';
 }
@@ -79,13 +75,19 @@ function httpCategory(status: number): string {
 function isContentPolicyRejection(bodyText: string): boolean {
   try {
     const body: unknown = JSON.parse(bodyText);
-    if (!body || typeof body !== 'object' || !('error' in body)) return false;
-    const error = body.error;
+    if (!body || typeof body !== 'object') return false;
+    const error = 'error' in body ? body.error : undefined;
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? error.code
+        : 'code' in body
+          ? body.code
+          : undefined;
     return (
-      !!error &&
-      typeof error === 'object' &&
-      'code' in error &&
-      error.code === 'content_policy_violation'
+      typeof code === 'string' &&
+      /^(?:content_policy_violation|DataInspectionFailed|data_inspection_failed|(?:InputText|InputImage|OutputImage)(?:SensitiveContentDetected(?:\.(?:PolicyViolation|PrivacyInformation|DeepFake))?|RiskDetection))$/.test(
+        code,
+      )
     );
   } catch {
     return false;
@@ -216,31 +218,73 @@ export async function readBodyText(res: Response, provider: ResolvedProvider): P
   }
 }
 
+function downloadNetworkCode(error: unknown): string | undefined {
+  const codes =
+    /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)\b/;
+  for (let depth = 0; depth < 4; depth++) {
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+      const code = error.code.match(codes)?.[0];
+      if (code === error.code) return code;
+    }
+    const code = extractErrorCause(error, 1024)?.match(codes)?.[0];
+    if (code || !(error instanceof Error)) return code;
+    error = error.cause;
+  }
+  return undefined;
+}
+
 export function describeDownloadError(
   what: string,
   url: string,
   cause: { httpStatus: number; bodyText?: string | undefined } | { rejected: unknown },
 ): ImageGenError {
-  const where = redactUrl(url);
+  const host = hostFromUrl(url)?.slice(0, 253) ?? 'the remote host';
   if ('httpStatus' in cause) {
+    const expired = /\b(?:Signed URL expired|Request has expired|ExpiredToken)\b/i.test(
+      cause.bodyText ?? '',
+    );
     return new ImageGenError(
-      `Failed to download ${what} from ${where} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
+      `Failed to download ${what} from ${host} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
       `${what} download failed (HTTP ${cause.httpStatus})`,
-      Object.assign(new Error(redactDownloadUrls(cause.bodyText ?? '')), {
-        status: cause.httpStatus,
-      }),
+      Object.assign(
+        new Error(expired ? 'Signed URL expired or its credentials have expired.' : ''),
+        {
+          status: cause.httpStatus,
+        },
+      ),
     );
   }
-  const category = networkCategory(cause.rejected);
-  const upstream = extractErrorCause(cause.rejected);
+
+  const error = cause.rejected;
+  if (error instanceof Error) {
+    const publicDestination = 'Outbound URL must use a public HTTP(S) destination.';
+    if (
+      error.message === publicDestination ||
+      (error instanceof ValidationError && error.message.startsWith(publicDestination))
+    ) {
+      return new ImageGenError(publicDestination, `${what} rejected (unsafe URL)`);
+    }
+    if (error.message === 'Outbound request exceeded the redirect limit.') {
+      return new ImageGenError(error.message, `${what} rejected (unsafe URL)`);
+    }
+    if (error.message === 'Remote response exceeds the size ceiling.') {
+      return new ImageGenError(error.message, `${what} rejected (too large)`);
+    }
+  }
+
+  const category = networkCategory(error);
+  // Download hosts and transport exceptions may echo credentials in any encoding.
+  // Disclose only known diagnostics, never their original text.
+  const diagnostic =
+    downloadNetworkCode(error) ?? (category === 'timeout' ? 'download timed out' : undefined);
   return new ImageGenError(
     category === 'timeout'
-      ? `Downloading ${what} from ${where} timed out. Retry the download when connectivity recovers.`
+      ? `Downloading ${what} from ${host} timed out. Retry the download when connectivity recovers.`
       : category === 'cancelled'
-        ? `Downloading ${what} from ${where} was cancelled.`
-        : `Could not reach ${where} to download ${what}. Tell the user to verify the URL is reachable.`,
+        ? `Downloading ${what} from ${host} was cancelled.`
+        : `Could not reach ${host} to download ${what}. Tell the user to verify the URL is reachable.`,
     `${what} download failed (${category})`,
-    Object.assign(new Error(redactDownloadUrls(upstream ?? '')), {
+    Object.assign(new Error(diagnostic ?? ''), {
       errorCategory:
         category === 'unreachable' || category === 'network-error' ? 'network_error' : category,
     }),

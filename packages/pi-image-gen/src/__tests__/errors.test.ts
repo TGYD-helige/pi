@@ -69,6 +69,16 @@ describe('classifyHttpError', () => {
     expect(message).toContain('Check the provider error before retrying.');
   });
 
+  it.each([
+    { code: 'DataInspectionFailed' },
+    { error: { code: 'InputImageSensitiveContentDetected' } },
+  ])('reports a documented content-policy code in the first line', (body) => {
+    const text = JSON.stringify(body);
+    const error = classifyHttpError(fakeRes(400), builtIn, text);
+    expect(error.message).toContain('rejected the request under its content policy');
+    expect(error.upstreamMessage).toBe(text);
+  });
+
   it('never carries a response body — not in the message, not in the summary', () => {
     // The body is not even passed in anymore; classification is status-only. Both
     // surfaces stay body-free so no prompt/credential/tenant data can leak.
@@ -235,9 +245,28 @@ describe('describeDownloadError', () => {
       expect(surface).not.toContain('SECRET');
       expect(surface).not.toContain('token=');
     }
-    expect(err.message).toContain('https://cdn.example.com/img.png');
+    expect(err.message).toContain('cdn.example.com');
+    expect(err.message).not.toContain('/img.png');
     expect(err.message).toContain('403');
     expect(err.logSummary).toBe('generated image download failed (HTTP 403)');
+  });
+
+  it('does not infer an expired URL from a 403 alone', () => {
+    const err = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: 'Access denied',
+    });
+    expect(err.message).toContain('HTTP 403');
+    expect(err.upstreamMessage).toBeUndefined();
+  });
+
+  it('keeps a network code from a nested transport error without forwarding its text', () => {
+    const upstream = Object.assign(new Error('private transport detail'), { code: 'ECONNREFUSED' });
+    const error = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      rejected: new TypeError('fetch failed', { cause: upstream }),
+    });
+    expect(error.upstreamMessage).toBe('ECONNREFUSED');
+    expect(classifyError(error).errorCategory).toBe('network_error');
   });
 
   it('never reproduces a fetch rejection that embeds the signed URL', () => {

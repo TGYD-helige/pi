@@ -84,16 +84,10 @@ async function resolveOne(
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
-    // Wrap the fetch: a raw rejection can reproduce the full URL (including a
-    // signed `?token=…`) in its message, which would then reach a log via the
-    // plain-Error path. describeDownloadError redacts the URL and stays body-free.
     let res: Response;
     try {
       res = await fetchImpl(trimmed, { signal: signal ?? null });
     } catch (error) {
-      if (error instanceof Error && /public HTTP|redirect limit/i.test(error.message)) {
-        throw new ImageGenError(error.message, `${logLabel} rejected (unsafe URL)`);
-      }
       throw describeDownloadError(logLabel, trimmed, { rejected: error });
     }
     if (!res.ok) {
@@ -104,9 +98,6 @@ async function resolveOne(
     try {
       buf = await readResponseBytes(res, MAX_IMAGE_BYTES);
     } catch (error) {
-      if (error instanceof Error && /size ceiling/i.test(error.message)) {
-        throw new ImageGenError(error.message, `${logLabel} rejected (too large)`);
-      }
       throw describeDownloadError(logLabel, trimmed, { rejected: error });
     }
     const mimeType = sniffMime(buf);
