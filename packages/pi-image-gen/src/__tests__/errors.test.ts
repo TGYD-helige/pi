@@ -64,9 +64,93 @@ describe('classifyHttpError', () => {
     expect(message).toMatch(/transient/);
   });
 
-  it('400 hints at parameter / model id mismatch', () => {
+  it('400 directs the caller to the provider error', () => {
     const { message } = classifyHttpError(fakeRes(400), builtIn);
-    expect(message).toMatch(/bad parameter|unsupported model/i);
+    expect(message).toContain('Check the provider error before retrying.');
+  });
+
+  it.each([
+    { code: 'DataInspectionFailed' },
+    { error: { code: 'InputImageSensitiveContentDetected' } },
+  ])('reports a documented content-policy code in the first line', (body) => {
+    const text = JSON.stringify(body);
+    const error = classifyHttpError(fakeRes(400), builtIn, text);
+    expect(error.message).toContain('rejected the request under its content policy');
+    expect(error.upstreamMessage).toBe(text);
+  });
+
+  it.each([
+    { error: { code: 'content_policy_violation', message: 'x'.repeat(5000) } },
+    {
+      error: {
+        type: 'invalid_request_error',
+        code: 'content_policy_violation',
+        message: 'x'.repeat(5000),
+      },
+    },
+    { request_id: 'fixture', code: 'DataInspectionFailed', message: 'x'.repeat(5000) },
+  ])('reports a complete policy code from a truncated provider response', async (body) => {
+    const res = Response.json(body, { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('under its content policy');
+  });
+
+  it('preserves the policy code when the cutoff falls in whitespace', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","message":"reason'.padEnd(
+      4095,
+      'x',
+    );
+    const res = new Response(`${prefix}        more detail"}}`, { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toMatchObject({
+      message: expect.stringContaining('under its content policy'),
+      upstreamMessage: prefix,
+    });
+  });
+
+  it('preserves a complete policy code at every cutoff through later JSON values', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","detail":"';
+    const suffix =
+      '","retryable":true,"transient":false,"result":null,"details":[-1.25e+12,{"message":"x"}]}}';
+    for (let cutoff = 0; cutoff < suffix.length; cutoff++) {
+      const body = prefix.padEnd(4096 - cutoff, 'x') + suffix;
+      const res = new Response(body, { status: 400 });
+      await expect(
+        throwHttpError(res, builtIn),
+        `cutoff after ${JSON.stringify(suffix.slice(0, cutoff))}`,
+      ).rejects.toThrow('under its content policy');
+    }
+  });
+
+  it('keeps an illegal newline at the cutoff visible to JSON validation', async () => {
+    const prefix = '{"error":{"code":"content_policy_violation","message":"reason'.padEnd(
+      4095,
+      'x',
+    );
+    const res = new Response([prefix, 'more detail"}}'].join('\n'), { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
+  it('does not treat quoted JSON inside a truncated provider message as an error code', async () => {
+    const res = Response.json(
+      {
+        error: { message: `{"code":"content_policy_violation"} ${'x'.repeat(5000)}` },
+      },
+      { status: 400 },
+    );
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
+  it('does not complete an unfinished policy code', async () => {
+    const tail = '","code":"content_policy_violation';
+    const prefix = '{"error":{"detail":"'.padEnd(4096 - tail.length, 'x') + tail;
+    const res = new Response([prefix, '_other"}}'].join(''), { status: 400 });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
+  });
+
+  it('does not classify a policy code in an invalid JSON prefix', async () => {
+    const res = new Response('{"error":{"code":"content_policy_violation",!'.padEnd(5000, 'x'), {
+      status: 400,
+    });
+    await expect(throwHttpError(res, builtIn)).rejects.toThrow('Check the provider error');
   });
 
   it('never carries a response body — not in the message, not in the summary', () => {
@@ -223,17 +307,50 @@ const FS_LEAK = "ENOENT: no such file or directory, open '/Users/alice/secret/ph
 const SIGNED_URL_LEAK = 'https://cdn.example.com/img.png?X-Amz-Signature=SECRET&token=USER';
 
 describe('describeDownloadError', () => {
-  it('redacts the signed query on an HTTP failure and stays body-free', () => {
-    const err = describeDownloadError('generated image', SIGNED_URL_LEAK, { httpStatus: 403 });
+  it('keeps the expiry reason and redacts the signed query on an HTTP failure', () => {
+    const err = describeDownloadError('generated image', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: JSON.stringify({ message: `Signed URL expired: ${SIGNED_URL_LEAK}` }),
+    });
     expect(err).toBeInstanceOf(ImageGenError);
-    for (const surface of [err.message, err.logSummary]) {
+    expect(err.upstreamMessage).toContain('Signed URL expired');
+    for (const surface of [err.message, err.logSummary, err.upstreamMessage ?? '']) {
       expect(surface).not.toContain('X-Amz-Signature');
       expect(surface).not.toContain('SECRET');
       expect(surface).not.toContain('token=');
     }
-    expect(err.message).toContain('https://cdn.example.com/img.png');
+    expect(err.message).toContain('cdn.example.com');
+    expect(err.message).not.toContain('/img.png');
     expect(err.message).toContain('403');
     expect(err.logSummary).toBe('generated image download failed (HTTP 403)');
+  });
+
+  it('keeps expiry from an object storage XML error', () => {
+    const err = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: '<Error><Code>AccessDenied</Code><Message>Request has expired.</Message></Error>',
+    });
+    expect(err.upstreamMessage).toContain('Signed URL expired');
+  });
+
+  it('does not infer an expired URL from a 403 alone', () => {
+    const err = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      httpStatus: 403,
+      bodyText: JSON.stringify({ message: 'Access denied', resource: '/assets/ExpiredToken.png' }),
+    });
+    expect(err.message).toContain('HTTP 403');
+    expect(err.upstreamMessage).toBeUndefined();
+  });
+
+  it('keeps a network code from a nested transport error without forwarding its text', () => {
+    const upstream = Object.assign(new Error('private transport detail'), { code: 'ETIMEDOUT' });
+    const error = describeDownloadError('image input', SIGNED_URL_LEAK, {
+      rejected: new TypeError('fetch failed for https://cdn.example/ECONNREFUSED.png', {
+        cause: upstream,
+      }),
+    });
+    expect(error.upstreamMessage).toBe('ETIMEDOUT');
+    expect(classifyError(error).errorCategory).toBe('timeout');
   });
 
   it('never reproduces a fetch rejection that embeds the signed URL', () => {

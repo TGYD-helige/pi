@@ -521,6 +521,22 @@ describe('image_generate execute error surfaces are sanitized', () => {
     expect(result).toHaveProperty('structuredContent.provider', 'openai');
   });
 
+  it('keeps the provider cause without guessing model or size on a content policy rejection', async () => {
+    globalThis.fetch = async () =>
+      Response.json(
+        { error: { code: 'content_policy_violation', message: 'Rejected by the safety system.' } },
+        { status: 400 },
+      );
+
+    const result = await runExecute(makeProject({ defaultModel: 'gpt-image-2' }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text.split('\n')[0]).toContain(
+      'rejected the request under its content policy',
+    );
+    expect(result.content[0]?.text).toContain('content_policy_violation');
+    expect(result.content[0]?.text).not.toContain('model name or size');
+  });
+
   it('leaks neither the signed download URL nor a raw error to stderr or the tool result', async () => {
     // Generation returns a url-style result; the follow-up download rejects with
     // the full signed URL in its message — the exact plain-Error leak path.
@@ -532,7 +548,9 @@ describe('image_generate execute error surfaces are sanitized', () => {
           headers: { 'content-type': 'application/json' },
         });
       }
-      throw new Error(`request to ${SIGNED_URL} failed, reason: ECONNREFUSED`);
+      throw new Error(
+        `request to ${SIGNED_URL} failed, reason: ECONNREFUSED; private-network-marker`,
+      );
     }) as typeof fetch;
     globalThis.fetch = fetchImpl;
 
@@ -550,9 +568,51 @@ describe('image_generate execute error surfaces are sanitized', () => {
       // Tool result preserves the upstream fetch failure in Cause while stderr stays terse.
       expect(toolText).toContain('Cause:');
       expect(toolText).toContain('ECONNREFUSED');
+      for (const surface of [toolText, JSON.stringify(result.structuredContent)]) {
+        expect(surface.includes('X-Amz-Signature')).toBe(false);
+        expect(surface.includes('USERTOKEN')).toBe(false);
+        expect(surface.includes('private-network-marker')).toBe(false);
+      }
       expect(logged).toContain('generated image download failed');
     } finally {
       errSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['plain JSON', (body: string) => body],
+    ['escaped slashes', (body: string) => body.replaceAll('/', '\\/')],
+    ['Unicode-escaped separator', (body: string) => body.replaceAll('&', '\\u0026')],
+  ])('keeps the expiry diagnostic and discards download credentials in %s', async (_, encode) => {
+    const assetUrl = SIGNED_URL.replace('/gen/', '/private-path-marker/');
+    globalThis.fetch = async (input) => {
+      if (String(input).endsWith('/images/generations')) {
+        return Response.json({ data: [{ url: assetUrl }] });
+      }
+      const body = encode(
+        JSON.stringify({
+          message: 'Signed URL expired',
+          url: assetUrl,
+          detail: 'private-response-marker',
+        }),
+      );
+      return new Response(body, { status: 403, headers: { 'content-type': 'application/json' } });
+    };
+
+    const result = await runExecute(makeProject({ defaultModel: 'gpt-image-2' }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain('Signed URL expired');
+    expect(result.structuredContent).toMatchObject({
+      error: { cause: { message: expect.stringContaining('Signed URL expired') } },
+    });
+    const output = JSON.stringify(result);
+    for (const secret of [
+      'X-Amz-Signature',
+      'USERTOKEN',
+      'private-path-marker',
+      'private-response-marker',
+    ]) {
+      expect(output.includes(secret)).toBe(false);
     }
   });
 

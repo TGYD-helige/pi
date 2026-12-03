@@ -2,9 +2,12 @@ import {
   classifyError,
   describeToolError,
   extractErrorCause,
+  hostFromUrl,
+  readErrorBodyExcerpt,
   readErrorBodyText,
   readResponseBytes,
   SafeToolError,
+  ValidationError,
 } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider } from './types.js';
 
@@ -70,6 +73,73 @@ function httpCategory(status: number): string {
   return 'http-error';
 }
 
+function isContentPolicyCode(code: unknown): boolean {
+  return (
+    typeof code === 'string' &&
+    /^(?:content_policy_violation|DataInspectionFailed|data_inspection_failed|(?:InputText|InputImage|OutputImage)(?:SensitiveContentDetected(?:\.(?:PolicyViolation|PrivacyInformation|DeepFake))?|RiskDetection))$/.test(
+      code,
+    )
+  );
+}
+
+function parseTruncatedJson(text: string): unknown {
+  let closing = '';
+  let suffixes = ['', ':null', 'null', '"":null', '0'];
+  // Complete only the end of the input so native parsing still validates the prefix.
+  for (const match of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]"]/g)) {
+    const token = match[0];
+    if (token === '"') {
+      const fragment = text.slice(match.index);
+      if (
+        [...fragment].some((char) => char.charCodeAt(0) < 32) ||
+        !/^"(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.test(
+          fragment,
+        )
+      ) {
+        return undefined;
+      }
+      // An unfinished string must never become an exact policy code.
+      text = `${text.slice(0, match.index)}"…"`;
+      suffixes = ['', ':null'];
+      break;
+    }
+    if (token === '{' || token === '[') {
+      closing = (token === '{' ? '}' : ']') + closing;
+    } else if (token === '}' || token === ']') {
+      if (token !== closing[0]) return undefined;
+      closing = closing.slice(1);
+    }
+  }
+  const token = /[a-z]+$/.exec(text)?.[0];
+  const literal = token && ['true', 'false', 'null'].find((value) => value.startsWith(token));
+  if (literal) suffixes.push(literal.slice(token.length));
+  for (const suffix of suffixes) {
+    try {
+      return JSON.parse(text + suffix + closing);
+    } catch {
+      // The same cut can occur at an object key or a value.
+    }
+  }
+  return undefined;
+}
+
+function isContentPolicyRejection(bodyText: string, truncated: boolean): boolean {
+  try {
+    const body: unknown = truncated ? parseTruncatedJson(bodyText) : JSON.parse(bodyText);
+    if (!body || typeof body !== 'object') return false;
+    const error = 'error' in body ? body.error : undefined;
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? error.code
+        : 'code' in body
+          ? body.code
+          : undefined;
+    return isContentPolicyCode(code);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Actionable error for a provider HTTP failure, retaining the bounded upstream
  * response body when available.
@@ -78,6 +148,7 @@ export function classifyHttpError(
   res: Response,
   provider: ResolvedProvider,
   bodyText?: string,
+  truncated = false,
 ): ImageGenError {
   const where = providerLocator(provider);
   const summary = `${providerLogLabel(provider)} HTTP ${res.status} (${httpCategory(res.status)})`;
@@ -109,8 +180,13 @@ export function classifyHttpError(
     );
   }
   if (res.status === 400 || res.status === 422) {
+    if (bodyText && isContentPolicyRejection(bodyText, truncated)) {
+      return err(
+        `${provider.name} rejected the request under its content policy (HTTP ${res.status}).`,
+      );
+    }
     return err(
-      `${provider.name} rejected the request (HTTP ${res.status}) — likely a bad parameter or unsupported model id. Tell the user the model name or size may not be supported by this provider.`,
+      `${provider.name} rejected the request (HTTP ${res.status}). Check the provider error before retrying.`,
     );
   }
   return err(`${provider.name} returned HTTP ${res.status}.`);
@@ -118,8 +194,8 @@ export function classifyHttpError(
 
 /** Read a bounded HTTP error body, then throw its classified error with upstream cause. */
 export async function throwHttpError(res: Response, provider: ResolvedProvider): Promise<never> {
-  const body = await readErrorBodyText(res, 4096);
-  throw classifyHttpError(res, provider, body);
+  const { text, truncated } = await readErrorBodyExcerpt(res);
+  throw classifyHttpError(res, provider, text, truncated);
 }
 
 /** Structured cancellation check; the writable name is compared, never logged. */
@@ -189,29 +265,98 @@ export async function readBodyText(res: Response, provider: ResolvedProvider): P
   }
 }
 
+function downloadNetworkCode(error: unknown): string | undefined {
+  const codes =
+    /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)$/;
+  const rejected = error;
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+    if ('code' in error && typeof error.code === 'string' && codes.test(error.code)) {
+      return error.code;
+    }
+  }
+
+  const message = extractErrorCause(rejected, 1024);
+  const token = message?.match(/(?:^|\breason:\s*)([A-Z][A-Z0-9_]+)(?=$|[\s,;])/)?.[1];
+  return token && codes.test(token) ? token : undefined;
+}
+
+function downloadHasExpired(status: number, body: string): boolean {
+  if (status !== 400 && status !== 401 && status !== 403) return false;
+  const expiry = /^(?:Signed URL (?:has )?expired|Request has expired)(?:[.!:]|$)/i;
+  if (expiry.test(body)) return true;
+  if (/^(?:<\?xml[^>]*\?>\s*)?<Error[\s>]/i.test(body)) {
+    const code = /<Code>\s*([^<]+?)\s*<\/Code>/i.exec(body)?.[1];
+    const message = /<Message>\s*([^<]+?)\s*<\/Message>/i.exec(body)?.[1];
+    return code === 'ExpiredToken' || (message !== undefined && expiry.test(message));
+  }
+  try {
+    const payload: unknown = JSON.parse(body);
+    if (!payload || typeof payload !== 'object') return false;
+    const detail =
+      'error' in payload && payload.error && typeof payload.error === 'object'
+        ? payload.error
+        : payload;
+    return (
+      ('code' in detail && detail.code === 'ExpiredToken') ||
+      ('message' in detail &&
+        typeof detail.message === 'string' &&
+        expiry.test(detail.message.trim()))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function describeDownloadError(
   what: string,
   url: string,
   cause: { httpStatus: number; bodyText?: string | undefined } | { rejected: unknown },
 ): ImageGenError {
-  const where = redactUrl(url);
+  const host = hostFromUrl(url)?.slice(0, 253) ?? 'the remote host';
   if ('httpStatus' in cause) {
+    const expired = downloadHasExpired(cause.httpStatus, cause.bodyText ?? '');
     return new ImageGenError(
-      `Failed to download ${what} from ${where} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
+      `Failed to download ${what} from ${host} (HTTP ${cause.httpStatus}). Tell the user to verify the URL is reachable.`,
       `${what} download failed (HTTP ${cause.httpStatus})`,
-      Object.assign(new Error(cause.bodyText ?? ''), { status: cause.httpStatus }),
+      Object.assign(
+        new Error(expired ? 'Signed URL expired or its credentials have expired.' : ''),
+        {
+          status: cause.httpStatus,
+        },
+      ),
     );
   }
-  const category = networkCategory(cause.rejected);
-  const upstream = extractErrorCause(cause.rejected);
+
+  const error = cause.rejected;
+  if (error instanceof Error) {
+    const publicDestination = 'Outbound URL must use a public HTTP(S) destination.';
+    if (
+      error.message === publicDestination ||
+      (error instanceof ValidationError && error.message.startsWith(publicDestination))
+    ) {
+      return new ImageGenError(publicDestination, `${what} rejected (unsafe URL)`);
+    }
+    if (error.message === 'Outbound request exceeded the redirect limit.') {
+      return new ImageGenError(error.message, `${what} rejected (unsafe URL)`);
+    }
+    if (error.message === 'Remote response exceeds the size ceiling.') {
+      return new ImageGenError(error.message, `${what} rejected (too large)`);
+    }
+  }
+
+  const category = networkCategory(error);
+  // Download hosts and transport exceptions may echo credentials in any encoding.
+  // Disclose only known diagnostics, never their original text.
+  const diagnostic =
+    downloadNetworkCode(error) ?? (category === 'timeout' ? 'download timed out' : undefined);
   return new ImageGenError(
     category === 'timeout'
-      ? `Downloading ${what} from ${where} timed out. Retry the download when connectivity recovers.`
+      ? `Downloading ${what} from ${host} timed out. Retry the download when connectivity recovers.`
       : category === 'cancelled'
-        ? `Downloading ${what} from ${where} was cancelled.`
-        : `Could not reach ${where} to download ${what}. Tell the user to verify the URL is reachable.`,
+        ? `Downloading ${what} from ${host} was cancelled.`
+        : `Could not reach ${host} to download ${what}. Tell the user to verify the URL is reachable.`,
     `${what} download failed (${category})`,
-    Object.assign(new Error(upstream ?? ''), {
+    Object.assign(new Error(diagnostic ?? ''), {
       errorCategory:
         category === 'unreachable' || category === 'network-error' ? 'network_error' : category,
     }),

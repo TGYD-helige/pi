@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { Readable } from 'node:stream';
-import { SafeToolError, ValidationError } from './tool-errors.js';
+import { SafeToolError, truncateUtf8Bytes, ValidationError } from './tool-errors.js';
 
 export type DnsLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
@@ -396,12 +396,23 @@ export async function readErrorBodyText(
   maxBytes = 4096,
   timeoutMs = 500,
 ): Promise<string | undefined> {
+  const excerpt = await readErrorBodyExcerpt(response, maxBytes, timeoutMs);
+  return excerpt.text?.trim() || undefined;
+}
+
+/** Return an untrimmed bounded excerpt and report whether the byte budget cut the body. */
+export async function readErrorBodyExcerpt(
+  response: Response,
+  maxBytes = 4096,
+  timeoutMs = 500,
+): Promise<{ text: string | undefined; truncated: boolean }> {
   if (!response.body) {
     try {
-      const text = (await response.text()).trim();
-      return text ? text.slice(0, maxBytes) : undefined;
+      const body = await response.text();
+      const text = truncateUtf8Bytes(body, maxBytes);
+      return { text: text || undefined, truncated: text !== body };
     } catch {
-      return undefined;
+      return { text: undefined, truncated: false };
     }
   }
 
@@ -409,6 +420,7 @@ export async function readErrorBodyText(
   const chunks: Uint8Array[] = [];
   let total = 0;
   let timedOut = false;
+  let truncated = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
@@ -431,6 +443,7 @@ export async function readErrorBodyText(
       if (value.byteLength > remaining) {
         chunks.push(value.subarray(0, remaining));
         total = maxBytes;
+        truncated = true;
         void activeReader.cancel().catch(() => {});
         break;
       }
@@ -444,13 +457,13 @@ export async function readErrorBodyText(
     reader?.releaseLock();
   }
 
-  if (total === 0) return undefined;
+  if (total === 0) return { text: undefined, truncated };
   const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const text = new TextDecoder().decode(bytes, { stream: true }).trim();
-  return text || undefined;
+  const text = new TextDecoder().decode(bytes, { stream: true });
+  return { text: text || undefined, truncated };
 }
