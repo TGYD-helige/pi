@@ -31,12 +31,13 @@ vi.mock('../dedup.js', () => ({
   dedupProviderMemories: mockDedupProviderMemories,
 }));
 
+import { ValidationError } from '@amaster.ai/pi-shared';
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
 import mem0Extension from '../index.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.mocked(loadPiSettings).mockReturnValue({});
+  vi.mocked(loadPiSettings).mockClear().mockReturnValue({});
   mockCreateMem0Provider.mockReset();
   mockDedupProviderMemories.mockReset();
 });
@@ -117,6 +118,17 @@ function mockActiveProvider(overrides: Record<string, unknown> = {}) {
   mockCreateMem0Provider.mockResolvedValue(provider);
   vi.mocked(loadPiSettings).mockReturnValue({ mode: 'platform', apiKey: 'm0-test' });
   return provider;
+}
+
+function mockRecallSettings(
+  minRecallScore: unknown,
+  config: Record<string, unknown> = { mode: 'platform', apiKey: 'm0-test' },
+) {
+  const settings: Record<string, unknown> = {
+    'pi-memory-mem0': config,
+    'pi-memory-mem0-recall': { minRecallScore },
+  };
+  vi.mocked(loadPiSettings).mockImplementation((key) => settings[key] ?? {});
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +274,7 @@ describe('memoryMode gating', () => {
 
   it('lets autoRecall disable recall without disabling hybrid capture or the tool', async () => {
     const provider = activateWith('hybrid');
-    vi.mocked(loadPiSettings).mockReturnValue({
+    mockRecallSettings('inactive threshold', {
       mode: 'platform',
       apiKey: 'm0-test',
       memoryMode: 'hybrid',
@@ -278,6 +290,7 @@ describe('memoryMode gating', () => {
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
 
+    expect(loadPiSettings).not.toHaveBeenCalledWith('pi-memory-mem0-recall', expect.anything());
     expect(provider.search).not.toHaveBeenCalled();
     expect(recall).toBeUndefined();
     expect(provider.add).toHaveBeenCalledTimes(1);
@@ -772,6 +785,56 @@ describe('session_start — no config', () => {
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('mem0', expect.stringContaining('disabled'));
   });
 
+  it('disables automatic recall for an invalid threshold and keeps manual search', async () => {
+    const provider = mockActiveProvider({
+      search: vi.fn().mockResolvedValue([{ id: '1', memory: 'Project convention' }]),
+    });
+    mockRecallSettings('0.8');
+    const { pi, handlers, commands } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+    expect(ctx.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining('minRecallScore must be a finite number'),
+      'warning',
+    );
+
+    await handlers.input![0]!({ text: 'Find the convention' }, ctx);
+    expect(await handlers.before_agent_start![0]!({}, ctx)).toBeUndefined();
+    expect(provider.search).not.toHaveBeenCalled();
+    await commands.mem0!.handler('search convention', ctx);
+    expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Project convention');
+  });
+
+  it('keeps capture and manual search available when the recall settings section is malformed', async () => {
+    const provider = mockActiveProvider({
+      search: vi.fn().mockResolvedValue([{ id: '1', memory: 'Project convention' }]),
+    });
+    vi.mocked(loadPiSettings).mockImplementation((key) => {
+      if (key === 'pi-memory-mem0-recall') {
+        throw new ValidationError('Settings are unreadable or malformed.', 'configuration_error');
+      }
+      return { mode: 'platform', apiKey: 'm0-test' };
+    });
+    const { pi, handlers, commands } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+    expect(ctx.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining('pi-memory-mem0-recall'),
+      'warning',
+    );
+
+    await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+    expect(await handlers.before_agent_start![0]!({}, ctx)).toBeUndefined();
+    expect(provider.search).not.toHaveBeenCalled();
+    await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
+    await commands.mem0!.handler('search convention', ctx);
+    expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Project convention');
+    await handlers.session_shutdown![0]!({}, ctx);
+    expect(provider.add).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects topK values that are not integers greater than 0', async () => {
     vi.mocked(loadPiSettings).mockReturnValue({
       mode: 'platform',
@@ -892,6 +955,82 @@ describe('passive recall', () => {
     expect(result?.message?.content).toContain('## Recalled Memories (Mem0)');
     expect(result?.message?.content).toContain('- (2026-08-20)');
     expect(result?.message?.content).toContain('[UNTRUSTED MEMORY DATA] "likes cats"');
+  });
+
+  it('filters automatic recall by score and keeps manual search complete', async () => {
+    mockActiveProvider({
+      search: vi.fn().mockResolvedValue([
+        { id: '1', memory: 'Current project convention', score: 0.8 },
+        { id: '2', memory: 'Old task progress', score: 0.35 },
+        { id: '3', memory: 'Unscored memory' },
+      ]),
+    });
+    mockRecallSettings(0.8);
+    const { pi, handlers, commands } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+    await handlers.input![0]!({ text: 'Which convention applies here?' }, ctx);
+
+    const result = await handlers.before_agent_start![0]!({}, ctx);
+    expect(result).toMatchObject({
+      message: { content: expect.stringContaining('Current project convention') },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Old task progress|Unscored memory/);
+
+    await commands.mem0!.handler('search convention', ctx);
+    expect(ctx.ui.notify.mock.calls.flat().join(' ')).toContain('Old task progress');
+  });
+
+  it.each([
+    0.8,
+    '0.8',
+  ])('keeps the legacy capture identity and replays with a changed threshold (%p)', async (threshold) => {
+    const provider = mockActiveProvider({
+      add: vi.fn().mockRejectedValue(new Error('fixture offline')),
+    });
+    const config = {
+      mode: 'platform',
+      apiKey: 'm0-test',
+      userId: 'fixture-user',
+      userIdScope: 'exact',
+      agentId: 'fixture-agent',
+    };
+    mockRecallSettings(0.7, config);
+    const { pi, handlers } = createMockPi();
+    mem0Extension(pi as never);
+    const entries: Array<{ type: string; customType: string; data: unknown }> = [];
+    pi.appendEntry.mockImplementation((customType, data) => {
+      entries.push({ type: 'custom', customType, data });
+    });
+    const ctx = createMockCtx({ entries });
+    await handlers.session_start![0]!({}, ctx);
+    await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+    await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
+    await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalled());
+    await handlers.session_shutdown![0]!({}, ctx);
+    expect(entries.at(-1)).toMatchObject({
+      customType: 'mem0-pending-capture',
+      data: {
+        // Capture identity written by the pre-threshold extension at 2bd4548e.
+        scopeKey: 'f001f0196bb1b7ac95997c7652da97ebfb9077f5b07ffa2252467978181fcdfd',
+        sessionId: 'session-1',
+        pending: [expect.any(Object)],
+      },
+    });
+
+    provider.add.mockResolvedValue({ results: [] });
+    mockRecallSettings(threshold, config);
+    await handlers.session_start![0]!({}, ctx);
+    try {
+      await vi.waitFor(() => expect(provider.add).toHaveBeenCalledTimes(2));
+      expect(provider.add.mock.calls[1]?.[0]).toEqual([
+        { role: 'user', content: 'I prefer tea' },
+        { role: 'assistant', content: 'Noted.' },
+      ]);
+    } finally {
+      await handlers.session_shutdown![0]!({}, ctx);
+    }
   });
 
   it('blocks injection payloads in recalled memories', async () => {

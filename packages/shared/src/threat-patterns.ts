@@ -226,3 +226,20 @@ export function firstThreatMessage(content: string, scope: Scope = 'strict'): st
   }
   return `Blocked: content matches threat pattern '${id}'. Content is injected into the system prompt and must not contain injection or exfiltration payloads.`;
 }
+
+export function redactMemoryText(text: string): string {
+  return text
+    .replace(
+      /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gi,
+      '[REDACTED]',
+    )
+    .replace(/(\b[a-z][a-z\d+.-]*:\/\/)[^\s"'/@]+@/gi, '$1[REDACTED]@')
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [REDACTED]')
+    .replace(
+      /((?<![\w-])[\w-]*(?:(?:api|secret|private|access)[_-]?key|token|password|secret)(?![\w-])["']?\s*[:=]\s*)("(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r?$))|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r?$))|[^\s"',;]{6,})/gim,
+      (_match, label: string, value: string) => {
+        const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
+        return `${label}${quote}[REDACTED]${quote && value.endsWith(quote) ? quote : ''}`;
+      },
+    );
+}

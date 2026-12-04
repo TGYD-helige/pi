@@ -91,7 +91,7 @@ function asTarget(raw: unknown): MemoryTarget {
   return raw === 'user' ? 'user' : 'memory';
 }
 
-export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
+export function createMemoryTools(store: MemoryStore, runSignal?: AbortSignal): ToolDefinition[] {
   const addTool: ToolDefinition = {
     name: 'memory_add',
     label: 'Memory',
@@ -112,13 +112,13 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
-      _signal: AbortSignal | undefined,
+      signal: AbortSignal | undefined,
       _onUpdate: AgentToolUpdateCallback | undefined,
       _ctx: ExtensionContext,
     ): Promise<AgentToolResult<unknown>> {
       const target = asTarget(params.target);
       const content = String(params.content ?? '');
-      const result = await store.add(target, content);
+      const result = await store.add(target, content, signal);
       return jsonResult(result);
     },
   };
@@ -146,11 +146,12 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
+      signal: AbortSignal | undefined,
     ): Promise<AgentToolResult<unknown>> {
       const target = asTarget(params.target);
       const oldText = String(params.oldText ?? '');
       const newContent = String(params.newContent ?? '');
-      const result = await store.replace(target, oldText, newContent);
+      const result = await store.replace(target, oldText, newContent, signal);
       return jsonResult(result);
     },
   };
@@ -177,10 +178,11 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
+      signal: AbortSignal | undefined,
     ): Promise<AgentToolResult<unknown>> {
       const target = asTarget(params.target);
       const oldText = String(params.oldText ?? '');
-      const result = await store.remove(target, oldText);
+      const result = await store.remove(target, oldText, signal);
       return jsonResult(result);
     },
   };
@@ -210,11 +212,16 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
 
   return [addTool, replaceTool, removeTool, readTool].map((tool) => ({
     ...tool,
-    async execute(...args: Parameters<ToolDefinition['execute']>) {
+    async execute(toolCallId, params, toolSignal, onUpdate, ctx) {
+      const signal =
+        runSignal && toolSignal
+          ? AbortSignal.any([runSignal, toolSignal])
+          : (runSignal ?? toolSignal);
       try {
-        return await tool.execute(...args);
+        signal?.throwIfAborted();
+        return await tool.execute(toolCallId, params, signal, onUpdate, ctx);
       } catch (error) {
-        if (args[2]?.aborted) throw error;
+        if (signal?.aborted) throw error;
         const failure = describeToolError(
           tool.name,
           error,

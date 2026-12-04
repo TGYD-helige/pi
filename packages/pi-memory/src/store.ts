@@ -118,7 +118,7 @@ export class MemoryStore {
     return [...this.entriesFor(target)];
   }
 
-  async add(target: MemoryTarget, content: string): Promise<MemoryResult> {
+  async add(target: MemoryTarget, content: string, signal?: AbortSignal): Promise<MemoryResult> {
     const trimmed = content.trim();
     if (!trimmed) {
       return { success: false, code: 'memory_content_required', error: 'Content cannot be empty.' };
@@ -128,8 +128,8 @@ export class MemoryStore {
       return { success: false, code: 'memory_content_blocked', error: scanError };
     }
 
-    return this.withFileLock(target, async () => {
-      const drift = await this.reloadTarget(target);
+    return this.withFileLock(target, signal, async () => {
+      const drift = await this.reloadTarget(target, signal);
       if (drift) return driftError(this.pathFor(target), drift);
 
       const entries = this.entriesFor(target);
@@ -155,13 +155,17 @@ export class MemoryStore {
         };
       }
 
-      this.setEntries(target, newEntries);
-      await this.saveToDisk(target);
+      await this.saveToDisk(target, newEntries, signal);
       return this.successResponse(target, 'Entry added.');
     });
   }
 
-  async replace(target: MemoryTarget, oldText: string, newContent: string): Promise<MemoryResult> {
+  async replace(
+    target: MemoryTarget,
+    oldText: string,
+    newContent: string,
+    signal?: AbortSignal,
+  ): Promise<MemoryResult> {
     const oldTrim = oldText.trim();
     const newTrim = newContent.trim();
     if (!oldTrim)
@@ -180,8 +184,8 @@ export class MemoryStore {
     const scanError = firstThreatMessage(newTrim, 'strict');
     if (scanError) return { success: false, code: 'memory_content_blocked', error: scanError };
 
-    return this.withFileLock(target, async () => {
-      const drift = await this.reloadTarget(target);
+    return this.withFileLock(target, signal, async () => {
+      const drift = await this.reloadTarget(target, signal);
       if (drift) return driftError(this.pathFor(target), drift);
 
       const entries = this.entriesFor(target);
@@ -226,13 +230,12 @@ export class MemoryStore {
         };
       }
 
-      this.setEntries(target, test);
-      await this.saveToDisk(target);
+      await this.saveToDisk(target, test, signal);
       return this.successResponse(target, 'Entry replaced.');
     });
   }
 
-  async remove(target: MemoryTarget, oldText: string): Promise<MemoryResult> {
+  async remove(target: MemoryTarget, oldText: string, signal?: AbortSignal): Promise<MemoryResult> {
     const oldTrim = oldText.trim();
     if (!oldTrim)
       return {
@@ -241,8 +244,8 @@ export class MemoryStore {
         error: 'oldText cannot be empty.',
       };
 
-    return this.withFileLock(target, async () => {
-      const drift = await this.reloadTarget(target);
+    return this.withFileLock(target, signal, async () => {
+      const drift = await this.reloadTarget(target, signal);
       if (drift) return driftError(this.pathFor(target), drift);
 
       const entries = this.entriesFor(target);
@@ -274,8 +277,7 @@ export class MemoryStore {
 
       const idx = matches[0]!.i;
       const next = [...entries.slice(0, idx), ...entries.slice(idx + 1)];
-      this.setEntries(target, next);
-      await this.saveToDisk(target);
+      await this.saveToDisk(target, next, signal);
       return this.successResponse(target, 'Entry removed.');
     });
   }
@@ -356,9 +358,21 @@ export class MemoryStore {
     return `${sep}\n${header}\n${sep}\n${content}`;
   }
 
-  private async saveToDisk(target: MemoryTarget): Promise<void> {
-    await fs.mkdir(this.dir, { recursive: true });
-    await writeFileAtomic(this.pathFor(target), this.entriesFor(target).join(ENTRY_DELIMITER));
+  private async saveToDisk(
+    target: MemoryTarget,
+    entries: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const filename = this.pathFor(target);
+    const metadata = await fs.stat(filename).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    await writeFileAtomic(filename, entries.join(ENTRY_DELIMITER), {
+      mode: (metadata?.mode ?? 0o600) & 0o600,
+      ...(signal ? { signal } : {}),
+    });
+    this.setEntries(target, entries);
   }
 
   /**
@@ -368,19 +382,24 @@ export class MemoryStore {
    * store's char limit). Caller must abort the mutation when drift is
    * detected — flushing would discard the un-roundtrippable content.
    */
-  private async reloadTarget(target: MemoryTarget): Promise<string | null> {
-    const drift = await this.detectExternalDrift(target);
-    const fresh = dedupe(await readEntriesFile(this.pathFor(target)));
+  private async reloadTarget(target: MemoryTarget, signal?: AbortSignal): Promise<string | null> {
+    const drift = await this.detectExternalDrift(target, signal);
+    const fresh = dedupe(await readEntriesFile(this.pathFor(target), signal));
+    signal?.throwIfAborted();
     this.setEntries(target, fresh);
     return drift;
   }
 
-  private async detectExternalDrift(target: MemoryTarget): Promise<string | null> {
+  private async detectExternalDrift(
+    target: MemoryTarget,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     const p = this.pathFor(target);
     let raw: string;
     try {
-      raw = await fs.readFile(p, 'utf-8');
+      raw = await fs.readFile(p, { encoding: 'utf-8', signal });
     } catch (err: unknown) {
+      signal?.throwIfAborted();
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw new SafeToolError(
         'Memory read',
@@ -404,32 +423,46 @@ export class MemoryStore {
     const ts = Math.floor(Date.now() / 1000);
     const bakPath = `${p}.bak.${ts}`;
     try {
-      await fs.writeFile(bakPath, raw, { encoding: 'utf-8' });
+      await writeFileAtomic(bakPath, raw, { mode: 0o600, ...(signal ? { signal } : {}) });
     } catch {
+      signal?.throwIfAborted();
       return `${bakPath} (BACKUP FAILED — file unchanged on disk)`;
     }
     return bakPath;
   }
 
-  private async withFileLock<T>(target: MemoryTarget, fn: () => Promise<T>): Promise<T> {
+  private async withFileLock<T>(
+    target: MemoryTarget,
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    signal?.throwIfAborted();
     const lockTarget = this.pathFor(target);
     await fs.mkdir(this.dir, { recursive: true });
     // proper-lockfile requires the file to exist; create empty if missing.
     try {
       await fs.access(lockTarget);
     } catch {
+      signal?.throwIfAborted();
       try {
-        await fs.writeFile(lockTarget, '', { encoding: 'utf-8', flag: 'wx' });
+        await fs.writeFile(lockTarget, '', { encoding: 'utf-8', flag: 'wx', mode: 0o600, signal });
       } catch {
         /* race: another caller created it */
       }
     }
 
-    const release = await lockfile.lock(lockTarget, {
-      retries: { retries: 10, minTimeout: 50, maxTimeout: 500, factor: 1.5 },
-      stale: 30_000,
-    });
+    signal?.throwIfAborted();
+    const release = await lockfile
+      .lock(lockTarget, {
+        retries: { retries: 10, minTimeout: 50, maxTimeout: 500, factor: 1.5 },
+        stale: 30_000,
+      })
+      .catch((error: unknown) => {
+        signal?.throwIfAborted();
+        throw error;
+      });
     try {
+      signal?.throwIfAborted();
       return await fn();
     } finally {
       try {
@@ -449,11 +482,12 @@ function dedupe<T>(arr: T[]): T[] {
   return Array.from(new Set(arr));
 }
 
-async function readEntriesFile(p: string): Promise<string[]> {
+async function readEntriesFile(p: string, signal?: AbortSignal): Promise<string[]> {
   let raw: string;
   try {
-    raw = await fs.readFile(p, 'utf-8');
+    raw = await fs.readFile(p, { encoding: 'utf-8', signal });
   } catch (err: unknown) {
+    signal?.throwIfAborted();
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw new SafeToolError(
       'Memory read',
@@ -511,13 +545,24 @@ function driftError(filePath: string, bakPath: string): MemoryDriftError {
   };
 }
 
-export async function writeFileAtomic(target: string, content: string): Promise<void> {
+export async function writeFileAtomic(
+  target: string,
+  content: string,
+  { mode, signal }: { mode?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+  signal?.throwIfAborted();
   const dir = path.dirname(target);
   // ensure the dir exists synchronously before tempfile creation
   mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.mem_${randomBytes(6).toString('hex')}.tmp`);
+  const file = await fs.open(tmp, 'wx', mode);
   try {
-    await fs.writeFile(tmp, content, { encoding: 'utf-8' });
+    try {
+      await fs.writeFile(file, content, { encoding: 'utf-8', signal });
+    } finally {
+      await file.close();
+    }
+    signal?.throwIfAborted();
     await fs.rename(tmp, target);
   } catch (err) {
     try {

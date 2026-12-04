@@ -1,8 +1,10 @@
 /**
  * Dreaming state persistence — tracks when the last consolidation ran.
  */
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { open, readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { SafeToolError } from '@amaster.ai/pi-shared';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { writeFileAtomic } from './store.js';
@@ -18,15 +20,30 @@ export interface DreamingState {
   lastSessionCount: number;
 }
 
-const STATE_FILE = 'memories/dreaming-state.json';
+const MAX_EVIDENCE_STATE_BYTES = 32 * 1024;
 
-function statePath(memoryDir?: string): string {
-  return memoryDir ? join(memoryDir, 'dreaming-state.json') : join(resolveHome(), STATE_FILE);
+export function dreamProjectKey(sessionDir: string): string {
+  return createHash('sha256').update(resolve(sessionDir)).digest('hex');
 }
 
-export async function readDreamingState(memoryDir?: string): Promise<DreamingState> {
+function statePath(memoryDir?: string, evidenceProjectKey?: string): string {
+  const directory = memoryDir ?? join(resolveHome(), 'memories');
+  if (evidenceProjectKey === undefined) return join(directory, 'dreaming-state.json');
+  if (!/^[a-f0-9]{64}$/.test(evidenceProjectKey)) throw new Error('Invalid dreaming project key');
+  return join(directory, `.dreaming-evidence-${evidenceProjectKey}.json`);
+}
+
+export async function readDreamingState(
+  memoryDir?: string,
+  evidenceProjectKey?: string,
+  signal?: AbortSignal,
+): Promise<DreamingState> {
   try {
-    const raw = await readFile(statePath(memoryDir), 'utf-8');
+    const file = statePath(memoryDir, evidenceProjectKey);
+    const raw =
+      evidenceProjectKey === undefined
+        ? await readFile(file, 'utf-8')
+        : await readEvidenceState(file, signal);
     const state = JSON.parse(raw) as DreamingState | null;
     if (
       !state ||
@@ -57,6 +74,36 @@ export async function readDreamingState(memoryDir?: string): Promise<DreamingSta
   }
 }
 
-export async function writeDreamingState(state: DreamingState, memoryDir?: string): Promise<void> {
-  await writeFileAtomic(statePath(memoryDir), JSON.stringify(state, null, 2));
+async function readEvidenceState(path: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MAX_EVIDENCE_STATE_BYTES)
+      throw new Error('Invalid evidence checkpoint file');
+    const buffer = Buffer.alloc(MAX_EVIDENCE_STATE_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    signal?.throwIfAborted();
+    if (length > MAX_EVIDENCE_STATE_BYTES) throw new Error('Evidence checkpoint exceeds its limit');
+    return buffer.subarray(0, length).toString('utf-8');
+  } finally {
+    await file.close();
+  }
+}
+
+export async function writeDreamingState(
+  state: DreamingState,
+  memoryDir?: string,
+  { evidenceProjectKey, signal }: { evidenceProjectKey?: string; signal?: AbortSignal } = {},
+): Promise<void> {
+  await writeFileAtomic(statePath(memoryDir, evidenceProjectKey), JSON.stringify(state, null, 2), {
+    ...(evidenceProjectKey !== undefined ? { mode: 0o600 } : {}),
+    ...(signal ? { signal } : {}),
+  });
 }
