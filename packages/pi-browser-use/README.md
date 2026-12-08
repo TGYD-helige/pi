@@ -38,6 +38,8 @@ The MCP subprocess receives an allowlisted subset of the extension's environment
 
 Install the package and pi-coding-agent will automatically discover and load the extension. All browser tools are registered on `session_start`.
 
+A Sandbox image builder can call `buildSandboxToolCatalog(config)` and place the generated `sandbox-tool-catalog.json` beside the extension entry in the immutable image. Pi uses the catalog for retained WebSocket sessions with the same MCP version and tool profile, and discovers the tools live when the catalog is missing, invalid, or for a different profile. Browser operations still connect through the current execution's configured browser session.
+
 ```bash
 bun add @amaster.ai/pi-browser-use
 ```

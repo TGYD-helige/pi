@@ -36,6 +36,11 @@ import {
   type VisionModelConfig,
 } from './config.js';
 import { prepareBrowserProfile } from './profile.js';
+import {
+  createSandboxToolCatalog,
+  readSandboxToolCatalog,
+  type SandboxToolCatalog,
+} from './sandbox-tool-catalog.js';
 import { type ManagedBrowser, readBrowserSessionBinding } from './session-backend.js';
 import { BrowserSessionClient } from './session-client.js';
 import type { SessionAction } from './session-control.js';
@@ -544,6 +549,21 @@ function loadConfigFromFile(options?: PiSettingsOptions): BrowserUseConfig {
   return config;
 }
 
+/** Discover the packaged tool surface using the installed MCP version at image build time. */
+export async function buildSandboxToolCatalog(
+  config: BrowserUseConfig,
+): Promise<SandboxToolCatalog> {
+  const resolved = resolveConfig(config);
+  const { session: _session, ...discoveryConfig } = resolved;
+  const client = new DevToolsClient(discoveryConfig);
+  try {
+    const tools = await client.listAllTools();
+    return createSandboxToolCatalog(resolved, tools, await loadCategoryMap());
+  } finally {
+    await client.close();
+  }
+}
+
 /**
  * pi-coding-agent extension entry point.
  *
@@ -755,10 +775,14 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
   function discoverUpstreamTools(signal?: AbortSignal): Promise<void> {
     if (discovery) return discovery;
     const attempt = (async () => {
-      await registerUpstreamTools(signal);
+      if (!config || !client) throw new BrowserSessionError('The browser session is unavailable.');
+      const catalog = await readSandboxToolCatalog(config, signal);
+      const upstreamTools = catalog?.tools ?? (await client.listAllTools(signal));
+      signal?.throwIfAborted();
+      registerUpstreamTools(upstreamTools);
       toolGroups = buildGroups(
         [...upstreamToolNames].map((name) => name.slice(TOOL_PREFIX.length)),
-        await loadCategoryMap(),
+        catalog?.categories ?? (await loadCategoryMap()),
       );
       applyToolProfile();
     })().finally(() => {
@@ -787,11 +811,9 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
     }
   }
 
-  async function registerUpstreamTools(signal?: AbortSignal): Promise<void> {
+  function registerUpstreamTools(upstreamTools: Tool[]): void {
     // Inspect the host, since the extension's installed peer can be a different version.
     const nativeDiscovery = pi.getAllTools?.().some((tool) => 'exposure' in tool) ?? false;
-    if (!client) throw new BrowserSessionError('The browser session is unavailable.');
-    const upstreamTools = await client.listAllTools(signal);
 
     for (const tool of upstreamTools) {
       const prefixedName = `${TOOL_PREFIX}${tool.name}`;
