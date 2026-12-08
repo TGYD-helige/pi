@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { type Tool, ToolSchema } from '@modelcontextprotocol/sdk/types.js';
-import { type BrowserUseConfig, configToArgs } from './config.js';
+import { type BrowserUseConfig, buildSubprocessEnv, configToArgs } from './config.js';
 
 const require = createRequire(import.meta.url);
 const schema = 'pi.browser-use.sandbox-tool-catalog.v1';
@@ -17,13 +19,49 @@ export interface SandboxToolCatalog {
   categories: Record<string, string>;
 }
 
-function catalogProfile(config: BrowserUseConfig): string | undefined {
+async function upstreamConfigMayApply(config: BrowserUseConfig): Promise<boolean> {
+  const env = buildSubprocessEnv(process.env, config.envAllowlist, config.envBlocklist);
+  if (env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY) return false;
+
+  const windows = process.platform === 'win32';
+  const configHome = windows ? env.LOCALAPPDATA : env.XDG_CONFIG_HOME;
+  const homeKey = windows ? 'USERPROFILE' : 'HOME';
+  // If filtering changes the child's home, its fallback path may differ.
+  if (env[homeKey] !== process.env[homeKey]) return true;
+
+  // Chrome DevTools MCP checks plugin data first, then the global config.
+  const global =
+    windows && configHome
+      ? join(configHome, 'Google', 'cd4a', 'config.json')
+      : join(
+          !windows && configHome && isAbsolute(configHome)
+            ? configHome
+            : join(homedir(), '.config'),
+          'cd4a',
+          'config.json',
+        );
+  const paths = env.PLUGIN_DATA ? [join(env.PLUGIN_DATA, 'cd4a.config.json'), global] : [global];
+  const exists = await Promise.all(
+    paths.map(async (path) => {
+      try {
+        await lstat(path);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+      }
+    }),
+  );
+  return exists.some(Boolean);
+}
+
+async function catalogProfile(config: BrowserUseConfig): Promise<string | undefined> {
   if (
     !config.session?.enabled ||
     config.sessionMode !== 'existing' ||
     !config.wsEndpoint ||
     config.wsHeaders ||
-    config.extraArgs?.some((arg) => arg !== '--allow-unrestricted-paths')
+    config.extraArgs?.some((arg) => arg !== '--allow-unrestricted-paths') ||
+    (await upstreamConfigMayApply(config))
   )
     return undefined;
   const manifest: unknown = require('chrome-devtools-mcp/package.json');
@@ -42,12 +80,12 @@ function catalogProfile(config: BrowserUseConfig): string | undefined {
     .digest('hex');
 }
 
-export function createSandboxToolCatalog(
+export async function createSandboxToolCatalog(
   config: BrowserUseConfig,
   tools: Tool[],
   categories: Record<string, string>,
-): SandboxToolCatalog {
-  const profile = catalogProfile(config);
+): Promise<SandboxToolCatalog> {
+  const profile = await catalogProfile(config);
   if (!profile)
     throw new Error('A retained Sandbox browser with a fixed tool profile is required.');
   const catalog = { schema, profile, tools, categories } satisfies SandboxToolCatalog;
@@ -78,7 +116,7 @@ export async function readSandboxToolCatalog(
         data.schema !== schema ||
         !('profile' in data) ||
         typeof data.profile !== 'string' ||
-        data.profile !== catalogProfile(config) ||
+        data.profile !== (await catalogProfile(config)) ||
         !('tools' in data) ||
         !('categories' in data) ||
         !data.categories ||

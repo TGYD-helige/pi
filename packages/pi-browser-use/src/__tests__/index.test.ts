@@ -341,6 +341,40 @@ describe('browserUseExtension', () => {
       });
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'uses live discovery when an upstream XDG config is present',
+      async () => {
+        const fixture = await import('node:fs/promises');
+        const root = await fixture.mkdtemp(join(tmpdir(), 'pi-browser-mcp-config-'));
+        const previous = process.env.XDG_CONFIG_HOME;
+        try {
+          process.env.XDG_CONFIG_HOME = root;
+          const catalog = JSON.stringify(await buildSandboxToolCatalog(packagedBrowser));
+          await fixture.mkdir(join(root, 'cd4a'));
+          await fixture.writeFile(join(root, 'cd4a', 'config.json'), '{"categoryNetwork":false}');
+          mockListAllTools.mockClear();
+          await withPackagedCatalog(catalog, async () => {
+            vi.mocked(fs.readFileSync).mockReturnValue(
+              JSON.stringify({ 'pi-browser-use': packagedBrowser }),
+            );
+            try {
+              await startExtension();
+              expect(mockListAllTools).toHaveBeenCalledOnce();
+            } finally {
+              await shutdownExtension();
+            }
+          });
+          await expect(buildSandboxToolCatalog(packagedBrowser)).rejects.toThrow(
+            'fixed tool profile',
+          );
+        } finally {
+          if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+          else process.env.XDG_CONFIG_HOME = previous;
+          await fixture.rm(root, { recursive: true, force: true });
+        }
+      },
+    );
+
     it.each([
       'different profile',
       'malformed file',

@@ -558,7 +558,7 @@ export async function buildSandboxToolCatalog(
   const client = new DevToolsClient(discoveryConfig);
   try {
     const tools = await client.listAllTools();
-    return createSandboxToolCatalog(resolved, tools, await loadCategoryMap());
+    return await createSandboxToolCatalog(resolved, tools, await loadCategoryMap());
   } finally {
     await client.close();
   }
