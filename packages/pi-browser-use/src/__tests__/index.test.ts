@@ -293,112 +293,120 @@ describe('browserUseExtension', () => {
   });
 
   describe('tool registration (session_start)', () => {
-    const packagedBrowser = {
-      sessionMode: 'existing' as const,
-      wsEndpoint: 'ws://127.0.0.1:9222/unavailable',
-      extraArgs: ['--allow-unrestricted-paths'],
-      session: { enabled: true, key: 'fixture-browser', retentionMs: 60_000 },
-    };
+    describe('packaged tool catalogs', () => {
+      let upstreamConfigRoot: string;
 
-    async function withPackagedCatalog(catalog: string, test: () => Promise<void>) {
-      const fixture = await import('node:fs/promises');
-      const dir = await fixture.mkdtemp(join(tmpdir(), 'pi-browser-catalog-'));
-      const file = join(dir, 'sandbox-tool-catalog.json');
-      try {
-        await fixture.writeFile(file, catalog);
-        const handle = await fixture.open(file, 'r');
-        vi.mocked(fixture.open).mockResolvedValueOnce(handle);
-        await test();
-      } finally {
-        await fixture.rm(dir, { recursive: true, force: true });
-      }
-    }
-
-    it('registers packaged browser tools before connecting and connects when the tool is used', async () => {
-      const catalog = JSON.stringify(await buildSandboxToolCatalog(packagedBrowser));
-      mockListAllTools.mockClear();
-      await withPackagedCatalog(catalog, async () => {
-        const config = { ...packagedBrowser, wsEndpoint: 'ws://127.0.0.1:9223/execution' };
-        vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ 'pi-browser-use': config }));
-        const connect = vi.spyOn(BrowserSessionClient.prototype, 'connect').mockResolvedValue();
-        const call = vi.spyOn(BrowserSessionClient.prototype, 'callTool').mockResolvedValue({
-          content: [{ type: 'text', text: 'Tool result' }],
-        });
-        try {
-          await startExtension();
-          expect(registeredTools.has('browser_click')).toBe(true);
-          expect(mockListAllTools).not.toHaveBeenCalled();
-          expect(connect).not.toHaveBeenCalled();
-          const signal = new AbortController().signal;
-          await registeredTools
-            .get('browser_click')!
-            .execute('id', { pageId: 1 }, signal, undefined, {});
-          expect(connect).toHaveBeenCalled();
-          expect(call).toHaveBeenCalledWith('click', { pageId: 1 }, signal);
-        } finally {
-          await shutdownExtension();
-        }
-      });
-    });
-
-    it.skipIf(process.platform === 'win32')(
-      'uses live discovery when an upstream XDG config is present',
-      async () => {
+      beforeEach(async () => {
         const fixture = await import('node:fs/promises');
         const root = await fixture.mkdtemp(join(tmpdir(), 'pi-browser-mcp-config-'));
-        const previous = process.env.XDG_CONFIG_HOME;
-        try {
-          process.env.XDG_CONFIG_HOME = root;
-          const catalog = JSON.stringify(await buildSandboxToolCatalog(packagedBrowser));
-          await fixture.mkdir(join(root, 'cd4a'));
-          await fixture.writeFile(join(root, 'cd4a', 'config.json'), '{"categoryNetwork":false}');
-          mockListAllTools.mockClear();
-          await withPackagedCatalog(catalog, async () => {
-            vi.mocked(fs.readFileSync).mockReturnValue(
-              JSON.stringify({ 'pi-browser-use': packagedBrowser }),
-            );
-            try {
-              await startExtension();
-              expect(mockListAllTools).toHaveBeenCalledOnce();
-            } finally {
-              await shutdownExtension();
-            }
-          });
-          await expect(buildSandboxToolCatalog(packagedBrowser)).rejects.toThrow(
-            'fixed tool profile',
-          );
-        } finally {
-          if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
-          else process.env.XDG_CONFIG_HOME = previous;
+        upstreamConfigRoot = root;
+        vi.stubEnv(process.platform === 'win32' ? 'LOCALAPPDATA' : 'XDG_CONFIG_HOME', root);
+        return async () => {
+          vi.unstubAllEnvs();
           await fixture.rm(root, { recursive: true, force: true });
-        }
-      },
-    );
+        };
+      });
 
-    it.each([
-      'different profile',
-      'malformed file',
-    ])('uses live discovery for a %s', async (reason) => {
-      const catalog =
-        reason === 'malformed file'
-          ? '{"schema":'
-          : JSON.stringify(
-              await buildSandboxToolCatalog({ ...packagedBrowser, categoryNetwork: false }),
-            );
-      mockListAllTools.mockClear();
-      await withPackagedCatalog(catalog, async () => {
-        vi.mocked(fs.readFileSync).mockReturnValue(
-          JSON.stringify({ 'pi-browser-use': packagedBrowser }),
-        );
+      const packagedBrowser = {
+        sessionMode: 'existing' as const,
+        wsEndpoint: 'ws://127.0.0.1:9222/unavailable',
+        extraArgs: ['--allow-unrestricted-paths'],
+        session: { enabled: true, key: 'fixture-browser', retentionMs: 60_000 },
+      };
+
+      async function withPackagedCatalog(catalog: string, test: () => Promise<void>) {
+        const fixture = await import('node:fs/promises');
+        const dir = await fixture.mkdtemp(join(tmpdir(), 'pi-browser-catalog-'));
+        const file = join(dir, 'sandbox-tool-catalog.json');
         try {
-          await startExtension();
-          expect(mockListAllTools).toHaveBeenCalledOnce();
-          expect(registeredTools.has('browser_click')).toBe(true);
+          await fixture.writeFile(file, catalog);
+          const handle = await fixture.open(file, 'r');
+          vi.mocked(fixture.open).mockResolvedValueOnce(handle);
+          await test();
         } finally {
-          await shutdownExtension();
+          await fixture.rm(dir, { recursive: true, force: true });
         }
+      }
+
+      it('registers packaged browser tools before connecting and connects when the tool is used', async () => {
+        const catalog = JSON.stringify(await buildSandboxToolCatalog(packagedBrowser));
+        mockListAllTools.mockClear();
+        await withPackagedCatalog(catalog, async () => {
+          const config = { ...packagedBrowser, wsEndpoint: 'ws://127.0.0.1:9223/execution' };
+          vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ 'pi-browser-use': config }));
+          const connect = vi.spyOn(BrowserSessionClient.prototype, 'connect').mockResolvedValue();
+          const call = vi.spyOn(BrowserSessionClient.prototype, 'callTool').mockResolvedValue({
+            content: [{ type: 'text', text: 'Tool result' }],
+          });
+          try {
+            await startExtension();
+            expect(registeredTools.has('browser_click')).toBe(true);
+            expect(mockListAllTools).not.toHaveBeenCalled();
+            expect(connect).not.toHaveBeenCalled();
+            const signal = new AbortController().signal;
+            await registeredTools
+              .get('browser_click')!
+              .execute('id', { pageId: 1 }, signal, undefined, {});
+            expect(connect).toHaveBeenCalled();
+            expect(call).toHaveBeenCalledWith('click', { pageId: 1 }, signal);
+          } finally {
+            await shutdownExtension();
+          }
+        });
+      });
+
+      it('uses live discovery when an upstream config is present', async () => {
+        const fixture = await import('node:fs/promises');
+        const catalog = JSON.stringify(await buildSandboxToolCatalog(packagedBrowser));
+        const configDirectory =
+          process.platform === 'win32'
+            ? join(upstreamConfigRoot, 'Google', 'cd4a')
+            : join(upstreamConfigRoot, 'cd4a');
+        await fixture.mkdir(configDirectory, { recursive: true });
+        await fixture.writeFile(join(configDirectory, 'config.json'), '{"categoryNetwork":false}');
+        mockListAllTools.mockClear();
+        await withPackagedCatalog(catalog, async () => {
+          vi.mocked(fs.readFileSync).mockReturnValue(
+            JSON.stringify({ 'pi-browser-use': packagedBrowser }),
+          );
+          try {
+            await startExtension();
+            expect(mockListAllTools).toHaveBeenCalledOnce();
+          } finally {
+            await shutdownExtension();
+          }
+        });
+        await expect(buildSandboxToolCatalog(packagedBrowser)).rejects.toThrow(
+          'fixed tool profile',
+        );
+      });
+
+      it.each([
+        'different profile',
+        'malformed file',
+      ])('uses live discovery for a %s', async (reason) => {
+        const catalog =
+          reason === 'malformed file'
+            ? '{"schema":'
+            : JSON.stringify(
+                await buildSandboxToolCatalog({ ...packagedBrowser, categoryNetwork: false }),
+              );
+        mockListAllTools.mockClear();
+        await withPackagedCatalog(catalog, async () => {
+          vi.mocked(fs.readFileSync).mockReturnValue(
+            JSON.stringify({ 'pi-browser-use': packagedBrowser }),
+          );
+          try {
+            await startExtension();
+            expect(mockListAllTools).toHaveBeenCalledOnce();
+            expect(registeredTools.has('browser_click')).toBe(true);
+          } finally {
+            await shutdownExtension();
+          }
+        });
       });
     });
+
     it('keeps the session usable when startup discovery fails and retries on demand', async () => {
       mockListAllTools.mockRejectedValueOnce(new Error('spawn chrome-devtools-mcp ENOENT'));
       const notify = vi.fn();
