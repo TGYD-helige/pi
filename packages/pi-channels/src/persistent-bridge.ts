@@ -189,6 +189,7 @@ export class PersistentFeishuBridge {
 
   private lockHandle: BridgeLockHandle | null = null;
   private stopController: AbortController | null = null;
+  private stopPromise: Promise<void> | null = null;
   private running = false;
   private activeCount = 0;
   private duplicatesSkipped = 0;
@@ -268,7 +269,18 @@ export class PersistentFeishuBridge {
   }
 
   async stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
     if (!this.running && !this.lockHandle) return;
+    const pendingStop = this.performStop().finally(() => {
+      if (this.stopPromise === pendingStop) {
+        this.stopPromise = null;
+      }
+    });
+    this.stopPromise = pendingStop;
+    return pendingStop;
+  }
+
+  private async performStop(): Promise<void> {
     this.running = false;
     this.stopController?.abort();
 
@@ -833,15 +845,19 @@ export function createPersistentFeishuBridgeFromConfig(
   if (feishuConfig.eventMode === 'off') {
     throw new Error(`Feishu adapter "${adapterName}" has eventMode="off" and cannot listen.`);
   }
-  const adapter = createFeishuAdapter(
-    feishuConfig,
-    options.log
-      ? {
-          log: (event, data, level) =>
-            options.log?.(event, data, level === 'ERROR' || level === 'WARN' ? level : 'INFO'),
-        }
-      : {},
-  );
+  const adapter = createFeishuAdapter(feishuConfig, {
+    log: (event, data, level) => {
+      const normalized: PersistentBridgeLogLevel =
+        level === 'ERROR' || level === 'WARN' ? level : 'INFO';
+      if (options.log) {
+        options.log(event, data, normalized);
+        return;
+      }
+      if (normalized === 'ERROR' || process.env.DEBUG?.includes('pi-channels')) {
+        console.error('[pi-channels]', event, sanitizeAdapterLogData(adapterName, data));
+      }
+    },
+  });
   const stateDir = defaultPersistentStateDir(cwd, options.stateDir ?? config.bridge?.stateDir, {
     projectTrusted,
   });
@@ -854,6 +870,18 @@ export function createPersistentFeishuBridgeFromConfig(
     ...(options.worker ? { worker: options.worker } : {}),
     ...(options.log ? { log: options.log } : {}),
   });
+}
+
+function sanitizeAdapterLogData(
+  adapterName: string,
+  data?: Record<string, unknown>,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = { adapter: adapterName };
+  if (!data) return safe;
+  for (const key of ['code', 'messageId', 'eventId', 'chatId', 'messageType', 'status'] as const) {
+    if (data[key] !== undefined) safe[key] = data[key];
+  }
+  return safe;
 }
 
 function nonEmptyString(value: unknown): string | undefined {

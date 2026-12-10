@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { PersistentFeishuStateStore } from '../persistent-state.js';
+import { acquireBridgeLock, PersistentFeishuStateStore } from '../persistent-state.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
 
@@ -730,10 +730,22 @@ describe('piChannelsExtension', () => {
       // Neither the persistent Feishu adapter nor the outgoing-only webhook starts listening.
       expect(startListeningSpy).not.toHaveBeenCalled();
 
-      // channel:ensure-listening must also honor persistent delegation.
+      // channel:ensure-listening must also honor persistent delegation, even when a caller
+      // passes a scoped config omitting `bridge`.
       const ensureResult = await new Promise((resolveCb) => {
         events.get('channel:ensure-listening')?.({
           adapter: 'feishu-ops',
+          config: {
+            adapters: {
+              'feishu-ops': {
+                type: 'feishu',
+                appId: 'cli_test',
+                appSecret: 'sec_test',
+                eventMode: 'websocket',
+              },
+            },
+            routes: {},
+          },
           cwd,
           callback: resolveCb,
         });
@@ -741,9 +753,11 @@ describe('piChannelsExtension', () => {
       expect(startListeningSpy).not.toHaveBeenCalled();
       expect(ensureResult).toEqual({ ok: true });
 
-      // Binding without explicit file inherits current session; explicit file keeps its own sessionId.
+      // Binding without explicit file inherits current session; explicit file preserves spaces.
       await commands.get('channel')?.handler('bridge bind oc_demo_chat', ctx);
-      await commands.get('channel')?.handler('bridge bind oc_other_chat other.jsonl', ctx);
+      await commands
+        .get('channel')
+        ?.handler('bridge bind oc_other_chat My Workspace/other.jsonl', ctx);
       const store = new PersistentFeishuStateStore(stateDir);
       const afterBind = await store.read();
       expect(afterBind.bindings.oc_demo_chat).toMatchObject({
@@ -754,7 +768,7 @@ describe('piChannelsExtension', () => {
       expect(afterBind.bindings.oc_other_chat).toMatchObject({
         chatId: 'oc_other_chat',
         sessionId: 'oc_other_chat',
-        sessionFile: join(cwd, 'other.jsonl'),
+        sessionFile: join(cwd, 'My Workspace', 'other.jsonl'),
       });
 
       await commands.get('channel')?.handler('bridge status', ctx);
@@ -775,6 +789,62 @@ describe('piChannelsExtension', () => {
       const afterUnbind = await store.read();
       expect(afterUnbind.bindings.oc_demo_chat).toBeUndefined();
     } finally {
+      startListeningSpy.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test('default cli mode skips Feishu when a live persistent lock exists while still starting sibling bidirectional adapters', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-live-'));
+    const stateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-live-state-'));
+    const { ChannelRegistry } = await import('../registry.js');
+    const startListeningSpy = vi
+      .spyOn(ChannelRegistry.prototype, 'startListening')
+      .mockResolvedValue(undefined);
+    const lock = await acquireBridgeLock({
+      stateDir,
+      cwd,
+      adapterName: 'feishu',
+      pid: process.pid,
+    });
+    try {
+      vi.mocked(configModule.loadChannelConfig).mockReturnValue({
+        adapters: {
+          feishu: {
+            type: 'feishu',
+            appId: 'cli_test',
+            appSecret: 'sec_test',
+            eventMode: 'websocket',
+          },
+          dingtalk: {
+            type: 'dingtalk',
+            clientId: 'dt_id',
+            clientSecret: 'dt_secret',
+          },
+        },
+        routes: {},
+        bridge: {
+          enabled: true,
+          stateDir,
+        },
+      });
+
+      piChannelsExtension(mockPi as never);
+      const ctx = {
+        cwd,
+        isProjectTrusted: () => true,
+        ui: {
+          notify: vi.fn(),
+          setStatus: vi.fn(),
+        },
+      };
+
+      await handlers.get('session_start')?.({}, ctx);
+      expect(startListeningSpy).toHaveBeenCalledTimes(1);
+      expect(startListeningSpy).toHaveBeenCalledWith('dingtalk');
+    } finally {
+      await lock.release();
       startListeningSpy.mockRestore();
       rmSync(cwd, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

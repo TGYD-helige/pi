@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -514,6 +514,12 @@ describe('PersistentFeishuBridge', () => {
     await expect(store.read()).rejects.toThrow(/malformed JSON/);
     await expect(store.update(() => {})).rejects.toThrow(/malformed JSON/);
     expect(readFileSync(store.statePath, 'utf-8')).toBe('{corrupt json');
+
+    const malformedFields = '{"version":1,"bindings":[],"deliveries":null}';
+    writeFileSync(store.statePath, malformedFields, 'utf-8');
+    await expect(store.read()).rejects.toThrow(/malformed "bindings" field/);
+    await expect(store.update(() => {})).rejects.toThrow(/malformed "bindings" field/);
+    expect(readFileSync(store.statePath, 'utf-8')).toBe(malformedFields);
   });
 
   it('exercises defaultPiCliSessionWorker against a real subprocess executable and pre-aborted signal', async () => {
@@ -661,18 +667,65 @@ describe('PersistentFeishuBridge', () => {
       await bridge.stop();
     }
 
-    // Verify bin symlink execution of the built CLI script.
+    // Concurrent stop() calls must coalesce onto one in-flight shutdown so the adapter
+    // is not torn down while the active turn is still draining.
+    let releaseTurn!: () => void;
+    let turnRunning = false;
+    let adapterStoppedWhileRunning = false;
+    let stopCalls = 0;
+    let stopHandler: OnIncomingMessage | null = null;
+    const stopTestAdapter: ChannelAdapter = {
+      direction: 'bidirectional',
+      async start(onMessage) {
+        stopHandler = onMessage;
+      },
+      async stop() {
+        stopCalls++;
+        if (turnRunning) adapterStoppedWhileRunning = true;
+      },
+      async send() {},
+    };
+    const concurrentStopBridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir: makeTempDir('pi-channels-stop-state-'),
+      adapter: stopTestAdapter,
+      shutdownTimeoutMs: 5_000,
+      worker: {
+        runTurn: async () => {
+          turnRunning = true;
+          await new Promise<void>((r) => {
+            releaseTurn = r;
+          });
+          turnRunning = false;
+          return { ok: true, response: 'done' };
+        },
+      },
+    });
+    await concurrentStopBridge.start();
+    await stopHandler!(feishuMessage({ chatId: 'oc_stop', messageId: 'om_stop_1', text: 'run' }));
+    await vi.waitFor(() => expect(turnRunning).toBe(true));
+    const stopA = concurrentStopBridge.stop();
+    const stopB = concurrentStopBridge.stop();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(adapterStoppedWhileRunning).toBe(false);
+    expect(stopCalls).toBe(0);
+    releaseTurn();
+    await Promise.all([stopA, stopB]);
+    expect(adapterStoppedWhileRunning).toBe(false);
+    expect(stopCalls).toBe(1);
+
+    // Verify bin symlink execution of the built CLI script via stderr usage output.
     const distCli = fileURLToPath(new URL('../../dist/persistent-bridge-cli.js', import.meta.url));
     if (existsSync(distCli)) {
       const binDir = makeTempDir('pi-channels-symlink-bin-');
       const symlinkPath = join(binDir, 'pi-channels-bridge');
       symlinkSync(distCli, symlinkPath);
-      const output = execFileSync(process.execPath, [symlinkPath, '--help'], {
+      const res = spawnSync(process.execPath, [symlinkPath, '--help'], {
         encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'pipe'],
       });
-      // --help writes usage to stderr; ensure process exited 0 cleanly.
-      expect(output).toBe('');
+      expect(res.status).toBe(0);
+      expect(res.stdout).toBe('');
+      expect(res.stderr).toContain('Usage: pi-channels-bridge');
     }
   });
 

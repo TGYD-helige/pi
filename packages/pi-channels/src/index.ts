@@ -271,8 +271,11 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         const config = loadChannelConfig(ctx.cwd, projectTrusted);
         const persistent = await resolvePersistentBridgeInfo(config, ctx.cwd, projectTrusted);
         if (tokens[1] === 'bind') {
-          const chatId = tokens[2]?.trim();
-          const explicitFile = tokens[3]?.trim();
+          const bindMatch = (args ?? '')
+            .trim()
+            .match(/^bridge\s+bind(?:\s+(\S+)(?:\s+([\s\S]+))?)?$/);
+          const chatId = bindMatch?.[1]?.trim();
+          const explicitFile = bindMatch?.[2]?.trim();
           const sessionManager = (
             ctx as ExtensionContext & {
               sessionManager?: {
@@ -694,7 +697,24 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     const targetCwd = cwd?.trim() || sessionCwd;
     const sameWorkspace = !currentCtx || resolve(targetCwd) === resolve(currentCtx.cwd);
     const projectTrusted = sameWorkspace && isProjectTrusted(currentCtx);
-    const effectiveConfig = config ?? loadChannelConfig(targetCwd, projectTrusted);
+    let effectiveConfig: ChannelConfig;
+    if (!config) {
+      effectiveConfig = loadChannelConfig(targetCwd, projectTrusted);
+    } else if (
+      config.bridge?.mode !== undefined &&
+      config.bridge.persistentAdapter !== undefined &&
+      config.bridge.stateDir !== undefined
+    ) {
+      effectiveConfig = config;
+    } else {
+      const loaded = loadChannelConfig(targetCwd, projectTrusted);
+      effectiveConfig = {
+        ...config,
+        ...(loaded.bridge || config.bridge
+          ? { bridge: { ...loaded.bridge, ...config.bridge } }
+          : {}),
+      };
+    }
     const persistent = await resolvePersistentBridgeInfo(
       effectiveConfig,
       targetCwd,

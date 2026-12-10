@@ -110,6 +110,21 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function parseObjectField<T>(
+  record: Record<string, unknown>,
+  field: string,
+  path: string,
+): Record<string, T> {
+  const value = record[field];
+  if (value === undefined) return {};
+  if (!isObjectRecord(value)) {
+    throw new Error(
+      `Persistent bridge state file "${path}" has malformed "${field}" field; refusing to overwrite it.`,
+    );
+  }
+  return value as Record<string, T>;
+}
+
 function parseState(raw: string, path: string): PersistentBridgeState {
   let parsed: unknown;
   try {
@@ -124,15 +139,14 @@ function parseState(raw: string, path: string): PersistentBridgeState {
       `Persistent bridge state file "${path}" must contain a JSON object; refusing to overwrite it.`,
     );
   }
-  const bindings = isObjectRecord(parsed.bindings)
-    ? (parsed.bindings as Record<string, PersistentSessionBinding>)
-    : {};
-  const deliveries = isObjectRecord(parsed.deliveries)
-    ? (parsed.deliveries as Record<string, PersistentDeliveryRecord>)
-    : {};
-  const seenEventIds = isObjectRecord(parsed.seenEventIds)
-    ? (parsed.seenEventIds as Record<string, string>)
-    : {};
+  if (parsed.version !== undefined && typeof parsed.version !== 'number') {
+    throw new Error(
+      `Persistent bridge state file "${path}" has malformed "version" field; refusing to overwrite it.`,
+    );
+  }
+  const bindings = parseObjectField<PersistentSessionBinding>(parsed, 'bindings', path);
+  const deliveries = parseObjectField<PersistentDeliveryRecord>(parsed, 'deliveries', path);
+  const seenEventIds = parseObjectField<string>(parsed, 'seenEventIds', path);
   return {
     ...parsed,
     version: typeof parsed.version === 'number' ? parsed.version : PERSISTENT_STATE_VERSION,
@@ -199,29 +213,52 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function readLockMetadata(lockPath: string): Promise<BridgeLockMetadata | undefined> {
+type LockReadResult =
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+  | { status: 'corrupt'; linkedAtMs: number }
+  | { status: 'valid'; metadata: BridgeLockMetadata };
+
+async function readLockMetadata(lockPath: string): Promise<LockReadResult> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    const raw = await readFile(lockPath, 'utf-8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (!isObjectRecord(parsed)) return undefined;
-    if (
-      typeof parsed.pid !== 'number' ||
-      typeof parsed.nonce !== 'string' ||
-      typeof parsed.startedAt !== 'string' ||
-      typeof parsed.cwd !== 'string' ||
-      typeof parsed.adapterName !== 'string'
-    ) {
-      return undefined;
+    handle = await open(lockPath, fsConstants.O_RDONLY);
+    const info = await handle.stat();
+    const raw = await handle.readFile('utf-8');
+    // POSIX link(2) updates ctime even when the temp file keeps an older mtime.
+    const linkedAtMs = Math.max(info.mtimeMs, info.ctimeMs);
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!isObjectRecord(parsed)) return { status: 'corrupt', linkedAtMs };
+      if (
+        typeof parsed.pid !== 'number' ||
+        typeof parsed.nonce !== 'string' ||
+        typeof parsed.startedAt !== 'string' ||
+        typeof parsed.cwd !== 'string' ||
+        typeof parsed.adapterName !== 'string'
+      ) {
+        return { status: 'corrupt', linkedAtMs };
+      }
+      return {
+        status: 'valid',
+        metadata: {
+          pid: parsed.pid,
+          nonce: parsed.nonce,
+          startedAt: parsed.startedAt,
+          cwd: parsed.cwd,
+          adapterName: parsed.adapterName,
+        },
+      };
+    } catch {
+      return { status: 'corrupt', linkedAtMs };
     }
-    return {
-      pid: parsed.pid,
-      nonce: parsed.nonce,
-      startedAt: parsed.startedAt,
-      cwd: parsed.cwd,
-      adapterName: parsed.adapterName,
-    };
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { status: 'missing' };
+    }
+    return { status: 'unreadable' };
+  } finally {
+    if (handle) await handle.close().catch(() => undefined);
   }
 }
 
@@ -231,20 +268,18 @@ export async function inspectBridgeLock(
   checkAlive: (pid: number) => boolean = isProcessAlive,
 ): Promise<BridgeLockInspection> {
   const lockPath = persistentLockFilePath(stateDir, adapterName);
-  try {
-    await stat(lockPath);
-  } catch {
+  const result = await readLockMetadata(lockPath);
+  if (result.status === 'missing') {
     return { running: false, stale: false };
   }
-  const metadata = await readLockMetadata(lockPath);
-  if (!metadata) {
-    return { running: false, stale: true };
+  if (result.status !== 'valid') {
+    return { running: false, stale: result.status === 'corrupt' };
   }
-  const alive = checkAlive(metadata.pid);
+  const alive = checkAlive(result.metadata.pid);
   return {
     running: alive,
     stale: !alive,
-    metadata,
+    metadata: result.metadata,
   };
 }
 
@@ -293,7 +328,11 @@ async function tryLinkPreparedLock(tempPath: string, lockPath: string): Promise<
 
 async function releaseOwnedLock(lockPath: string, owner: BridgeLockMetadata): Promise<void> {
   const current = await readLockMetadata(lockPath);
-  if (current && current.pid === owner.pid && current.nonce === owner.nonce) {
+  if (
+    current.status === 'valid' &&
+    current.metadata.pid === owner.pid &&
+    current.metadata.nonce === owner.nonce
+  ) {
     await rm(lockPath, { force: true }).catch(() => undefined);
   }
 }
@@ -309,9 +348,19 @@ async function tryReclaimStaleLock(
   corruptGraceMs: number,
 ): Promise<{ reclaimed: boolean; liveOwner?: BridgeLockMetadata }> {
   const existing = await readLockMetadata(lockPath);
-  if (existing && checkAlive(existing.pid)) {
-    return { reclaimed: false, liveOwner: existing };
+  if (existing.status === 'missing') {
+    return { reclaimed: true };
   }
+  if (existing.status === 'unreadable') {
+    return { reclaimed: false };
+  }
+  if (existing.status === 'valid' && checkAlive(existing.metadata.pid)) {
+    return { reclaimed: false, liveOwner: existing.metadata };
+  }
+  if (existing.status === 'corrupt' && Date.now() - existing.linkedAtMs < corruptGraceMs) {
+    return { reclaimed: false };
+  }
+
   const reclaimPath = `${lockPath}.reclaim`;
   let guard: Awaited<ReturnType<typeof open>> | undefined;
   try {
@@ -326,7 +375,7 @@ async function tryReclaimStaleLock(
     if (guard) await guard.close().catch(() => undefined);
     if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
       const info = await stat(reclaimPath).catch(() => undefined);
-      if (info && Date.now() - info.mtimeMs >= corruptGraceMs) {
+      if (info && Date.now() - Math.max(info.mtimeMs, info.ctimeMs) >= corruptGraceMs) {
         await rm(reclaimPath, { force: true }).catch(() => undefined);
       }
       return { reclaimed: false };
@@ -336,15 +385,18 @@ async function tryReclaimStaleLock(
 
   try {
     const current = await readLockMetadata(lockPath);
-    if (current && checkAlive(current.pid)) {
-      return { reclaimed: false, liveOwner: current };
+    if (current.status === 'missing') {
+      // Lock was released before we entered the guard; do not unlink in case a new owner links next.
+      return { reclaimed: true };
     }
-    if (!current) {
-      const info = await stat(lockPath).catch(() => undefined);
-      if (!info) return { reclaimed: true };
-      if (Date.now() - info.mtimeMs < corruptGraceMs) {
-        return { reclaimed: false };
-      }
+    if (current.status === 'unreadable') {
+      return { reclaimed: false };
+    }
+    if (current.status === 'valid' && checkAlive(current.metadata.pid)) {
+      return { reclaimed: false, liveOwner: current.metadata };
+    }
+    if (current.status === 'corrupt' && Date.now() - current.linkedAtMs < corruptGraceMs) {
+      return { reclaimed: false };
     }
     await rm(lockPath, { force: true });
     return { reclaimed: true };
