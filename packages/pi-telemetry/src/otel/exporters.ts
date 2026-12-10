@@ -6,6 +6,7 @@ import type {
   JsonValue,
   RuntimeLifecycleEvent,
   RuntimeLlmGenerationEvent,
+  RuntimeLlmUsage,
   RuntimeToolEvent,
 } from '@amaster.ai/pi-shared';
 import { LangfuseSpanProcessor } from '@langfuse/otel';
@@ -34,6 +35,10 @@ import type {
   RuntimeLlmStreamEvent,
   RuntimeTelemetryEvent,
   TelemetryRequestContext,
+  TelemetrySpanLookupOptions,
+  UpstreamAttributeValue,
+  UpstreamSpanAttributes,
+  UpstreamTelemetrySpan,
 } from '../index.js';
 import {
   chatInputLifecycleOutput,
@@ -60,6 +65,10 @@ import { FILTERABLE_METADATA_KEYS } from '../langfuse/types.js';
 import { parsePositiveInteger } from '../parse.js';
 import { createPhoenixSpanExporter } from '../phoenix/exporter.js';
 import {
+  createOtelParentTelemetrySpan,
+  type OtelTelemetryAdapterHooks,
+} from './telemetry-adapter.js';
+import {
   DEFAULT_FLUSH_AT,
   DEFAULT_FLUSH_INTERVAL_MS,
   MAX_CLOSE_MS,
@@ -69,6 +78,7 @@ import {
 import {
   applyTelemetryRedaction,
   assertNever,
+  compactSessionId,
   isLlmGenerationEvent,
   isLlmStreamEvent,
   isToolEvent,
@@ -424,6 +434,187 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
     const span = this.findToolSpan(sessionId, toolCallId);
     const context = span ? this.launchContexts.get(span) : undefined;
     return context ? { ...context } : undefined;
+  }
+
+  getTelemetrySpan(options: TelemetrySpanLookupOptions): UpstreamTelemetrySpan {
+    const toolParent = options.parentToolCallId
+      ? this.findToolSpan(options.sessionId, options.parentToolCallId)
+      : undefined;
+    const subagentParent = options.parentSessionId
+      ? this.openSpans.get(`subagent:${options.sessionId}`)
+      : undefined;
+    const chatParent = this.openSpans.get(
+      chatSpanKey({
+        sessionId: options.sessionId,
+        ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+      }),
+    );
+    const parentContext =
+      parentContextOf(toolParent ?? subagentParent ?? chatParent) ??
+      remoteParentContext() ??
+      contextFromTraceparent(this.requestContext.traceparent) ??
+      ROOT_CONTEXT;
+
+    const rootSessionId = compactSessionId(options.parentSessionId ?? options.sessionId);
+    const producer =
+      typeof options.producer === 'string' && options.producer.trim()
+        ? options.producer.trim().slice(0, 40)
+        : undefined;
+    const operation =
+      typeof options.operation === 'string' && options.operation.trim()
+        ? options.operation.trim().slice(0, 64)
+        : undefined;
+    const traceId = options.traceId;
+    const taskRunId = options.taskRunId;
+
+    const sanitizeUpstreamAttributes = (attributes: UpstreamSpanAttributes): Attributes => {
+      const filtered: JsonObject = {};
+      for (const [key, value] of Object.entries(attributes)) {
+        if (value === undefined) continue;
+        if (this.config.includePayloads !== true && isPayloadAttributeKey(key)) continue;
+        filtered[key] = value as JsonValue;
+      }
+      if (Object.keys(filtered).length === 0) return {};
+      const redacted = redactTelemetryValue(this.config, filtered) as JsonObject;
+      return toOtelAttributes(redacted, this.config);
+    };
+
+    const sanitizeUpstreamError = (message: string): string => {
+      const redacted = String(redactTelemetryValue({ ...this.config, redactFields: [] }, message));
+      return redacted.length > MAX_STATUS_MESSAGE_CHARS
+        ? `${redacted.slice(0, MAX_STATUS_MESSAGE_CHARS)}... [truncated]`
+        : redacted;
+    };
+
+    const baseEnrichment = (): JsonObject => {
+      const enriched: JsonObject = {
+        'langfuse.trace.name':
+          this.requestContext.traceName || this.config.traceName || 'chat-turn',
+        ...(rootSessionId ? { 'langfuse.session.id': rootSessionId } : {}),
+        ...(compactSessionId(options.sessionId)
+          ? { sessionId: compactSessionId(options.sessionId)! }
+          : {}),
+        ...(options.parentSessionId && compactSessionId(options.parentSessionId)
+          ? { parentSessionId: compactSessionId(options.parentSessionId)! }
+          : {}),
+      };
+      if (this.config.includePayloads === true && this.requestContext.metadata) {
+        for (const [key, value] of Object.entries(this.requestContext.metadata).slice(0, 32)) {
+          if (value === undefined) continue;
+          enriched[`langfuse.trace.metadata.${key.slice(0, 128)}`] = value;
+          enriched[`langfuse.observation.metadata.${key.slice(0, 128)}`] = value;
+        }
+      }
+      const userId = this.requestContext.userId ?? this.config.userId;
+      if (userId) enriched['user.id'] = userId;
+      if (this.config.environment) enriched['langfuse.environment'] = this.config.environment;
+      if (this.config.release) enriched['langfuse.release'] = this.config.release;
+      if (this.config.serviceName) {
+        enriched['langfuse.trace.metadata.serviceName'] = this.config.serviceName;
+        enriched['langfuse.observation.metadata.serviceName'] = this.config.serviceName;
+      }
+      enriched['langfuse.trace.tags'] = stringList([
+        this.config.serviceName,
+        ...(this.config.tags ?? []),
+        ...(this.requestContext.tags ?? []),
+      ]);
+      if (taskRunId) {
+        enriched['langfuse.trace.metadata.taskRunId'] = taskRunId;
+        enriched['langfuse.observation.metadata.taskRunId'] = taskRunId;
+      }
+      if (producer) {
+        enriched['langfuse.observation.metadata.producer'] = producer;
+      }
+      if (operation) {
+        enriched['langfuse.observation.metadata.operation'] = operation;
+      }
+      return enriched;
+    };
+
+    const hooks: OtelTelemetryAdapterHooks = {
+      ...(traceId
+        ? {
+            beforeStartRootSpan: () => {
+              this.idGenerator.nextTraceId = langfuseTraceId(traceId);
+            },
+          }
+        : {}),
+      sanitizeAttributes: sanitizeUpstreamAttributes,
+      sanitizeErrorMessage: sanitizeUpstreamError,
+      onSpanStart: (spanName, startAttrs) => {
+        const enriched = baseEnrichment();
+        if (isUpstreamModelSpan(spanName)) {
+          const provider =
+            typeof startAttrs.provider === 'string' ? startAttrs.provider : undefined;
+          const model = typeof startAttrs.model === 'string' ? startAttrs.model : undefined;
+          const api = typeof startAttrs.api === 'string' ? startAttrs.api : undefined;
+          const reasoning =
+            typeof startAttrs.reasoning === 'string' ? startAttrs.reasoning : undefined;
+          enriched['langfuse.observation.type'] = 'generation';
+          enriched['langfuse.observation.level'] = 'DEFAULT';
+          enriched['langfuse.observation.metadata.source'] = 'pi-ai';
+          enriched['langfuse.observation.metadata.upstreamSpan'] = spanName;
+          if (model) {
+            enriched['langfuse.observation.model.name'] = model;
+          }
+          if (provider || api || reasoning) {
+            enriched['langfuse.observation.model.parameters'] = JSON.stringify({
+              ...(provider ? { provider } : {}),
+              ...(api ? { api } : {}),
+              ...(reasoning ? { reasoning } : {}),
+            });
+          }
+          if (provider && model) {
+            enriched.model = `${provider}/${model}`;
+          }
+        } else {
+          enriched['langfuse.observation.type'] = 'span';
+          enriched['langfuse.observation.level'] = 'DEFAULT';
+          enriched['langfuse.observation.metadata.upstreamSpan'] = spanName;
+        }
+        const redacted = redactTelemetryValue(this.config, enriched) as JsonObject;
+        return toOtelAttributes(redacted, this.config);
+      },
+      onSpanEvent: (spanName, eventName) => {
+        if (isUpstreamModelSpan(spanName) && eventName === 'pi.ai.first_chunk') {
+          return { 'langfuse.observation.completion_start_time': new Date().toISOString() };
+        }
+        return undefined;
+      },
+      onSpanEnd: (spanName, mergedAttrs, finalStatus) => {
+        const endAttrs: JsonObject = {};
+        if (isUpstreamModelSpan(spanName)) {
+          const usage = upstreamModelUsage(mergedAttrs);
+          if (usage) {
+            endAttrs.usage = usage;
+            Object.assign(endAttrs, langfuseUsageAttributes(usage));
+          }
+          if (typeof mergedAttrs.stop === 'string') {
+            endAttrs['langfuse.observation.metadata.stopReason'] = mergedAttrs.stop;
+          }
+          if (typeof mergedAttrs['response.id'] === 'string') {
+            endAttrs['langfuse.observation.metadata.responseId'] = mergedAttrs['response.id'];
+          }
+        }
+        if (finalStatus.status === 'error' || mergedAttrs.stop === 'error') {
+          endAttrs['langfuse.observation.level'] = 'ERROR';
+          if (finalStatus.status === 'error' && finalStatus.error?.message) {
+            endAttrs['langfuse.observation.metadata.error'] = sanitizeUpstreamError(
+              finalStatus.error.message,
+            );
+          }
+        }
+        if (Object.keys(endAttrs).length === 0) return undefined;
+        const redacted = redactTelemetryValue(this.config, endAttrs) as JsonObject;
+        return toOtelAttributes(redacted, this.config);
+      },
+    };
+
+    return createOtelParentTelemetrySpan({
+      tracer: this.tracer,
+      parentContext,
+      hooks,
+    });
   }
 
   private refreshToolContexts(): void {
@@ -1060,4 +1251,60 @@ function toOtelAttributeValue(
     config.maxAttributeBytes,
     config.previewBytes,
   );
+}
+
+function isUpstreamModelSpan(spanName: string): boolean {
+  return spanName === 'pi.ai.request' || spanName === 'pi.ai.poll';
+}
+
+function isPayloadAttributeKey(key: string): boolean {
+  return (
+    key === 'input.value' ||
+    key === 'output.value' ||
+    key === 'langfuse.observation.input' ||
+    key === 'langfuse.observation.output' ||
+    key === 'langfuse.trace.input' ||
+    key === 'langfuse.trace.output'
+  );
+}
+
+function nonNegativeFiniteNumber(value: UpstreamAttributeValue | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function upstreamModelUsage(
+  attributes: Readonly<Record<string, UpstreamAttributeValue>>,
+): RuntimeLlmUsage | undefined {
+  const input = nonNegativeFiniteNumber(attributes['usage.input']);
+  const output = nonNegativeFiniteNumber(attributes['usage.output']);
+  const cacheRead = nonNegativeFiniteNumber(attributes['usage.cache_read']);
+  const cacheWrite = nonNegativeFiniteNumber(attributes['usage.cache_write']);
+  const costTotal = nonNegativeFiniteNumber(attributes['cost.total']);
+  if (
+    input === undefined &&
+    output === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined &&
+    costTotal === undefined
+  ) {
+    return undefined;
+  }
+  const hasTokens =
+    input !== undefined ||
+    output !== undefined ||
+    cacheRead !== undefined ||
+    cacheWrite !== undefined;
+  const totalTokens = hasTokens
+    ? (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+    : undefined;
+  const hasPositiveCost = costTotal !== undefined && costTotal > 0;
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    costSource: hasPositiveCost ? 'model-pricing' : 'unknown',
+    ...(hasPositiveCost ? { cost: { total: costTotal } } : {}),
+  };
 }

@@ -4,6 +4,39 @@ import type {
   RuntimeLlmGenerationEvent,
   RuntimeToolEvent,
 } from '@amaster.ai/pi-shared';
+import type {
+  UpstreamAttributeValue,
+  UpstreamSpanAttributes,
+  UpstreamSpanLink,
+  UpstreamSpanOptions,
+  UpstreamSpanStatus,
+  UpstreamTelemetryCarrier,
+  UpstreamTelemetryContext,
+  UpstreamTelemetryPropagation,
+  UpstreamTelemetrySpan,
+} from './otel/telemetry-adapter.js';
+
+export type {
+  UpstreamAttributeValue,
+  UpstreamSpanAttributes,
+  UpstreamSpanLink,
+  UpstreamSpanOptions,
+  UpstreamSpanStatus,
+  UpstreamTelemetryCarrier,
+  UpstreamTelemetryContext,
+  UpstreamTelemetryPropagation,
+  UpstreamTelemetrySpan,
+};
+
+export interface TelemetrySpanLookupOptions {
+  sessionId: string;
+  parentSessionId?: string;
+  parentToolCallId?: string;
+  traceId?: string;
+  taskRunId?: string;
+  producer?: string;
+  operation?: string;
+}
 
 export type RuntimeLlmStreamEvent = Omit<
   RuntimeLlmGenerationEvent,
@@ -32,6 +65,7 @@ export interface RuntimeEventExporter {
   /** Telemetry-only environment overrides for one child launch; merge with the caller environment. */
   setContext?(context: TelemetryRequestContext): void;
   getToolContext?(sessionId: string, toolCallId: string): Record<string, string> | undefined;
+  getTelemetrySpan?(options: TelemetrySpanLookupOptions): UpstreamTelemetrySpan | undefined;
 }
 
 export type TelemetryEnvironment = Record<string, string | undefined>;

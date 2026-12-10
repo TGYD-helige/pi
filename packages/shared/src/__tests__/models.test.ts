@@ -5,7 +5,7 @@ import {
   streamSimple,
 } from '@earendil-works/pi-ai/compat';
 import { afterEach, describe, expect, it } from 'vitest';
-import { completeModelRequest, streamModelRequest } from '../models.js';
+import { completeModelRequest, resolveActiveTelemetrySpan, streamModelRequest } from '../models.js';
 
 const context: Context = {
   messages: [{ role: 'user', content: 'Summarize.', timestamp: 0 }],
@@ -75,5 +75,40 @@ describe('models', () => {
         : await completeModelRequest({}, provider.getModel(), context, {}, auth);
     expect(text(result)).toBe('from compat');
     expect(seen[0]).toMatchObject({ apiKey: 'resolved-key', headers: { 'x-test': 'header' } });
+  });
+
+  it('resolveActiveTelemetrySpan requests span context over pi.events and tolerates absent listeners', () => {
+    expect(resolveActiveTelemetrySpan(undefined)).toBeUndefined();
+
+    const silentBus = { emit: () => {} };
+    expect(resolveActiveTelemetrySpan(silentBus, { producer: 'pi-goal' })).toBeUndefined();
+
+    const fakeSpan = {
+      startSpan: async () => undefined,
+      addLink: () => {},
+      addEvent: () => {},
+      setAttributes: () => {},
+      setStatus: () => {},
+    };
+    const received: Array<{ channel: string; data: unknown }> = [];
+    const respondingBus = {
+      emit(channel: string, data: unknown) {
+        received.push({ channel, data });
+        (data as { respond: (value: unknown) => void }).respond(fakeSpan);
+      },
+    };
+    const resolved = resolveActiveTelemetrySpan(respondingBus, {
+      parentToolCallId: 'call-1',
+      producer: 'pi-goal',
+      operation: 'evaluate',
+    });
+    expect(resolved).toBe(fakeSpan);
+    expect(received).toHaveLength(1);
+    expect(received[0]?.channel).toBe('pi-telemetry:span-context');
+    expect(received[0]?.data).toMatchObject({
+      parentToolCallId: 'call-1',
+      producer: 'pi-goal',
+      operation: 'evaluate',
+    });
   });
 });

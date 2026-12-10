@@ -50,6 +50,44 @@ export function completeModelRequest(
   return complete(model, context, { ...options, ...definedAuth(auth) });
 }
 
+/** Event bus shape used to request the active telemetry span without coupling to pi-telemetry. */
+export interface TelemetrySpanEventBus {
+  emit(channel: string, data: unknown): void;
+}
+
+export interface ResolveTelemetrySpanOptions {
+  parentToolCallId?: string;
+  producer?: string;
+  operation?: string;
+}
+
+/**
+ * Ask `pi-telemetry` for the active upstream `TelemetrySpan` over `pi.events`.
+ * Returns `undefined` when `pi-telemetry` is absent, disabled, or predates this event.
+ */
+export function resolveActiveTelemetrySpan(
+  events: TelemetrySpanEventBus | undefined,
+  options?: ResolveTelemetrySpanOptions,
+): SimpleStreamOptions['telemetry'] {
+  if (!events) return undefined;
+  let resolved: SimpleStreamOptions['telemetry'];
+  events.emit('pi-telemetry:span-context', {
+    ...(options?.parentToolCallId ? { parentToolCallId: options.parentToolCallId } : {}),
+    ...(options?.producer ? { producer: options.producer } : {}),
+    ...(options?.operation ? { operation: options.operation } : {}),
+    respond: (span: unknown) => {
+      if (
+        span &&
+        typeof span === 'object' &&
+        typeof (span as { startSpan?: unknown }).startSpan === 'function'
+      ) {
+        resolved = span as SimpleStreamOptions['telemetry'];
+      }
+    },
+  });
+  return resolved;
+}
+
 function definedAuth({ apiKey, headers }: ModelRequestAuth): ModelRequestAuth {
   return { ...(apiKey ? { apiKey } : {}), ...(headers ? { headers } : {}) };
 }

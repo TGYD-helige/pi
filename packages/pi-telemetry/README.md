@@ -247,4 +247,16 @@ Programmatic exporters expose `getToolContext(sessionId, toolCallId)` for the sa
 
 Extensions that perform their own model calls can emit `pi-telemetry:llm` using the exported `TelemetryAuxiliaryEvent` type. Emit `started`, then `completed` or `failed` with the same `llmGenerationId`, actual `model`, timestamps, `source` (`compaction`, `branch_summary`, or `tool`) and any reported request/response, usage, first-content timestamp and error. For tool calls, include `parentToolCallId`. Source attribution is marked `producer`; events are linked to the active trace or a shared standalone trace for that generation. Keep IDs unique per call. The event belongs inside the corresponding compaction, branch-summary or tool lifecycle; observed calls suppress that operation's reconstructed usage generation, so emit all calls rather than just a subset. The bridge does not intercept uninstrumented third-party model clients.
 
+Extensions that call models through `@amaster.ai/pi-shared/models` (`streamModelRequest` / `completeModelRequest`) on Pi 1.8+ can instead request an upstream `TelemetrySpan` backed by the same OpenTelemetry provider and pass it in `options.telemetry`. Emit `pi-telemetry:span-context` on `pi.events` (or call `resolveActiveTelemetrySpan(pi.events, { producer, operation })` from `@amaster.ai/pi-shared/models`). Upstream `pi.ai.request` and `pi.ai.poll` child spans attach directly under the active trace's tool, subagent, or `chat-turn` span, project into a single generation observation for Langfuse, Phoenix, and generic OTLP, preserve `pi.ai.first_chunk` (TTFT) and `pi.ai.block` diagnostic events, keep payload capture off by default, and pass through the configured credential masking, `redactFields`, and attribute byte limits. Programmatic callers can also construct standalone adapters with `createOtelTelemetryContext` or `createOtelParentTelemetrySpan` from `@amaster.ai/pi-telemetry/otel`.
+
+```ts
+import { resolveActiveTelemetrySpan, streamModelRequest } from '@amaster.ai/pi-shared/models';
+
+const telemetry = resolveActiveTelemetrySpan(pi.events, {
+  producer: 'my-extension',
+  operation: 'evaluate',
+});
+const stream = streamModelRequest(registry, model, context, { ...options, telemetry }, auth);
+```
+
 Field redaction applies to captured payload fields and explicitly supplied custom metadata, not runtime routing IDs. It also masks valid JSON embedded in strings. Invalid JSON and ordinary prose receive credential masking only; field-name redaction is not general PII detection. Oversized JSON requiring field redaction is replaced with an omission marker. Conversation display retains the newest messages within 500 KB / 100 messages before generic attribute truncation; omitted history is explicitly marked. Complete protocol input may itself be truncated at the existing attribute limit.

@@ -1,5 +1,7 @@
 import { describeToolError } from '@amaster.ai/pi-shared';
+import { resolveActiveTelemetrySpan } from '@amaster.ai/pi-shared/models';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
+import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
 import {
   buildSessionContext,
   type ExtensionAPI,
@@ -34,6 +36,7 @@ export interface GoalEngineDeps {
   notify: (message: string, level: 'info' | 'warning' | 'error') => void;
   setStatus: (text: string) => void;
   signal?: AbortSignal;
+  telemetry?: SimpleStreamOptions['telemetry'];
   /** Rough token accounting; defaults to a char-based estimate of the transcript. */
   estimateTokens?: (transcript: string) => number;
 }
@@ -71,6 +74,7 @@ export async function runGoalEngine(
       deps.setStatus(`${formatStatus(goal)} — evaluation unavailable (${failure.errorCategory})`);
     },
     ...(deps.signal ? { signal: deps.signal } : {}),
+    ...(deps.telemetry ? { telemetry: deps.telemetry } : {}),
   });
   // Model unavailable / call failed: do nothing this round (degrade quietly).
   if (verdict === null) return 'skipped';
@@ -172,6 +176,10 @@ export default function goalExtension(
 
     engineRunning = true;
     try {
+      const telemetry = resolveActiveTelemetrySpan(pi.events, {
+        producer: 'pi-goal',
+        operation: 'evaluate',
+      });
       await runGoalEngine(
         {
           state,
@@ -181,6 +189,7 @@ export default function goalExtension(
           notify: (message, level) => ctx.ui.notify(message, level),
           setStatus: (text) => ctx.ui.setStatus(STATUS_KEY, text),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
+          ...(telemetry ? { telemetry } : {}),
         },
         messages,
       );
@@ -300,6 +309,10 @@ export default function goalExtension(
     const extra = extraContext.trim() ? `[user] ${extraContext.trim()}` : '';
     const transcript = [buffered, extra].filter(Boolean).join('\n\n');
     let derivationFailed = false;
+    const telemetry = resolveActiveTelemetrySpan(pi.events, {
+      producer: 'pi-goal',
+      operation: 'derive',
+    });
     const condition = await deriveCondition({
       registry,
       modelConfig: config.model,
@@ -309,6 +322,7 @@ export default function goalExtension(
         ctx.ui.notify(failure.error, 'warning');
       },
       ...(ctx.signal ? { signal: ctx.signal } : {}),
+      ...(telemetry ? { telemetry } : {}),
     });
     if (!condition) {
       if (derivationFailed || ctx.signal?.aborted) return;

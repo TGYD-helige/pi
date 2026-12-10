@@ -12,6 +12,12 @@ import { resolvePhoenixExporterConfig, toPhoenixDestinationConfig } from './phoe
 const DEFAULT_OTEL_FLUSH_AT = 20;
 const DEFAULT_OTEL_FLUSH_INTERVAL_MS = 5000;
 
+export {
+  type CreateOtelTelemetryContextOptions,
+  createOtelParentTelemetrySpan,
+  createOtelTelemetryContext,
+  type OtelTelemetryAdapterHooks,
+} from './otel/telemetry-adapter.js';
 export { createPhoenixExporter, resolvePhoenixExporterConfig } from './phoenix/config.js';
 export type { PhoenixExporterConfig } from './phoenix/types.js';
 export { type OtelExporterConfig, OtelRuntimeEventExporter };

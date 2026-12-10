@@ -1,0 +1,320 @@
+import type {
+  RecordedTelemetryLink,
+  RecordedTelemetrySpan,
+  SpanAttributes,
+  SpanStatus,
+  TelemetryContext,
+} from '@earendil-works/pi-telemetry';
+import {
+  createTelemetryAdapterConformance,
+  type TelemetryAdapterFixture,
+} from '@earendil-works/pi-telemetry/testing';
+import { SpanStatusCode } from '@opentelemetry/api';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  type ReadableSpan,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
+import { describe, expect, it } from 'vitest';
+import { formatTraceparent } from '../otel/telemetry-adapter.js';
+import { createOtelTelemetryContext, OtelRuntimeEventExporter } from '../otel.js';
+import { projectPhoenixSpan } from '../phoenix/mapping.js';
+
+function toRecordedSpans(readableSpans: readonly ReadableSpan[]): RecordedTelemetrySpan[] {
+  // Deterministic start order: OTel exports on end(), so sort by startTime and keep endSequence.
+  const endSequenceBySpanId = new Map<string, number>();
+  readableSpans.forEach((span, index) => {
+    endSequenceBySpanId.set(span.spanContext().spanId, index + 1);
+  });
+
+  const sorted = [...readableSpans].sort((a, b) => {
+    if (a.startTime[0] !== b.startTime[0]) return a.startTime[0] - b.startTime[0];
+    if (a.startTime[1] !== b.startTime[1]) return a.startTime[1] - b.startTime[1];
+    return (
+      (endSequenceBySpanId.get(a.spanContext().spanId) ?? 0) -
+      (endSequenceBySpanId.get(b.spanContext().spanId) ?? 0)
+    );
+  });
+
+  const numericIdBySpanId = new Map<string, number>();
+  sorted.forEach((span, index) => {
+    numericIdBySpanId.set(span.spanContext().spanId, index + 1);
+  });
+
+  return sorted.map((span) => {
+    const spanContext = span.spanContext();
+    const id = numericIdBySpanId.get(spanContext.spanId)!;
+    const rawParentSpanId = span.parentSpanContext?.spanId;
+    const parentId = rawParentSpanId ? (numericIdBySpanId.get(rawParentSpanId) ?? null) : null;
+    const parentContext = span.parentSpanContext
+      ? { traceparent: formatTraceparent(span.parentSpanContext) }
+      : null;
+
+    const attributes: SpanAttributes = {};
+    for (const [key, value] of Object.entries(span.attributes)) {
+      if (key === 'error.type') continue;
+      attributes[key] = value as SpanAttributes[string];
+    }
+
+    const links: RecordedTelemetryLink[] = span.links.map((link) => ({
+      context: { traceparent: formatTraceparent(link.context) },
+      attributes: (link.attributes ?? {}) as SpanAttributes,
+    }));
+
+    const events = span.events.map((event) => ({
+      name: event.name,
+      attributes: (event.attributes ?? {}) as SpanAttributes,
+    }));
+
+    const errorType =
+      typeof span.attributes['error.type'] === 'string' ? span.attributes['error.type'] : undefined;
+    const status: SpanStatus =
+      span.status.code === SpanStatusCode.ERROR
+        ? errorType || span.status.message
+          ? {
+              status: 'error',
+              error: {
+                name: errorType ?? 'Error',
+                message: span.status.message ?? '',
+              },
+            }
+          : { status: 'error' }
+        : { status: 'ok' };
+
+    return {
+      id,
+      parentId,
+      context: { traceparent: formatTraceparent(spanContext) },
+      parentContext,
+      name: span.name,
+      links,
+      attributes,
+      events,
+      status,
+      settled: true,
+      endSequence: endSequenceBySpanId.get(spanContext.spanId)!,
+    };
+  });
+}
+
+describe('createOtelTelemetryContext upstream conformance', () => {
+  const conformance = createTelemetryAdapterConformance(async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const context = createOtelTelemetryContext({
+      tracer: provider.getTracer('conformance-test'),
+    }) satisfies TelemetryContext;
+
+    return {
+      context,
+      ...(context.propagation ? { propagation: context.propagation } : {}),
+      getSpans: async () => toRecordedSpans(memory.getFinishedSpans()),
+      async [Symbol.asyncDispose]() {
+        await provider.shutdown();
+      },
+    } satisfies TelemetryAdapterFixture;
+  });
+
+  for (const group of new Set(conformance.map((testCase) => testCase.group))) {
+    describe(group, () => {
+      for (const testCase of conformance.filter((candidate) => candidate.group === group)) {
+        it(testCase.name, () => testCase.run());
+      }
+    });
+  }
+});
+
+describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
+  it('attaches pi.ai.request under active chat-turn with single generation, TTFT, and redaction', async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const exporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        serviceName: 'pi-test',
+        includePayloads: false,
+        redactFields: ['secretToken'],
+        langfuse: {
+          publicKey: 'pk-lf-test-pub',
+          secretKey: 'sk-lf-test-secret',
+          baseUrl: 'https://langfuse.example.test',
+          flushAt: 20,
+          flushIntervalMs: 5000,
+        },
+      },
+      { provider },
+    );
+
+    const traceId = 'trace-goal-eval-1';
+    await exporter.publish({
+      id: 'evt-1',
+      traceId,
+      type: 'chat_turn_started',
+      sessionId: 'session-root',
+      createdAt: new Date().toISOString(),
+    });
+
+    const parentSpan = exporter.getTelemetrySpan({
+      sessionId: 'session-root',
+      traceId,
+      producer: 'pi-goal',
+      operation: 'evaluate',
+    });
+
+    // Simulate upstream @earendil-works/pi-ai observeModelRequest lifecycle on the adapter.
+    await parentSpan.startSpan(
+      {
+        name: 'pi.ai.request',
+        attributes: {
+          provider: 'anthropic',
+          api: 'anthropic-messages',
+          model: 'claude-sonnet-4-5',
+          reasoning: 'low',
+          'input.value': 'must be stripped when includePayloads is false',
+          secretToken: 'top-secret-value',
+        },
+      },
+      async (span) => {
+        span.addEvent('pi.ai.first_chunk');
+        span.addEvent('pi.ai.block', { type: 'text', index: 0, chars: 42 });
+        span.setAttributes({
+          stop: 'stop',
+          'usage.input': 120,
+          'usage.output': 35,
+          'usage.cache_read': 10,
+          'usage.cache_write': 0,
+          'cost.total': 0.0025,
+          'response.id': 'resp_sk-lf-test-secret_123',
+        });
+      },
+    );
+
+    await exporter.publish({
+      id: 'evt-2',
+      traceId,
+      type: 'chat_turn_completed',
+      sessionId: 'session-root',
+      createdAt: new Date().toISOString(),
+    });
+
+    const spans = memory.getFinishedSpans();
+    const chatTurn = spans.find((span) => span.name === 'chat-turn');
+    const aiRequest = spans.find((span) => span.name === 'pi.ai.request');
+    expect(chatTurn).toBeDefined();
+    expect(aiRequest).toBeDefined();
+
+    // Attached directly under chat-turn in the same trace with a single generation observation.
+    expect(aiRequest!.spanContext().traceId).toBe(chatTurn!.spanContext().traceId);
+    expect(aiRequest!.parentSpanContext?.spanId).toBe(chatTurn!.spanContext().spanId);
+    expect(
+      spans.filter((span) => span.attributes['langfuse.observation.type'] === 'generation'),
+    ).toHaveLength(1);
+
+    // Langfuse + generic OTLP generation attributes & upstream diagnostic events.
+    expect(aiRequest!.attributes['langfuse.session.id']).toBe('session-root');
+    expect(aiRequest!.attributes['langfuse.observation.model.name']).toBe('claude-sonnet-4-5');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.producer']).toBe('pi-goal');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.operation']).toBe('evaluate');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.source']).toBe('pi-ai');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.stopReason']).toBe('stop');
+    expect(aiRequest!.attributes['langfuse.observation.completion_start_time']).toEqual(
+      expect.any(String),
+    );
+    expect(aiRequest!.events.map((event) => event.name)).toEqual([
+      'pi.ai.first_chunk',
+      'pi.ai.block',
+    ]);
+
+    // Payloads remain off by default and configured secrets + redactFields are masked.
+    expect(aiRequest!.attributes['input.value']).toBeUndefined();
+    expect(aiRequest!.attributes['output.value']).toBeUndefined();
+    expect(aiRequest!.attributes['langfuse.observation.input']).toBeUndefined();
+    expect(aiRequest!.attributes['langfuse.observation.output']).toBeUndefined();
+    expect(aiRequest!.attributes.secretToken).toBe('[redacted]');
+    expect(aiRequest!.attributes['response.id']).toBe('resp_[redacted]_123');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.responseId']).toBe(
+      'resp_[redacted]_123',
+    );
+
+    // Phoenix projection maps the single span cleanly to OpenInference LLM with tokens/cost/TTFT.
+    const phoenixSpan = projectPhoenixSpan(aiRequest!, false);
+    expect(phoenixSpan.attributes['openinference.span.kind']).toBe('LLM');
+    expect(phoenixSpan.attributes['llm.model_name']).toBe('claude-sonnet-4-5');
+    expect(phoenixSpan.attributes['llm.provider']).toBe('anthropic');
+    expect(phoenixSpan.attributes['llm.token_count.prompt']).toBe(130);
+    expect(phoenixSpan.attributes['llm.token_count.completion']).toBe(35);
+    expect(phoenixSpan.attributes['llm.token_count.prompt_details.cache_read']).toBe(10);
+    expect(phoenixSpan.attributes['llm.cost.total']).toBe(0.0025);
+    expect(phoenixSpan.attributes['session.id']).toBe('session-root');
+    expect(phoenixSpan.events.some((event) => event.name === 'first_token')).toBe(true);
+
+    await exporter.close();
+  });
+
+  it('masks secrets in upstream provider_error status messages and marks zero-cost models unknown', async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const exporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        headers: { Authorization: 'Bearer super-secret-header-token' },
+      },
+      { provider },
+    );
+
+    const parentSpan = exporter.getTelemetrySpan({
+      sessionId: 'session-err',
+      traceId: 'trace-err-1',
+    });
+
+    await parentSpan.startSpan(
+      {
+        name: 'pi.ai.request',
+        attributes: {
+          provider: 'openai',
+          api: 'openai-responses',
+          model: 'custom-unpriced-model',
+        },
+      },
+      async (span) => {
+        span.setAttributes({
+          stop: 'error',
+          'usage.input': 10,
+          'usage.output': 0,
+          'cost.total': 0,
+        });
+        span.setStatus({
+          status: 'error',
+          error: {
+            name: 'provider_error',
+            message: 'Upstream failed with Bearer super-secret-header-token',
+          },
+        });
+      },
+    );
+
+    const aiRequest = memory.getFinishedSpans().find((span) => span.name === 'pi.ai.request');
+    expect(aiRequest).toBeDefined();
+    expect(aiRequest!.status.code).toBe(SpanStatusCode.ERROR);
+    expect(aiRequest!.status.message).toBe('Upstream failed with [redacted]');
+    expect(aiRequest!.attributes['langfuse.observation.level']).toBe('ERROR');
+    expect(aiRequest!.attributes['langfuse.observation.cost_details']).toBeUndefined();
+    const usage = JSON.parse(String(aiRequest!.attributes.usage));
+    expect(usage.costSource).toBe('unknown');
+
+    await exporter.close();
+  });
+});
