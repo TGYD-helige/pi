@@ -495,7 +495,7 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
     };
 
     const sanitizeUpstreamError = (message: string): string => {
-      const redacted = String(redactTelemetryValue(credentialMaskOnlyConfig, message));
+      const redacted = String(redactTelemetryValue(this.config, message));
       return redacted.length > MAX_STATUS_MESSAGE_CHARS
         ? `${redacted.slice(0, MAX_STATUS_MESSAGE_CHARS)}... [truncated]`
         : redacted;
@@ -1254,13 +1254,26 @@ function toOtelAttributeValue(
     return truncateAttributePayload(value, config.maxAttributeBytes, config.previewBytes);
   }
   // Real homogeneous primitive arrays (e.g. langfuse.trace.tags, number[], boolean[])
-  // with bounded length and per-string truncation so external arrays cannot blow up export budgets.
+  // with bounded length and a shared total UTF-8 byte budget for string[] attributes.
   if (Array.isArray(value)) {
     const bounded = value.slice(0, MAX_OTEL_ARRAY_ITEMS);
     if (bounded.every((item): item is string => typeof item === 'string')) {
-      return bounded.map((item) =>
-        truncateAttributePayload(item, config.maxAttributeBytes, config.previewBytes),
-      );
+      const maxTotalBytes = config.maxAttributeBytes ?? 1_000_000;
+      let remaining = maxTotalBytes;
+      const result: string[] = [];
+      for (const item of bounded) {
+        if (remaining <= 0) break;
+        const truncated = truncateAttributePayload(
+          item,
+          Math.max(128, Math.min(remaining, maxTotalBytes)),
+          Math.min(config.previewBytes ?? 256_000, remaining),
+        );
+        const bytes = Buffer.byteLength(truncated, 'utf8');
+        if (bytes > remaining && result.length > 0) break;
+        result.push(truncated);
+        remaining -= bytes;
+      }
+      return result;
     }
     if (
       bounded.every((item): item is number => typeof item === 'number' && Number.isFinite(item))

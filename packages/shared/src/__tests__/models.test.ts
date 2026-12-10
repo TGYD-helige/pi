@@ -111,4 +111,111 @@ describe('models', () => {
       operation: 'evaluate',
     });
   });
+
+  it('observes fallback pi.ai.request once on compat and suppresses late async duplicate spans', async () => {
+    const provider = fauxModel('pi-shared-telemetry-fallback');
+    provider.setResponses([() => fauxAssistantMessage('telemetry reply')]);
+
+    const startedSpans: Array<{
+      name: string;
+      attributes: Record<string, unknown>;
+      events: Array<{ name: string; attributes?: Record<string, unknown> }>;
+      status?: unknown;
+    }> = [];
+    const telemetry = {
+      metrics: { tag: 'preserved' },
+      startSpan: async <T>(
+        opts: { name: string; attributes?: Record<string, unknown> },
+        cb: (span: any) => T | Promise<T>,
+      ): Promise<T> => {
+        const record = {
+          name: opts.name,
+          attributes: { ...(opts.attributes ?? {}) },
+          events: [] as Array<{ name: string; attributes?: Record<string, unknown> }>,
+          status: undefined as unknown,
+        };
+        startedSpans.push(record);
+        const span = {
+          startSpan: telemetry.startSpan,
+          addEvent: (name: string, attributes?: Record<string, unknown>) =>
+            record.events.push({ name, ...(attributes ? { attributes } : {}) }),
+          setAttributes: (attrs: Record<string, unknown>) =>
+            Object.assign(record.attributes, attrs),
+          setStatus: (status: unknown) => {
+            record.status = status;
+          },
+        };
+        return await cb(span);
+      },
+      addEvent() {},
+      setAttributes() {},
+      setStatus() {},
+    };
+
+    // 1. Compat fallback with completeModelRequest + telemetry emits one pi.ai.request span.
+    const result = await completeModelRequest(
+      {},
+      provider.getModel(),
+      context,
+      { telemetry },
+      { apiKey: 'test-key' },
+    );
+    expect(text(result)).toBe('telemetry reply');
+    expect(startedSpans).toHaveLength(1);
+    expect(startedSpans[0]?.name).toBe('pi.ai.request');
+    expect(startedSpans[0]?.attributes.stop).toBe('stop');
+    expect(startedSpans[0]?.events.some((e) => e.name === 'pi.ai.first_chunk')).toBe(true);
+
+    // 2. Late async pi.ai.request started on detector after fallbackActive is suppressed.
+    provider.setResponses([() => fauxAssistantMessage('async guarded')]);
+    let seenMetrics: unknown;
+    const registry = {
+      streamSimple(m: Model<string>, c: Context, o?: SimpleStreamOptions) {
+        seenMetrics = (o?.telemetry as { metrics?: unknown } | undefined)?.metrics;
+        const stream = streamSimple(m, c, o);
+        queueMicrotask(() => {
+          void o?.telemetry?.startSpan({ name: 'pi.ai.request' }, () => {});
+        });
+        return stream;
+      },
+    };
+    const res2 = await completeModelRequest(
+      registry,
+      provider.getModel(),
+      context,
+      { telemetry },
+      { apiKey: 'test-key' },
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(text(res2)).toBe('async guarded');
+    expect(seenMetrics).toEqual({ tag: 'preserved' });
+    expect(startedSpans).toHaveLength(2);
+  });
+
+  it('never breaks streaming when a stub telemetry span throws or does not invoke callback synchronously', async () => {
+    const provider = fauxModel('pi-shared-telemetry-broken');
+    provider.setResponses([() => fauxAssistantMessage('still delivered')]);
+    const brokenTelemetry = {
+      startSpan: async () => {
+        throw new Error('broken telemetry');
+      },
+      addEvent() {
+        throw new Error('broken event');
+      },
+      setAttributes() {
+        throw new Error('broken attrs');
+      },
+      setStatus() {
+        throw new Error('broken status');
+      },
+    };
+    const result = await completeModelRequest(
+      {},
+      provider.getModel(),
+      context,
+      { telemetry: brokenTelemetry },
+      { apiKey: 'test-key' },
+    );
+    expect(text(result)).toBe('still delivered');
+  });
 });

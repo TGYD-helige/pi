@@ -76,6 +76,19 @@ export interface ModelRequestRegistry {
   ): AssistantMessageEventStream;
 }
 
+const INERT_TELEMETRY_SPAN: ModelTelemetrySpan = {
+  addEvent() {},
+  setAttributes() {},
+  setStatus() {},
+  startSpan(_options, callback) {
+    try {
+      return Promise.resolve(callback(INERT_TELEMETRY_SPAN));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  },
+};
+
 /**
  * Stream a model request through Pi's registry. The registry reaches providers registered with
  * `pi.registerProvider()` and resolves credentials per request; older Pi uses pi-ai compat with `auth`.
@@ -104,16 +117,33 @@ export function streamModelRequest(
   }
 
   let upstreamObserved = false;
-  const detector: ModelTelemetrySpan = {
-    startSpan(spanOptions, callback) {
-      if (spanOptions.name === 'pi.ai.request') {
-        upstreamObserved = true;
+  let fallbackActive = false;
+  // Inherit extra capabilities (such as `metrics`, `propagation`, `addLink`) from `telemetry`.
+  const detector = Object.create(telemetry) as ModelTelemetrySpan & {
+    propagation?: { inject?: (ctx: unknown) => unknown; extract?: (carrier: unknown) => unknown };
+  };
+  const origPropagation = (
+    telemetry as unknown as {
+      propagation?: {
+        inject?: (ctx: unknown) => unknown;
+        extract?: (carrier: unknown) => unknown;
+      };
+    }
+  ).propagation;
+  if (origPropagation && typeof origPropagation.inject === 'function') {
+    const inject = origPropagation.inject.bind(origPropagation);
+    detector.propagation = Object.assign(Object.create(origPropagation), {
+      inject: (ctx: unknown) => inject(ctx === detector ? telemetry : ctx),
+    });
+  }
+  detector.startSpan = (spanOptions, callback) => {
+    if (spanOptions.name === 'pi.ai.request') {
+      if (fallbackActive) {
+        return INERT_TELEMETRY_SPAN.startSpan(spanOptions, callback);
       }
-      return telemetry.startSpan(spanOptions, callback);
-    },
-    addEvent: (name, attrs) => telemetry.addEvent(name, attrs),
-    setAttributes: (attrs) => telemetry.setAttributes(attrs),
-    setStatus: (status) => telemetry.setStatus(status),
+      upstreamObserved = true;
+    }
+    return telemetry.startSpan(spanOptions, callback);
   };
 
   const dispatchOptions = {
@@ -128,6 +158,7 @@ export function streamModelRequest(
     return inner;
   }
 
+  fallbackActive = true;
   return observeFallbackStream(inner, model, options, telemetry);
 }
 
@@ -195,7 +226,7 @@ function observeFallbackStream(
   options: ModelStreamOptions,
   telemetry: ModelTelemetrySpan,
 ): AssistantMessageEventStream {
-  let activeSpan!: ModelTelemetrySpan;
+  let activeSpan: ModelTelemetrySpan | undefined;
   let finishSpan!: () => void;
   let finished = false;
   const spanDone = new Promise<void>((resolveDone) => {
@@ -203,21 +234,27 @@ function observeFallbackStream(
   });
 
   const reasoning = typeof options.reasoning === 'string' ? options.reasoning : undefined;
-  void telemetry.startSpan(
-    {
-      name: 'pi.ai.request',
-      attributes: {
-        provider: model.provider,
-        api: model.api,
-        model: model.id,
-        ...(reasoning ? { reasoning } : {}),
-      },
-    },
-    (span) => {
-      activeSpan = span;
-      return spanDone;
-    },
-  );
+  try {
+    void Promise.resolve(
+      telemetry.startSpan(
+        {
+          name: 'pi.ai.request',
+          attributes: {
+            provider: model.provider,
+            api: model.api,
+            model: model.id,
+            ...(reasoning ? { reasoning } : {}),
+          },
+        },
+        (span) => {
+          activeSpan = span;
+          return spanDone;
+        },
+      ),
+    ).catch(() => {});
+  } catch {
+    // Telemetry failures must never disrupt model streaming.
+  }
 
   let firstEvent = true;
   const toolChars = new Map<number, number>();
@@ -225,77 +262,92 @@ function observeFallbackStream(
   const settle = (finalMessage: AssistantMessage | undefined, thrown?: unknown) => {
     if (finished) return;
     finished = true;
-    if (finalMessage) {
-      const usage = finalMessage.usage;
-      activeSpan.setAttributes({
-        stop: finalMessage.stopReason,
-        ...(typeof usage?.input === 'number' ? { 'usage.input': usage.input } : {}),
-        ...(typeof usage?.output === 'number' ? { 'usage.output': usage.output } : {}),
-        ...(typeof usage?.cacheRead === 'number' ? { 'usage.cache_read': usage.cacheRead } : {}),
-        ...(typeof usage?.cacheWrite === 'number' ? { 'usage.cache_write': usage.cacheWrite } : {}),
-        ...(typeof usage?.cost?.total === 'number' ? { 'cost.total': usage.cost.total } : {}),
-        ...(typeof finalMessage.responseId === 'string'
-          ? { 'response.id': finalMessage.responseId }
-          : {}),
-      });
-      if (finalMessage.stopReason === 'error') {
-        activeSpan.setStatus({
-          status: 'error',
-          error: {
-            name: 'provider_error',
-            message: (finalMessage.errorMessage ?? '').slice(0, 500),
-          },
-        });
+    try {
+      if (activeSpan) {
+        if (finalMessage) {
+          const usage = finalMessage.usage;
+          activeSpan.setAttributes({
+            stop: finalMessage.stopReason,
+            ...(typeof usage?.input === 'number' ? { 'usage.input': usage.input } : {}),
+            ...(typeof usage?.output === 'number' ? { 'usage.output': usage.output } : {}),
+            ...(typeof usage?.cacheRead === 'number'
+              ? { 'usage.cache_read': usage.cacheRead }
+              : {}),
+            ...(typeof usage?.cacheWrite === 'number'
+              ? { 'usage.cache_write': usage.cacheWrite }
+              : {}),
+            ...(typeof usage?.cost?.total === 'number' ? { 'cost.total': usage.cost.total } : {}),
+            ...(typeof finalMessage.responseId === 'string'
+              ? { 'response.id': finalMessage.responseId }
+              : {}),
+          });
+          if (finalMessage.stopReason === 'error') {
+            activeSpan.setStatus({
+              status: 'error',
+              error: {
+                name: 'provider_error',
+                message: (finalMessage.errorMessage ?? '').slice(0, 500),
+              },
+            });
+          }
+        } else if (thrown !== undefined) {
+          activeSpan.setStatus({
+            status: 'error',
+            error: {
+              name: thrown instanceof Error ? thrown.name : 'Error',
+              message: (thrown instanceof Error ? thrown.message : String(thrown)).slice(0, 500),
+            },
+          });
+        }
       }
-    } else if (thrown !== undefined) {
-      activeSpan.setStatus({
-        status: 'error',
-        error: {
-          name: thrown instanceof Error ? thrown.name : 'Error',
-          message: (thrown instanceof Error ? thrown.message : String(thrown)).slice(0, 500),
-        },
-      });
+    } catch {
+      // Telemetry failures must never block stream completion.
+    } finally {
+      finishSpan();
     }
-    finishSpan();
   };
 
   const observeEvent = (event: unknown) => {
-    if (!event || typeof event !== 'object') return;
+    if (finished || !event || typeof event !== 'object') return;
     const e = event as Record<string, unknown>;
-    if (firstEvent) {
-      firstEvent = false;
-      activeSpan.addEvent('pi.ai.first_chunk');
-    }
-    if (
-      e.type === 'toolcall_delta' &&
-      typeof e.contentIndex === 'number' &&
-      typeof e.delta === 'string'
-    ) {
-      toolChars.set(e.contentIndex, (toolChars.get(e.contentIndex) ?? 0) + e.delta.length);
-    } else if (
-      (e.type === 'text_end' || e.type === 'thinking_end') &&
-      typeof e.contentIndex === 'number' &&
-      typeof e.content === 'string'
-    ) {
-      activeSpan.addEvent('pi.ai.block', {
-        type: e.type === 'text_end' ? 'text' : 'thinking',
-        index: e.contentIndex,
-        chars: e.content.length,
-      });
-    } else if (e.type === 'toolcall_end' && typeof e.contentIndex === 'number') {
-      const chars = toolChars.get(e.contentIndex) ?? 0;
-      toolChars.delete(e.contentIndex);
-      const toolName = (e.toolCall as { name?: unknown } | undefined)?.name;
-      activeSpan.addEvent('pi.ai.block', {
-        type: 'tool_call',
-        index: e.contentIndex,
-        chars,
-        ...(typeof toolName === 'string' ? { tool: toolName } : {}),
-      });
-    } else if (e.type === 'done') {
-      settle(e.message as AssistantMessage | undefined);
-    } else if (e.type === 'error') {
-      settle(e.error as AssistantMessage | undefined);
+    try {
+      if (firstEvent) {
+        firstEvent = false;
+        activeSpan?.addEvent('pi.ai.first_chunk');
+      }
+      if (
+        e.type === 'toolcall_delta' &&
+        typeof e.contentIndex === 'number' &&
+        typeof e.delta === 'string'
+      ) {
+        toolChars.set(e.contentIndex, (toolChars.get(e.contentIndex) ?? 0) + e.delta.length);
+      } else if (
+        (e.type === 'text_end' || e.type === 'thinking_end') &&
+        typeof e.contentIndex === 'number' &&
+        typeof e.content === 'string'
+      ) {
+        activeSpan?.addEvent('pi.ai.block', {
+          type: e.type === 'text_end' ? 'text' : 'thinking',
+          index: e.contentIndex,
+          chars: e.content.length,
+        });
+      } else if (e.type === 'toolcall_end' && typeof e.contentIndex === 'number') {
+        const chars = toolChars.get(e.contentIndex) ?? 0;
+        toolChars.delete(e.contentIndex);
+        const toolName = (e.toolCall as { name?: unknown } | undefined)?.name;
+        activeSpan?.addEvent('pi.ai.block', {
+          type: 'tool_call',
+          index: e.contentIndex,
+          chars,
+          ...(typeof toolName === 'string' ? { tool: toolName } : {}),
+        });
+      } else if (e.type === 'done') {
+        settle(e.message as AssistantMessage | undefined);
+      } else if (e.type === 'error') {
+        settle(e.error as AssistantMessage | undefined);
+      }
+    } catch {
+      // Telemetry failures must never disrupt stream events.
     }
   };
 

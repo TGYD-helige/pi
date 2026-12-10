@@ -16,7 +16,7 @@ import {
   type ReadableSpan,
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { formatTraceparent } from '../otel/telemetry-adapter.js';
 import { createOtelTelemetryContext, OtelRuntimeEventExporter } from '../otel.js';
 import { projectPhoenixSpan } from '../phoenix/mapping.js';
@@ -128,6 +128,23 @@ describe('createOtelTelemetryContext upstream conformance', () => {
 });
 
 describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
+  const telemetryEnvKeys = [
+    'PI_TELEMETRY_TRACEPARENT',
+    'PI_TELEMETRY_TOOL_CONTEXTS',
+    'PI_TELEMETRY_TRACE_ID',
+    'PI_TELEMETRY_SESSION_ID',
+    'PI_TELEMETRY_OWNER_PID',
+    'PI_TELEMETRY_PARENT_TOOL_CALL_ID',
+  ];
+
+  beforeEach(() => {
+    for (const key of telemetryEnvKeys) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of telemetryEnvKeys) delete process.env[key];
+  });
+
   it('attaches pi.ai.request under active chat-turn with single generation, TTFT, and redaction', async () => {
     const memory = new InMemorySpanExporter();
     const provider = new BasicTracerProvider({
@@ -308,6 +325,7 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
 
     const aiRequest = memory.getFinishedSpans().find((span) => span.name === 'pi.ai.request');
     expect(aiRequest).toBeDefined();
+    expect(aiRequest!.parentSpanContext).toBeUndefined();
     expect(aiRequest!.status.code).toBe(SpanStatusCode.ERROR);
     expect(aiRequest!.status.message).toBe('Upstream failed with [redacted]');
     expect(aiRequest!.attributes['langfuse.observation.level']).toBe('ERROR');
@@ -371,7 +389,7 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
           api: 'openai-responses',
           model: 'gpt-5',
           secretCustom: 'hide-me',
-          longStrings: ['a'.repeat(400)],
+          longStrings: ['a'.repeat(400), 'b'.repeat(400), 'c'.repeat(400)],
           numericList: [1, 2, 3],
           boolList: [true, false],
           'langfuse.observation.type': 'span', // must not overwrite enrichment
@@ -451,10 +469,14 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
     // requestContext.metadata omitted when redactEvent is configured.
     expect(aiRequest!.attributes['langfuse.trace.metadata.privateNote']).toBeUndefined();
 
-    // Array attributes bounded and type-preserved.
+    // Array attributes bounded by total byte budget and type-preserved.
     const longStrings = aiRequest!.attributes.longStrings as string[];
     expect(Array.isArray(longStrings)).toBe(true);
-    expect(Buffer.byteLength(longStrings[0]!, 'utf8')).toBeLessThanOrEqual(256);
+    const totalStringBytes = longStrings.reduce(
+      (sum, item) => sum + Buffer.byteLength(item, 'utf8'),
+      0,
+    );
+    expect(totalStringBytes).toBeLessThanOrEqual(256);
     expect(aiRequest!.attributes.numericList).toEqual([1, 2, 3]);
     expect(aiRequest!.attributes.boolList).toEqual([true, false]);
 
