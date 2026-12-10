@@ -107,6 +107,18 @@ Messages sharing the same persisted conversation also share a queue. In Feishu, 
 
 `/new` waits for the aborted child process to exit before deleting the file, because Pi rewrites the whole session file when it saves. New prompts wait until all overlapping resets finish. Bridge turns mirrored to the local pi-agent API by `bridge.persistSessions` are not removed by `/new`.
 
+### Persistent Feishu bridge (opt-in)
+
+By default (`bridge.mode: "cli"`), the bridge starts on `session_start` and stops on `session_shutdown`. To keep one Feishu connection alive after the interactive Pi CLI exits, opt into persistent mode (`bridge.mode: "persistent"`) and run the standalone `pi-channels-bridge` process:
+
+```sh
+pi-channels-bridge --cwd /path/to/workspace [--adapter feishu] [--state-dir .pi/channel-bridge] [--project-trusted]
+```
+
+The persistent bridge acquires an exclusive single-owner lock (`<stateDir>/<adapter>-bridge.lock`), loads and atomically persists session bindings and processed message records (`<stateDir>/state.json`, `0o600`), and routes each inbound Feishu message to either its bound session file (`/channel bridge bind <chatId> [sessionFile]`) or the default deterministic `.pi/channel-sessions/feishu-<hash>.jsonl` file. Interactive Pi CLI sessions detect `bridge.mode: "persistent"` or a live bridge lock and skip opening a duplicate Feishu WebSocket while keeping outgoing `notify` tool sends available. Because `messageId` and `eventId` records are written to disk before dispatching a turn (and in-flight records from a crashed run are marked `interrupted` on restart), reconnecting or restarting the bridge never processes the same delivered message twice.
+
+Prototype evaluation of `@earendil-works/chord`: this Feishu prototype keeps a zero-dependency core (`persistent-state.ts`, `persistent-bridge.ts`, and `persistent-bridge-cli.ts`) rather than depending on `@earendil-works/chord`. In upstream `p2`, Chord powers an already-running multi-plugin host with `@earendil-works/pi-durable` sessions; in `@amaster.ai/pi-channels`, sessions are standalone Pi CLI `.jsonl` files (`pi -p --session`) and our compatibility floor is `@earendil-works/pi-coding-agent >= 0.79.1`. Adopting `@earendil-works/chord/workers` would pull in `@earendil-works/chord`, `@earendil-works/pi-schema`, `@earendil-works/pi-telemetry`, and runtime `esbuild` worker bundling while still requiring a wrapper around Pi CLI sessions, whereas the direct implementation stays under ~600 lines with clean port boundaries (`ChannelAdapter`, `PersistentFeishuStateStore`, `SessionWorkerPort`) that can still be hosted inside Chord/p2 later if needed.
+
 ### Feishu modes
 
 WebSocket is the default and recommended mode because it does not require a public callback URL:
@@ -228,4 +240,6 @@ cid_xxx
 /channel bridge on
 /channel bridge off
 /channel bridge status
+/channel bridge bind <chatId> [sessionFile]
+/channel bridge unbind <chatId>
 ```

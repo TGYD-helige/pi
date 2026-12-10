@@ -126,8 +126,20 @@ export type WebhookAdapterConfig = AdapterConfig & {
   headers?: Record<string, string>;
 };
 
+export type BridgeMode = 'cli' | 'persistent';
+
 export type BridgeConfig = {
   enabled?: boolean;
+  /**
+   * Bridge lifecycle mode. Defaults to `'cli'`, where the bridge starts and stops with the
+   * interactive Pi session. Set `'persistent'` to delegate inbound Feishu handling to the
+   * standalone `pi-channels-bridge` process.
+   */
+  mode?: BridgeMode;
+  /** Directory storing persistent bridge lock, session bindings, and message deduplication state. */
+  stateDir?: string;
+  /** Configured Feishu adapter name owned by the persistent bridge (defaults to `'feishu'`). */
+  persistentAdapter?: string;
   timeoutMs?: number;
   maxQueuePerSender?: number;
   maxConcurrent?: number;

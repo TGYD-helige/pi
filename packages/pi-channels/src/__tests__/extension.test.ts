@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { PersistentFeishuStateStore } from '../persistent-state.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
 
@@ -679,5 +683,59 @@ describe('piChannelsExtension', () => {
         },
       },
     });
+  });
+
+  test('persistent bridge mode delegates Feishu listening and supports /channel bridge bind and unbind', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-persistent-'));
+    try {
+      const stateDir = join(cwd, '.pi', 'channel-bridge');
+      vi.mocked(configModule.loadChannelConfig).mockReturnValue({
+        adapters: {
+          feishu: { type: 'feishu', appId: 'cli_test', appSecret: 'sec_test', eventMode: 'off' },
+        },
+        routes: {},
+        bridge: { enabled: true, mode: 'persistent', stateDir },
+      });
+
+      piChannelsExtension(mockPi as never);
+      const ctx = {
+        cwd,
+        isProjectTrusted: () => true,
+        sessionManager: {
+          getSessionId: () => 'sess-current',
+          getSessionFile: () => join(cwd, 'current.jsonl'),
+        },
+        ui: {
+          notify: vi.fn(),
+          setStatus: vi.fn(),
+        },
+      };
+
+      await handlers.get('session_start')?.({}, ctx);
+      await commands.get('channel')?.handler('bridge bind oc_demo_chat', ctx);
+      const store = new PersistentFeishuStateStore(stateDir);
+      const afterBind = await store.read();
+      expect(afterBind.bindings.oc_demo_chat).toMatchObject({
+        chatId: 'oc_demo_chat',
+        sessionId: 'sess-current',
+        sessionFile: join(cwd, 'current.jsonl'),
+      });
+
+      await commands.get('channel')?.handler('bridge status', ctx);
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining('Persistent mode (feishu): stopped'),
+        'info',
+      );
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining('Persistent bindings: 1'),
+        'info',
+      );
+
+      await commands.get('channel')?.handler('bridge unbind oc_demo_chat', ctx);
+      const afterUnbind = await store.read();
+      expect(afterUnbind.bindings.oc_demo_chat).toBeUndefined();
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });

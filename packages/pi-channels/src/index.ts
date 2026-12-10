@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { agentToolErrorResult, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import type {
@@ -8,6 +9,11 @@ import type {
 import { Type } from 'typebox';
 import { ChatBridge } from './bridge.js';
 import { loadChannelConfig, updateLocalChannelConfig } from './config.js';
+import {
+  defaultPersistentStateDir,
+  inspectBridgeLock,
+  PersistentFeishuStateStore,
+} from './persistent-state.js';
 import { ChannelRegistry } from './registry.js';
 import type { ChannelAdapter, ChannelConfig, ChannelMessage, IncomingMessage } from './types.js';
 
@@ -156,8 +162,29 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
       });
       bridge = new ChatBridge(config.bridge, ctx.cwd, registry);
       if (config.bridge?.enabled) {
-        await registry.startListening();
-        bridge.start();
+        const persistentAdapter = config.bridge.persistentAdapter?.trim() || 'feishu';
+        const stateDir = defaultPersistentStateDir(ctx.cwd, config.bridge.stateDir);
+        const persistentLock = await inspectBridgeLock(stateDir, persistentAdapter);
+        const delegatePersistent = config.bridge.mode === 'persistent' || persistentLock.running;
+        if (delegatePersistent) {
+          log('persistent-bridge-delegated', {
+            adapter: persistentAdapter,
+            mode: config.bridge.mode ?? 'cli',
+            daemonRunning: persistentLock.running,
+            ...(persistentLock.metadata?.pid ? { pid: persistentLock.metadata.pid } : {}),
+          });
+          let startedOther = false;
+          for (const [name, adapterCfg] of Object.entries(config.adapters ?? {})) {
+            if (name === persistentAdapter) continue;
+            if (adapterCfg.eventMode === 'off') continue;
+            await registry.startListening(name);
+            startedOther = true;
+          }
+          if (startedOther) bridge.start();
+        } else {
+          await registry.startListening();
+          bridge.start();
+        }
       }
 
       const errors = registry.getErrors();
@@ -219,7 +246,8 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand('channel', {
-    description: 'Manage pi channels: /channel [list|reload|bridge on|bridge off|bridge status]',
+    description:
+      'Manage pi channels: /channel [list|reload|bridge on|bridge off|bridge status|bridge bind <chatId> [sessionFile]|bridge unbind <chatId>]',
     handler: async (args: string | undefined, ctx: ExtensionContext) => {
       const tokens = (args ?? '').trim().split(/\s+/).filter(Boolean);
       if (tokens[0] === 'reload') {
@@ -228,6 +256,52 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         return;
       }
       if (tokens[0] === 'bridge') {
+        const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
+        const persistentAdapter = config.bridge?.persistentAdapter?.trim() || 'feishu';
+        const stateDir = defaultPersistentStateDir(ctx.cwd, config.bridge?.stateDir);
+        if (tokens[1] === 'bind') {
+          const chatId = tokens[2]?.trim();
+          const explicitFile = tokens[3]?.trim();
+          const sessionManager = (
+            ctx as ExtensionContext & {
+              sessionManager?: {
+                getSessionFile?: () => string | undefined;
+                getSessionId?: () => string;
+              };
+            }
+          ).sessionManager;
+          const sessionFile = explicitFile
+            ? resolve(ctx.cwd, explicitFile)
+            : sessionManager?.getSessionFile?.();
+          if (!chatId || !sessionFile) {
+            ctx.ui.notify(
+              'Usage: /channel bridge bind <chatId> [sessionFile] (sessionFile defaults to the current persisted session).',
+              'warning',
+            );
+            return;
+          }
+          const store = new PersistentFeishuStateStore(stateDir);
+          const sessionId = sessionManager?.getSessionId?.() || chatId;
+          const binding = await store.setBinding({ chatId, sessionId, sessionFile });
+          ctx.ui.notify(`Bound Feishu chat "${binding.chatId}" -> ${binding.sessionFile}`, 'info');
+          return;
+        }
+        if (tokens[1] === 'unbind') {
+          const chatId = tokens[2]?.trim();
+          if (!chatId) {
+            ctx.ui.notify('Usage: /channel bridge unbind <chatId>', 'warning');
+            return;
+          }
+          const store = new PersistentFeishuStateStore(stateDir);
+          const removed = await store.removeBinding(chatId);
+          ctx.ui.notify(
+            removed
+              ? `Unbound Feishu chat "${chatId}".`
+              : `No persistent binding found for "${chatId}".`,
+            'info',
+          );
+          return;
+        }
         if (!bridge) {
           ctx.ui.notify('pi-channels bridge is not initialized.', 'warning');
           return;
@@ -243,15 +317,27 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
           return;
         }
         const stats = bridge.stats();
-        ctx.ui.notify(
-          [
-            `Bridge active: ${stats.active}`,
-            `Sessions: ${stats.sessions}`,
-            `Active prompts: ${stats.activePrompts}`,
-            `Queued: ${stats.queued}`,
-          ].join('\n'),
-          'info',
-        );
+        const lines = [
+          `Bridge active: ${stats.active}`,
+          `Sessions: ${stats.sessions}`,
+          `Active prompts: ${stats.activePrompts}`,
+          `Queued: ${stats.queued}`,
+        ];
+        const lock = await inspectBridgeLock(stateDir, persistentAdapter);
+        if (config.bridge?.mode === 'persistent' || lock.running) {
+          const store = new PersistentFeishuStateStore(stateDir);
+          const persisted = await store.read().catch(() => undefined);
+          lines.push(
+            `Persistent mode (${persistentAdapter}): ${
+              lock.running ? `running (pid ${lock.metadata?.pid ?? 'unknown'})` : 'stopped'
+            }`,
+          );
+          if (persisted) {
+            lines.push(`Persistent bindings: ${Object.keys(persisted.bindings).length}`);
+            lines.push(`Persisted deliveries: ${Object.keys(persisted.deliveries).length}`);
+          }
+        }
+        ctx.ui.notify(lines.join('\n'), 'info');
         return;
       }
 

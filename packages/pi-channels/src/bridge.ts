@@ -14,7 +14,7 @@ import {
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig, IncomingAttachment, IncomingMessage } from './types.js';
 
-type BridgeRunResult = {
+export type BridgeRunResult = {
   ok: boolean;
   response: string;
   error?: string;
@@ -35,8 +35,10 @@ type SessionState = {
 // The reply waits on turn persistence, so a hung internal API must not hold the channel queue.
 const CHANNEL_SESSION_PERSIST_TIMEOUT_MS = 10_000;
 
-const DEFAULTS: Required<BridgeConfig> = {
+const DEFAULTS: Required<Omit<BridgeConfig, 'mode' | 'stateDir' | 'persistentAdapter'>> &
+  Pick<BridgeConfig, 'mode' | 'stateDir' | 'persistentAdapter'> = {
   enabled: false,
+  mode: 'cli',
   timeoutMs: 300_000,
   maxQueuePerSender: 5,
   maxConcurrent: 2,
@@ -53,7 +55,7 @@ const DEFAULTS: Required<BridgeConfig> = {
 let idCounter = 0;
 
 export class ChatBridge {
-  private config: Required<BridgeConfig>;
+  private config: typeof DEFAULTS;
   private cwd: string;
   private registry: ChannelRegistry;
   private running = false;
@@ -283,7 +285,7 @@ export class ChatBridge {
     const sessionId = channelSessionId(queued.message);
     let result: BridgeRunResult;
     try {
-      const run = runPrompt({
+      const run = runBridgePrompt({
         cwd: this.cwd,
         prompt: queued.message.text,
         ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
@@ -453,7 +455,7 @@ function channelSessionKey(message: IncomingMessage): string {
   return `${message.adapter}:${channelSessionId(message) ?? message.sender}`;
 }
 
-function channelSessionId(message: IncomingMessage): string | undefined {
+export function channelSessionId(message: IncomingMessage): string | undefined {
   const metadata = message.metadata ?? {};
   if (message.adapter === 'feishu') {
     return (
@@ -524,7 +526,7 @@ function resolvePiAgentApiBase(configured: string): string | undefined {
   return port ? `http://127.0.0.1:${port}` : undefined;
 }
 
-function runPrompt(options: {
+export function runBridgePrompt(options: {
   cwd: string;
   prompt: string;
   attachments?: IncomingAttachment[];
@@ -650,7 +652,11 @@ function channelPromptSessionFile(
 }
 
 /** Deterministic per-conversation session path; `/new` deletes exactly this file. */
-function channelSessionFilePath(cwd: string, message: IncomingMessage, sessionId: string): string {
+export function channelSessionFilePath(
+  cwd: string,
+  message: IncomingMessage,
+  sessionId: string,
+): string {
   const fingerprint = createHash('sha256')
     .update(`${message.adapter}:${sessionId}`)
     .digest('hex')
@@ -658,7 +664,7 @@ function channelSessionFilePath(cwd: string, message: IncomingMessage, sessionId
   return join(cwd, '.pi', 'channel-sessions', `${message.adapter}-${fingerprint}.jsonl`);
 }
 
-function formatBridgeErrorReply(error: string | undefined): string {
+export function formatBridgeErrorReply(error: string | undefined): string {
   const message = error?.trim();
   if (!message) return 'Error: unknown';
   if (
@@ -675,7 +681,7 @@ function formatBridgePrompt(prompt: string): string {
   return `来自即时通讯的用户消息：\n${prompt}`;
 }
 
-async function cleanupBridgeAttachments(
+export async function cleanupBridgeAttachments(
   attachments: IncomingAttachment[] | undefined,
 ): Promise<void> {
   const tempRoot = resolve(tmpdir());
@@ -689,11 +695,11 @@ async function cleanupBridgeAttachments(
   );
 }
 
-function resolveDefaultBridgeModel(): string | null {
+export function resolveDefaultBridgeModel(): string | null {
   return trimToNull(process.env.ANTHROPIC_MODEL) ?? trimToNull(process.env.MODEL) ?? null;
 }
 
-function resolveDefaultBridgeProvider(model: string | null): string | null {
+export function resolveDefaultBridgeProvider(model: string | null): string | null {
   if (!model || model.includes('/')) return null;
   if (process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_API_KEY) {
     return 'anthropic-compatible';
