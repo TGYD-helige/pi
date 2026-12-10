@@ -109,6 +109,37 @@ describe('generateImage', () => {
     expect(readFileSync(result.images[0]!.path)).toEqual(PNG_BYTES);
   });
 
+  it('accepts size when routing gemini-nano-banana-3 through an OpenAI-compatible custom provider', async () => {
+    const cwd = makeTmpDir();
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe('gemini-nano-banana-3');
+      expect(body.size).toBe('1024x1024');
+      return fakeJsonResponse({ data: [{ b64_json: PNG_BYTES.toString('base64') }] });
+    });
+    const result = await generateImage(
+      { prompt: 'a beaver', size: '1024x1024' },
+      {
+        cwd,
+        settings: {
+          defaultModel: 'gemini-nano-banana-3',
+          customProviders: {
+            proxy: {
+              api: 'openai',
+              baseUrl: 'https://proxy.example/v1',
+              apiKey: 'k',
+              models: ['gemini-nano-banana-3'],
+            },
+          },
+        },
+        fetchImpl,
+      },
+    );
+    expect(result.provider).toBe('proxy (custom)');
+    expect(result.images).toHaveLength(1);
+    expect(readFileSync(result.images[0]!.path)).toEqual(PNG_BYTES);
+  });
+
   it('saves an image returned as base64 to outputDir and returns its path', async () => {
     const cwd = makeTmpDir();
     vi.stubEnv('OPENAI_API_KEY', 'sk-test');
