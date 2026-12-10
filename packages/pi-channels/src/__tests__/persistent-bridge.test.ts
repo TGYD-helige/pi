@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -5,10 +6,12 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createPersistentFeishuBridgeFromConfig,
@@ -122,6 +125,14 @@ describe('PersistentFeishuBridge', () => {
     const resolved = defaultPersistentStateDir(cwd);
     expect(resolved.startsWith(fakeHome)).toBe(true);
     expect(resolved.startsWith(cwd)).toBe(false);
+
+    // Untrusted relative stateDir falls back under Pi home; trusted relative resolves under cwd.
+    const untrustedRel = defaultPersistentStateDir(cwd, './.pi/channel-bridge', {
+      projectTrusted: false,
+    });
+    expect(untrustedRel.startsWith(fakeHome)).toBe(true);
+    const trustedRel = defaultPersistentStateDir(cwd, './custom-state', { projectTrusted: true });
+    expect(trustedRel).toBe(join(cwd, 'custom-state'));
   });
 
   it('routes an inbound Feishu message to the bound session and replies with a bounded signal while CLI is closed', async () => {
@@ -602,17 +613,67 @@ describe('PersistentFeishuBridge', () => {
         '--adapter',
         'feishu-ops',
         '--state-dir',
-        stateDir,
+        './rel-state',
         '--project-trusted',
       ]),
     ).toMatchObject({
       cwd,
       adapterName: 'feishu-ops',
-      stateDir,
+      stateDir: resolve('./rel-state'),
       projectTrusted: true,
       help: false,
     });
     expect(() => parseBridgeCliArgs(['--unknown'])).toThrow(/Unknown argument/);
+  });
+
+  it('unblocks stalled adapter.send on replyTimeoutMs, evicts idle sessions, and runs CLI via bin symlink', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-state-');
+
+    let handler: OnIncomingMessage | null = null;
+    const stalledAdapter: ChannelAdapter = {
+      direction: 'bidirectional',
+      async start(onMessage) {
+        handler = onMessage;
+      },
+      async stop() {
+        handler = null;
+      },
+      send: () => new Promise<void>(() => {}),
+    };
+
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: stalledAdapter,
+      replyTimeoutMs: 50,
+      worker: { runTurn: async () => ({ ok: true, response: 'hi' }) },
+    });
+    await bridge.start();
+    try {
+      await handler!(feishuMessage({ chatId: 'oc_stall', messageId: 'om_stall_1', text: 'hello' }));
+      await bridge.waitForIdle();
+      expect(bridge.stats().activePrompts).toBe(0);
+      expect(bridge.stats().sessions).toBe(0);
+      const persisted = await bridge.stateStore.read();
+      expect(persisted.deliveries['feishu:msg:om_stall_1']?.status).toBe('failed');
+    } finally {
+      await bridge.stop();
+    }
+
+    // Verify bin symlink execution of the built CLI script.
+    const distCli = fileURLToPath(new URL('../../dist/persistent-bridge-cli.js', import.meta.url));
+    if (existsSync(distCli)) {
+      const binDir = makeTempDir('pi-channels-symlink-bin-');
+      const symlinkPath = join(binDir, 'pi-channels-bridge');
+      symlinkSync(distCli, symlinkPath);
+      const output = execFileSync(process.execPath, [symlinkPath, '--help'], {
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      // --help writes usage to stderr; ensure process exited 0 cleanly.
+      expect(output).toBe('');
+    }
   });
 
   it('supports built-in /status and /new commands on the persistent bridge', async () => {

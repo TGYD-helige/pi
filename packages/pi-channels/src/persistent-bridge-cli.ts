@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createPersistentFeishuBridgeFromConfig } from './persistent-bridge.js';
 
 export interface ParsedBridgeCliArgs {
@@ -26,7 +28,7 @@ export function parseBridgeCliArgs(argv: readonly string[]): ParsedBridgeCliArgs
     } else if (arg === '--adapter' && argv[i + 1]) {
       adapterName = argv[++i]!;
     } else if (arg === '--state-dir' && argv[i + 1]) {
-      stateDir = argv[++i]!;
+      stateDir = resolve(argv[++i]!);
     } else if (arg === '--project-trusted') {
       projectTrusted = true;
     } else {
@@ -99,10 +101,17 @@ async function main(): Promise<void> {
   );
 }
 
-const isDirectExecution =
-  process.argv[1] && resolve(process.argv[1]).endsWith('persistent-bridge-cli.js');
+function isDirectExecution(): boolean {
+  const entryArg = process.argv[1];
+  if (!entryArg) return false;
+  try {
+    return realpathSync(entryArg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isDirectExecution) {
+if (isDirectExecution()) {
   main().catch((error) => {
     console.error(`[pi-channels] persistent bridge failed: ${sanitizedStartupDiagnostic(error)}`);
     process.exit(1);

@@ -692,7 +692,8 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     cwd: string | undefined,
   ): Promise<{ ok: boolean; error?: string }> {
     const targetCwd = cwd?.trim() || sessionCwd;
-    const projectTrusted = isProjectTrusted(currentCtx);
+    const sameWorkspace = !currentCtx || resolve(targetCwd) === resolve(currentCtx.cwd);
+    const projectTrusted = sameWorkspace && isProjectTrusted(currentCtx);
     const effectiveConfig = config ?? loadChannelConfig(targetCwd, projectTrusted);
     const persistent = await resolvePersistentBridgeInfo(
       effectiveConfig,

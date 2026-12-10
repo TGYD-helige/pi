@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 
 export const PERSISTENT_STATE_VERSION = 1;
@@ -76,16 +76,12 @@ export function defaultPersistentStateDir(
   if (trimmed) {
     // Only resolve relative configured paths against cwd when explicitly opted in or trusted;
     // project settings are already gated by projectTrusted, and global settings use absolute/home paths.
-    if (options?.projectTrusted === false && !isAbsolutePath(trimmed)) {
+    if (options?.projectTrusted === false && !isAbsolute(trimmed)) {
       return join(resolveHome(), 'channel-bridge', workspaceHash(cwd));
     }
     return resolve(cwd, trimmed);
   }
   return join(resolveHome(), 'channel-bridge', workspaceHash(cwd));
-}
-
-function isAbsolutePath(value: string): boolean {
-  return resolve(value) === value || value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value);
 }
 
 function workspaceHash(cwd: string): string {
@@ -253,13 +249,14 @@ export async function inspectBridgeLock(
 }
 
 /**
- * Atomically create a lock file populated with complete JSON metadata using `link()`,
- * so concurrent readers never observe an empty (0-byte) lock file.
+ * Write complete JSON metadata into a temporary file once so retry loops can
+ * atomically `link()` it onto `lockPath` without repeated `fsync()` calls or
+ * exposing an empty (0-byte) lock file.
  */
-async function tryAcquireAtomicLinkLock(
+async function prepareLockTempFile(
   lockPath: string,
   metadata: BridgeLockMetadata,
-): Promise<boolean> {
+): Promise<string> {
   const dir = dirname(lockPath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tempPath = join(dir, `.lock-${metadata.pid}-${metadata.nonce}.tmp`);
@@ -274,16 +271,23 @@ async function tryAcquireAtomicLinkLock(
     await handle.sync();
     await handle.close();
     handle = undefined;
+    return tempPath;
+  } catch (error) {
+    if (handle) await handle.close().catch(() => undefined);
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function tryLinkPreparedLock(tempPath: string, lockPath: string): Promise<boolean> {
+  try {
     await link(tempPath, lockPath);
     return true;
   } catch (error) {
-    if (handle) await handle.close().catch(() => undefined);
     if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
       return false;
     }
     throw error;
-  } finally {
-    await rm(tempPath, { force: true }).catch(() => undefined);
   }
 }
 
@@ -296,8 +300,8 @@ async function releaseOwnedLock(lockPath: string, owner: BridgeLockMetadata): Pr
 
 /**
  * Reclaim a lock only when it is provably stale (dead owner PID, or corrupt past grace window).
- * Uses `rename()` onto a unique tombstone so at most one concurrent reclaimer removes the dead lock,
- * and restores the file if another starter beat us with a live lock in the meantime.
+ * Serializes stale re-check and unlink behind a short-lived exclusive `.reclaim` guard so a
+ * live owner's lock is never moved or unlinked by a concurrent reclaimer.
  */
 async function tryReclaimStaleLock(
   lockPath: string,
@@ -308,31 +312,45 @@ async function tryReclaimStaleLock(
   if (existing && checkAlive(existing.pid)) {
     return { reclaimed: false, liveOwner: existing };
   }
-  if (!existing) {
-    const info = await stat(lockPath).catch(() => undefined);
-    if (!info) return { reclaimed: true };
-    if (Date.now() - info.mtimeMs < corruptGraceMs) {
-      return { reclaimed: false };
-    }
-  }
-  const tombstone = join(dirname(lockPath), `.stale-${process.pid}-${randomUUID()}.tmp`);
+  const reclaimPath = `${lockPath}.reclaim`;
+  let guard: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    await rename(lockPath, tombstone);
+    guard = await open(
+      reclaimPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      0o600,
+    );
+    await guard.close();
+    guard = undefined;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return { reclaimed: true };
+    if (guard) await guard.close().catch(() => undefined);
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      const info = await stat(reclaimPath).catch(() => undefined);
+      if (info && Date.now() - info.mtimeMs >= corruptGraceMs) {
+        await rm(reclaimPath, { force: true }).catch(() => undefined);
+      }
+      return { reclaimed: false };
     }
     return { reclaimed: false };
   }
-  // Verify the renamed file wasn't a newly-acquired live lock from a concurrent starter.
-  const captured = await readLockMetadata(tombstone);
-  if (captured && checkAlive(captured.pid)) {
-    await link(tombstone, lockPath).catch(() => undefined);
-    await rm(tombstone, { force: true }).catch(() => undefined);
-    return { reclaimed: false, liveOwner: captured };
+
+  try {
+    const current = await readLockMetadata(lockPath);
+    if (current && checkAlive(current.pid)) {
+      return { reclaimed: false, liveOwner: current };
+    }
+    if (!current) {
+      const info = await stat(lockPath).catch(() => undefined);
+      if (!info) return { reclaimed: true };
+      if (Date.now() - info.mtimeMs < corruptGraceMs) {
+        return { reclaimed: false };
+      }
+    }
+    await rm(lockPath, { force: true });
+    return { reclaimed: true };
+  } finally {
+    await rm(reclaimPath, { force: true }).catch(() => undefined);
   }
-  await rm(tombstone, { force: true }).catch(() => undefined);
-  return { reclaimed: true };
 }
 
 /**
@@ -361,28 +379,33 @@ export async function acquireBridgeLock(options: {
     adapterName,
   };
 
-  for (let attempt = 0; attempt < LOCK_STALE_RETRY_LIMIT; attempt++) {
-    if (await tryAcquireAtomicLinkLock(lockPath, metadata)) {
-      let released = false;
-      return {
-        path: lockPath,
-        metadata,
-        async release() {
-          if (released) return;
-          released = true;
-          await releaseOwnedLock(lockPath, metadata);
-        },
-      };
+  const tempPath = await prepareLockTempFile(lockPath, metadata);
+  try {
+    for (let attempt = 0; attempt < LOCK_STALE_RETRY_LIMIT; attempt++) {
+      if (await tryLinkPreparedLock(tempPath, lockPath)) {
+        let released = false;
+        return {
+          path: lockPath,
+          metadata,
+          async release() {
+            if (released) return;
+            released = true;
+            await releaseOwnedLock(lockPath, metadata);
+          },
+        };
+      }
+      const reclaim = await tryReclaimStaleLock(lockPath, checkAlive, corruptGraceMs);
+      if (reclaim.liveOwner) {
+        throw new Error(
+          `Persistent bridge for "${adapterName}" is already running (pid ${reclaim.liveOwner.pid}).`,
+        );
+      }
+      if (!reclaim.reclaimed) {
+        await new Promise((r) => setTimeout(r, STATE_LOCK_WAIT_MS));
+      }
     }
-    const reclaim = await tryReclaimStaleLock(lockPath, checkAlive, corruptGraceMs);
-    if (reclaim.liveOwner) {
-      throw new Error(
-        `Persistent bridge for "${adapterName}" is already running (pid ${reclaim.liveOwner.pid}).`,
-      );
-    }
-    if (!reclaim.reclaimed) {
-      await new Promise((r) => setTimeout(r, STATE_LOCK_WAIT_MS));
-    }
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => undefined);
   }
 
   throw new Error(`Could not acquire persistent bridge lock at "${lockPath}".`);
@@ -420,20 +443,25 @@ async function acquireShortFileLock(lockPath: string): Promise<() => Promise<voi
     cwd: dirname(lockPath),
     adapterName: 'state',
   };
-  while (true) {
-    if (await tryAcquireAtomicLinkLock(lockPath, owner)) {
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        await releaseOwnedLock(lockPath, owner);
-      };
+  const tempPath = await prepareLockTempFile(lockPath, owner);
+  try {
+    while (true) {
+      if (await tryLinkPreparedLock(tempPath, lockPath)) {
+        let released = false;
+        return async () => {
+          if (released) return;
+          released = true;
+          await releaseOwnedLock(lockPath, owner);
+        };
+      }
+      await tryReclaimStaleLock(lockPath, isProcessAlive, CORRUPT_LOCK_GRACE_MS);
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for persistent state lock at "${lockPath}".`);
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, STATE_LOCK_WAIT_MS));
     }
-    await tryReclaimStaleLock(lockPath, isProcessAlive, CORRUPT_LOCK_GRACE_MS);
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for persistent state lock at "${lockPath}".`);
-    }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, STATE_LOCK_WAIT_MS));
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => undefined);
   }
 }
 

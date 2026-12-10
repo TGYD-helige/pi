@@ -273,18 +273,22 @@ export class PersistentFeishuBridge {
     this.stopController?.abort();
 
     // Abort in-flight turns and clear queued items before closing the adapter so no turn
-    // races to send a reply on a stopped adapter.
+    // races to send a reply on a stopped adapter, and await queued cleanup/status writes.
     const activeRuns: Promise<void>[] = [];
     for (const session of this.sessions.values()) {
       session.abortController?.abort();
       if (session.runDone) activeRuns.push(session.runDone);
       for (const queued of session.queue.splice(0)) {
-        void cleanupBridgeAttachments(queued.message.attachments);
-        void this.markDeliveryStatus(
-          queued.deliveryKey,
-          'interrupted',
-          'Bridge stopped while queued',
-        ).catch(() => undefined);
+        activeRuns.push(
+          cleanupBridgeAttachments(queued.message.attachments).catch(() => undefined),
+        );
+        activeRuns.push(
+          this.markDeliveryStatus(
+            queued.deliveryKey,
+            'interrupted',
+            'Bridge stopped while queued',
+          ).catch(() => undefined),
+        );
       }
     }
 
@@ -474,6 +478,16 @@ export class PersistentFeishuBridge {
       } finally {
         await cleanupBridgeAttachments(message.attachments);
       }
+      return;
+    }
+
+    if (!this.running) {
+      await this.markDeliveryStatus(
+        dedup.key,
+        'interrupted',
+        'Bridge stopped before enqueueing',
+      ).catch(() => undefined);
+      await cleanupBridgeAttachments(message.attachments);
       return;
     }
 
@@ -687,6 +701,9 @@ export class PersistentFeishuBridge {
       session.runDone = undefined;
       session.processing = false;
       this.activeCount = Math.max(0, this.activeCount - 1);
+      if (session.queue.length === 0 && this.sessions.get(sessionKey) === session) {
+        this.sessions.delete(sessionKey);
+      }
       resolveRunDone();
 
       if (this.running) {
@@ -714,15 +731,29 @@ export class PersistentFeishuBridge {
     const signal = this.stopController
       ? AbortSignal.any([this.stopController.signal, timeoutSignal])
       : timeoutSignal;
-    await this.adapter.send(
-      {
-        adapter: this.adapterName,
-        recipient: message.sender,
-        text,
-        ...(message.metadata ? { metadata: message.metadata } : {}),
-      },
-      signal,
-    );
+    if (signal.aborted) {
+      throw new Error('Reply cancelled before send');
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      const sendPromise = this.adapter.send(
+        {
+          adapter: this.adapterName,
+          recipient: message.sender,
+          text,
+          ...(message.metadata ? { metadata: message.metadata } : {}),
+        },
+        signal,
+      );
+      // Race against signal abort because downstream HTTP SDKs (e.g. Feishu SDK) may not cancel in-flight calls.
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(new Error('Reply timed out or cancelled'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      await Promise.race([sendPromise, abortPromise]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private async markDeliveryStatus(
