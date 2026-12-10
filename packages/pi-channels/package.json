@@ -25,10 +25,6 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./persistent-bridge": {
-      "types": "./dist/persistent-bridge.d.ts",
-      "default": "./dist/persistent-bridge.js"
-    },
     "./package.json": {
       "default": "./package.json"
     }

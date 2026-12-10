@@ -126,6 +126,18 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     if (bridge?.isActive()) await bridge.handleMessage(message);
   });
 
+  async function resolvePersistentBridgeInfo(
+    config: ChannelConfig | undefined,
+    cwd: string,
+    projectTrusted: boolean,
+  ) {
+    const adapterName = config?.bridge?.persistentAdapter?.trim() || 'feishu';
+    const stateDir = defaultPersistentStateDir(cwd, config?.bridge?.stateDir, { projectTrusted });
+    const lock = await inspectBridgeLock(stateDir, adapterName);
+    const delegated = config?.bridge?.mode === 'persistent' || lock.running;
+    return { adapterName, stateDir, lock, delegated };
+  }
+
   async function applyChannelConfig(
     ctx: ChannelRuntimeContext,
     reason: string,
@@ -135,7 +147,8 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     configReloading = true;
     try {
       sessionCwd = ctx.cwd;
-      const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
+      const projectTrusted = isProjectTrusted(ctx);
+      const config = loadChannelConfig(ctx.cwd, projectTrusted);
       const nextFingerprint = JSON.stringify(config);
       if (!force && nextFingerprint === configFingerprint && !lastError)
         return registry.getErrors();
@@ -162,21 +175,19 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
       });
       bridge = new ChatBridge(config.bridge, ctx.cwd, registry);
       if (config.bridge?.enabled) {
-        const persistentAdapter = config.bridge.persistentAdapter?.trim() || 'feishu';
-        const stateDir = defaultPersistentStateDir(ctx.cwd, config.bridge.stateDir);
-        const persistentLock = await inspectBridgeLock(stateDir, persistentAdapter);
-        const delegatePersistent = config.bridge.mode === 'persistent' || persistentLock.running;
-        if (delegatePersistent) {
+        const persistent = await resolvePersistentBridgeInfo(config, ctx.cwd, projectTrusted);
+        if (persistent.delegated) {
           log('persistent-bridge-delegated', {
-            adapter: persistentAdapter,
+            adapter: persistent.adapterName,
             mode: config.bridge.mode ?? 'cli',
-            daemonRunning: persistentLock.running,
-            ...(persistentLock.metadata?.pid ? { pid: persistentLock.metadata.pid } : {}),
+            daemonRunning: persistent.lock.running,
+            ...(persistent.lock.metadata?.pid ? { pid: persistent.lock.metadata.pid } : {}),
           });
           let startedOther = false;
-          for (const [name, adapterCfg] of Object.entries(config.adapters ?? {})) {
-            if (name === persistentAdapter) continue;
-            if (adapterCfg.eventMode === 'off') continue;
+          for (const name of Object.keys(config.adapters ?? {})) {
+            if (name === persistent.adapterName) continue;
+            const loaded = registry.getAdapter(name);
+            if (!loaded?.start || loaded.direction === 'outgoing') continue;
             await registry.startListening(name);
             startedOther = true;
           }
@@ -256,9 +267,9 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         return;
       }
       if (tokens[0] === 'bridge') {
-        const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
-        const persistentAdapter = config.bridge?.persistentAdapter?.trim() || 'feishu';
-        const stateDir = defaultPersistentStateDir(ctx.cwd, config.bridge?.stateDir);
+        const projectTrusted = isProjectTrusted(ctx);
+        const config = loadChannelConfig(ctx.cwd, projectTrusted);
+        const persistent = await resolvePersistentBridgeInfo(config, ctx.cwd, projectTrusted);
         if (tokens[1] === 'bind') {
           const chatId = tokens[2]?.trim();
           const explicitFile = tokens[3]?.trim();
@@ -280,8 +291,8 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             );
             return;
           }
-          const store = new PersistentFeishuStateStore(stateDir);
-          const sessionId = sessionManager?.getSessionId?.() || chatId;
+          const store = new PersistentFeishuStateStore(persistent.stateDir);
+          const sessionId = explicitFile ? chatId : sessionManager?.getSessionId?.() || chatId;
           const binding = await store.setBinding({ chatId, sessionId, sessionFile });
           ctx.ui.notify(`Bound Feishu chat "${binding.chatId}" -> ${binding.sessionFile}`, 'info');
           return;
@@ -292,7 +303,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             ctx.ui.notify('Usage: /channel bridge unbind <chatId>', 'warning');
             return;
           }
-          const store = new PersistentFeishuStateStore(stateDir);
+          const store = new PersistentFeishuStateStore(persistent.stateDir);
           const removed = await store.removeBinding(chatId);
           ctx.ui.notify(
             removed
@@ -323,13 +334,14 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
           `Active prompts: ${stats.activePrompts}`,
           `Queued: ${stats.queued}`,
         ];
-        const lock = await inspectBridgeLock(stateDir, persistentAdapter);
-        if (config.bridge?.mode === 'persistent' || lock.running) {
-          const store = new PersistentFeishuStateStore(stateDir);
+        if (persistent.delegated) {
+          const store = new PersistentFeishuStateStore(persistent.stateDir);
           const persisted = await store.read().catch(() => undefined);
           lines.push(
-            `Persistent mode (${persistentAdapter}): ${
-              lock.running ? `running (pid ${lock.metadata?.pid ?? 'unknown'})` : 'stopped'
+            `Persistent mode (${persistent.adapterName}): ${
+              persistent.lock.running
+                ? `running (pid ${persistent.lock.metadata?.pid ?? 'unknown'})`
+                : 'stopped'
             }`,
           );
           if (persisted) {
@@ -679,13 +691,29 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     config: ChannelConfig | undefined,
     cwd: string | undefined,
   ): Promise<{ ok: boolean; error?: string }> {
+    const targetCwd = cwd?.trim() || sessionCwd;
+    const projectTrusted = isProjectTrusted(currentCtx);
+    const effectiveConfig = config ?? loadChannelConfig(targetCwd, projectTrusted);
+    const persistent = await resolvePersistentBridgeInfo(
+      effectiveConfig,
+      targetCwd,
+      projectTrusted,
+    );
+    if (persistent.delegated && adapter === persistent.adapterName) {
+      log('persistent-bridge-delegated', {
+        adapter,
+        reason: 'ensure-listening',
+        daemonRunning: persistent.lock.running,
+      });
+      return { ok: true };
+    }
     if (!config) {
       const existing = registry.getAdapter(adapter);
       if (!existing) return { ok: false, error: `No adapter "${adapter}"` };
       await registry.startListening(adapter);
       return { ok: true };
     }
-    sessionCwd = cwd?.trim() || sessionCwd;
+    sessionCwd = targetCwd;
     registry.loadRoutes(config);
     await registry.ensureAdapter(adapter, config, sessionCwd);
     await registry.startListening(adapter);

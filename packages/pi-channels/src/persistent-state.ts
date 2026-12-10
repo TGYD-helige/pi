@@ -1,13 +1,15 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { chmod, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
 
 export const PERSISTENT_STATE_VERSION = 1;
 export const MAX_PERSISTED_DELIVERIES = 2_000;
-const LOCK_STALE_RETRY_LIMIT = 3;
+const LOCK_STALE_RETRY_LIMIT = 4;
 const STATE_LOCK_WAIT_MS = 25;
 const STATE_LOCK_TIMEOUT_MS = 5_000;
+const CORRUPT_LOCK_GRACE_MS = 2_000;
 
 export type DeliveryStatus = 'accepted' | 'running' | 'replied' | 'failed' | 'interrupted';
 
@@ -43,6 +45,7 @@ export interface PersistentBridgeState {
 
 export interface BridgeLockMetadata {
   pid: number;
+  nonce: string;
   startedAt: string;
   cwd: string;
   adapterName: string;
@@ -60,10 +63,33 @@ export interface BridgeLockInspection {
   metadata?: BridgeLockMetadata;
 }
 
-export function defaultPersistentStateDir(cwd: string, configured?: string): string {
+/**
+ * Default persistent bridge runtime directory under Pi's user home (`resolveHome()`),
+ * isolated per workspace so untrusted project trees cannot plant lock or state files.
+ */
+export function defaultPersistentStateDir(
+  cwd: string,
+  configured?: string,
+  options?: { projectTrusted?: boolean },
+): string {
   const trimmed = configured?.trim();
-  if (trimmed) return resolve(cwd, trimmed);
-  return join(resolve(cwd), '.pi', 'channel-bridge');
+  if (trimmed) {
+    // Only resolve relative configured paths against cwd when explicitly opted in or trusted;
+    // project settings are already gated by projectTrusted, and global settings use absolute/home paths.
+    if (options?.projectTrusted === false && !isAbsolutePath(trimmed)) {
+      return join(resolveHome(), 'channel-bridge', workspaceHash(cwd));
+    }
+    return resolve(cwd, trimmed);
+  }
+  return join(resolveHome(), 'channel-bridge', workspaceHash(cwd));
+}
+
+function isAbsolutePath(value: string): boolean {
+  return resolve(value) === value || value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function workspaceHash(cwd: string): string {
+  return createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 16);
 }
 
 export function persistentStateFilePath(stateDir: string): string {
@@ -184,6 +210,7 @@ async function readLockMetadata(lockPath: string): Promise<BridgeLockMetadata | 
     if (!isObjectRecord(parsed)) return undefined;
     if (
       typeof parsed.pid !== 'number' ||
+      typeof parsed.nonce !== 'string' ||
       typeof parsed.startedAt !== 'string' ||
       typeof parsed.cwd !== 'string' ||
       typeof parsed.adapterName !== 'string'
@@ -192,6 +219,7 @@ async function readLockMetadata(lockPath: string): Promise<BridgeLockMetadata | 
     }
     return {
       pid: parsed.pid,
+      nonce: parsed.nonce,
       startedAt: parsed.startedAt,
       cwd: parsed.cwd,
       adapterName: parsed.adapterName,
@@ -209,10 +237,7 @@ export async function inspectBridgeLock(
   const lockPath = persistentLockFilePath(stateDir, adapterName);
   try {
     await stat(lockPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return { running: false, stale: false };
-    }
+  } catch {
     return { running: false, stale: false };
   }
   const metadata = await readLockMetadata(lockPath);
@@ -228,8 +253,91 @@ export async function inspectBridgeLock(
 }
 
 /**
+ * Atomically create a lock file populated with complete JSON metadata using `link()`,
+ * so concurrent readers never observe an empty (0-byte) lock file.
+ */
+async function tryAcquireAtomicLinkLock(
+  lockPath: string,
+  metadata: BridgeLockMetadata,
+): Promise<boolean> {
+  const dir = dirname(lockPath);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const tempPath = join(dir, `.lock-${metadata.pid}-${metadata.nonce}.tmp`);
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(
+      tempPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      0o600,
+    );
+    await handle.writeFile(`${JSON.stringify(metadata, null, 2)}\n`, 'utf-8');
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await link(tempPath, lockPath);
+    return true;
+  } catch (error) {
+    if (handle) await handle.close().catch(() => undefined);
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      return false;
+    }
+    throw error;
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
+async function releaseOwnedLock(lockPath: string, owner: BridgeLockMetadata): Promise<void> {
+  const current = await readLockMetadata(lockPath);
+  if (current && current.pid === owner.pid && current.nonce === owner.nonce) {
+    await rm(lockPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Reclaim a lock only when it is provably stale (dead owner PID, or corrupt past grace window).
+ * Uses `rename()` onto a unique tombstone so at most one concurrent reclaimer removes the dead lock,
+ * and restores the file if another starter beat us with a live lock in the meantime.
+ */
+async function tryReclaimStaleLock(
+  lockPath: string,
+  checkAlive: (pid: number) => boolean,
+  corruptGraceMs: number,
+): Promise<{ reclaimed: boolean; liveOwner?: BridgeLockMetadata }> {
+  const existing = await readLockMetadata(lockPath);
+  if (existing && checkAlive(existing.pid)) {
+    return { reclaimed: false, liveOwner: existing };
+  }
+  if (!existing) {
+    const info = await stat(lockPath).catch(() => undefined);
+    if (!info) return { reclaimed: true };
+    if (Date.now() - info.mtimeMs < corruptGraceMs) {
+      return { reclaimed: false };
+    }
+  }
+  const tombstone = join(dirname(lockPath), `.stale-${process.pid}-${randomUUID()}.tmp`);
+  try {
+    await rename(lockPath, tombstone);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { reclaimed: true };
+    }
+    return { reclaimed: false };
+  }
+  // Verify the renamed file wasn't a newly-acquired live lock from a concurrent starter.
+  const captured = await readLockMetadata(tombstone);
+  if (captured && checkAlive(captured.pid)) {
+    await link(tombstone, lockPath).catch(() => undefined);
+    await rm(tombstone, { force: true }).catch(() => undefined);
+    return { reclaimed: false, liveOwner: captured };
+  }
+  await rm(tombstone, { force: true }).catch(() => undefined);
+  return { reclaimed: true };
+}
+
+/**
  * Acquire an exclusive single-owner lock for a persistent bridge instance.
- * Stale locks from dead processes are cleaned up atomically.
+ * Stale locks from dead processes are reclaimed atomically without TOCTOU races.
  */
 export async function acquireBridgeLock(options: {
   stateDir: string;
@@ -237,32 +345,24 @@ export async function acquireBridgeLock(options: {
   adapterName?: string;
   pid?: number;
   checkAlive?: (pid: number) => boolean;
+  corruptGraceMs?: number;
 }): Promise<BridgeLockHandle> {
   const adapterName = options.adapterName ?? 'feishu';
   const pid = options.pid ?? process.pid;
   const checkAlive = options.checkAlive ?? isProcessAlive;
+  const corruptGraceMs = options.corruptGraceMs ?? CORRUPT_LOCK_GRACE_MS;
   const lockPath = persistentLockFilePath(options.stateDir, adapterName);
-  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
 
   const metadata: BridgeLockMetadata = {
     pid,
+    nonce: randomUUID(),
     startedAt: new Date().toISOString(),
     cwd: resolve(options.cwd),
     adapterName,
   };
 
   for (let attempt = 0; attempt < LOCK_STALE_RETRY_LIMIT; attempt++) {
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
-    try {
-      handle = await open(
-        lockPath,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-        0o600,
-      );
-      await handle.writeFile(`${JSON.stringify(metadata, null, 2)}\n`, 'utf-8');
-      await handle.sync();
-      await handle.close();
-      handle = undefined;
+    if (await tryAcquireAtomicLinkLock(lockPath, metadata)) {
       let released = false;
       return {
         path: lockPath,
@@ -270,28 +370,18 @@ export async function acquireBridgeLock(options: {
         async release() {
           if (released) return;
           released = true;
-          const current = await readLockMetadata(lockPath);
-          if (
-            !current ||
-            (current.pid === metadata.pid && current.startedAt === metadata.startedAt)
-          ) {
-            await rm(lockPath, { force: true }).catch(() => undefined);
-          }
+          await releaseOwnedLock(lockPath, metadata);
         },
       };
-    } catch (error) {
-      if (handle) await handle.close().catch(() => undefined);
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-        throw error;
-      }
-      const existing = await readLockMetadata(lockPath);
-      if (existing && checkAlive(existing.pid)) {
-        throw new Error(
-          `Persistent bridge for "${adapterName}" is already running (pid ${existing.pid}).`,
-        );
-      }
-      // Lock owner is gone or lock file is empty/corrupt; remove and retry atomic acquisition.
-      await rm(lockPath, { force: true }).catch(() => undefined);
+    }
+    const reclaim = await tryReclaimStaleLock(lockPath, checkAlive, corruptGraceMs);
+    if (reclaim.liveOwner) {
+      throw new Error(
+        `Persistent bridge for "${adapterName}" is already running (pid ${reclaim.liveOwner.pid}).`,
+      );
+    }
+    if (!reclaim.reclaimed) {
+      await new Promise((r) => setTimeout(r, STATE_LOCK_WAIT_MS));
     }
   }
 
@@ -322,40 +412,28 @@ function pruneDeliveries(state: PersistentBridgeState): void {
 }
 
 async function acquireShortFileLock(lockPath: string): Promise<() => Promise<void>> {
-  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + STATE_LOCK_TIMEOUT_MS;
-  const owner = `${process.pid}:${randomUUID()}`;
+  const owner: BridgeLockMetadata = {
+    pid: process.pid,
+    nonce: randomUUID(),
+    startedAt: new Date().toISOString(),
+    cwd: dirname(lockPath),
+    adapterName: 'state',
+  };
   while (true) {
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
-    try {
-      handle = await open(
-        lockPath,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-        0o600,
-      );
-      await handle.writeFile(owner, 'utf-8');
-      await handle.close();
-      handle = undefined;
+    if (await tryAcquireAtomicLinkLock(lockPath, owner)) {
+      let released = false;
       return async () => {
-        await rm(lockPath, { force: true }).catch(() => undefined);
+        if (released) return;
+        released = true;
+        await releaseOwnedLock(lockPath, owner);
       };
-    } catch (error) {
-      if (handle) await handle.close().catch(() => undefined);
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-        throw error;
-      }
-      // Clean up a lock left behind by a crashed writer.
-      const holderRaw = await readFile(lockPath, 'utf-8').catch(() => '');
-      const holderPid = Number.parseInt(holderRaw.split(':')[0] ?? '', 10);
-      if (Number.isInteger(holderPid) && holderPid > 0 && !isProcessAlive(holderPid)) {
-        await rm(lockPath, { force: true }).catch(() => undefined);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for persistent state lock at "${lockPath}".`);
-      }
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, STATE_LOCK_WAIT_MS));
     }
+    await tryReclaimStaleLock(lockPath, isProcessAlive, CORRUPT_LOCK_GRACE_MS);
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for persistent state lock at "${lockPath}".`);
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, STATE_LOCK_WAIT_MS));
   }
 }
 

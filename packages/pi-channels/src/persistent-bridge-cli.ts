@@ -2,13 +2,15 @@
 import { resolve } from 'node:path';
 import { createPersistentFeishuBridgeFromConfig } from './persistent-bridge.js';
 
-function parseArgs(argv: readonly string[]): {
+export interface ParsedBridgeCliArgs {
   cwd: string;
   adapterName?: string;
   stateDir?: string;
   projectTrusted: boolean;
   help: boolean;
-} {
+}
+
+export function parseBridgeCliArgs(argv: readonly string[]): ParsedBridgeCliArgs {
   let cwd = process.cwd();
   let adapterName: string | undefined;
   let stateDir: string | undefined;
@@ -41,8 +43,19 @@ function parseArgs(argv: readonly string[]): {
   };
 }
 
+function sanitizedStartupDiagnostic(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.message.startsWith('Unknown argument:')) return error.message;
+    if (error.message.startsWith('No adapter ')) return error.message;
+    if (error.message.startsWith('Persistent bridge ')) return error.message;
+    if (error.message.startsWith('Feishu adapter ')) return error.message;
+    return `${error.name || 'Error'} (set DEBUG=pi-channels for diagnostics)`;
+  }
+  return 'Unexpected startup error';
+}
+
 async function main(): Promise<void> {
-  const parsed = parseArgs(process.argv.slice(2));
+  const parsed = parseBridgeCliArgs(process.argv.slice(2));
   if (parsed.help) {
     console.error(
       [
@@ -86,8 +99,12 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((error) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`[pi-channels] persistent bridge failed: ${message}`);
-  process.exit(1);
-});
+const isDirectExecution =
+  process.argv[1] && resolve(process.argv[1]).endsWith('persistent-bridge-cli.js');
+
+if (isDirectExecution) {
+  main().catch((error) => {
+    console.error(`[pi-channels] persistent bridge failed: ${sanitizedStartupDiagnostic(error)}`);
+    process.exit(1);
+  });
+}

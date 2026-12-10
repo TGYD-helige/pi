@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import {
@@ -30,10 +29,12 @@ import type {
   IncomingMessage,
 } from './types.js';
 
+export type PersistentBridgeLogLevel = 'INFO' | 'WARN' | 'ERROR';
+
 export type PersistentBridgeLogger = (
   event: string,
   data?: Record<string, unknown>,
-  level?: string,
+  level?: PersistentBridgeLogLevel,
 ) => void;
 
 export interface SessionWorkerRequest {
@@ -56,12 +57,11 @@ export interface SessionWorkerPort {
 }
 
 export const defaultPiCliSessionWorker: SessionWorkerPort = {
-  runTurn(request) {
-    if (existsSync(request.cwd) || existsSync(dirname(request.sessionFile))) {
-      mkdirSync(dirname(request.sessionFile), { recursive: true });
-    } else {
-      mkdirSync(dirname(request.sessionFile), { recursive: true });
+  async runTurn(request) {
+    if (request.signal.aborted) {
+      return { ok: false, response: '(aborted)', error: 'Aborted' };
     }
+    await mkdir(dirname(request.sessionFile), { recursive: true });
     return runBridgePrompt({
       cwd: request.cwd,
       prompt: request.prompt,
@@ -87,6 +87,7 @@ export interface PersistentFeishuBridgeOptions {
   stateStore?: PersistentFeishuStateStore;
   worker?: SessionWorkerPort;
   shutdownTimeoutMs?: number;
+  replyTimeoutMs?: number;
   log?: PersistentBridgeLogger;
   checkProcessAlive?: (pid: number) => boolean;
 }
@@ -119,6 +120,7 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_QUEUE_PER_SENDER = 5;
 const DEFAULT_MAX_CONCURRENT = 2;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
+const DEFAULT_REPLY_TIMEOUT_MS = 30_000;
 
 export function deliveryDeduplicationKey(message: IncomingMessage): {
   key: string;
@@ -181,13 +183,16 @@ export class PersistentFeishuBridge {
     >
   >;
   private readonly shutdownTimeoutMs: number;
+  private readonly replyTimeoutMs: number;
   private readonly log?: PersistentBridgeLogger;
   private readonly checkProcessAlive?: (pid: number) => boolean;
 
   private lockHandle: BridgeLockHandle | null = null;
+  private stopController: AbortController | null = null;
   private running = false;
   private activeCount = 0;
   private duplicatesSkipped = 0;
+  // Keyed by normalized sessionFile path so concurrent turns never write the same .jsonl file.
   private readonly sessions = new Map<string, WorkerSessionState>();
   private readonly resets = new Map<string, Promise<void>>();
   private readonly inflightHandlers = new Set<Promise<void>>();
@@ -203,6 +208,7 @@ export class PersistentFeishuBridge {
     this.adapter = options.adapter;
     this.worker = options.worker ?? defaultPiCliSessionWorker;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+    this.replyTimeoutMs = options.replyTimeoutMs ?? DEFAULT_REPLY_TIMEOUT_MS;
     if (options.log) this.log = options.log;
     if (options.checkProcessAlive) this.checkProcessAlive = options.checkProcessAlive;
 
@@ -240,6 +246,7 @@ export class PersistentFeishuBridge {
       if (interrupted > 0) {
         this.emitLog('persistent-bridge-recovered-interrupted', { count: interrupted });
       }
+      this.stopController = new AbortController();
       this.running = true;
       await this.adapter.start((message) => {
         const normalized: IncomingMessage = { ...message, adapter: this.adapterName };
@@ -252,6 +259,8 @@ export class PersistentFeishuBridge {
       });
     } catch (error) {
       this.running = false;
+      this.stopController?.abort();
+      this.stopController = null;
       await this.lockHandle.release().catch(() => undefined);
       this.lockHandle = null;
       throw error;
@@ -261,30 +270,48 @@ export class PersistentFeishuBridge {
   async stop(): Promise<void> {
     if (!this.running && !this.lockHandle) return;
     this.running = false;
-    try {
-      await this.adapter.stop?.();
-    } catch {
-      this.emitLog('persistent-bridge-adapter-stop-failed', { adapter: this.adapterName }, 'ERROR');
-    }
+    this.stopController?.abort();
 
+    // Abort in-flight turns and clear queued items before closing the adapter so no turn
+    // races to send a reply on a stopped adapter.
     const activeRuns: Promise<void>[] = [];
     for (const session of this.sessions.values()) {
       session.abortController?.abort();
       if (session.runDone) activeRuns.push(session.runDone);
       for (const queued of session.queue.splice(0)) {
         void cleanupBridgeAttachments(queued.message.attachments);
+        void this.markDeliveryStatus(
+          queued.deliveryKey,
+          'interrupted',
+          'Bridge stopped while queued',
+        ).catch(() => undefined);
       }
     }
-    if (activeRuns.length > 0 || this.inflightHandlers.size > 0) {
-      await Promise.race([
-        Promise.allSettled([...activeRuns, ...this.inflightHandlers]),
-        new Promise<void>((resolveDelay) =>
-          setTimeout(resolveDelay, this.shutdownTimeoutMs).unref(),
-        ),
-      ]);
+
+    const pending = [...activeRuns, ...this.inflightHandlers, ...this.resets.values()];
+    if (pending.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolveDelay) => {
+            timer = setTimeout(resolveDelay, this.shutdownTimeoutMs);
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     }
+
+    try {
+      await this.adapter.stop?.();
+    } catch {
+      this.emitLog('persistent-bridge-adapter-stop-failed', { adapter: this.adapterName }, 'ERROR');
+    }
+
     this.sessions.clear();
-    this.activeCount = 0;
+    this.stopController = null;
 
     if (this.lockHandle) {
       await this.lockHandle.release();
@@ -366,38 +393,44 @@ export class PersistentFeishuBridge {
     const defaultSessionFile = channelSessionFilePath(this.cwd, message, chatId);
 
     // Atomically deduplicate + resolve route + persist BEFORE triggering any side effect.
-    const admission = await this.stateStore.update((state) => {
-      if (state.deliveries[dedup.key]) {
-        return { accepted: false as const };
-      }
-      if (dedup.eventId && state.seenEventIds[dedup.eventId]) {
-        return { accepted: false as const };
-      }
-      const binding = state.bindings[message.sender] ?? state.bindings[chatId];
-      const sessionId = binding?.sessionId ?? chatId;
-      const sessionFile = binding?.sessionFile ?? defaultSessionFile;
-      const now = new Date().toISOString();
-      state.deliveries[dedup.key] = {
-        key: dedup.key,
-        ...(dedup.messageId ? { messageId: dedup.messageId } : {}),
-        ...(dedup.eventId ? { eventId: dedup.eventId } : {}),
-        chatId,
-        sender: message.sender,
-        sessionId,
-        sessionFile,
-        status: 'accepted',
-        receivedAt: now,
-        updatedAt: now,
-      };
-      if (dedup.eventId) {
-        state.seenEventIds[dedup.eventId] = now;
-      }
-      return {
-        accepted: true as const,
-        sessionId,
-        sessionFile,
-      };
-    });
+    let admission: { accepted: false } | { accepted: true; sessionId: string; sessionFile: string };
+    try {
+      admission = await this.stateStore.update((state) => {
+        if (state.deliveries[dedup.key]) {
+          return { accepted: false as const };
+        }
+        if (dedup.eventId && state.seenEventIds[dedup.eventId]) {
+          return { accepted: false as const };
+        }
+        const binding = state.bindings[message.sender] ?? state.bindings[chatId];
+        const sessionId = binding?.sessionId ?? chatId;
+        const sessionFile = resolve(binding?.sessionFile ?? defaultSessionFile);
+        const now = new Date().toISOString();
+        state.deliveries[dedup.key] = {
+          key: dedup.key,
+          ...(dedup.messageId ? { messageId: dedup.messageId } : {}),
+          ...(dedup.eventId ? { eventId: dedup.eventId } : {}),
+          chatId,
+          sender: message.sender,
+          sessionId,
+          sessionFile,
+          status: 'accepted',
+          receivedAt: now,
+          updatedAt: now,
+        };
+        if (dedup.eventId) {
+          state.seenEventIds[dedup.eventId] = now;
+        }
+        return {
+          accepted: true as const,
+          sessionId,
+          sessionFile,
+        };
+      });
+    } catch (error) {
+      await cleanupBridgeAttachments(message.attachments);
+      throw error;
+    }
 
     if (!admission.accepted) {
       this.duplicatesSkipped += 1;
@@ -409,17 +442,34 @@ export class PersistentFeishuBridge {
       return;
     }
 
-    const builtInReply = await this.handleBuiltInCommand(
-      text,
-      admission.sessionId,
-      admission.sessionFile,
-    );
+    if (!this.running) {
+      await this.markDeliveryStatus(
+        dedup.key,
+        'interrupted',
+        'Bridge stopped during admission',
+      ).catch(() => undefined);
+      await cleanupBridgeAttachments(message.attachments);
+      return;
+    }
+
+    const sessionKey = resolve(admission.sessionFile);
+    const builtInReply = await this.handleBuiltInCommand(text, sessionKey, admission.sessionFile);
     if (builtInReply !== null) {
       try {
+        if (!this.running) {
+          await this.markDeliveryStatus(
+            dedup.key,
+            'interrupted',
+            'Bridge stopped before command reply',
+          ).catch(() => undefined);
+          return;
+        }
         await this.sendReply(message, builtInReply);
         await this.markDeliveryStatus(dedup.key, 'replied');
       } catch (error) {
-        await this.markDeliveryStatus(dedup.key, 'failed', safeErrorMessage(error));
+        await this.markDeliveryStatus(dedup.key, 'failed', safeErrorMessage(error)).catch(
+          () => undefined,
+        );
         throw error;
       } finally {
         await cleanupBridgeAttachments(message.attachments);
@@ -427,15 +477,16 @@ export class PersistentFeishuBridge {
       return;
     }
 
-    const sessionKey = `${this.adapterName}:${admission.sessionId}`;
     const session = this.getSession(sessionKey);
     if (session.queue.length >= this.config.maxQueuePerSender) {
       try {
-        await this.sendReply(
-          message,
-          `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
-        );
         await this.markDeliveryStatus(dedup.key, 'failed', 'Queue full');
+        if (this.running) {
+          await this.sendReply(
+            message,
+            `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
+          );
+        }
       } finally {
         await cleanupBridgeAttachments(message.attachments);
       }
@@ -467,13 +518,12 @@ export class PersistentFeishuBridge {
 
   private async handleBuiltInCommand(
     text: string,
-    sessionId: string,
+    sessionKey: string,
     sessionFile: string,
   ): Promise<string | null> {
     if (!this.config.commands || !text.startsWith('/')) return null;
     const [command] = text.slice(1).trim().split(/\s+/);
     if (!command) return null;
-    const sessionKey = `${this.adapterName}:${sessionId}`;
 
     if (command === 'status') {
       const stats = this.stats();
@@ -555,81 +605,94 @@ export class PersistentFeishuBridge {
     const ac = new AbortController();
     session.abortController = ac;
 
-    await this.markDeliveryStatus(queued.deliveryKey, 'running').catch(() => undefined);
-    this.adapter.sendTyping?.(queued.message.sender).catch(() => undefined);
+    let resolveRunDone!: () => void;
+    session.runDone = new Promise<void>((done) => {
+      resolveRunDone = done;
+    });
 
-    const bridgeModel = this.config.model ?? resolveDefaultBridgeModel();
-    const bridgeProvider = this.config.provider ?? resolveDefaultBridgeProvider(bridgeModel);
-
-    let result: BridgeRunResult;
     try {
-      const run = this.worker.runTurn({
-        cwd: this.cwd,
-        sessionId: queued.sessionId,
-        sessionFile: queued.sessionFile,
-        prompt: queued.message.text,
-        ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
-        timeoutMs: this.config.timeoutMs,
-        model: bridgeModel,
-        provider: bridgeProvider,
-        piBin: this.config.piBin,
-        env: this.config.env,
-        extensions: this.config.extensions,
-        signal: ac.signal,
-      });
-      session.runDone = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      result = await run;
-    } catch (error) {
-      result = {
-        ok: false,
-        response: '',
-        error: safeErrorMessage(error),
-      };
-    } finally {
-      await cleanupBridgeAttachments(queued.message.attachments);
-    }
-
-    const reply = result.ok
-      ? result.response
-      : result.response || formatBridgeErrorReply(result.error);
-
-    if (this.running || !ac.signal.aborted) {
-      try {
-        await this.sendReply(queued.message, reply);
+      await this.markDeliveryStatus(queued.deliveryKey, 'running').catch(() => undefined);
+      if (!this.running || ac.signal.aborted) {
         await this.markDeliveryStatus(
           queued.deliveryKey,
-          result.ok ? 'replied' : 'failed',
-          result.ok ? undefined : result.error,
-        );
-      } catch (error) {
-        this.emitLog(
-          'persistent-bridge-reply-failed',
-          { key: queued.deliveryKey, adapter: this.adapterName },
-          'ERROR',
-        );
-        await this.markDeliveryStatus(queued.deliveryKey, 'failed', safeErrorMessage(error)).catch(
-          () => undefined,
-        );
+          'interrupted',
+          'Cancelled before turn started',
+        ).catch(() => undefined);
+        return;
       }
-    } else {
-      await this.markDeliveryStatus(
-        queued.deliveryKey,
-        'interrupted',
-        'Bridge stopped before reply',
-      ).catch(() => undefined);
-    }
 
-    session.abortController = undefined;
-    session.runDone = undefined;
-    session.processing = false;
-    this.activeCount -= 1;
+      this.adapter.sendTyping?.(queued.message.sender).catch(() => undefined);
 
-    if (this.running) {
-      if (session.queue.length > 0) this.track(this.processNext(sessionKey));
-      this.drainWaiting();
+      const bridgeModel = this.config.model ?? resolveDefaultBridgeModel();
+      const bridgeProvider = this.config.provider ?? resolveDefaultBridgeProvider(bridgeModel);
+
+      let result: BridgeRunResult;
+      try {
+        result = await this.worker.runTurn({
+          cwd: this.cwd,
+          sessionId: queued.sessionId,
+          sessionFile: queued.sessionFile,
+          prompt: queued.message.text,
+          ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
+          timeoutMs: this.config.timeoutMs,
+          model: bridgeModel,
+          provider: bridgeProvider,
+          piBin: this.config.piBin,
+          env: this.config.env,
+          extensions: this.config.extensions,
+          signal: ac.signal,
+        });
+      } catch (error) {
+        result = {
+          ok: false,
+          response: '',
+          error: safeErrorMessage(error),
+        };
+      }
+
+      const reply = result.ok
+        ? result.response
+        : result.response || formatBridgeErrorReply(result.error);
+
+      if (this.running && !ac.signal.aborted) {
+        try {
+          await this.sendReply(queued.message, reply);
+          await this.markDeliveryStatus(
+            queued.deliveryKey,
+            result.ok ? 'replied' : 'failed',
+            result.ok ? undefined : result.error,
+          );
+        } catch (error) {
+          this.emitLog(
+            'persistent-bridge-reply-failed',
+            { key: queued.deliveryKey, adapter: this.adapterName },
+            'ERROR',
+          );
+          await this.markDeliveryStatus(
+            queued.deliveryKey,
+            'failed',
+            safeErrorMessage(error),
+          ).catch(() => undefined);
+        }
+      } else {
+        await this.markDeliveryStatus(
+          queued.deliveryKey,
+          'interrupted',
+          'Bridge stopped or turn aborted before reply',
+        ).catch(() => undefined);
+      }
+    } finally {
+      await cleanupBridgeAttachments(queued.message.attachments);
+      session.abortController = undefined;
+      session.runDone = undefined;
+      session.processing = false;
+      this.activeCount = Math.max(0, this.activeCount - 1);
+      resolveRunDone();
+
+      if (this.running) {
+        if (session.queue.length > 0) this.track(this.processNext(sessionKey));
+        this.drainWaiting();
+      }
     }
   }
 
@@ -647,12 +710,19 @@ export class PersistentFeishuBridge {
     if (!this.adapter.send) {
       throw new Error(`Adapter "${this.adapterName}" does not support sending replies.`);
     }
-    await this.adapter.send({
-      adapter: this.adapterName,
-      recipient: message.sender,
-      text,
-      ...(message.metadata ? { metadata: message.metadata } : {}),
-    });
+    const timeoutSignal = AbortSignal.timeout(this.replyTimeoutMs);
+    const signal = this.stopController
+      ? AbortSignal.any([this.stopController.signal, timeoutSignal])
+      : timeoutSignal;
+    await this.adapter.send(
+      {
+        adapter: this.adapterName,
+        recipient: message.sender,
+        text,
+        ...(message.metadata ? { metadata: message.metadata } : {}),
+      },
+      signal,
+    );
   }
 
   private async markDeliveryStatus(
@@ -686,7 +756,11 @@ export class PersistentFeishuBridge {
       });
   }
 
-  private emitLog(event: string, data?: Record<string, unknown>, level = 'INFO'): void {
+  private emitLog(
+    event: string,
+    data?: Record<string, unknown>,
+    level: PersistentBridgeLogLevel = 'INFO',
+  ): void {
     if (this.log) {
       this.log(event, data, level);
       return;
@@ -711,7 +785,8 @@ export function createPersistentFeishuBridgeFromConfig(
   options: CreatePersistentFeishuBridgeFromConfigOptions,
 ): PersistentFeishuBridge {
   const cwd = resolve(options.cwd);
-  const config = options.config ?? loadChannelConfig(cwd, options.projectTrusted ?? false);
+  const projectTrusted = options.projectTrusted ?? false;
+  const config = options.config ?? loadChannelConfig(cwd, projectTrusted);
   const adapterName =
     options.adapterName?.trim() || config.bridge?.persistentAdapter?.trim() || 'feishu';
   const adapterConfig = config.adapters?.[adapterName];
@@ -727,13 +802,24 @@ export function createPersistentFeishuBridgeFromConfig(
   if (feishuConfig.eventMode === 'off') {
     throw new Error(`Feishu adapter "${adapterName}" has eventMode="off" and cannot listen.`);
   }
-  const adapter = createFeishuAdapter(feishuConfig, options.log ? { log: options.log } : {});
+  const adapter = createFeishuAdapter(
+    feishuConfig,
+    options.log
+      ? {
+          log: (event, data, level) =>
+            options.log?.(event, data, level === 'ERROR' || level === 'WARN' ? level : 'INFO'),
+        }
+      : {},
+  );
+  const stateDir = defaultPersistentStateDir(cwd, options.stateDir ?? config.bridge?.stateDir, {
+    projectTrusted,
+  });
   return new PersistentFeishuBridge({
     cwd,
     adapterName,
     adapter,
+    stateDir,
     ...(config.bridge ? { bridgeConfig: config.bridge } : {}),
-    ...(options.stateDir ? { stateDir: options.stateDir } : {}),
     ...(options.worker ? { worker: options.worker } : {}),
     ...(options.log ? { log: options.log } : {}),
   });

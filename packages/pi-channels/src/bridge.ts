@@ -540,6 +540,10 @@ export function runBridgePrompt(options: {
   signal?: AbortSignal;
 }): Promise<BridgeRunResult> {
   return new Promise((resolve) => {
+    if (options.signal?.aborted) {
+      resolve({ ok: false, response: '(aborted)', error: 'Aborted' });
+      return;
+    }
     const args = ['-p', '--offline', '--no-extensions'];
     if (options.sessionFile) {
       args.push('--session', options.sessionFile);

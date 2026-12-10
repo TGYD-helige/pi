@@ -685,16 +685,31 @@ describe('piChannelsExtension', () => {
     });
   });
 
-  test('persistent bridge mode delegates Feishu listening and supports /channel bridge bind and unbind', async () => {
+  test('persistent bridge mode skips in-process Feishu listening and supports /channel bridge bind and unbind', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-persistent-'));
+    const stateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-state-'));
+    const { ChannelRegistry } = await import('../registry.js');
+    const startListeningSpy = vi
+      .spyOn(ChannelRegistry.prototype, 'startListening')
+      .mockResolvedValue(undefined);
     try {
-      const stateDir = join(cwd, '.pi', 'channel-bridge');
       vi.mocked(configModule.loadChannelConfig).mockReturnValue({
         adapters: {
-          feishu: { type: 'feishu', appId: 'cli_test', appSecret: 'sec_test', eventMode: 'off' },
+          'feishu-ops': {
+            type: 'feishu',
+            appId: 'cli_test',
+            appSecret: 'sec_test',
+            eventMode: 'websocket',
+          },
+          webhook: { type: 'webhook' },
         },
         routes: {},
-        bridge: { enabled: true, mode: 'persistent', stateDir },
+        bridge: {
+          enabled: true,
+          mode: 'persistent',
+          persistentAdapter: 'feishu-ops',
+          stateDir,
+        },
       });
 
       piChannelsExtension(mockPi as never);
@@ -712,7 +727,23 @@ describe('piChannelsExtension', () => {
       };
 
       await handlers.get('session_start')?.({}, ctx);
+      // Neither the persistent Feishu adapter nor the outgoing-only webhook starts listening.
+      expect(startListeningSpy).not.toHaveBeenCalled();
+
+      // channel:ensure-listening must also honor persistent delegation.
+      const ensureResult = await new Promise((resolveCb) => {
+        events.get('channel:ensure-listening')?.({
+          adapter: 'feishu-ops',
+          cwd,
+          callback: resolveCb,
+        });
+      });
+      expect(startListeningSpy).not.toHaveBeenCalled();
+      expect(ensureResult).toEqual({ ok: true });
+
+      // Binding without explicit file inherits current session; explicit file keeps its own sessionId.
       await commands.get('channel')?.handler('bridge bind oc_demo_chat', ctx);
+      await commands.get('channel')?.handler('bridge bind oc_other_chat other.jsonl', ctx);
       const store = new PersistentFeishuStateStore(stateDir);
       const afterBind = await store.read();
       expect(afterBind.bindings.oc_demo_chat).toMatchObject({
@@ -720,14 +751,23 @@ describe('piChannelsExtension', () => {
         sessionId: 'sess-current',
         sessionFile: join(cwd, 'current.jsonl'),
       });
+      expect(afterBind.bindings.oc_other_chat).toMatchObject({
+        chatId: 'oc_other_chat',
+        sessionId: 'oc_other_chat',
+        sessionFile: join(cwd, 'other.jsonl'),
+      });
 
       await commands.get('channel')?.handler('bridge status', ctx);
       expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining('Persistent mode (feishu): stopped'),
+        expect.stringContaining('Bridge active: false'),
         'info',
       );
       expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining('Persistent bindings: 1'),
+        expect.stringContaining('Persistent mode (feishu-ops): stopped'),
+        'info',
+      );
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining('Persistent bindings: 2'),
         'info',
       );
 
@@ -735,7 +775,9 @@ describe('piChannelsExtension', () => {
       const afterUnbind = await store.read();
       expect(afterUnbind.bindings.oc_demo_chat).toBeUndefined();
     } finally {
+      startListeningSpy.mockRestore();
       rmSync(cwd, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 });

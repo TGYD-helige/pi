@@ -1,14 +1,26 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createPersistentFeishuBridgeFromConfig,
+  defaultPiCliSessionWorker,
   PersistentFeishuBridge,
   type SessionWorkerPort,
   type SessionWorkerRequest,
 } from '../persistent-bridge.js';
+import { parseBridgeCliArgs } from '../persistent-bridge-cli.js';
 import {
   acquireBridgeLock,
+  defaultPersistentStateDir,
   inspectBridgeLock,
   PersistentFeishuStateStore,
   persistentLockFilePath,
@@ -21,24 +33,29 @@ import type {
   OnIncomingMessage,
 } from '../types.js';
 
-function createFakeFeishuAdapter() {
+function createFakeFeishuAdapter(options?: { failSend?: boolean }) {
   let handler: OnIncomingMessage | null = null;
-  const sent: ChannelMessage[] = [];
+  const sent: Array<{ message: ChannelMessage; signal?: AbortSignal }> = [];
   let startCount = 0;
   let stopCount = 0;
+  let stopped = false;
 
   const adapter: ChannelAdapter = {
     direction: 'bidirectional',
     async start(onMessage: OnIncomingMessage) {
       startCount += 1;
+      stopped = false;
       handler = onMessage;
     },
     async stop() {
       stopCount += 1;
+      stopped = true;
       handler = null;
     },
-    async send(message: ChannelMessage) {
-      sent.push(message);
+    async send(message: ChannelMessage, signal?: AbortSignal) {
+      if (stopped) throw new Error('Adapter already stopped');
+      if (options?.failSend) throw new Error('Simulated Feishu send failure');
+      sent.push({ message, ...(signal ? { signal } : {}) });
     },
   };
 
@@ -54,10 +71,6 @@ function createFakeFeishuAdapter() {
     deliver(message: IncomingMessage) {
       if (!handler) throw new Error('Adapter is not listening');
       return handler(message);
-    },
-    async simulateReconnect() {
-      // Simulates SDK websocket reconnect while keeping the same registered listener.
-      if (!handler) throw new Error('Adapter is not listening');
     },
   };
 }
@@ -89,24 +102,33 @@ function feishuMessage(
 describe('PersistentFeishuBridge', () => {
   const tempDirs: string[] = [];
 
-  function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'pi-channels-persistent-'));
+  function makeTempDir(prefix = 'pi-channels-persistent-'): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
     tempDirs.push(dir);
     return dir;
   }
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('routes an inbound Feishu message to the bound session and replies while CLI is closed', async () => {
+  it('defaults state directory under Pi home rather than the project working tree', () => {
+    const fakeHome = makeTempDir('pi-channels-home-');
+    const cwd = makeTempDir('pi-channels-cwd-');
+    vi.stubEnv('PI_AGENT_HOME', fakeHome);
+    const resolved = defaultPersistentStateDir(cwd);
+    expect(resolved.startsWith(fakeHome)).toBe(true);
+    expect(resolved.startsWith(cwd)).toBe(false);
+  });
+
+  it('routes an inbound Feishu message to the bound session and replies with a bounded signal while CLI is closed', async () => {
     const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
     const boundSessionFile = join(cwd, '.pi', 'sessions', 'my-interactive-session.jsonl');
 
-    // Simulate interactive CLI binding a Feishu chat before exiting.
     const cliStore = new PersistentFeishuStateStore(stateDir);
     await cliStore.setBinding({
       chatId: 'oc_project_alpha',
@@ -147,7 +169,8 @@ describe('PersistentFeishuBridge', () => {
       expect(seenRequests[0]?.prompt).toBe('What is the current branch?');
 
       expect(feishu.sent).toHaveLength(1);
-      expect(feishu.sent[0]).toMatchObject({
+      expect(feishu.sent[0]?.signal).toBeInstanceOf(AbortSignal);
+      expect(feishu.sent[0]?.message).toMatchObject({
         adapter: 'feishu',
         recipient: 'oc_project_alpha',
         text: 'Answered in sess-alpha',
@@ -166,9 +189,9 @@ describe('PersistentFeishuBridge', () => {
     }
   });
 
-  it('does not process the same delivered message twice across WebSocket reconnects or full bridge restarts', async () => {
+  it('does not process the same delivered message twice across reconnects or full bridge restarts', async () => {
     const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
 
     const runTurn = vi.fn(async (request: SessionWorkerRequest) => ({
       ok: true,
@@ -194,8 +217,7 @@ describe('PersistentFeishuBridge', () => {
     await feishu1.deliver(firstMsg);
     await bridge1.waitForIdle();
 
-    // Simulate WebSocket reconnect redelivering the exact same message while running.
-    await feishu1.simulateReconnect();
+    // Redeliver the exact same messageId while running (simulates WS reconnect redelivery).
     await feishu1.deliver(firstMsg);
     await bridge1.waitForIdle();
 
@@ -205,7 +227,7 @@ describe('PersistentFeishuBridge', () => {
 
     await bridge1.stop();
 
-    // Start a brand-new bridge instance against the same state directory (simulating restart).
+    // Start a brand-new bridge instance against the same state directory (simulates restart).
     const feishu2 = createFakeFeishuAdapter();
     const bridge2 = new PersistentFeishuBridge({
       cwd,
@@ -215,14 +237,12 @@ describe('PersistentFeishuBridge', () => {
     });
     await bridge2.start();
     try {
-      // Feishu redelivers the previously answered message after restart.
       await feishu2.deliver(firstMsg);
       await bridge2.waitForIdle();
       expect(runTurn).toHaveBeenCalledTimes(1);
       expect(feishu2.sent).toHaveLength(0);
       expect(bridge2.stats().duplicatesSkipped).toBe(1);
 
-      // A genuinely new message after restart IS processed normally.
       await feishu2.deliver(
         feishuMessage({
           chatId: 'oc_dedup',
@@ -234,21 +254,30 @@ describe('PersistentFeishuBridge', () => {
       await bridge2.waitForIdle();
       expect(runTurn).toHaveBeenCalledTimes(2);
       expect(feishu2.sent).toHaveLength(1);
-      expect(feishu2.sent[0]?.text).toBe('Reply to: Check logs');
+      expect(feishu2.sent[0]?.message.text).toBe('Reply to: Check logs');
     } finally {
       await bridge2.stop();
     }
   });
 
-  it('marks mid-flight deliveries as interrupted on restart and refuses duplicate replay', async () => {
+  it('marks mid-flight deliveries as interrupted on stop/restart and refuses duplicate replay', async () => {
     const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
 
-    let releaseTurn: (() => void) | undefined;
+    let signalTurnStarted!: () => void;
+    const turnStarted = new Promise<void>((resolveStarted) => {
+      signalTurnStarted = resolveStarted;
+    });
+
     const worker1: SessionWorkerPort = {
-      runTurn: () =>
+      runTurn: (request) =>
         new Promise((resolveTurn) => {
-          releaseTurn = () => resolveTurn({ ok: false, response: '', error: 'Aborted' });
+          signalTurnStarted();
+          request.signal.addEventListener(
+            'abort',
+            () => resolveTurn({ ok: false, response: '', error: 'Aborted' }),
+            { once: true },
+          );
         }),
     };
 
@@ -258,7 +287,6 @@ describe('PersistentFeishuBridge', () => {
       stateDir,
       adapter: feishu1.adapter,
       worker: worker1,
-      shutdownTimeoutMs: 50,
     });
     await bridge1.start();
 
@@ -268,10 +296,11 @@ describe('PersistentFeishuBridge', () => {
       text: 'Long side-effecting job',
     });
     await feishu1.deliver(inflightMsg);
-    // Allow admission & state write to finish before stopping mid-flight.
-    await new Promise((r) => setTimeout(r, 20));
+    await turnStarted;
     await bridge1.stop();
-    releaseTurn?.();
+
+    // Stopped bridge must not have sent any late reply to a stopped adapter.
+    expect(feishu1.sent).toHaveLength(0);
 
     const runTurn2 = vi.fn(async () => ({ ok: true, response: 'Should not run twice' }));
     const feishu2 = createFakeFeishuAdapter();
@@ -286,7 +315,6 @@ describe('PersistentFeishuBridge', () => {
       const stateAfterRestart = await bridge2.stateStore.read();
       expect(stateAfterRestart.deliveries['feishu:msg:om_crash_1']?.status).toBe('interrupted');
 
-      // Redelivery after crash/restart must not execute the side-effecting turn again.
       await feishu2.deliver(inflightMsg);
       await bridge2.waitForIdle();
       expect(runTurn2).not.toHaveBeenCalled();
@@ -295,9 +323,133 @@ describe('PersistentFeishuBridge', () => {
     }
   });
 
-  it('enforces a single-owner lock and cleans up stale locks from dead processes', async () => {
+  it('serializes turns for different chats bound to the same sessionFile', async () => {
     const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
+    const sharedFile = join(cwd, 'shared-session.jsonl');
+
+    let activeOnShared = 0;
+    let maxConcurrentOnShared = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolveGate) => {
+      releaseFirst = resolveGate;
+    });
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolveStarted) => {
+      signalFirstStarted = resolveStarted;
+    });
+
+    const worker: SessionWorkerPort = {
+      async runTurn(request) {
+        activeOnShared += 1;
+        maxConcurrentOnShared = Math.max(maxConcurrentOnShared, activeOnShared);
+        if (request.prompt === 'first') {
+          signalFirstStarted();
+          await firstGate;
+        }
+        activeOnShared -= 1;
+        return { ok: true, response: `done:${request.prompt}` };
+      },
+    };
+
+    const feishu = createFakeFeishuAdapter();
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: feishu.adapter,
+      worker,
+      bridgeConfig: { maxConcurrent: 4 },
+    });
+    await bridge.bindSession('oc_chat_a', sharedFile, 'sess-a');
+    await bridge.bindSession('oc_chat_b', sharedFile, 'sess-b');
+    await bridge.start();
+    try {
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_chat_a', messageId: 'om_a', text: 'first' }),
+      );
+      await firstStarted;
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_chat_b', messageId: 'om_b', text: 'second' }),
+      );
+      releaseFirst();
+      await bridge.waitForIdle();
+
+      expect(maxConcurrentOnShared).toBe(1);
+      expect(feishu.sent.map((item) => item.message.text)).toEqual(['done:first', 'done:second']);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it('marks queue-full deliveries failed even if sendReply throws and supports /abort', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-state-');
+
+    let signalStarted!: () => void;
+    const started = new Promise<void>((resolveStarted) => {
+      signalStarted = resolveStarted;
+    });
+    let aborted = false;
+
+    const worker: SessionWorkerPort = {
+      runTurn: (request) => {
+        if (request.prompt !== 'turn 1') {
+          return Promise.resolve({ ok: true, response: `done:${request.prompt}` });
+        }
+        return new Promise((resolveTurn) => {
+          signalStarted();
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              resolveTurn({ ok: false, response: '', error: 'Aborted' });
+            },
+            { once: true },
+          );
+        });
+      },
+    };
+
+    const feishu = createFakeFeishuAdapter();
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: feishu.adapter,
+      worker,
+      bridgeConfig: { maxQueuePerSender: 1 },
+    });
+    await bridge.start();
+    try {
+      await bridge.handleIncoming(
+        feishuMessage({ chatId: 'oc_q', messageId: 'om_q1', text: 'turn 1' }),
+      );
+      await started;
+      // Fill the 1-slot queue.
+      await bridge.handleIncoming(
+        feishuMessage({ chatId: 'oc_q', messageId: 'om_q2', text: 'turn 2' }),
+      );
+      // Overflow the queue.
+      await bridge.handleIncoming(
+        feishuMessage({ chatId: 'oc_q', messageId: 'om_q3', text: 'turn 3' }),
+      );
+
+      const stateAfterOverflow = await bridge.stateStore.read();
+      expect(stateAfterOverflow.deliveries['feishu:msg:om_q3']?.status).toBe('failed');
+
+      // /abort stops the running turn.
+      await bridge.handleIncoming(
+        feishuMessage({ chatId: 'oc_q', messageId: 'om_abort', text: '/abort' }),
+      );
+      await bridge.waitForIdle();
+      expect(aborted).toBe(true);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it('enforces atomic single-owner lock and cleans up stale locks from dead processes', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-state-');
 
     const lock1 = await acquireBridgeLock({
       stateDir,
@@ -318,7 +470,6 @@ describe('PersistentFeishuBridge', () => {
     }
     expect(existsSync(persistentLockFilePath(stateDir, 'feishu'))).toBe(false);
 
-    // Plant a stale lock with a non-existent PID and verify takeover.
     const staleLock = await acquireBridgeLock({
       stateDir,
       cwd,
@@ -327,6 +478,7 @@ describe('PersistentFeishuBridge', () => {
       checkAlive: () => false,
     });
     expect(staleLock.metadata.pid).toBe(999_999);
+
     const takenOver = await acquireBridgeLock({
       stateDir,
       cwd,
@@ -339,15 +491,13 @@ describe('PersistentFeishuBridge', () => {
   });
 
   it('preserves malformed state files without overwriting them', async () => {
-    const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
     const store = new PersistentFeishuStateStore(stateDir);
     await store.setBinding({
       chatId: 'oc_ok',
       sessionId: 'sess-ok',
-      sessionFile: join(cwd, 'sess.jsonl'),
+      sessionFile: join(stateDir, 'sess.jsonl'),
     });
-    // Corrupt state.json on disk.
     writeFileSync(store.statePath, '{corrupt json', 'utf-8');
 
     await expect(store.read()).rejects.toThrow(/malformed JSON/);
@@ -355,9 +505,119 @@ describe('PersistentFeishuBridge', () => {
     expect(readFileSync(store.statePath, 'utf-8')).toBe('{corrupt json');
   });
 
+  it('exercises defaultPiCliSessionWorker against a real subprocess executable and pre-aborted signal', async () => {
+    const cwd = makeTempDir('pi-channels-work-');
+    const binDir = makeTempDir('pi-channels-bin-');
+    const fakePi = join(binDir, 'fake-pi');
+    writeFileSync(
+      fakePi,
+      `#!/usr/bin/env node\nconsole.log("ARGS:" + process.argv.slice(2).join("|"));\n`,
+      'utf-8',
+    );
+    chmodSync(fakePi, 0o755);
+
+    const sessionFile = join(cwd, 'nested', 'session.jsonl');
+    const result = await defaultPiCliSessionWorker.runTurn({
+      cwd,
+      sessionId: 'sess-real',
+      sessionFile,
+      prompt: 'hello worker',
+      timeoutMs: 10_000,
+      model: null,
+      provider: null,
+      piBin: fakePi,
+      env: {},
+      extensions: [],
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.response).toContain(`--session|${sessionFile}`);
+    expect(result.response).toContain('hello worker');
+
+    // Already-aborted signal must return immediately without spawning.
+    const abortedAc = new AbortController();
+    abortedAc.abort();
+    const abortedResult = await defaultPiCliSessionWorker.runTurn({
+      cwd,
+      sessionId: 'sess-aborted',
+      sessionFile,
+      prompt: 'should not spawn',
+      timeoutMs: 10_000,
+      model: null,
+      provider: null,
+      piBin: fakePi,
+      env: {},
+      extensions: [],
+      signal: abortedAc.signal,
+    });
+    expect(abortedResult.ok).toBe(false);
+    expect(abortedResult.error).toBe('Aborted');
+  });
+
+  it('validates config resolution and CLI argument parsing', () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-state-');
+
+    const bridge = createPersistentFeishuBridgeFromConfig({
+      cwd,
+      stateDir,
+      config: {
+        adapters: {
+          'feishu-ops': {
+            type: 'feishu',
+            appId: 'cli_test',
+            appSecret: 'sec_test',
+            eventMode: 'websocket',
+          },
+        },
+        bridge: {
+          enabled: true,
+          mode: 'persistent',
+          persistentAdapter: 'feishu-ops',
+        },
+      },
+    });
+    expect(bridge.adapterName).toBe('feishu-ops');
+
+    expect(() =>
+      createPersistentFeishuBridgeFromConfig({
+        cwd,
+        config: { adapters: {} },
+      }),
+    ).toThrow(/No adapter/);
+
+    expect(() =>
+      createPersistentFeishuBridgeFromConfig({
+        cwd,
+        config: {
+          adapters: { feishu: { type: 'feishu', appId: 'a', appSecret: 'b', eventMode: 'off' } },
+        },
+      }),
+    ).toThrow(/eventMode="off"/);
+
+    expect(
+      parseBridgeCliArgs([
+        '--cwd',
+        cwd,
+        '--adapter',
+        'feishu-ops',
+        '--state-dir',
+        stateDir,
+        '--project-trusted',
+      ]),
+    ).toMatchObject({
+      cwd,
+      adapterName: 'feishu-ops',
+      stateDir,
+      projectTrusted: true,
+      help: false,
+    });
+    expect(() => parseBridgeCliArgs(['--unknown'])).toThrow(/Unknown argument/);
+  });
+
   it('supports built-in /status and /new commands on the persistent bridge', async () => {
     const cwd = makeTempDir();
-    const stateDir = join(cwd, '.pi', 'channel-bridge');
+    const stateDir = makeTempDir('pi-channels-state-');
     const sessionFile = join(cwd, 'bound-reset.jsonl');
     writeFileSync(sessionFile, '{"type":"session"}\n', 'utf-8');
 
@@ -375,11 +635,11 @@ describe('PersistentFeishuBridge', () => {
         feishuMessage({ chatId: 'oc_cmd', messageId: 'om_s1', text: '/status' }),
       );
       await bridge.waitForIdle();
-      expect(feishu.sent.at(-1)?.text).toContain('Persistent Feishu bridge status');
+      expect(feishu.sent.at(-1)?.message.text).toContain('Persistent Feishu bridge status');
 
       await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n1', text: '/new' }));
       await bridge.waitForIdle();
-      expect(feishu.sent.at(-1)?.text).toBe('Session reset.');
+      expect(feishu.sent.at(-1)?.message.text).toBe('Session reset.');
       expect(existsSync(sessionFile)).toBe(false);
     } finally {
       await bridge.stop();
