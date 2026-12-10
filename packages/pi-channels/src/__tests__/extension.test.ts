@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, it, test, vi } from 'vitest';
 import { acquireBridgeLock, PersistentFeishuStateStore } from '../persistent-state.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -685,7 +685,7 @@ describe('piChannelsExtension', () => {
     });
   });
 
-  test('persistent bridge mode skips in-process Feishu listening and supports /channel bridge bind and unbind', async () => {
+  it('persistent bridge mode skips in-process Feishu listening and supports /channel bridge bind and unbind', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-persistent-'));
     const stateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-state-'));
     const { ChannelRegistry } = await import('../registry.js');
@@ -758,7 +758,7 @@ describe('piChannelsExtension', () => {
       await commands
         .get('channel')
         ?.handler('bridge bind oc_other_chat My Workspace/other.jsonl', ctx);
-      const store = new PersistentFeishuStateStore(stateDir);
+      const store = new PersistentFeishuStateStore(stateDir, 'feishu-ops');
       const afterBind = await store.read();
       expect(afterBind.bindings.oc_demo_chat).toMatchObject({
         chatId: 'oc_demo_chat',
@@ -795,7 +795,7 @@ describe('piChannelsExtension', () => {
     }
   });
 
-  test('default cli mode skips Feishu when a live persistent lock exists while still starting sibling bidirectional adapters', async () => {
+  it('default cli mode skips Feishu when a live persistent lock exists while still starting sibling bidirectional adapters', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-live-'));
     const stateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-live-state-'));
     const { ChannelRegistry } = await import('../registry.js');

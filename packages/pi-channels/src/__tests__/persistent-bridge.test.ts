@@ -422,6 +422,13 @@ describe('PersistentFeishuBridge', () => {
     };
 
     const feishu = createFakeFeishuAdapter();
+    const origSend = feishu.adapter.send!;
+    feishu.adapter.send = async (msg, signal) => {
+      if (msg.text?.includes('Queue full')) {
+        throw new Error('simulated queue-full reply failure');
+      }
+      return origSend(msg, signal);
+    };
     const bridge = new PersistentFeishuBridge({
       cwd,
       stateDir,
@@ -439,10 +446,12 @@ describe('PersistentFeishuBridge', () => {
       await bridge.handleIncoming(
         feishuMessage({ chatId: 'oc_q', messageId: 'om_q2', text: 'turn 2' }),
       );
-      // Overflow the queue.
-      await bridge.handleIncoming(
-        feishuMessage({ chatId: 'oc_q', messageId: 'om_q3', text: 'turn 3' }),
-      );
+      // Overflow the queue: even when sendReply rejects, failed status must already be recorded.
+      await expect(
+        bridge.handleIncoming(
+          feishuMessage({ chatId: 'oc_q', messageId: 'om_q3', text: 'turn 3' }),
+        ),
+      ).rejects.toThrow(/simulated queue-full reply failure/);
 
       const stateAfterOverflow = await bridge.stateStore.read();
       expect(stateAfterOverflow.deliveries['feishu:msg:om_q3']?.status).toBe('failed');
@@ -520,6 +529,11 @@ describe('PersistentFeishuBridge', () => {
     await expect(store.read()).rejects.toThrow(/malformed "bindings" field/);
     await expect(store.update(() => {})).rejects.toThrow(/malformed "bindings" field/);
     expect(readFileSync(store.statePath, 'utf-8')).toBe(malformedFields);
+
+    const malformedEntry = '{"version":1,"bindings":{},"deliveries":{"x":null},"seenEventIds":{}}';
+    writeFileSync(store.statePath, malformedEntry, 'utf-8');
+    await expect(store.read()).rejects.toThrow(/malformed "deliveries\.x" entry/);
+    expect(readFileSync(store.statePath, 'utf-8')).toBe(malformedEntry);
   });
 
   it('exercises defaultPiCliSessionWorker against a real subprocess executable and pre-aborted signal', async () => {
@@ -753,10 +767,74 @@ describe('PersistentFeishuBridge', () => {
 
       await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n1', text: '/new' }));
       await bridge.waitForIdle();
+      // /new on a bound chat unbinds it and preserves the bound interactive session file.
+      expect(feishu.sent.at(-1)?.message.text).toBe(
+        'Session reset (unbound; preserved bound session file).',
+      );
+      expect(existsSync(sessionFile)).toBe(true);
+      expect((await bridge.stateStore.read()).bindings.oc_cmd).toBeUndefined();
+
+      // /new on an unbound chat deletes its bridge-owned deterministic session file.
+      await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n2', text: '/new' }));
+      await bridge.waitForIdle();
       expect(feishu.sent.at(-1)?.message.text).toBe('Session reset.');
-      expect(existsSync(sessionFile)).toBe(false);
     } finally {
       await bridge.stop();
     }
+  });
+
+  it('does not reap a lock owned by a different host and refuses to open adapter if stop races with start', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-remote-lock-');
+    const lockPath = persistentLockFilePath(stateDir, 'feishu');
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: 999_999,
+        nonce: 'remote-nonce',
+        startedAt: new Date().toISOString(),
+        cwd,
+        adapterName: 'feishu',
+        hostname: 'other-container-host.invalid',
+      }),
+      'utf-8',
+    );
+    const inspected = await inspectBridgeLock(stateDir, 'feishu', () => false);
+    expect(inspected.running).toBe(true);
+    expect(inspected.stale).toBe(false);
+    await expect(
+      acquireBridgeLock({ stateDir, cwd, adapterName: 'feishu', checkAlive: () => false }),
+    ).rejects.toThrow(/already running/);
+
+    // stop() called while start() is awaiting markInterruptedOnStartup must prevent adapter.start().
+    const raceStateDir = makeTempDir('pi-channels-race-state-');
+    const store = new PersistentFeishuStateStore(raceStateDir, 'feishu');
+    let releaseStartup!: () => void;
+    vi.spyOn(store, 'markInterruptedOnStartup').mockImplementation(
+      () =>
+        new Promise<number>((resolveStartup) => {
+          releaseStartup = () => resolveStartup(0);
+        }),
+    );
+    const adapterStart = vi.fn(async () => {});
+    const adapterStop = vi.fn(async () => {});
+    const raceBridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir: raceStateDir,
+      stateStore: store,
+      adapter: {
+        direction: 'bidirectional',
+        start: adapterStart,
+        stop: adapterStop,
+        send: async () => {},
+      },
+    });
+    const startP = raceBridge.start();
+    await new Promise((r) => setTimeout(r, 20));
+    const stopP = raceBridge.stop();
+    releaseStartup();
+    await Promise.all([startP, stopP]);
+    expect(adapterStart).not.toHaveBeenCalled();
+    expect(raceBridge.isRunning()).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, readlinkSync } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { hostname as osHostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 
@@ -49,6 +50,8 @@ export interface BridgeLockMetadata {
   startedAt: string;
   cwd: string;
   adapterName: string;
+  hostname?: string;
+  pidNamespace?: string;
 }
 
 export interface BridgeLockHandle {
@@ -88,12 +91,18 @@ function workspaceHash(cwd: string): string {
   return createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 16);
 }
 
-export function persistentStateFilePath(stateDir: string): string {
-  return join(resolve(stateDir), 'state.json');
+function sanitizeAdapterFilePart(adapterName = 'feishu'): string {
+  return adapterName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'feishu';
+}
+
+export function persistentStateFilePath(stateDir: string, adapterName = 'feishu'): string {
+  const safeName = sanitizeAdapterFilePart(adapterName);
+  const fileName = safeName === 'feishu' ? 'state.json' : `state-${safeName}.json`;
+  return join(resolve(stateDir), fileName);
 }
 
 export function persistentLockFilePath(stateDir: string, adapterName = 'feishu'): string {
-  const safeName = adapterName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'feishu';
+  const safeName = sanitizeAdapterFilePart(adapterName);
   return join(resolve(stateDir), `${safeName}-bridge.lock`);
 }
 
@@ -110,10 +119,19 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const VALID_DELIVERY_STATUSES = new Set<DeliveryStatus>([
+  'accepted',
+  'running',
+  'replied',
+  'failed',
+  'interrupted',
+]);
+
 function parseObjectField<T>(
   record: Record<string, unknown>,
   field: string,
   path: string,
+  validateEntry: (entry: unknown) => boolean,
 ): Record<string, T> {
   const value = record[field];
   if (value === undefined) return {};
@@ -122,7 +140,39 @@ function parseObjectField<T>(
       `Persistent bridge state file "${path}" has malformed "${field}" field; refusing to overwrite it.`,
     );
   }
+  for (const [key, entry] of Object.entries(value)) {
+    if (!validateEntry(entry)) {
+      throw new Error(
+        `Persistent bridge state file "${path}" has malformed "${field}.${key}" entry; refusing to overwrite it.`,
+      );
+    }
+  }
   return value as Record<string, T>;
+}
+
+function isValidBindingEntry(entry: unknown): boolean {
+  return (
+    isObjectRecord(entry) &&
+    typeof entry.chatId === 'string' &&
+    typeof entry.sessionId === 'string' &&
+    typeof entry.sessionFile === 'string' &&
+    typeof entry.updatedAt === 'string'
+  );
+}
+
+function isValidDeliveryEntry(entry: unknown): boolean {
+  return (
+    isObjectRecord(entry) &&
+    typeof entry.key === 'string' &&
+    typeof entry.chatId === 'string' &&
+    typeof entry.sender === 'string' &&
+    typeof entry.sessionId === 'string' &&
+    typeof entry.sessionFile === 'string' &&
+    typeof entry.status === 'string' &&
+    VALID_DELIVERY_STATUSES.has(entry.status as DeliveryStatus) &&
+    typeof entry.receivedAt === 'string' &&
+    typeof entry.updatedAt === 'string'
+  );
 }
 
 function parseState(raw: string, path: string): PersistentBridgeState {
@@ -144,9 +194,24 @@ function parseState(raw: string, path: string): PersistentBridgeState {
       `Persistent bridge state file "${path}" has malformed "version" field; refusing to overwrite it.`,
     );
   }
-  const bindings = parseObjectField<PersistentSessionBinding>(parsed, 'bindings', path);
-  const deliveries = parseObjectField<PersistentDeliveryRecord>(parsed, 'deliveries', path);
-  const seenEventIds = parseObjectField<string>(parsed, 'seenEventIds', path);
+  const bindings = parseObjectField<PersistentSessionBinding>(
+    parsed,
+    'bindings',
+    path,
+    isValidBindingEntry,
+  );
+  const deliveries = parseObjectField<PersistentDeliveryRecord>(
+    parsed,
+    'deliveries',
+    path,
+    isValidDeliveryEntry,
+  );
+  const seenEventIds = parseObjectField<string>(
+    parsed,
+    'seenEventIds',
+    path,
+    (entry) => typeof entry === 'string',
+  );
   return {
     ...parsed,
     version: typeof parsed.version === 'number' ? parsed.version : PERSISTENT_STATE_VERSION,
@@ -195,11 +260,49 @@ async function writeAtomicJson(path: string, value: unknown): Promise<void> {
     handle = undefined;
     await chmod(tempPath, mode).catch(() => undefined);
     await rename(tempPath, path);
+    // Best-effort parent directory fsync so the renamed directory entry reaches durable storage.
+    let dirHandle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      dirHandle = await open(dir, fsConstants.O_RDONLY);
+      await dirHandle.sync();
+    } catch {
+      // Directory fsync is unsupported on some platforms/filesystems (e.g., Windows, tmpfs).
+    } finally {
+      if (dirHandle) await dirHandle.close().catch(() => undefined);
+    }
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined);
     await rm(tempPath, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+const CURRENT_HOSTNAME = osHostname();
+const CURRENT_PID_NAMESPACE = (() => {
+  try {
+    return readlinkSync('/proc/self/ns/pid');
+  } catch {
+    return undefined;
+  }
+})();
+
+function isLockOwnerAlive(
+  metadata: BridgeLockMetadata,
+  checkAlive: (pid: number) => boolean,
+): boolean {
+  // Never reap a lock owned by a different host or PID namespace: local process.kill(pid, 0)
+  // cannot prove a remote/cross-container owner is dead.
+  if (metadata.hostname && metadata.hostname !== CURRENT_HOSTNAME) {
+    return true;
+  }
+  if (
+    metadata.pidNamespace &&
+    CURRENT_PID_NAMESPACE &&
+    metadata.pidNamespace !== CURRENT_PID_NAMESPACE
+  ) {
+    return true;
+  }
+  return checkAlive(metadata.pid);
 }
 
 export function isProcessAlive(pid: number): boolean {
@@ -247,6 +350,8 @@ async function readLockMetadata(lockPath: string): Promise<LockReadResult> {
           startedAt: parsed.startedAt,
           cwd: parsed.cwd,
           adapterName: parsed.adapterName,
+          ...(typeof parsed.hostname === 'string' ? { hostname: parsed.hostname } : {}),
+          ...(typeof parsed.pidNamespace === 'string' ? { pidNamespace: parsed.pidNamespace } : {}),
         },
       };
     } catch {
@@ -275,7 +380,7 @@ export async function inspectBridgeLock(
   if (result.status !== 'valid') {
     return { running: false, stale: result.status === 'corrupt' };
   }
-  const alive = checkAlive(result.metadata.pid);
+  const alive = isLockOwnerAlive(result.metadata, checkAlive);
   return {
     running: alive,
     stale: !alive,
@@ -328,19 +433,27 @@ async function tryLinkPreparedLock(tempPath: string, lockPath: string): Promise<
 
 async function releaseOwnedLock(lockPath: string, owner: BridgeLockMetadata): Promise<void> {
   const current = await readLockMetadata(lockPath);
+  if (current.status === 'missing') return;
   if (
     current.status === 'valid' &&
     current.metadata.pid === owner.pid &&
     current.metadata.nonce === owner.nonce
   ) {
-    await rm(lockPath, { force: true }).catch(() => undefined);
+    try {
+      await rm(lockPath, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error;
+      }
+    }
   }
 }
 
 /**
- * Reclaim a lock only when it is provably stale (dead owner PID, or corrupt past grace window).
- * Serializes stale re-check and unlink behind a short-lived exclusive `.reclaim` guard so a
- * live owner's lock is never moved or unlinked by a concurrent reclaimer.
+ * Reclaim a lock only when it is provably stale (dead owner PID on the same host/namespace,
+ * or corrupt past grace window). Serializes stale re-check and unlink behind an exclusive
+ * PID-owned `.reclaim` guard that is only cleared once its owner dies, never while a paused
+ * reclaimer can still resume.
  */
 async function tryReclaimStaleLock(
   lockPath: string,
@@ -354,7 +467,7 @@ async function tryReclaimStaleLock(
   if (existing.status === 'unreadable') {
     return { reclaimed: false };
   }
-  if (existing.status === 'valid' && checkAlive(existing.metadata.pid)) {
+  if (existing.status === 'valid' && isLockOwnerAlive(existing.metadata, checkAlive)) {
     return { reclaimed: false, liveOwner: existing.metadata };
   }
   if (existing.status === 'corrupt' && Date.now() - existing.linkedAtMs < corruptGraceMs) {
@@ -362,23 +475,32 @@ async function tryReclaimStaleLock(
   }
 
   const reclaimPath = `${lockPath}.reclaim`;
-  let guard: Awaited<ReturnType<typeof open>> | undefined;
+  const guardOwner: BridgeLockMetadata = {
+    pid: process.pid,
+    nonce: randomUUID(),
+    startedAt: new Date().toISOString(),
+    cwd: dirname(lockPath),
+    adapterName: 'reclaim',
+    hostname: CURRENT_HOSTNAME,
+    ...(CURRENT_PID_NAMESPACE ? { pidNamespace: CURRENT_PID_NAMESPACE } : {}),
+  };
+  const guardTempPath = await prepareLockTempFile(reclaimPath, guardOwner);
+  let acquiredGuard = false;
   try {
-    guard = await open(
-      reclaimPath,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-      0o600,
-    );
-    await guard.close();
-    guard = undefined;
-  } catch (error) {
-    if (guard) await guard.close().catch(() => undefined);
-    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
-      const info = await stat(reclaimPath).catch(() => undefined);
-      if (info && Date.now() - Math.max(info.mtimeMs, info.ctimeMs) >= corruptGraceMs) {
-        await rm(reclaimPath, { force: true }).catch(() => undefined);
-      }
-      return { reclaimed: false };
+    acquiredGuard = await tryLinkPreparedLock(guardTempPath, reclaimPath);
+  } finally {
+    await rm(guardTempPath, { force: true }).catch(() => undefined);
+  }
+
+  if (!acquiredGuard) {
+    // Only remove a stale `.reclaim` guard if its owner is provably dead (or corrupt past grace),
+    // never while a live reclaimer is paused before unlinking `lockPath`.
+    const guardRead = await readLockMetadata(reclaimPath);
+    if (
+      (guardRead.status === 'valid' && !isLockOwnerAlive(guardRead.metadata, isProcessAlive)) ||
+      (guardRead.status === 'corrupt' && Date.now() - guardRead.linkedAtMs >= corruptGraceMs)
+    ) {
+      await rm(reclaimPath, { force: true }).catch(() => undefined);
     }
     return { reclaimed: false };
   }
@@ -392,7 +514,7 @@ async function tryReclaimStaleLock(
     if (current.status === 'unreadable') {
       return { reclaimed: false };
     }
-    if (current.status === 'valid' && checkAlive(current.metadata.pid)) {
+    if (current.status === 'valid' && isLockOwnerAlive(current.metadata, checkAlive)) {
       return { reclaimed: false, liveOwner: current.metadata };
     }
     if (current.status === 'corrupt' && Date.now() - current.linkedAtMs < corruptGraceMs) {
@@ -401,7 +523,7 @@ async function tryReclaimStaleLock(
     await rm(lockPath, { force: true });
     return { reclaimed: true };
   } finally {
-    await rm(reclaimPath, { force: true }).catch(() => undefined);
+    await releaseOwnedLock(reclaimPath, guardOwner).catch(() => undefined);
   }
 }
 
@@ -429,6 +551,8 @@ export async function acquireBridgeLock(options: {
     startedAt: new Date().toISOString(),
     cwd: resolve(options.cwd),
     adapterName,
+    hostname: CURRENT_HOSTNAME,
+    ...(CURRENT_PID_NAMESPACE ? { pidNamespace: CURRENT_PID_NAMESPACE } : {}),
   };
 
   const tempPath = await prepareLockTempFile(lockPath, metadata);
@@ -441,8 +565,8 @@ export async function acquireBridgeLock(options: {
           metadata,
           async release() {
             if (released) return;
-            released = true;
             await releaseOwnedLock(lockPath, metadata);
+            released = true;
           },
         };
       }
@@ -494,6 +618,8 @@ async function acquireShortFileLock(lockPath: string): Promise<() => Promise<voi
     startedAt: new Date().toISOString(),
     cwd: dirname(lockPath),
     adapterName: 'state',
+    hostname: CURRENT_HOSTNAME,
+    ...(CURRENT_PID_NAMESPACE ? { pidNamespace: CURRENT_PID_NAMESPACE } : {}),
   };
   const tempPath = await prepareLockTempFile(lockPath, owner);
   try {
@@ -502,8 +628,8 @@ async function acquireShortFileLock(lockPath: string): Promise<() => Promise<voi
         let released = false;
         return async () => {
           if (released) return;
-          released = true;
           await releaseOwnedLock(lockPath, owner);
+          released = true;
         };
       }
       await tryReclaimStaleLock(lockPath, isProcessAlive, CORRUPT_LOCK_GRACE_MS);
@@ -526,8 +652,8 @@ export class PersistentFeishuStateStore {
   private readonly lockPath: string;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(stateDir: string) {
-    this.statePath = persistentStateFilePath(stateDir);
+  constructor(stateDir: string, adapterName = 'feishu') {
+    this.statePath = persistentStateFilePath(stateDir, adapterName);
     this.lockPath = `${this.statePath}.lock`;
   }
 

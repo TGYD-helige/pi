@@ -51,7 +51,9 @@ function sanitizedStartupDiagnostic(error: unknown): string {
     if (error.message.startsWith('No adapter ')) return error.message;
     if (error.message.startsWith('Persistent bridge ')) return error.message;
     if (error.message.startsWith('Feishu adapter ')) return error.message;
-    return `${error.name || 'Error'} (set DEBUG=pi-channels for diagnostics)`;
+    if (error.message.includes('requires encryptKey')) return error.message;
+    if (error.message.startsWith('Unsupported Feishu ')) return error.message;
+    return `${error.name || 'Error'}: startup failed`;
   }
   return 'Unexpected startup error';
 }
@@ -92,8 +94,8 @@ async function main(): Promise<void> {
       });
   };
 
-  process.once('SIGINT', () => shutdown('SIGINT'));
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 
   await bridge.start();
   console.error(

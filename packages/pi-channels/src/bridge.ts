@@ -623,10 +623,27 @@ export function runBridgePrompt(options: {
       stderr += chunk.toString();
     });
 
-    const abort = () => child.kill('SIGTERM');
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearKillTimer = () => {
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
+    const abort = () => {
+      child.kill('SIGTERM');
+      clearKillTimer();
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }, 2_000);
+      killTimer.unref();
+    };
     options.signal?.addEventListener('abort', abort, { once: true });
 
     child.on('close', (code) => {
+      clearKillTimer();
       options.signal?.removeEventListener('abort', abort);
       const response = stdout.trim();
       if (options.signal?.aborted) {

@@ -294,7 +294,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             );
             return;
           }
-          const store = new PersistentFeishuStateStore(persistent.stateDir);
+          const store = new PersistentFeishuStateStore(persistent.stateDir, persistent.adapterName);
           const sessionId = explicitFile ? chatId : sessionManager?.getSessionId?.() || chatId;
           const binding = await store.setBinding({ chatId, sessionId, sessionFile });
           ctx.ui.notify(`Bound Feishu chat "${binding.chatId}" -> ${binding.sessionFile}`, 'info');
@@ -306,7 +306,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             ctx.ui.notify('Usage: /channel bridge unbind <chatId>', 'warning');
             return;
           }
-          const store = new PersistentFeishuStateStore(persistent.stateDir);
+          const store = new PersistentFeishuStateStore(persistent.stateDir, persistent.adapterName);
           const removed = await store.removeBinding(chatId);
           ctx.ui.notify(
             removed
@@ -338,7 +338,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
           `Queued: ${stats.queued}`,
         ];
         if (persistent.delegated) {
-          const store = new PersistentFeishuStateStore(persistent.stateDir);
+          const store = new PersistentFeishuStateStore(persistent.stateDir, persistent.adapterName);
           const persisted = await store.read().catch(() => undefined);
           lines.push(
             `Persistent mode (${persistent.adapterName}): ${

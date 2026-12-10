@@ -189,7 +189,9 @@ export class PersistentFeishuBridge {
 
   private lockHandle: BridgeLockHandle | null = null;
   private stopController: AbortController | null = null;
+  private startPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
+  private stopRequested = false;
   private running = false;
   private activeCount = 0;
   private duplicatesSkipped = 0;
@@ -205,7 +207,8 @@ export class PersistentFeishuBridge {
       this.cwd,
       options.stateDir ?? options.bridgeConfig?.stateDir,
     );
-    this.stateStore = options.stateStore ?? new PersistentFeishuStateStore(this.stateDir);
+    this.stateStore =
+      options.stateStore ?? new PersistentFeishuStateStore(this.stateDir, this.adapterName);
     this.adapter = options.adapter;
     this.worker = options.worker ?? defaultPiCliSessionWorker;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
@@ -229,12 +232,24 @@ export class PersistentFeishuBridge {
 
   async start(): Promise<void> {
     if (this.running) return;
+    if (this.startPromise) return this.startPromise;
     if (!this.adapter.start || !this.adapter.send) {
       throw new Error(
         `Persistent bridge adapter "${this.adapterName}" must support both incoming and outgoing messages.`,
       );
     }
 
+    this.stopRequested = false;
+    const pendingStart = this.performStart().finally(() => {
+      if (this.startPromise === pendingStart) {
+        this.startPromise = null;
+      }
+    });
+    this.startPromise = pendingStart;
+    return pendingStart;
+  }
+
+  private async performStart(): Promise<void> {
     this.lockHandle = await acquireBridgeLock({
       stateDir: this.stateDir,
       cwd: this.cwd,
@@ -247,12 +262,24 @@ export class PersistentFeishuBridge {
       if (interrupted > 0) {
         this.emitLog('persistent-bridge-recovered-interrupted', { count: interrupted });
       }
+      if (this.stopRequested) {
+        await this.releaseLockHandle();
+        return;
+      }
       this.stopController = new AbortController();
       this.running = true;
-      await this.adapter.start((message) => {
+      await this.adapter.start!((message) => {
         const normalized: IncomingMessage = { ...message, adapter: this.adapterName };
         this.track(this.handleIncoming(normalized));
       });
+      if (this.stopRequested) {
+        this.running = false;
+        await this.adapter.stop?.().catch(() => undefined);
+        this.stopController?.abort();
+        this.stopController = null;
+        await this.releaseLockHandle();
+        return;
+      }
       this.emitLog('persistent-bridge-started', {
         adapter: this.adapterName,
         stateDir: this.stateDir,
@@ -262,15 +289,25 @@ export class PersistentFeishuBridge {
       this.running = false;
       this.stopController?.abort();
       this.stopController = null;
-      await this.lockHandle.release().catch(() => undefined);
-      this.lockHandle = null;
+      await this.adapter.stop?.().catch(() => undefined);
+      await this.releaseLockHandle().catch(() => undefined);
       throw error;
     }
   }
 
+  private async releaseLockHandle(): Promise<void> {
+    if (!this.lockHandle) return;
+    const handle = this.lockHandle;
+    await handle.release();
+    if (this.lockHandle === handle) {
+      this.lockHandle = null;
+    }
+  }
+
   async stop(): Promise<void> {
+    this.stopRequested = true;
     if (this.stopPromise) return this.stopPromise;
-    if (!this.running && !this.lockHandle) return;
+    if (!this.running && !this.lockHandle && !this.startPromise) return;
     const pendingStop = this.performStop().finally(() => {
       if (this.stopPromise === pendingStop) {
         this.stopPromise = null;
@@ -281,6 +318,9 @@ export class PersistentFeishuBridge {
   }
 
   private async performStop(): Promise<void> {
+    if (this.startPromise) {
+      await this.startPromise.catch(() => undefined);
+    }
     this.running = false;
     this.stopController?.abort();
 
@@ -305,13 +345,15 @@ export class PersistentFeishuBridge {
     }
 
     const pending = [...activeRuns, ...this.inflightHandlers, ...this.resets.values()];
-    if (pending.length > 0) {
+    let drainTimedOut = false;
+    const drainAll = pending.length > 0 ? Promise.allSettled(pending) : undefined;
+    if (drainAll) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          Promise.allSettled(pending),
-          new Promise<void>((resolveDelay) => {
-            timer = setTimeout(resolveDelay, this.shutdownTimeoutMs);
+        drainTimedOut = await Promise.race([
+          drainAll.then(() => false),
+          new Promise<boolean>((resolveDelay) => {
+            timer = setTimeout(() => resolveDelay(true), this.shutdownTimeoutMs);
             timer.unref();
           }),
         ]);
@@ -329,10 +371,20 @@ export class PersistentFeishuBridge {
     this.sessions.clear();
     this.stopController = null;
 
-    if (this.lockHandle) {
-      await this.lockHandle.release();
-      this.lockHandle = null;
+    if (drainTimedOut && drainAll) {
+      this.emitLog(
+        'persistent-bridge-shutdown-timeout',
+        { adapter: this.adapterName, activePrompts: this.activeCount },
+        'ERROR',
+      );
+      // Keep the lock until in-flight workers settle so a replacement bridge cannot write the same session file.
+      void drainAll.finally(() => {
+        void this.releaseLockHandle().catch(() => undefined);
+      });
+      return;
     }
+
+    await this.releaseLockHandle();
     this.emitLog('persistent-bridge-stopped', { adapter: this.adapterName });
   }
 
@@ -469,8 +521,15 @@ export class PersistentFeishuBridge {
     }
 
     const sessionKey = resolve(admission.sessionFile);
-    const builtInReply = await this.handleBuiltInCommand(text, sessionKey, admission.sessionFile);
+    const builtInReply = await this.handleBuiltInCommand(
+      text,
+      sessionKey,
+      admission.sessionFile,
+      chatId,
+      message,
+    );
     if (builtInReply !== null) {
+      let replySent = false;
       try {
         if (!this.running) {
           await this.markDeliveryStatus(
@@ -481,7 +540,7 @@ export class PersistentFeishuBridge {
           return;
         }
         await this.sendReply(message, builtInReply);
-        await this.markDeliveryStatus(dedup.key, 'replied');
+        replySent = true;
       } catch (error) {
         await this.markDeliveryStatus(dedup.key, 'failed', safeErrorMessage(error)).catch(
           () => undefined,
@@ -489,6 +548,15 @@ export class PersistentFeishuBridge {
         throw error;
       } finally {
         await cleanupBridgeAttachments(message.attachments);
+      }
+      if (replySent) {
+        await this.markDeliveryStatus(dedup.key, 'replied').catch(() => {
+          this.emitLog(
+            'persistent-bridge-status-write-failed',
+            { key: dedup.key, adapter: this.adapterName },
+            'ERROR',
+          );
+        });
       }
       return;
     }
@@ -546,6 +614,8 @@ export class PersistentFeishuBridge {
     text: string,
     sessionKey: string,
     sessionFile: string,
+    chatId: string,
+    message: IncomingMessage,
   ): Promise<string | null> {
     if (!this.config.commands || !text.startsWith('/')) return null;
     const [command] = text.slice(1).trim().split(/\s+/);
@@ -571,7 +641,7 @@ export class PersistentFeishuBridge {
     }
 
     if (command === 'new') {
-      return this.resetSession(sessionKey, sessionFile);
+      return this.resetSession(sessionKey, sessionFile, chatId, message);
     }
 
     if (command === 'help' || command === 'start') {
@@ -581,12 +651,18 @@ export class PersistentFeishuBridge {
     return null;
   }
 
-  private async resetSession(sessionKey: string, sessionFile: string): Promise<string> {
+  private async resetSession(
+    sessionKey: string,
+    sessionFile: string,
+    chatId: string,
+    message: IncomingMessage,
+  ): Promise<string> {
     const session = this.sessions.get(sessionKey);
     const previous = this.resets.get(sessionKey);
     const dropped = session?.queue.length ?? 0;
     session?.abortController?.abort();
 
+    let preservedBoundFile = false;
     const reset = (async () => {
       await previous?.catch(() => undefined);
       if (session) {
@@ -598,7 +674,23 @@ export class PersistentFeishuBridge {
         }
         await session.runDone;
       }
-      await rm(sessionFile, { force: true });
+      const binding = (await this.stateStore.read()).bindings[chatId];
+      if (binding) {
+        // Preserve the operator's bound interactive session file; switch this chat back to a
+        // fresh bridge-owned session by removing the binding and clearing the default file.
+        preservedBoundFile = true;
+        await this.stateStore.removeBinding(chatId);
+        const defaultFile = channelSessionFilePath(
+          this.cwd,
+          message,
+          channelSessionId(message) ?? chatId,
+        );
+        if (resolve(defaultFile) !== resolve(binding.sessionFile)) {
+          await rm(defaultFile, { force: true });
+        }
+      } else {
+        await rm(sessionFile, { force: true });
+      }
     })();
     this.resets.set(sessionKey, reset);
     this.sessions.delete(sessionKey);
@@ -609,6 +701,11 @@ export class PersistentFeishuBridge {
       return 'Session reset failed. Please try again.';
     } finally {
       if (this.resets.get(sessionKey) === reset) this.resets.delete(sessionKey);
+    }
+    if (preservedBoundFile) {
+      return dropped > 0
+        ? `Session reset (unbound; preserved bound session file). Dropped ${dropped} queued message(s).`
+        : 'Session reset (unbound; preserved bound session file).';
     }
     return dropped > 0 ? `Session reset. Dropped ${dropped} queued message(s).` : 'Session reset.';
   }
@@ -681,13 +778,10 @@ export class PersistentFeishuBridge {
         : result.response || formatBridgeErrorReply(result.error);
 
       if (this.running && !ac.signal.aborted) {
+        let replySent = false;
         try {
           await this.sendReply(queued.message, reply);
-          await this.markDeliveryStatus(
-            queued.deliveryKey,
-            result.ok ? 'replied' : 'failed',
-            result.ok ? undefined : result.error,
-          );
+          replySent = true;
         } catch (error) {
           this.emitLog(
             'persistent-bridge-reply-failed',
@@ -699,6 +793,19 @@ export class PersistentFeishuBridge {
             'failed',
             safeErrorMessage(error),
           ).catch(() => undefined);
+        }
+        if (replySent) {
+          await this.markDeliveryStatus(
+            queued.deliveryKey,
+            result.ok ? 'replied' : 'failed',
+            result.ok ? undefined : result.error,
+          ).catch(() => {
+            this.emitLog(
+              'persistent-bridge-status-write-failed',
+              { key: queued.deliveryKey, adapter: this.adapterName },
+              'ERROR',
+            );
+          });
         }
       } else {
         await this.markDeliveryStatus(
