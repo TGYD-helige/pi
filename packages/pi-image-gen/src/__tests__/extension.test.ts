@@ -364,6 +364,36 @@ describe('buildImageToolParameters', () => {
     expect(pro.aspectRatio?.enum).toContain('16:9');
     expect(pro.imageSize?.enum).toEqual(['1K', '2K', '4K']);
 
+    const nanoBanana3Caps = findBuiltInModel('nano-banana-3')!.capabilities!;
+    const nanoBanana3 = buildImageToolParameters(caps('gemini', null, nanoBanana3Caps))
+      .properties as Record<string, { enum?: unknown[] }>;
+    expect(nanoBanana3).not.toHaveProperty('size');
+    expect(nanoBanana3).not.toHaveProperty('quality');
+    expect(nanoBanana3.aspectRatio?.enum).toHaveLength(14);
+    expect(nanoBanana3.aspectRatio?.enum).toContain('1:8');
+    expect(nanoBanana3.imageSize?.enum).toEqual(['1K', '2K', '4K', '8K']);
+
+    // An OpenAI-compatible custom route serving gemini-nano-banana-3 keeps `size`
+    // and omits Gemini-only aspectRatio/imageSize knobs that the OpenAI adapter ignores.
+    const openaiProxyCaps = resolveImageToolCapabilities({
+      defaultModel: 'gemini-nano-banana-3',
+      customProviders: {
+        proxy: {
+          api: 'openai',
+          baseUrl: 'https://proxy.example/v1',
+          apiKey: 'k',
+          models: ['gemini-nano-banana-3'],
+        },
+      },
+    });
+    const openaiProxyProps = buildImageToolParameters(openaiProxyCaps).properties as Record<
+      string,
+      unknown
+    >;
+    expect(openaiProxyProps).toHaveProperty('size');
+    expect(openaiProxyProps).not.toHaveProperty('aspectRatio');
+    expect(openaiProxyProps).not.toHaveProperty('imageSize');
+
     // A single-tier model hides imageSize; a tier-less model hides both.
     const lite = buildImageToolParameters(
       caps('gemini', null, { ...geminiCaps, imageSizes: ['1K'] }),

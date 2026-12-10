@@ -6,6 +6,7 @@ describe('BUILT_IN_MODELS registry', () => {
     for (const [id, alias, provider, references] of [
       ['gpt-image-2.6-flare', 'gpt-image-2.6', 'openai', 16],
       ['gpt-image-2.6-sunburst', 'gpt-image-2.6-sunburst', 'openai', 16],
+      ['gemini-nano-banana-3', 'nano-banana-3', 'gemini', 14],
       ['gemini-nano-banana-2.1', 'nano-banana-2.1', 'gemini', 14],
       ['qwen-image-2.1-pro', 'qwen-image-2.1-pro', 'dashscope', 10],
       ['qwen-image-2.1-turbo', 'qwen-image-2.1-turbo', 'dashscope', 10],
@@ -17,6 +18,13 @@ describe('BUILT_IN_MODELS registry', () => {
       expect(entry?.provider, id).toBe(provider);
       expect(entry?.capabilities?.maxReferenceImages, id).toBe(references);
     }
+    expect(findBuiltInModel('nano-banana-3')?.capabilities?.imageSizes).toEqual([
+      '1K',
+      '2K',
+      '4K',
+      '8K',
+    ]);
+    expect(findBuiltInModel('nano-banana-3')?.capabilities?.aspectRatios).toHaveLength(14);
     expect(findBuiltInModel('nano-banana-2.1')?.capabilities?.imageSizes).toEqual([
       '1K',
       '2K',

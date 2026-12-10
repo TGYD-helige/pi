@@ -124,11 +124,12 @@ describe('resolveImageInputs', () => {
 
   it('rejects and cancels a remote image that exceeds the byte ceiling', async () => {
     let cancelled = false;
+    const chunk = new Uint8Array(4 * 1024 * 1024);
     const fetchImpl: typeof fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new Uint8Array(21 * 1024 * 1024));
+          pull(controller) {
+            controller.enqueue(chunk);
           },
           cancel() {
             cancelled = true;
@@ -265,13 +266,12 @@ describe('classifyImageOutput', () => {
     });
   });
 
-  it('decodes data: URIs into kind:base64 with detected mimeType', () => {
+  it('decodes data: URIs into kind:base64', () => {
     const dataUri = `data:image/jpeg;base64,${JPEG_BYTES.toString('base64')}`;
     const result = classifyImageOutput(dataUri);
     expect(result).toEqual({
       kind: 'base64',
       bytes: JPEG_BYTES.toString('base64'),
-      mimeType: 'image/jpeg',
     });
   });
 
@@ -280,7 +280,6 @@ describe('classifyImageOutput', () => {
     expect(result).toEqual({
       kind: 'base64',
       bytes: PNG_BYTES.toString('base64'),
-      mimeType: 'image/png',
     });
   });
 

@@ -229,6 +229,56 @@ describe('resolveModel — capability attachment', () => {
     expect(result.capabilities?.sizeRange?.minArea).toBe(3_686_400);
   });
 
+  it('drops Gemini aspectRatio/imageSize knobs when routing a Gemini built-in through a non-gemini custom provider', () => {
+    vi.stubEnv('GEMINI_API_KEY', '');
+    try {
+      const explicit = resolveModel('gemini-nano-banana-3', {
+        customProviders: {
+          proxy: {
+            api: 'openai',
+            baseUrl: 'https://proxy.example/v1',
+            apiKey: 'k',
+            models: ['gemini-nano-banana-3'],
+          },
+        },
+      });
+      if ('error' in explicit) throw new Error(explicit.error);
+      expect(explicit.capabilities?.aspectRatios).toBeUndefined();
+      expect(explicit.capabilities?.imageSizes).toBeUndefined();
+      expect(explicit.capabilities?.maxReferenceImages).toBe(14);
+
+      const catchAll = resolveModel('gemini-nano-banana-3', {
+        customProviders: {
+          proxy: {
+            api: 'openai',
+            baseUrl: 'https://proxy.example/v1',
+            apiKey: 'k',
+          },
+        },
+      });
+      if ('error' in catchAll) throw new Error(catchAll.error);
+      expect(catchAll.capabilities?.aspectRatios).toBeUndefined();
+      expect(catchAll.capabilities?.imageSizes).toBeUndefined();
+      expect(catchAll.capabilities?.maxReferenceImages).toBe(14);
+
+      const geminiProxy = resolveModel('gemini-nano-banana-3', {
+        customProviders: {
+          proxy: {
+            api: 'gemini',
+            baseUrl: 'https://gemini-proxy.example/v1beta',
+            apiKey: 'k',
+            models: ['gemini-nano-banana-3'],
+          },
+        },
+      });
+      if ('error' in geminiProxy) throw new Error(geminiProxy.error);
+      expect(geminiProxy.capabilities?.aspectRatios).toHaveLength(14);
+      expect(geminiProxy.capabilities?.imageSizes).toEqual(['1K', '2K', '4K', '8K']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('explicit per-field declarations win over the inherited contract', () => {
     const settings: ImageGenSettings = {
       customProviders: {

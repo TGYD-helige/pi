@@ -11,7 +11,6 @@ import {
   classifyImageOutput,
   MAX_BASE64_IMAGE_CHARS,
   MAX_GENERATED_IMAGES,
-  sniffMime,
 } from '../image-input.js';
 import type {
   GenerateImageParams,
@@ -152,7 +151,7 @@ export async function parseImagesResponse(
     throw new ImageGenError(detail, `${providerLogLabel(provider)} returned non-JSON`);
   }
   let json: {
-    data?: Array<{ url?: string; b64_json?: string; revised_prompt?: string; media_type?: string }>;
+    data?: Array<{ url?: string; b64_json?: string; revised_prompt?: string }>;
   };
   try {
     json = JSON.parse(text);
@@ -181,9 +180,7 @@ export async function parseImagesResponse(
           `${providerLogLabel(provider)} returned an oversized image`,
         );
       }
-      const prefix = Buffer.from(entry.b64_json.slice(0, 24), 'base64');
-      const mimeType = sniffMime(prefix) ?? entry.media_type ?? 'image/png';
-      payload = { kind: 'base64', bytes: entry.b64_json, mimeType };
+      payload = { kind: 'base64', bytes: entry.b64_json };
     } else {
       const classified = classifyImageOutput(entry.url);
       if (classified) payload = classified;

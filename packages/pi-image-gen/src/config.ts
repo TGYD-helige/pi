@@ -9,6 +9,7 @@ import {
   PROVIDER_DISPLAY_NAME,
 } from './models.js';
 import type {
+  ApiStyle,
   BuiltInProviderId,
   CustomImageModel,
   CustomImageProvider,
@@ -37,17 +38,37 @@ const GENERIC_CAPABILITIES: ImageModelCapabilities = {
 };
 
 /**
+ * Filter inherited built-in sizing knobs to those the target adapter actually
+ * forwards: only the `gemini` wire honors `aspectRatio`/`imageSize`, while all
+ * other adapters forward `size` and ignore `aspectRatio`/`imageSize`.
+ */
+function adaptBuiltInCapabilitiesForApi(
+  builtIn: ImageModelCapabilities,
+  api: ApiStyle,
+): ImageModelCapabilities {
+  if (api === 'gemini') {
+    const { sizes: _sizes, sizeRange: _sizeRange, ...rest } = builtIn;
+    return rest;
+  }
+  const { aspectRatios: _aspectRatios, imageSizes: _imageSizes, ...rest } = builtIn;
+  return rest;
+}
+
+/**
  * Resolve a custom model's capabilities: explicit per-field declarations win
  * (after a shape check — settings are a trust boundary), then the built-in
- * registry entry of the same id, then the generic contract. Mirrors
- * pi-video-gen's capability inheritance for custom models.
+ * registry entry of the same id (filtered to sizing knobs the target adapter
+ * honors), then the generic contract. Mirrors pi-video-gen's capability
+ * inheritance for custom models.
  */
 function inheritCapabilities(
   modelId: string,
   explicit: Partial<ImageModelCapabilities> | undefined,
+  api: ApiStyle,
   owner: string,
 ): ImageModelCapabilities | undefined {
-  const builtIn = findBuiltInModel(modelId)?.capabilities;
+  const rawBuiltIn = findBuiltInModel(modelId)?.capabilities;
+  const builtIn = rawBuiltIn ? adaptBuiltInCapabilitiesForApi(rawBuiltIn, api) : undefined;
   if (!builtIn && !explicit) return undefined;
   const merged: ImageModelCapabilities = { ...GENERIC_CAPABILITIES, ...builtIn };
   if (explicit) {
@@ -146,6 +167,7 @@ export function resolveModel(
         const capabilities = inheritCapabilities(
           model.id,
           model.capabilities,
+          provider.api,
           `customProviders.${name} model "${model.id}"`,
         );
         if (capabilities) resolved.capabilities = capabilities;
@@ -190,7 +212,9 @@ export function resolveModel(
     const provider = buildCustomProvider(name, raw);
     if (provider) {
       const resolved: ResolvedModel = { provider, remoteId: requested, requestedId: requested };
-      if (builtIn?.capabilities) resolved.capabilities = builtIn.capabilities;
+      if (builtIn?.capabilities) {
+        resolved.capabilities = adaptBuiltInCapabilitiesForApi(builtIn.capabilities, provider.api);
+      }
       return resolved;
     }
   }
