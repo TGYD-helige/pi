@@ -520,10 +520,17 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
         !this.config.redactEvent &&
         this.requestContext.metadata
       ) {
-        for (const [key, value] of Object.entries(this.requestContext.metadata).slice(0, 32)) {
-          if (value === undefined) continue;
-          enriched[`langfuse.trace.metadata.${key.slice(0, 128)}`] = value;
-          enriched[`langfuse.observation.metadata.${key.slice(0, 128)}`] = value;
+        const redactedMetadata = redactTelemetryValue(this.config, this.requestContext.metadata);
+        if (
+          redactedMetadata &&
+          typeof redactedMetadata === 'object' &&
+          !Array.isArray(redactedMetadata)
+        ) {
+          for (const [key, value] of Object.entries(redactedMetadata).slice(0, 32)) {
+            if (value === undefined) continue;
+            enriched[`langfuse.trace.metadata.${key.slice(0, 128)}`] = value;
+            enriched[`langfuse.observation.metadata.${key.slice(0, 128)}`] = value;
+          }
         }
       }
       const userId = this.requestContext.userId ?? this.config.userId;

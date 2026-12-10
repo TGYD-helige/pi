@@ -5,7 +5,12 @@ import {
   streamSimple,
 } from '@earendil-works/pi-ai/compat';
 import { afterEach, describe, expect, it } from 'vitest';
-import { completeModelRequest, resolveActiveTelemetrySpan, streamModelRequest } from '../models.js';
+import {
+  completeModelRequest,
+  type ModelTelemetrySpan,
+  resolveActiveTelemetrySpan,
+  streamModelRequest,
+} from '../models.js';
 
 const context: Context = {
   messages: [{ role: 'user', content: 'Summarize.', timestamp: 0 }],
@@ -217,5 +222,56 @@ describe('models', () => {
       { apiKey: 'test-key' },
     );
     expect(text(result)).toBe('still delivered');
+  });
+
+  it('accepts frozen telemetry spans and frozen propagation objects (such as NOOP_TELEMETRY_CONTEXT)', async () => {
+    const provider = fauxModel('pi-shared-telemetry-frozen');
+    provider.setResponses([() => fauxAssistantMessage('frozen ok')]);
+    let injectedArg: unknown;
+    const frozenPropagation = Object.freeze({
+      inject(ctx: unknown) {
+        injectedArg = ctx;
+        return { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' };
+      },
+      extract() {
+        return undefined;
+      },
+    });
+    const frozenTelemetry: ModelTelemetrySpan & { propagation: typeof frozenPropagation } =
+      Object.freeze({
+        propagation: frozenPropagation,
+        startSpan<T>(
+          _opts: { name: string },
+          cb: (span: ModelTelemetrySpan) => T | Promise<T>,
+        ): Promise<T> {
+          return Promise.resolve(cb(frozenTelemetry));
+        },
+        addEvent() {},
+        setAttributes() {},
+        setStatus() {},
+      });
+
+    let seenCarrier: unknown;
+    const registry = {
+      streamSimple(m: Model<string>, c: Context, o?: SimpleStreamOptions) {
+        const tel = o?.telemetry as unknown as {
+          propagation?: { inject?: (ctx: unknown) => unknown };
+        };
+        seenCarrier = tel?.propagation?.inject?.(tel);
+        return streamSimple(m, c, o);
+      },
+    };
+    const result = await completeModelRequest(
+      registry,
+      provider.getModel(),
+      context,
+      { telemetry: frozenTelemetry },
+      { apiKey: 'test-key' },
+    );
+    expect(text(result)).toBe('frozen ok');
+    expect(injectedArg).toBe(frozenTelemetry);
+    expect(seenCarrier).toEqual({
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    });
   });
 });

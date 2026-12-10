@@ -482,4 +482,46 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
 
     await exporter.close();
   });
+
+  it('applies redactFields to requestContext.metadata when includePayloads is enabled without redactEvent', async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const exporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        includePayloads: true,
+        redactFields: ['apiToken', 'email'],
+      },
+      { provider },
+    );
+    exporter.setContext({
+      metadata: {
+        apiToken: 'tok-123',
+        user: { email: 'alice@example.test', role: 'admin' },
+        safeNote: 'keep-me',
+      },
+    });
+
+    const telemetrySpan = exporter.getTelemetrySpan({ sessionId: 'meta-redact-sess' });
+    telemetrySpan.startSpan({ name: 'pi.ai.request', attributes: { provider: 'openai' } }, () => {
+      // no-op
+    });
+
+    const aiRequest = memory.getFinishedSpans().find((span) => span.name === 'pi.ai.request');
+    expect(aiRequest).toBeDefined();
+    expect(aiRequest!.attributes['langfuse.trace.metadata.apiToken']).toBe('[redacted]');
+    expect(aiRequest!.attributes['langfuse.observation.metadata.apiToken']).toBe('[redacted]');
+    expect(aiRequest!.attributes['langfuse.trace.metadata.safeNote']).toBe('keep-me');
+    const traceUser = JSON.parse(String(aiRequest!.attributes['langfuse.trace.metadata.user']));
+    expect(traceUser).toEqual({ email: '[redacted]', role: 'admin' });
+    const obsUser = JSON.parse(String(aiRequest!.attributes['langfuse.observation.metadata.user']));
+    expect(obsUser).toEqual({ email: '[redacted]', role: 'admin' });
+
+    await exporter.close();
+  });
 });

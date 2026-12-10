@@ -119,9 +119,8 @@ export function streamModelRequest(
   let upstreamObserved = false;
   let fallbackActive = false;
   // Inherit extra capabilities (such as `metrics`, `propagation`, `addLink`) from `telemetry`.
-  const detector = Object.create(telemetry) as ModelTelemetrySpan & {
-    propagation?: { inject?: (ctx: unknown) => unknown; extract?: (carrier: unknown) => unknown };
-  };
+  // Define own descriptors so frozen inputs (such as upstream NOOP_TELEMETRY_CONTEXT) never
+  // throw TypeError under strict mode when shadowing read-only inherited properties.
   const origPropagation = (
     telemetry as unknown as {
       propagation?: {
@@ -130,21 +129,42 @@ export function streamModelRequest(
       };
     }
   ).propagation;
+  const detector = Object.create(telemetry, {
+    startSpan: {
+      value: (
+        spanOptions: Parameters<ModelTelemetrySpan['startSpan']>[0],
+        callback: Parameters<ModelTelemetrySpan['startSpan']>[1],
+      ) => {
+        if (spanOptions.name === 'pi.ai.request') {
+          if (fallbackActive) {
+            return INERT_TELEMETRY_SPAN.startSpan(spanOptions, callback);
+          }
+          upstreamObserved = true;
+        }
+        return telemetry.startSpan(spanOptions, callback);
+      },
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    },
+  }) as ModelTelemetrySpan;
   if (origPropagation && typeof origPropagation.inject === 'function') {
     const inject = origPropagation.inject.bind(origPropagation);
-    detector.propagation = Object.assign(Object.create(origPropagation), {
-      inject: (ctx: unknown) => inject(ctx === detector ? telemetry : ctx),
+    const wrappedPropagation = Object.create(origPropagation, {
+      inject: {
+        value: (ctx: unknown) => inject(ctx === detector ? telemetry : ctx),
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      },
+    });
+    Object.defineProperty(detector, 'propagation', {
+      value: wrappedPropagation,
+      configurable: true,
+      enumerable: true,
+      writable: true,
     });
   }
-  detector.startSpan = (spanOptions, callback) => {
-    if (spanOptions.name === 'pi.ai.request') {
-      if (fallbackActive) {
-        return INERT_TELEMETRY_SPAN.startSpan(spanOptions, callback);
-      }
-      upstreamObserved = true;
-    }
-    return telemetry.startSpan(spanOptions, callback);
-  };
 
   const dispatchOptions = {
     ...options,
