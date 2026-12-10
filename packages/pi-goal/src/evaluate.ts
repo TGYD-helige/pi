@@ -2,7 +2,7 @@
  * Evaluate whether a goal condition is satisfied, given the conversation so far.
  */
 
-import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
+import type { ModelTelemetrySpan } from '@amaster.ai/pi-shared/models';
 import type { GoalModelConfig } from './config.js';
 import { type CompletionFailure, completeOnce, type GoalModelRegistry } from './llm.js';
 import { buildEvaluateUserPrompt, EVALUATE_SYSTEM_PROMPT } from './prompts.js';
@@ -22,7 +22,7 @@ export interface EvaluateOptions {
   omittedCount?: number;
   signal?: AbortSignal;
   onError?: (failure: CompletionFailure) => void;
-  telemetry?: SimpleStreamOptions['telemetry'];
+  telemetry?: ModelTelemetrySpan;
 }
 
 /**

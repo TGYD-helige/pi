@@ -11,6 +11,62 @@ import { complete, streamSimple } from '@earendil-works/pi-ai/compat';
 /** Credentials from `ModelRegistry.getApiKeyAndHeaders`, used only when Pi lacks registry requests. */
 export type ModelRequestAuth = Pick<SimpleStreamOptions, 'apiKey' | 'headers'>;
 
+/**
+ * Structural subset of upstream `@earendil-works/pi-telemetry`'s `TelemetrySpan`.
+ * Defined locally so exported `.d.ts` files remain compatible with `@earendil-works/pi-ai >= 0.80.10`.
+ */
+export interface ModelTelemetrySpan {
+  startSpan<T>(
+    options: {
+      name: string;
+      attributes?: Record<
+        string,
+        | string
+        | number
+        | boolean
+        | readonly string[]
+        | readonly number[]
+        | readonly boolean[]
+        | undefined
+      >;
+    },
+    callback: (span: ModelTelemetrySpan) => T | Promise<T>,
+  ): Promise<T>;
+  addEvent(
+    name: string,
+    attributes?: Record<
+      string,
+      | string
+      | number
+      | boolean
+      | readonly string[]
+      | readonly number[]
+      | readonly boolean[]
+      | undefined
+    >,
+  ): void;
+  setAttributes(
+    attributes: Record<
+      string,
+      | string
+      | number
+      | boolean
+      | readonly string[]
+      | readonly number[]
+      | readonly boolean[]
+      | undefined
+    >,
+  ): void;
+  setStatus(
+    status: { status: 'ok' } | { status: 'error'; error?: { name: string; message: string } },
+  ): void;
+}
+
+/** Stream options compatible with Pi >= 0.80.10 while accepting optional Pi 1.8+ telemetry spans. */
+export type ModelStreamOptions = Omit<SimpleStreamOptions, 'telemetry'> & {
+  telemetry?: ModelTelemetrySpan;
+};
+
 /** Request method of Pi's `ModelRegistry`; Pi 0.86 and later provide it. */
 export interface ModelRequestRegistry {
   streamSimple?(
@@ -23,16 +79,56 @@ export interface ModelRequestRegistry {
 /**
  * Stream a model request through Pi's registry. The registry reaches providers registered with
  * `pi.registerProvider()` and resolves credentials per request; older Pi uses pi-ai compat with `auth`.
+ *
+ * When `options.telemetry` is provided and the underlying runtime does not emit an upstream
+ * `pi.ai.request` span itself (such as Pi 1.8.0's `ModelRuntime.streamSimple` or the compat
+ * fallback), observes the stream once using the `pi.ai.request` schema so callers always get a
+ * single upstream child span without double instrumentation.
  */
 export function streamModelRequest(
   registry: ModelRequestRegistry,
   model: Model<Api>,
   context: Context,
-  options: SimpleStreamOptions,
+  options: ModelStreamOptions,
   auth: ModelRequestAuth,
 ): AssistantMessageEventStream {
-  if (registry.streamSimple) return registry.streamSimple(model, context, options);
-  return streamSimple(model, context, { ...options, ...definedAuth(auth) });
+  const telemetry = options.telemetry;
+  if (!telemetry) {
+    if (registry.streamSimple) {
+      return registry.streamSimple(model, context, options as SimpleStreamOptions);
+    }
+    return streamSimple(model, context, {
+      ...(options as SimpleStreamOptions),
+      ...definedAuth(auth),
+    });
+  }
+
+  let upstreamObserved = false;
+  const detector: ModelTelemetrySpan = {
+    startSpan(spanOptions, callback) {
+      if (spanOptions.name === 'pi.ai.request') {
+        upstreamObserved = true;
+      }
+      return telemetry.startSpan(spanOptions, callback);
+    },
+    addEvent: (name, attrs) => telemetry.addEvent(name, attrs),
+    setAttributes: (attrs) => telemetry.setAttributes(attrs),
+    setStatus: (status) => telemetry.setStatus(status),
+  };
+
+  const dispatchOptions = {
+    ...options,
+    telemetry: detector,
+  } as unknown as SimpleStreamOptions;
+  const inner = registry.streamSimple
+    ? registry.streamSimple(model, context, dispatchOptions)
+    : streamSimple(model, context, { ...dispatchOptions, ...definedAuth(auth) });
+
+  if (upstreamObserved) {
+    return inner;
+  }
+
+  return observeFallbackStream(inner, model, options, telemetry);
 }
 
 /**
@@ -43,11 +139,16 @@ export function completeModelRequest(
   registry: ModelRequestRegistry,
   model: Model<Api>,
   context: Context,
-  options: SimpleStreamOptions,
+  options: ModelStreamOptions,
   auth: ModelRequestAuth,
 ): Promise<AssistantMessage> {
-  if (registry.streamSimple) return registry.streamSimple(model, context, options).result();
-  return complete(model, context, { ...options, ...definedAuth(auth) });
+  if (options.telemetry || registry.streamSimple) {
+    return streamModelRequest(registry, model, context, options, auth).result();
+  }
+  return complete(model, context, {
+    ...(options as SimpleStreamOptions),
+    ...definedAuth(auth),
+  });
 }
 
 /** Event bus shape used to request the active telemetry span without coupling to pi-telemetry. */
@@ -68,9 +169,9 @@ export interface ResolveTelemetrySpanOptions {
 export function resolveActiveTelemetrySpan(
   events: TelemetrySpanEventBus | undefined,
   options?: ResolveTelemetrySpanOptions,
-): SimpleStreamOptions['telemetry'] {
+): ModelTelemetrySpan | undefined {
   if (!events) return undefined;
-  let resolved: SimpleStreamOptions['telemetry'];
+  let resolved: ModelTelemetrySpan | undefined;
   events.emit('pi-telemetry:span-context', {
     ...(options?.parentToolCallId ? { parentToolCallId: options.parentToolCallId } : {}),
     ...(options?.producer ? { producer: options.producer } : {}),
@@ -81,11 +182,148 @@ export function resolveActiveTelemetrySpan(
         typeof span === 'object' &&
         typeof (span as { startSpan?: unknown }).startSpan === 'function'
       ) {
-        resolved = span as SimpleStreamOptions['telemetry'];
+        resolved = span as ModelTelemetrySpan;
       }
     },
   });
   return resolved;
+}
+
+function observeFallbackStream(
+  source: AssistantMessageEventStream,
+  model: Model<Api>,
+  options: ModelStreamOptions,
+  telemetry: ModelTelemetrySpan,
+): AssistantMessageEventStream {
+  let activeSpan!: ModelTelemetrySpan;
+  let finishSpan!: () => void;
+  let finished = false;
+  const spanDone = new Promise<void>((resolveDone) => {
+    finishSpan = resolveDone;
+  });
+
+  const reasoning = typeof options.reasoning === 'string' ? options.reasoning : undefined;
+  void telemetry.startSpan(
+    {
+      name: 'pi.ai.request',
+      attributes: {
+        provider: model.provider,
+        api: model.api,
+        model: model.id,
+        ...(reasoning ? { reasoning } : {}),
+      },
+    },
+    (span) => {
+      activeSpan = span;
+      return spanDone;
+    },
+  );
+
+  let firstEvent = true;
+  const toolChars = new Map<number, number>();
+
+  const settle = (finalMessage: AssistantMessage | undefined, thrown?: unknown) => {
+    if (finished) return;
+    finished = true;
+    if (finalMessage) {
+      const usage = finalMessage.usage;
+      activeSpan.setAttributes({
+        stop: finalMessage.stopReason,
+        ...(typeof usage?.input === 'number' ? { 'usage.input': usage.input } : {}),
+        ...(typeof usage?.output === 'number' ? { 'usage.output': usage.output } : {}),
+        ...(typeof usage?.cacheRead === 'number' ? { 'usage.cache_read': usage.cacheRead } : {}),
+        ...(typeof usage?.cacheWrite === 'number' ? { 'usage.cache_write': usage.cacheWrite } : {}),
+        ...(typeof usage?.cost?.total === 'number' ? { 'cost.total': usage.cost.total } : {}),
+        ...(typeof finalMessage.responseId === 'string'
+          ? { 'response.id': finalMessage.responseId }
+          : {}),
+      });
+      if (finalMessage.stopReason === 'error') {
+        activeSpan.setStatus({
+          status: 'error',
+          error: {
+            name: 'provider_error',
+            message: (finalMessage.errorMessage ?? '').slice(0, 500),
+          },
+        });
+      }
+    } else if (thrown !== undefined) {
+      activeSpan.setStatus({
+        status: 'error',
+        error: {
+          name: thrown instanceof Error ? thrown.name : 'Error',
+          message: (thrown instanceof Error ? thrown.message : String(thrown)).slice(0, 500),
+        },
+      });
+    }
+    finishSpan();
+  };
+
+  const observeEvent = (event: unknown) => {
+    if (!event || typeof event !== 'object') return;
+    const e = event as Record<string, unknown>;
+    if (firstEvent) {
+      firstEvent = false;
+      activeSpan.addEvent('pi.ai.first_chunk');
+    }
+    if (
+      e.type === 'toolcall_delta' &&
+      typeof e.contentIndex === 'number' &&
+      typeof e.delta === 'string'
+    ) {
+      toolChars.set(e.contentIndex, (toolChars.get(e.contentIndex) ?? 0) + e.delta.length);
+    } else if (
+      (e.type === 'text_end' || e.type === 'thinking_end') &&
+      typeof e.contentIndex === 'number' &&
+      typeof e.content === 'string'
+    ) {
+      activeSpan.addEvent('pi.ai.block', {
+        type: e.type === 'text_end' ? 'text' : 'thinking',
+        index: e.contentIndex,
+        chars: e.content.length,
+      });
+    } else if (e.type === 'toolcall_end' && typeof e.contentIndex === 'number') {
+      const chars = toolChars.get(e.contentIndex) ?? 0;
+      toolChars.delete(e.contentIndex);
+      const toolName = (e.toolCall as { name?: unknown } | undefined)?.name;
+      activeSpan.addEvent('pi.ai.block', {
+        type: 'tool_call',
+        index: e.contentIndex,
+        chars,
+        ...(typeof toolName === 'string' ? { tool: toolName } : {}),
+      });
+    } else if (e.type === 'done') {
+      settle(e.message as AssistantMessage | undefined);
+    } else if (e.type === 'error') {
+      settle(e.error as AssistantMessage | undefined);
+    }
+  };
+
+  const mutable = source as unknown as {
+    push?: (event: unknown) => void;
+    end?: (result?: AssistantMessage) => void;
+  };
+  if (typeof mutable.push === 'function') {
+    const origPush = mutable.push.bind(source);
+    mutable.push = (event: unknown) => {
+      observeEvent(event);
+      origPush(event);
+    };
+  }
+  if (typeof mutable.end === 'function') {
+    const origEnd = mutable.end.bind(source);
+    mutable.end = (result?: AssistantMessage) => {
+      settle(result);
+      origEnd(result);
+    };
+  }
+  if (typeof source.result === 'function') {
+    void source.result().then(
+      (message) => settle(message),
+      (error) => settle(undefined, error),
+    );
+  }
+  return source;
 }
 
 function definedAuth({ apiKey, headers }: ModelRequestAuth): ModelRequestAuth {

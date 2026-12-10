@@ -2,6 +2,8 @@ import { createModelErrorCapture, describeToolError, ValidationError } from '@am
 import {
   type ModelRequestAuth,
   type ModelRequestRegistry,
+  type ModelStreamOptions,
+  type ModelTelemetrySpan,
   streamModelRequest,
 } from '@amaster.ai/pi-shared/models';
 /**
@@ -11,7 +13,6 @@ import {
  */
 
 import { Agent } from '@earendil-works/pi-agent-core';
-import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
 import type { GoalModelConfig } from './config.js';
 
 /** Minimal slice of ctx.modelRegistry we depend on (kept narrow for testability). */
@@ -41,7 +42,7 @@ export async function completeOnce(
   userPrompt: string,
   signal?: AbortSignal,
   onError?: (failure: CompletionFailure) => void,
-  telemetry?: SimpleStreamOptions['telemetry'],
+  telemetry?: ModelTelemetrySpan,
 ): Promise<string | null> {
   try {
     if (signal?.aborted) return null;
@@ -62,7 +63,7 @@ export async function completeOnce(
     const agent = new Agent({
       initialState: { systemPrompt, model: model as never, tools: [] as never[] },
       streamFn: (m, c, streamOpts) => {
-        const merged: SimpleStreamOptions = {
+        const merged: ModelStreamOptions = {
           ...streamOpts,
           ...modelErrors.fetchOptions(m.api, streamOpts?.fetch),
           ...(telemetry ? { telemetry } : {}),

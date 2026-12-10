@@ -317,4 +317,147 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
 
     await exporter.close();
   });
+
+  it('keeps redactFields from corrupting usage/routing keys, respects redactEvent, bounds arrays, and keeps pi.ai.poll as span', async () => {
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const exporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        includePayloads: true,
+        maxAttributeBytes: 256,
+        previewBytes: 128,
+        redactFields: ['input', 'output', 'sessionId', 'provider', 'secretCustom'],
+        redactEvent: (event) => event,
+      },
+      { provider },
+    );
+    exporter.setContext({ metadata: { privateNote: 'must-not-leak-when-redactEvent-set' } });
+
+    await exporter.publish({
+      id: 'sub-1',
+      traceId: 'trace-sub-1',
+      type: 'subagent_started',
+      sessionId: 'child-sess-1',
+      childSessionId: 'child-sess-1',
+      createdAt: new Date().toISOString(),
+    });
+    await exporter.publish({
+      id: 'tool-1',
+      traceId: 'trace-sub-1',
+      sessionId: 'child-sess-1',
+      conversationId: 'child-sess-1',
+      toolCallId: 'call-42',
+      toolName: 'search',
+      status: 'started',
+      createdAt: new Date().toISOString(),
+    });
+
+    // 1. Subagent parent lookup works even without parentSessionId.
+    const subagentSpan = exporter.getTelemetrySpan({
+      sessionId: 'child-sess-1',
+      traceId: 'trace-sub-1',
+    });
+    await subagentSpan.startSpan(
+      {
+        name: 'pi.ai.request',
+        attributes: {
+          provider: 'openai',
+          api: 'openai-responses',
+          model: 'gpt-5',
+          secretCustom: 'hide-me',
+          longStrings: ['a'.repeat(400)],
+          numericList: [1, 2, 3],
+          boolList: [true, false],
+          'langfuse.observation.type': 'span', // must not overwrite enrichment
+        },
+      },
+      async (span) => {
+        span.setAttributes({
+          stop: 'stop',
+          'usage.input': 44,
+          'usage.output': 12,
+          'cost.total': 0.001,
+        });
+      },
+    );
+
+    // 2. Tool parent lookup + pi.ai.poll stays a non-generation span.
+    const toolSpan = exporter.getTelemetrySpan({
+      sessionId: 'child-sess-1',
+      parentToolCallId: 'call-42',
+      traceId: 'trace-sub-1',
+    });
+    await toolSpan.startSpan(
+      {
+        name: 'pi.ai.poll',
+        attributes: { provider: 'openai', api: 'openai-responses', model: 'gpt-5' },
+      },
+      async (span) => {
+        span.setAttributes({ stop: 'pending' });
+      },
+    );
+
+    await exporter.publish({
+      id: 'tool-2',
+      traceId: 'trace-sub-1',
+      sessionId: 'child-sess-1',
+      conversationId: 'child-sess-1',
+      toolCallId: 'call-42',
+      toolName: 'search',
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+    });
+    await exporter.publish({
+      id: 'sub-2',
+      traceId: 'trace-sub-1',
+      type: 'subagent_completed',
+      sessionId: 'child-sess-1',
+      childSessionId: 'child-sess-1',
+      createdAt: new Date().toISOString(),
+    });
+
+    const spans = memory.getFinishedSpans();
+    const subSpan = spans.find((span) => span.name.startsWith('subagent'));
+    const toolOtelSpan = spans.find((span) => span.name.startsWith('search'));
+    const aiRequest = spans.find((span) => span.name === 'pi.ai.request');
+    const aiPoll = spans.find((span) => span.name === 'pi.ai.poll');
+
+    expect(aiRequest!.parentSpanContext?.spanId).toBe(subSpan!.spanContext().spanId);
+    expect(aiPoll!.parentSpanContext?.spanId).toBe(toolOtelSpan!.spanContext().spanId);
+
+    // Only pi.ai.request is a generation; pi.ai.poll stays a span.
+    expect(aiRequest!.attributes['langfuse.observation.type']).toBe('generation');
+    expect(aiPoll!.attributes['langfuse.observation.type']).toBe('span');
+
+    // redactFields must not corrupt usage/sessionId/provider/model.parameters.
+    expect(aiRequest!.attributes.sessionId).toBe('child-sess-1');
+    expect(aiRequest!.attributes.provider).toBe('openai');
+    expect(aiRequest!.attributes.secretCustom).toBe('[redacted]');
+    expect(JSON.parse(String(aiRequest!.attributes.usage))).toMatchObject({
+      input: 44,
+      output: 12,
+      totalTokens: 56,
+    });
+    expect(
+      JSON.parse(String(aiRequest!.attributes['langfuse.observation.usage_details'])),
+    ).toMatchObject({ input: 44, output: 12 });
+
+    // requestContext.metadata omitted when redactEvent is configured.
+    expect(aiRequest!.attributes['langfuse.trace.metadata.privateNote']).toBeUndefined();
+
+    // Array attributes bounded and type-preserved.
+    const longStrings = aiRequest!.attributes.longStrings as string[];
+    expect(Array.isArray(longStrings)).toBe(true);
+    expect(Buffer.byteLength(longStrings[0]!, 'utf8')).toBeLessThanOrEqual(256);
+    expect(aiRequest!.attributes.numericList).toEqual([1, 2, 3]);
+    expect(aiRequest!.attributes.boolList).toEqual([true, false]);
+
+    await exporter.close();
+  });
 });

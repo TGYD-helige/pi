@@ -2,7 +2,6 @@
  * Derive a measurable completion condition from recent conversation.
  */
 
-import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
 import type { GoalModelConfig } from './config.js';
 import { type CompletionFailure, completeOnce, type GoalModelRegistry } from './llm.js';
 import { buildDeriveUserPrompt, DERIVE_SYSTEM_PROMPT } from './prompts.js';
@@ -13,7 +12,6 @@ export interface DeriveOptions {
   transcript: string;
   signal?: AbortSignal;
   onError?: (failure: CompletionFailure) => void;
-  telemetry?: SimpleStreamOptions['telemetry'];
 }
 
 /**
@@ -34,7 +32,6 @@ export async function deriveCondition(opts: DeriveOptions): Promise<string | nul
     buildDeriveUserPrompt(transcript),
     signal,
     opts.onError,
-    opts.telemetry,
   );
   if (raw === null) {
     console.error('[pi-goal] derive: model unavailable or call failed');

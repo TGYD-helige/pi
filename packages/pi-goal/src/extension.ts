@@ -1,7 +1,6 @@
 import { describeToolError } from '@amaster.ai/pi-shared';
-import { resolveActiveTelemetrySpan } from '@amaster.ai/pi-shared/models';
+import { type ModelTelemetrySpan, resolveActiveTelemetrySpan } from '@amaster.ai/pi-shared/models';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
-import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
 import {
   buildSessionContext,
   type ExtensionAPI,
@@ -36,7 +35,7 @@ export interface GoalEngineDeps {
   notify: (message: string, level: 'info' | 'warning' | 'error') => void;
   setStatus: (text: string) => void;
   signal?: AbortSignal;
-  telemetry?: SimpleStreamOptions['telemetry'];
+  telemetry?: ModelTelemetrySpan;
   /** Rough token accounting; defaults to a char-based estimate of the transcript. */
   estimateTokens?: (transcript: string) => number;
 }
@@ -309,10 +308,6 @@ export default function goalExtension(
     const extra = extraContext.trim() ? `[user] ${extraContext.trim()}` : '';
     const transcript = [buffered, extra].filter(Boolean).join('\n\n');
     let derivationFailed = false;
-    const telemetry = resolveActiveTelemetrySpan(pi.events, {
-      producer: 'pi-goal',
-      operation: 'derive',
-    });
     const condition = await deriveCondition({
       registry,
       modelConfig: config.model,
@@ -322,7 +317,6 @@ export default function goalExtension(
         ctx.ui.notify(failure.error, 'warning');
       },
       ...(ctx.signal ? { signal: ctx.signal } : {}),
-      ...(telemetry ? { telemetry } : {}),
     });
     if (!condition) {
       if (derivationFailed || ctx.signal?.aborted) return;

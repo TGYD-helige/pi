@@ -277,7 +277,7 @@ export function createOtelTelemetryContext(
     const sanitizedStart = sanitizeAttributes(mergedAttributes);
     const enrichedStart = hooks?.onSpanStart?.(spanOptions.name, mergedAttributes);
     const startAttributes: Attributes = enrichedStart
-      ? { ...enrichedStart, ...sanitizedStart }
+      ? { ...sanitizedStart, ...enrichedStart }
       : sanitizedStart;
     const links = toOtelLinks(spanOptions.links);
 
