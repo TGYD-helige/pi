@@ -228,7 +228,7 @@ export type ImageProviderAdapter = {
 };
 
 export type RawImageResult = {
-  /** Either base64 PNG bytes or a URL to fetch. */
-  data: { kind: 'base64'; bytes: string; mimeType?: string } | { kind: 'url'; url: string };
+  /** Either base64 image bytes or a URL to fetch. */
+  data: { kind: 'base64'; bytes: string } | { kind: 'url'; url: string };
   revisedPrompt?: string;
 };

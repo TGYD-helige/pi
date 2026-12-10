@@ -3,7 +3,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { readResponseBytes } from '@amaster.ai/pi-shared';
 import { describeDownloadError, ImageGenError, throwDownloadHttpError } from './errors.js';
-import type { ResolvedImageInput } from './types.js';
+import type { RawImageResult, ResolvedImageInput } from './types.js';
 
 const MAGIC_BYTES: Array<{ mimeType: string; bytes: number[] }> = [
   { mimeType: 'image/png', bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
@@ -29,7 +29,8 @@ const FTYP_BRAND_MIME: Record<string, string> = {
 };
 
 const DATA_URI_RE = /^data:(image\/[a-z+.-]+);base64,(.+)$/i;
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+// 100 MiB covers Gemini's documented 100 MB inline limit and 8K PNG outputs.
+export const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
 export const MAX_BASE64_IMAGE_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
 export const MAX_GENERATED_IMAGES = 10;
 
@@ -268,7 +269,7 @@ export function toDataUri(input: ResolvedImageInput): string {
  */
 export function classifyImageOutput(
   value: string | undefined | null,
-): { kind: 'url'; url: string } | { kind: 'base64'; bytes: string; mimeType: string } | null {
+): RawImageResult['data'] | null {
   if (!value) return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -283,7 +284,6 @@ export function classifyImageOutput(
     return {
       kind: 'base64',
       bytes: dataMatch[2]!,
-      mimeType: dataMatch[1]!.toLowerCase(),
     };
   }
 
@@ -303,7 +303,6 @@ export function classifyImageOutput(
     return null;
   }
   if (decoded.length < 8) return null;
-  const mimeType = sniffMime(decoded);
-  if (!mimeType) return null;
-  return { kind: 'base64', bytes: trimmed, mimeType };
+  if (!sniffMime(decoded)) return null;
+  return { kind: 'base64', bytes: trimmed };
 }

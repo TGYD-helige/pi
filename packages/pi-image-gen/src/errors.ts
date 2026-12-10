@@ -249,10 +249,13 @@ export function describeNetworkError(error: unknown, provider: ResolvedProvider)
   return err(`${provider.name} request failed because of a network error.`);
 }
 
+// 100 MiB of base64 image data expands to ~133.3 MiB plus JSON framing.
+export const MAX_RESPONSE_BODY_BYTES = 160 * 1024 * 1024;
+
 export async function readBodyText(res: Response, provider: ResolvedProvider): Promise<string> {
   try {
     if (!res.body) return await res.text();
-    return new TextDecoder().decode(await readResponseBytes(res, 128 * 1024 * 1024));
+    return new TextDecoder().decode(await readResponseBytes(res, MAX_RESPONSE_BODY_BYTES));
   } catch (error) {
     if (error instanceof Error && /size ceiling/i.test(error.message)) {
       throw new ImageGenError(

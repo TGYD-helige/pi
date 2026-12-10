@@ -7,7 +7,7 @@ Pi extension that adds an `image_generate` tool. Supported providers:
 | Provider                       | Model id (alias)                              | Env var               |
 | ------------------------------ | --------------------------------------------- | --------------------- |
 | OpenAI                         | `gpt-image-2.6-flare` (alias `gpt-image-2.6`), `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare` (alias `gpt-image-2.5`), `gpt-image-2.5-sunburst`, `gpt-image-2` | `OPENAI_API_KEY`      |
-| Google Gemini ("Nano Banana")  | `gemini-nano-banana-2.1` (alias `nano-banana-2.1`), `gemini-3-pro-image` (alias `nano-banana-pro`), `gemini-3.1-flash-image` (alias `nano-banana-2`), `gemini-3.1-flash-lite-image` (alias `nano-banana-2-lite`), `gemini-2.5-flash-image` (alias `nano-banana`, **scheduled shutdown 2027-03-15; migrate to `gemini-3.1-flash-lite-image` instead**) | `GEMINI_API_KEY` |
+| Google Gemini ("Nano Banana")  | `gemini-nano-banana-3` (alias `nano-banana-3`), `gemini-nano-banana-2.1` (alias `nano-banana-2.1`), `gemini-3-pro-image` (alias `nano-banana-pro`), `gemini-3.1-flash-image` (alias `nano-banana-2`), `gemini-3.1-flash-lite-image` (alias `nano-banana-2-lite`), `gemini-2.5-flash-image` (alias `nano-banana`, **scheduled shutdown 2027-03-15; migrate to `gemini-3.1-flash-lite-image` instead**) | `GEMINI_API_KEY` |
 | Alibaba DashScope (Qwen-Image) | `qwen-image-3.0-pro`, `qwen-image-3.0`, `qwen-image-2.1-pro`, `qwen-image-2.1-turbo`, `qwen-image-2.0-pro`, `qwen-image-2.0` | `DASHSCOPE_API_KEY`   |
 | Volcengine Ark (ByteDance Seedream) | `doubao-seedream-5-5-261028` (official Ark ID), `seedream-5.5` (gateway ID), `doubao-seedream-5-0-pro-260628` (alias `seedream-5-pro`, retired id `doubao-seedream-5-0-pro-260128` still resolves), `doubao-seedream-5-0-flash-260915` (alias `seedream-5-flash`), `doubao-seedream-5-0-260128` (aliases `seedream-5`, `seedream`; the same model also answers to `doubao-seedream-5-0-lite-260128` / `seedream-5-lite`), `doubao-seedream-4-5-251128` (alias `seedream-4-5`), `doubao-seedream-4-0-250828` (alias `seedream-4`) | `ARK_API_KEY`         |
 | OpenRouter                     | any (use `openrouter/<vendor>/<id>`)          | `OPENROUTER_API_KEY`  |
@@ -28,6 +28,8 @@ Upstream API docs (handy when debugging gateway behavior or adding new models):
 The env-var names match [pi.dev's provider table](https://pi.dev/docs/latest/providers) — if the agent already has a key set for a provider, this extension will reuse it. You don't need to introduce a new variable.
 
 GPT Image 2.6 uses the existing raster generation and reference-image editing workflow. SVG, animated GIF, markup-guided editing, and the `complexity` parameter are not exposed by this extension.
+
+Gemini Nano Banana 3 (`gemini-nano-banana-3`, alias `nano-banana-3`) uses the existing raster generation and reference-image editing workflow (14 aspect ratios, `1K`/`2K`/`4K`/`8K` resolution tiers, up to 14 reference images). Explicit `background` modes, `task` upscaling or layered SVG output, hard binary masks, video inputs, thinking levels, and search grounding are not exposed by this extension.
 
 The active model is **fixed in settings.json**. The `image_generate` tool intentionally does **not** take a `model` parameter — point your project at one model, get consistent output. To switch models, edit settings and run `/image-gen reload`.
 
@@ -329,7 +331,7 @@ image_generate({
   n?: number,                      // per-model ceiling (qwen 1–6, gpt-image 1–10); hidden for Seedream
   size?: string,                   // per-model form (see below); hidden for Gemini models
   aspectRatio?: string,            // Gemini models only — enum from the model's vocabulary
-  imageSize?: string,              // Gemini models only — tier enum ("1K"/"2K"/"4K"), when the model has tiers
+  imageSize?: string,              // Gemini models only — tier enum ("512px"/"1K"/"2K"/"4K"/"8K", model-dependent), when the model has tiers
   quality?: 'low'|'medium'|'high'|'auto', // present only for a built-in gpt-image route (see below)
   filename?: string,               // filename prefix (no extension)
   outputDir?: string,              // override settings.outputDir for this call
@@ -345,7 +347,7 @@ Returns the absolute file path(s) of saved images. Files land in `outputDir` (de
   - **Seedream** (`doubao-seedream-*`): a tier token from the model's list (`1K`/`1.5K`/`2K`/`3K`/`4K`) **or** an explicit `"<w>x<h>"` within the model's pixel window (2K floor on 5.0/4.5).
   - **gpt-image** (`gpt-image-2.6-*`, `gpt-image-2.5-*`, `gpt-image-2`): `"auto"` or `"<w>x<h>"` — arbitrary sizes allowed (both edges divisible by 16, ratio ≤ 3:1, 655,360–8,294,400 px, longest edge ≤ 3840), beyond the standard `1024x1024`/`1536x1024`/`1024x1536`.
   - Omit `size` to use the model's own default (qwen-image-3.0 auto-picks from the prompt).
-- `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`1K`/`2K`/`4K`; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
+- `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`512px`/`1K`/`2K`/`4K`/`8K`, model-dependent; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
 - `n` carries the model's documented ceiling in its description (qwen 6, gpt-image 10) and is **hidden for Seedream** — that API has no count parameter, so `n` would be silently dropped.
 - `image` spells out the active model's documented reference-image contract in its description (formats, max count, per-image byte ceiling, dimension advice): qwen documents ≤ 3 images, or ≤ 10 on the 2.1 series (JPG/JPEG/PNG/BMP/TIFF/WEBP/GIF, ≤ 10MB each), Seedream ≤ 10–14 (incl. HEIC/HEIF, ≤ 30MB), gpt-image ≤ 16 (png/webp/jpg, ≤ 50MB), Gemini ≤ 3–14 (≤ 100MB). These are descriptions of the cloud platform's limits, not client-side gates — the provider enforces its own rules.
 - `quality` appears **only** for a **built-in gpt-image** route — the built-in OpenAI provider on `gpt-image-*`, or an OpenRouter route whose model id is gpt-image (e.g. `openrouter/openai/gpt-image-2`). Only there is it constrained to `low`/`medium`/`high`/`auto`; GPT Image 2.5 and 2.6 additionally expose `xhigh` and `max`. It is **omitted from the schema entirely** for:
@@ -402,7 +404,7 @@ Provider behavior:
 | Provider | Image input route |
 |---|---|
 | OpenAI (`gpt-image-2.6-*`, `gpt-image-2.5-*`, `gpt-image-2`) | `POST /v1/images/edits` (multipart). Supports multi-image. |
-| Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-2.5-flash-image`) | `inline_data` parts prepended to the user message. Supports multi-image. |
+| Gemini (`gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-2.5-flash-image`) | `inline_data` parts prepended to the user message. Supports multi-image. |
 | DashScope (`qwen-image-3.0-pro`, `qwen-image-3.0`, `qwen-image-2.0-pro`, `qwen-image-2.0`) | `image` parts in `messages[].content`. Up to 3 images. |
 | OpenRouter | `POST /api/v1/images` with `input_references` JSON. Supports multi-image. |
 

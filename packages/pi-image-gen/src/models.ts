@@ -77,8 +77,15 @@ const GEMINI_ASPECTS_14 = [
   '21:9',
 ];
 
+const GEMINI_BASE_CAPABILITIES = {
+  nMax: 8,
+  maxReferenceImages: 14,
+  inputFormats: GEMINI_INPUT_FORMATS,
+  inputMaxBytes: 100 * MB,
+};
+
 /**
- * Capability values reflect the official provider docs as of 2026-11:
+ * Capability values reflect the official provider docs as of 2026-12:
  * - GPT Image 2.6 / 2.5 / 2: https://developers.openai.com/api/docs/guides/image-generation
  * - Gemini: https://ai.google.dev/gemini-api/docs/image-generation
  * - Qwen 3.0: https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference
@@ -124,6 +131,7 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
   // Google Gemini "Nano Banana" image generation. Gemini has no pixel-size
   // knob — output shape is aspectRatio + imageSize tier (uppercase "K").
   // Per https://ai.google.dev/gemini-api/docs/image-generation:
+  //   Nano Banana 3        → gemini-nano-banana-3
   //   Nano Banana Pro      → gemini-3-pro-image
   //   Nano Banana 2.1      → gemini-nano-banana-2.1
   //   Nano Banana 2        → gemini-3.1-flash-image
@@ -133,16 +141,23 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
   // Input formats PNG/JPEG/WEBP/HEIC/HEIF; inline requests cap at 100MB total
   // (raised from 20MB in 2026-01).
   {
+    id: 'gemini-nano-banana-3',
+    aliases: ['nano-banana-3'],
+    provider: 'gemini',
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      aspectRatios: GEMINI_ASPECTS_14,
+      imageSizes: ['1K', '2K', '4K', '8K'],
+    },
+  },
+  {
     id: 'gemini-3-pro-image',
     aliases: ['nano-banana-pro'],
     provider: 'gemini',
     capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
       aspectRatios: GEMINI_ASPECTS_10,
       imageSizes: ['1K', '2K', '4K'],
-      nMax: 8,
-      maxReferenceImages: 14,
-      inputFormats: GEMINI_INPUT_FORMATS,
-      inputMaxBytes: 100 * MB,
     },
   },
   {
@@ -150,12 +165,9 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
     aliases: ['nano-banana-2.1'],
     provider: 'gemini',
     capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
       aspectRatios: GEMINI_ASPECTS_14,
       imageSizes: ['1K', '2K', '4K'],
-      nMax: 8,
-      maxReferenceImages: 14,
-      inputFormats: GEMINI_INPUT_FORMATS,
-      inputMaxBytes: 100 * MB,
     },
   },
   {
@@ -163,13 +175,10 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
     aliases: ['nano-banana-2'],
     provider: 'gemini',
     capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
       aspectRatios: GEMINI_ASPECTS_14,
       // The only Nano Banana model with a sub-1K tier: "512px" (aka 0.5K).
       imageSizes: ['512px', '1K', '2K', '4K'],
-      nMax: 8,
-      maxReferenceImages: 14,
-      inputFormats: GEMINI_INPUT_FORMATS,
-      inputMaxBytes: 100 * MB,
     },
   },
   {
@@ -177,13 +186,10 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
     aliases: ['nano-banana-2-lite'],
     provider: 'gemini',
     capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
       // Lite does not support the extreme 1:4/4:1/1:8/8:1 ratios.
       aspectRatios: GEMINI_ASPECTS_10,
       imageSizes: ['1K'], // fixed at 1K — the schema hides imageSize entirely
-      nMax: 8,
-      maxReferenceImages: 14,
-      inputFormats: GEMINI_INPUT_FORMATS,
-      inputMaxBytes: 100 * MB,
     },
   },
   {
@@ -191,12 +197,10 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
     aliases: ['nano-banana'],
     provider: 'gemini',
     capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
       // No imageSize knob — fixed 1024px output. Works best with ≤ 3 inputs.
       aspectRatios: GEMINI_ASPECTS_10,
-      nMax: 8,
       maxReferenceImages: 3,
-      inputFormats: GEMINI_INPUT_FORMATS,
-      inputMaxBytes: 100 * MB,
     },
   },
 

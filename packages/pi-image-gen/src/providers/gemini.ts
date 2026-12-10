@@ -115,10 +115,6 @@ export const geminiAdapter: ImageProviderAdapter = {
         // is `inline_data`. Accept both — different gateways may pass either.
         const inline = part.inlineData ?? part.inline_data;
         const data = inline?.data;
-        const mimeType =
-          (inline as { mimeType?: string; mime_type?: string } | undefined)?.mimeType ??
-          (inline as { mimeType?: string; mime_type?: string } | undefined)?.mime_type ??
-          'image/png';
         if (data) {
           if (out.length >= MAX_GENERATED_IMAGES) {
             throw new ImageGenError(
@@ -130,7 +126,6 @@ export const geminiAdapter: ImageProviderAdapter = {
             data: {
               kind: 'base64',
               bytes: data,
-              mimeType,
             },
           });
         }

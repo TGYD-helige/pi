@@ -8,6 +8,7 @@ import {
   describeWriteError,
   errorMessageForUser,
   ImageGenError,
+  MAX_RESPONSE_BODY_BYTES,
   missingKeyError,
   readBodyText,
   redactUrl,
@@ -282,6 +283,47 @@ describe('readBodyText', () => {
     expect(err).toBeInstanceOf(ImageGenError);
     expect(err.logSummary).toBe('OpenAI request failed (cancelled)');
     expect(err.message).toMatch(/cancelled/i);
+  });
+
+  it('accepts >128 MiB responses for 8K payloads and rejects/cancels past the 160 MiB ceiling', async () => {
+    const chunk = new Uint8Array(4 * 1024 * 1024).fill(0x61); // "a"
+    const largeBytes = 132 * 1024 * 1024;
+    let sent = 0;
+    const largeRes = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= largeBytes) {
+            controller.close();
+            return;
+          }
+          sent += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    const body = await readBodyText(largeRes, builtIn);
+    expect(body.length).toBe(largeBytes);
+
+    let cancelled = false;
+    let totalSent = 0;
+    const oversizedRes = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          totalSent += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+    const err = await captureReadError(oversizedRes);
+    expect(err).toBeInstanceOf(ImageGenError);
+    expect(err.logSummary).toBe('OpenAI response too large');
+    expect(err.message).toMatch(/size ceiling/i);
+    expect(cancelled).toBe(true);
+    expect(totalSent).toBeGreaterThan(MAX_RESPONSE_BODY_BYTES);
+    expect(totalSent).toBeLessThanOrEqual(MAX_RESPONSE_BODY_BYTES + chunk.byteLength * 2);
   });
 });
 

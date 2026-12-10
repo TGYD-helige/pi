@@ -296,7 +296,8 @@ async function materialize(
       );
     }
     const bytes = Buffer.from(raw.data.bytes, 'base64');
-    if (bytes.byteLength > MAX_IMAGE_BYTES || !sniffMime(bytes)) {
+    const mimeType = sniffMime(bytes);
+    if (bytes.byteLength > MAX_IMAGE_BYTES || !mimeType) {
       throw new ImageGenError(
         'Provider returned invalid or oversized image bytes.',
         'generated image rejected (invalid or too large)',
@@ -304,7 +305,7 @@ async function materialize(
     }
     return {
       bytes,
-      mimeType: raw.data.mimeType ?? 'image/png',
+      mimeType,
     };
   }
   if (!raw.data.url || !/^https?:\/\//i.test(raw.data.url)) {

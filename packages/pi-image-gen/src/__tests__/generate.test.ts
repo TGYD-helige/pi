@@ -51,6 +51,7 @@ describe('generateImage', () => {
   it.each([
     ['gpt-image-2.6', 'gpt-image-2.6-flare', 'openai'],
     ['gpt-image-2.6-sunburst', 'gpt-image-2.6-sunburst', 'openai'],
+    ['nano-banana-3', 'gemini-nano-banana-3', 'gemini'],
     ['nano-banana-2.1', 'gemini-nano-banana-2.1', 'gemini'],
     ['qwen-image-2.1-pro', 'qwen-image-2.1-pro', 'dashscope'],
     ['qwen-image-2.1-turbo', 'qwen-image-2.1-turbo', 'dashscope'],

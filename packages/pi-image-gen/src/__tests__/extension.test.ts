@@ -364,6 +364,15 @@ describe('buildImageToolParameters', () => {
     expect(pro.aspectRatio?.enum).toContain('16:9');
     expect(pro.imageSize?.enum).toEqual(['1K', '2K', '4K']);
 
+    const nanoBanana3Caps = findBuiltInModel('nano-banana-3')!.capabilities!;
+    const nanoBanana3 = buildImageToolParameters(caps('gemini', null, nanoBanana3Caps))
+      .properties as Record<string, { enum?: unknown[] }>;
+    expect(nanoBanana3).not.toHaveProperty('size');
+    expect(nanoBanana3).not.toHaveProperty('quality');
+    expect(nanoBanana3.aspectRatio?.enum).toHaveLength(14);
+    expect(nanoBanana3.aspectRatio?.enum).toContain('1:8');
+    expect(nanoBanana3.imageSize?.enum).toEqual(['1K', '2K', '4K', '8K']);
+
     // A single-tier model hides imageSize; a tier-less model hides both.
     const lite = buildImageToolParameters(
       caps('gemini', null, { ...geminiCaps, imageSizes: ['1K'] }),
