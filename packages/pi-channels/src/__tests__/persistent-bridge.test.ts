@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -798,6 +799,29 @@ describe('PersistentFeishuBridge', () => {
       );
       expect(existsSync(threadFile)).toBe(true);
       expect((await bridge.stateStore.read()).bindings['oc_cmd:om_root_1']).toBeUndefined();
+
+      // When BOTH a chat-wide binding and a thread binding exist, /new in the thread installs
+      // a bridge-owned thread override so subsequent thread turns do not fall back to the chat-wide binding.
+      const chatWideFile = join(cwd, 'chat-wide.jsonl');
+      const threadOverrideFile = join(cwd, 'thread-bound.jsonl');
+      writeFileSync(chatWideFile, '{"type":"session"}\n', 'utf-8');
+      writeFileSync(threadOverrideFile, '{"type":"session"}\n', 'utf-8');
+      await bridge.bindSession('oc_both', chatWideFile, 'sess-chat-wide');
+      await bridge.bindSession('oc_both:om_t1', threadOverrideFile, 'sess-thread-bound');
+      await feishu.deliver(
+        feishuMessage({
+          chatId: 'oc_both',
+          sender: 'oc_both:om_t1',
+          messageId: 'om_n4',
+          text: '/new',
+        }),
+      );
+      await bridge.waitForIdle();
+      expect(existsSync(threadOverrideFile)).toBe(true);
+      const afterThreadReset = (await bridge.stateStore.read()).bindings['oc_both:om_t1'];
+      expect(afterThreadReset?.bridgeOwned).toBe(true);
+      expect(afterThreadReset?.sessionFile).not.toBe(chatWideFile);
+      expect((await bridge.stateStore.read()).bindings.oc_both?.sessionFile).toBe(chatWideFile);
     } finally {
       await bridge.stop();
     }
@@ -816,6 +840,26 @@ describe('PersistentFeishuBridge', () => {
     expect(persistentLockFilePath(stateDir, 'ops+a')).not.toBe(
       persistentLockFilePath(stateDir, 'ops_a'),
     );
+    const longAdapter = 'a'.repeat(240);
+    const longStateFile = persistentStateFilePath(stateDir, longAdapter).split('/').pop()!;
+    expect(Buffer.byteLength(`${longStateFile}.lock.reclaim`, 'utf8')).toBeLessThan(128);
+
+    // Invalid negative timeoutMs is rejected before spawning.
+    const invalidTimeoutRes = await defaultPiCliSessionWorker.runTurn({
+      cwd,
+      sessionId: 'sess-neg',
+      sessionFile: join(cwd, 'neg.jsonl'),
+      prompt: 'hi',
+      timeoutMs: -1,
+      model: null,
+      provider: null,
+      piBin: 'pi',
+      env: {},
+      extensions: [],
+      signal: new AbortController().signal,
+    });
+    expect(invalidTimeoutRes.ok).toBe(false);
+    expect(invalidTimeoutRes.error).toMatch(/Invalid timeoutMs/);
 
     const lockPath = persistentLockFilePath(stateDir, 'feishu');
     writeFileSync(
@@ -900,5 +944,223 @@ describe('PersistentFeishuBridge', () => {
     await expect(firstStart).rejects.toThrow(/port already in use/);
     await expect(secondStart).rejects.toThrow(/port already in use/);
     expect(failingBridge.isRunning()).toBe(false);
+  });
+
+  it('rejects malformed binding fields, handles concurrent rebind & second /new on bridgeOwned thread, and reclaims corrupt locks past grace', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-edge-state-');
+    const store = new PersistentFeishuStateStore(stateDir, 'feishu');
+
+    // Malformed bridgeOwned / empty revision must be rejected without overwriting state.json.
+    const badBridgeOwned = JSON.stringify({
+      version: 1,
+      bindings: {
+        oc_bad: {
+          chatId: 'oc_bad',
+          sessionId: 's1',
+          sessionFile: join(cwd, 'a.jsonl'),
+          updatedAt: new Date().toISOString(),
+          bridgeOwned: 'false',
+        },
+      },
+      deliveries: {},
+      seenEventIds: {},
+    });
+    writeFileSync(store.statePath, badBridgeOwned, 'utf-8');
+    await expect(store.read()).rejects.toThrow(/malformed "bindings\.oc_bad" entry/);
+    rmSync(store.statePath, { force: true });
+
+    // Reclaim corrupt lock & dead .reclaim guard past corruptGraceMs.
+    const lockPath = persistentLockFilePath(stateDir, 'feishu');
+    writeFileSync(lockPath, '{corrupt', 'utf-8');
+    writeFileSync(
+      `${lockPath}.reclaim`,
+      JSON.stringify({
+        pid: 999_999,
+        nonce: 'dead-guard',
+        startedAt: new Date().toISOString(),
+        cwd,
+        adapterName: 'reclaim',
+      }),
+      'utf-8',
+    );
+    const acquired = await acquireBridgeLock({
+      stateDir,
+      cwd,
+      adapterName: 'feishu',
+      corruptGraceMs: 40,
+      checkAlive: (pid) => pid === process.pid,
+    });
+    expect(acquired.metadata.pid).toBe(process.pid);
+    await acquired.release();
+
+    // Concurrent rebind during /new preserves the replacement binding (even to the same file
+    // with a different sessionId) and reports it accurately; second /new on a bridgeOwned thread
+    // deletes its bridge-owned file.
+    const boundFile = join(cwd, 'rebind-target.jsonl');
+    writeFileSync(boundFile, '{"type":"session"}\n', 'utf-8');
+    let releaseTurn!: () => void;
+    let markTurnStarted!: () => void;
+    const turnStarted = new Promise<void>((r) => {
+      markTurnStarted = r;
+    });
+    const feishu = createFakeFeishuAdapter();
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: feishu.adapter,
+      worker: {
+        runTurn: async () => {
+          markTurnStarted();
+          await new Promise<void>((r) => {
+            releaseTurn = r;
+          });
+          return { ok: true, response: 'done' };
+        },
+      },
+    });
+    await bridge.bindSession('oc_rebind', boundFile, 'sess-v1');
+    await bridge.start();
+    try {
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_rebind', messageId: 'om_rb_1', text: 'slow' }),
+      );
+      await turnStarted;
+
+      // Start /new while turn is running, then rebind to the SAME file with a new sessionId before turn exits.
+      const newPromise = feishu.deliver(
+        feishuMessage({ chatId: 'oc_rebind', messageId: 'om_rb_new', text: '/new' }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      await bridge.bindSession('oc_rebind', boundFile, 'sess-v2');
+      releaseTurn();
+      await newPromise;
+      await bridge.waitForIdle();
+
+      expect(feishu.sent.at(-1)?.message.text).toContain('binding was updated concurrently');
+      expect((await bridge.stateStore.read()).bindings.oc_rebind?.sessionId).toBe('sess-v2');
+      expect(existsSync(boundFile)).toBe(true);
+
+      // Second /new on a bridgeOwned thread binding deletes its bridge-owned session file.
+      const chatFile = join(cwd, 'chat-parent.jsonl');
+      const threadFile = join(cwd, 'thread-orig.jsonl');
+      writeFileSync(chatFile, '{"type":"session"}\n', 'utf-8');
+      writeFileSync(threadFile, '{"type":"session"}\n', 'utf-8');
+      await bridge.bindSession('oc_th', chatFile, 'sess-chat');
+      await bridge.bindSession('oc_th:om_t1', threadFile, 'sess-th-orig');
+      await feishu.deliver(
+        feishuMessage({
+          chatId: 'oc_th',
+          sender: 'oc_th:om_t1',
+          messageId: 'om_th_new1',
+          text: '/new',
+        }),
+      );
+      await bridge.waitForIdle();
+      const bridgeOwnedFile =
+        (await bridge.stateStore.read()).bindings['oc_th:om_t1']?.sessionFile ?? '';
+      expect(bridgeOwnedFile).not.toBe('');
+      mkdirSync(dirname(bridgeOwnedFile), { recursive: true });
+      writeFileSync(bridgeOwnedFile, '{"type":"session"}\n', 'utf-8');
+      await feishu.deliver(
+        feishuMessage({
+          chatId: 'oc_th',
+          sender: 'oc_th:om_t1',
+          messageId: 'om_th_new2',
+          text: '/new',
+        }),
+      );
+      await bridge.waitForIdle();
+      expect(feishu.sent.at(-1)?.message.text).toBe('Session reset.');
+      expect(existsSync(bridgeOwnedFile)).toBe(false);
+      expect(existsSync(threadFile)).toBe(true);
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it('retains lock across shutdownTimeoutMs until slow worker settles and validates non-finite/zero timeoutMs', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-drain-timeout-');
+
+    // Validate NaN / Infinity rejected before spawn, while 0 allows normal completion.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = await defaultPiCliSessionWorker.runTurn({
+        cwd,
+        sessionId: 'sess-bad-t',
+        sessionFile: join(cwd, 'bad-t.jsonl'),
+        prompt: 'hi',
+        timeoutMs: bad,
+        model: null,
+        provider: null,
+        piBin: 'pi',
+        env: {},
+        extensions: [],
+        signal: new AbortController().signal,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/Invalid timeoutMs/);
+    }
+
+    const binDir = makeTempDir('pi-channels-zero-bin-');
+    const okBin = join(binDir, 'ok-pi');
+    writeFileSync(okBin, '#!/usr/bin/env node\nconsole.log("ok-zero");\n', 'utf-8');
+    chmodSync(okBin, 0o755);
+    const zeroRes = await defaultPiCliSessionWorker.runTurn({
+      cwd,
+      sessionId: 'sess-zero-t',
+      sessionFile: join(cwd, 'zero-t.jsonl'),
+      prompt: 'hi',
+      timeoutMs: 0,
+      model: null,
+      provider: null,
+      piBin: okBin,
+      env: {},
+      extensions: [],
+      signal: new AbortController().signal,
+    });
+    expect(zeroRes).toEqual({ ok: true, response: 'ok-zero' });
+
+    // shutdownTimeoutMs: lock stays held while worker runs, second stop() is a safe no-op,
+    // and waitForLockRelease() resolves only after the worker settles and unlocks.
+    let releaseSlow!: () => void;
+    let markSlowEntered!: () => void;
+    const slowEntered = new Promise<void>((r) => {
+      markSlowEntered = r;
+    });
+    const feishu = createFakeFeishuAdapter();
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: feishu.adapter,
+      shutdownTimeoutMs: 40,
+      worker: {
+        runTurn: async () => {
+          markSlowEntered();
+          await new Promise<void>((r) => {
+            releaseSlow = r;
+          });
+          return { ok: true, response: 'late' };
+        },
+      },
+    });
+    await bridge.start();
+    await feishu.deliver(
+      feishuMessage({ chatId: 'oc_slow', messageId: 'om_slow_1', text: 'hold' }),
+    );
+    await slowEntered;
+
+    await bridge.stop();
+    expect(bridge.hasActiveLock()).toBe(true);
+    // Second stop() while draining must not prematurely release lock or re-stop adapter.
+    await bridge.stop();
+    expect(bridge.hasActiveLock()).toBe(true);
+    expect(feishu.stopCount).toBe(1);
+
+    const waitP = bridge.waitForLockRelease();
+    releaseSlow();
+    await waitP;
+    expect(bridge.hasActiveLock()).toBe(false);
+    expect((await inspectBridgeLock(stateDir, 'feishu')).running).toBe(false);
   });
 });

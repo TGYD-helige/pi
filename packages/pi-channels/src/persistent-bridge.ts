@@ -188,6 +188,7 @@ export class PersistentFeishuBridge {
   private readonly checkProcessAlive?: (pid: number) => boolean;
 
   private lockHandle: BridgeLockHandle | null = null;
+  private pendingDrain: Promise<void> | null = null;
   private pendingLockRelease: Promise<void> | null = null;
   private stopController: AbortController | null = null;
   private startPromise: Promise<void> | null = null;
@@ -251,6 +252,21 @@ export class PersistentFeishuBridge {
   }
 
   private async performStart(): Promise<void> {
+    if (this.stopPromise) {
+      await this.stopPromise.catch(() => undefined);
+    }
+    if (this.pendingDrain) {
+      throw new Error(
+        `Persistent bridge for "${this.adapterName}" is still draining a previous shutdown.`,
+      );
+    }
+    if (this.pendingLockRelease || this.lockHandle) {
+      await this.waitForLockRelease();
+    }
+    if (this.stopRequested) {
+      return;
+    }
+
     this.lockHandle = await acquireBridgeLock({
       stateDir: this.stateDir,
       cwd: this.cwd,
@@ -264,7 +280,7 @@ export class PersistentFeishuBridge {
         this.emitLog('persistent-bridge-recovered-interrupted', { count: interrupted });
       }
       if (this.stopRequested) {
-        await this.releaseLockHandle();
+        // stop() is already awaiting startPromise and will release the lock cleanly.
         return;
       }
       this.stopController = new AbortController();
@@ -274,11 +290,8 @@ export class PersistentFeishuBridge {
         this.track(this.handleIncoming(normalized));
       });
       if (this.stopRequested) {
-        this.running = false;
-        await this.adapter.stop?.().catch(() => undefined);
-        this.stopController?.abort();
-        this.stopController = null;
-        await this.releaseLockHandle();
+        // stop() is already awaiting startPromise and will abort/drain any admitted turns
+        // before stopping the adapter and releasing the lock.
         return;
       }
       this.emitLog('persistent-bridge-started', {
@@ -297,17 +310,25 @@ export class PersistentFeishuBridge {
   }
 
   private async releaseLockHandle(): Promise<void> {
-    if (!this.lockHandle) return;
+    if (!this.lockHandle) {
+      this.pendingLockRelease = null;
+      return;
+    }
     const handle = this.lockHandle;
     await handle.release();
     if (this.lockHandle === handle) {
       this.lockHandle = null;
+      this.pendingLockRelease = null;
     }
   }
 
   async stop(): Promise<void> {
     this.stopRequested = true;
     if (this.stopPromise) return this.stopPromise;
+    if (this.pendingDrain && !this.running && !this.startPromise) {
+      // Previous shutdown timed out and workers are still draining; keep the lock until they settle.
+      return;
+    }
     if (!this.running && !this.lockHandle && !this.startPromise) return;
     const pendingStop = this.performStop().finally(() => {
       if (this.stopPromise === pendingStop) {
@@ -322,6 +343,7 @@ export class PersistentFeishuBridge {
     if (this.startPromise) {
       await this.startPromise.catch(() => undefined);
     }
+    const wasRunning = this.running;
     this.running = false;
     this.stopController?.abort();
 
@@ -363,10 +385,16 @@ export class PersistentFeishuBridge {
       }
     }
 
-    try {
-      await this.adapter.stop?.();
-    } catch {
-      this.emitLog('persistent-bridge-adapter-stop-failed', { adapter: this.adapterName }, 'ERROR');
+    if (wasRunning) {
+      try {
+        await this.adapter.stop?.();
+      } catch {
+        this.emitLog(
+          'persistent-bridge-adapter-stop-failed',
+          { adapter: this.adapterName },
+          'ERROR',
+        );
+      }
     }
 
     this.sessions.clear();
@@ -379,20 +407,21 @@ export class PersistentFeishuBridge {
         'ERROR',
       );
       // Keep the lock until in-flight workers settle so a replacement bridge cannot write the same session file.
-      const releaseWait: Promise<void> = drainAll
-        .then(
-          () => undefined,
-          () => undefined,
-        )
-        .finally(async () => {
-          await this.releaseLockHandle().catch(() => undefined);
-        });
-      this.pendingLockRelease = releaseWait;
-      void releaseWait.finally(() => {
-        if (this.pendingLockRelease === releaseWait) {
-          this.pendingLockRelease = null;
+      // Propagate lock-release failures to any current or subsequent waitForLockRelease() caller.
+      const drainWait: Promise<void> = drainAll.then(
+        () => undefined,
+        () => undefined,
+      );
+      this.pendingDrain = drainWait;
+      const releaseWait: Promise<void> = drainWait.then(async () => {
+        if (this.pendingDrain === drainWait) {
+          this.pendingDrain = null;
         }
+        await this.releaseLockHandle();
       });
+      // Prevent unhandledRejection if no caller awaits waitForLockRelease(), while retaining rejection for waiters.
+      releaseWait.catch(() => undefined);
+      this.pendingLockRelease = releaseWait;
       return;
     }
 
@@ -405,8 +434,23 @@ export class PersistentFeishuBridge {
   }
 
   async waitForLockRelease(): Promise<void> {
+    if (this.pendingDrain) {
+      await this.pendingDrain;
+    }
     if (this.pendingLockRelease) {
-      await this.pendingLockRelease;
+      const pending = this.pendingLockRelease;
+      try {
+        await pending;
+        return;
+      } catch (error) {
+        if (this.pendingLockRelease === pending) {
+          this.pendingLockRelease = null;
+        }
+        throw error;
+      }
+    }
+    if (this.lockHandle) {
+      await this.releaseLockHandle();
     }
   }
 
@@ -491,6 +535,8 @@ export class PersistentFeishuBridge {
           sessionFile: string;
           boundKey?: string;
           boundSessionFile?: string;
+          boundRevision?: string;
+          boundBridgeOwned?: boolean;
         };
     try {
       admission = await this.stateStore.update((state) => {
@@ -526,7 +572,14 @@ export class PersistentFeishuBridge {
           accepted: true as const,
           sessionId,
           sessionFile,
-          ...(boundKey && binding ? { boundKey, boundSessionFile: binding.sessionFile } : {}),
+          ...(boundKey && binding
+            ? {
+                boundKey,
+                boundSessionFile: binding.sessionFile,
+                boundRevision: binding.revision ?? binding.updatedAt,
+                ...(binding.bridgeOwned ? { boundBridgeOwned: true } : {}),
+              }
+            : {}),
         };
       });
     } catch (error) {
@@ -563,6 +616,8 @@ export class PersistentFeishuBridge {
       message,
       admission.boundKey,
       admission.boundSessionFile,
+      admission.boundRevision,
+      admission.boundBridgeOwned,
     );
     if (builtInReply !== null) {
       let replySent = false;
@@ -654,6 +709,8 @@ export class PersistentFeishuBridge {
     message: IncomingMessage,
     boundKey?: string,
     boundSessionFile?: string,
+    boundRevision?: string,
+    boundBridgeOwned?: boolean,
   ): Promise<string | null> {
     if (!this.config.commands || !text.startsWith('/')) return null;
     const [command] = text.slice(1).trim().split(/\s+/);
@@ -686,6 +743,8 @@ export class PersistentFeishuBridge {
         message,
         boundKey,
         boundSessionFile,
+        boundRevision,
+        boundBridgeOwned,
       );
     }
 
@@ -696,6 +755,17 @@ export class PersistentFeishuBridge {
     return null;
   }
 
+  private async drainSessionForReset(session: WorkerSessionState | undefined): Promise<void> {
+    if (!session) return;
+    for (const queued of session.queue.splice(0)) {
+      await cleanupBridgeAttachments(queued.message.attachments);
+      await this.markDeliveryStatus(queued.deliveryKey, 'failed', 'Dropped by /new').catch(
+        () => undefined,
+      );
+    }
+    await session.runDone;
+  }
+
   private async resetSession(
     sessionKey: string,
     sessionFile: string,
@@ -703,39 +773,48 @@ export class PersistentFeishuBridge {
     message: IncomingMessage,
     boundKey?: string,
     boundSessionFile?: string,
+    boundRevision?: string,
+    boundBridgeOwned?: boolean,
   ): Promise<string> {
+    const isOperatorBound = Boolean(boundKey && boundSessionFile && !boundBridgeOwned);
     const session = this.sessions.get(sessionKey);
     const previous = this.resets.get(sessionKey);
-    const dropped = session?.queue.length ?? 0;
-    session?.abortController?.abort();
-
-    const defaultFile = channelSessionFilePath(
-      this.cwd,
-      message,
-      channelSessionId(message) ?? chatId,
-    );
+    const defaultSessionId =
+      boundKey && boundKey !== chatId ? boundKey : (channelSessionId(message) ?? chatId);
+    const defaultFile = channelSessionFilePath(this.cwd, message, defaultSessionId);
     const defaultKey = resolve(defaultFile);
-    const extraResetKey = boundKey && defaultKey !== sessionKey ? defaultKey : undefined;
+    const extraResetKey = isOperatorBound && defaultKey !== sessionKey ? defaultKey : undefined;
+    const previousDefault = extraResetKey ? this.resets.get(extraResetKey) : undefined;
+    const defaultSession = extraResetKey ? this.sessions.get(extraResetKey) : undefined;
 
+    const dropped = (session?.queue.length ?? 0) + (defaultSession?.queue.length ?? 0);
+    session?.abortController?.abort();
+    defaultSession?.abortController?.abort();
+
+    let bindingResetApplied = true;
     const reset = (async () => {
       await previous?.catch(() => undefined);
-      if (session) {
-        for (const queued of session.queue.splice(0)) {
-          await cleanupBridgeAttachments(queued.message.attachments);
-          await this.markDeliveryStatus(queued.deliveryKey, 'failed', 'Dropped by /new').catch(
-            () => undefined,
-          );
+      await previousDefault?.catch(() => undefined);
+      await this.drainSessionForReset(session);
+      await this.drainSessionForReset(defaultSession);
+      if (isOperatorBound) {
+        // Preserve the operator's bound interactive session file; drain & clear the destination
+        // default bridge file first so any message admitted after unbinding never runs on stale
+        // history, then conditionally update/remove only if the binding revision still matches.
+        if (boundKey && boundSessionFile && boundRevision) {
+          if (defaultKey !== resolve(boundSessionFile)) {
+            await rm(defaultFile, { force: true });
+          }
+          bindingResetApplied = await this.stateStore.resetBindingIfMatches({
+            boundKey,
+            expectedRevision: boundRevision,
+            fallbackChatId: chatId,
+            defaultSessionId,
+            defaultSessionFile: defaultFile,
+          });
+        } else {
+          bindingResetApplied = false;
         }
-        await session.runDone;
-      }
-      if (boundKey && boundSessionFile) {
-        // Preserve the operator's bound interactive session file; clear the destination default
-        // bridge file first so any message admitted after unbinding never runs on stale history,
-        // then remove only the exact matching binding so concurrent rebinds are preserved.
-        if (defaultKey !== resolve(boundSessionFile)) {
-          await rm(defaultFile, { force: true });
-        }
-        await this.stateStore.removeBindingIfMatches(boundKey, boundSessionFile);
       } else {
         await rm(sessionFile, { force: true });
       }
@@ -743,6 +822,7 @@ export class PersistentFeishuBridge {
     this.resets.set(sessionKey, reset);
     if (extraResetKey) this.resets.set(extraResetKey, reset);
     this.sessions.delete(sessionKey);
+    if (extraResetKey) this.sessions.delete(extraResetKey);
     try {
       await reset;
     } catch {
@@ -754,7 +834,12 @@ export class PersistentFeishuBridge {
         this.resets.delete(extraResetKey);
       }
     }
-    if (boundKey) {
+    if (isOperatorBound) {
+      if (!bindingResetApplied) {
+        return dropped > 0
+          ? `Session reset (binding was updated concurrently; keeping replacement binding). Dropped ${dropped} queued message(s).`
+          : 'Session reset (binding was updated concurrently; keeping replacement binding).';
+      }
       return dropped > 0
         ? `Session reset (unbound; preserved bound session file). Dropped ${dropped} queued message(s).`
         : 'Session reset (unbound; preserved bound session file).';

@@ -19,6 +19,8 @@ export interface PersistentSessionBinding {
   sessionId: string;
   sessionFile: string;
   updatedAt: string;
+  revision?: string;
+  bridgeOwned?: boolean;
 }
 
 export interface PersistentDeliveryRecord {
@@ -94,7 +96,7 @@ function workspaceHash(cwd: string): string {
 function sanitizeAdapterFilePart(adapterName = 'feishu'): string {
   const trimmed = adapterName.trim() || 'feishu';
   if (trimmed === 'feishu') return 'feishu';
-  const safePrefix = trimmed.replace(/[^a-zA-Z0-9._-]/g, '_') || 'adapter';
+  const safePrefix = (trimmed.replace(/[^a-zA-Z0-9._-]/g, '_') || 'adapter').slice(0, 64);
   const suffix = createHash('sha256').update(trimmed).digest('hex').slice(0, 8);
   return `${safePrefix}-${suffix}`;
 }
@@ -154,13 +156,24 @@ function parseObjectField<T>(
   return value as Record<string, T>;
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
 function isValidBindingEntry(entry: unknown): boolean {
   return (
     isObjectRecord(entry) &&
     typeof entry.chatId === 'string' &&
+    entry.chatId.length > 0 &&
     typeof entry.sessionId === 'string' &&
+    entry.sessionId.length > 0 &&
     typeof entry.sessionFile === 'string' &&
-    typeof entry.updatedAt === 'string'
+    entry.sessionFile.length > 0 &&
+    typeof entry.updatedAt === 'string' &&
+    entry.updatedAt.length > 0 &&
+    (entry.revision === undefined ||
+      (typeof entry.revision === 'string' && entry.revision.length > 0)) &&
+    (entry.bridgeOwned === undefined || typeof entry.bridgeOwned === 'boolean')
   );
 }
 
@@ -168,6 +181,7 @@ function isValidDeliveryEntry(entry: unknown): boolean {
   return (
     isObjectRecord(entry) &&
     typeof entry.key === 'string' &&
+    entry.key.length > 0 &&
     typeof entry.chatId === 'string' &&
     typeof entry.sender === 'string' &&
     typeof entry.sessionId === 'string' &&
@@ -175,7 +189,11 @@ function isValidDeliveryEntry(entry: unknown): boolean {
     typeof entry.status === 'string' &&
     VALID_DELIVERY_STATUSES.has(entry.status as DeliveryStatus) &&
     typeof entry.receivedAt === 'string' &&
-    typeof entry.updatedAt === 'string'
+    typeof entry.updatedAt === 'string' &&
+    isOptionalString(entry.messageId) &&
+    isOptionalString(entry.eventId) &&
+    isOptionalString(entry.repliedAt) &&
+    isOptionalString(entry.error)
   );
 }
 
@@ -240,6 +258,18 @@ async function readStateFile(path: string): Promise<PersistentBridgeState> {
   return parseState(raw, path);
 }
 
+function isUnsupportedDirSyncError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return (
+    code === 'EINVAL' ||
+    code === 'EPERM' ||
+    code === 'EISDIR' ||
+    code === 'ENOTSUP' ||
+    code === 'EOPNOTSUPP' ||
+    code === 'EBADF'
+  );
+}
+
 async function writeAtomicJson(path: string, value: unknown): Promise<void> {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -252,6 +282,7 @@ async function writeAtomicJson(path: string, value: unknown): Promise<void> {
   const tempPath = join(dir, `.state-${process.pid}-${randomUUID()}.tmp`);
   const payload = `${JSON.stringify(value, null, 2)}\n`;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let dirHandle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(
       tempPath,
@@ -263,31 +294,31 @@ async function writeAtomicJson(path: string, value: unknown): Promise<void> {
     await handle.close();
     handle = undefined;
     await chmod(tempPath, mode).catch(() => undefined);
-    await rename(tempPath, path);
-    // Best-effort parent directory fsync so the renamed directory entry reaches durable storage.
-    let dirHandle: Awaited<ReturnType<typeof open>> | undefined;
+    // Open the parent directory BEFORE renaming so an EACCES/unreadable directory fails before
+    // mutating `path`, keeping caller retries clean without leaving an unconfirmed commit.
     try {
       dirHandle = await open(dir, fsConstants.O_RDONLY);
-      await dirHandle.sync();
-    } catch (syncError) {
-      const code = (syncError as NodeJS.ErrnoException)?.code;
-      const unsupported =
-        code === 'EINVAL' ||
-        code === 'EPERM' ||
-        code === 'EISDIR' ||
-        code === 'ENOTSUP' ||
-        code === 'EOPNOTSUPP' ||
-        code === 'EBADF';
-      if (!unsupported) {
-        throw syncError;
+    } catch (openError) {
+      if (!isUnsupportedDirSyncError(openError)) {
+        throw openError;
       }
-    } finally {
-      if (dirHandle) await dirHandle.close().catch(() => undefined);
+    }
+    await rename(tempPath, path);
+    if (dirHandle) {
+      try {
+        await dirHandle.sync();
+      } catch (syncError) {
+        if (!isUnsupportedDirSyncError(syncError)) {
+          throw syncError;
+        }
+      }
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined);
     await rm(tempPath, { force: true }).catch(() => undefined);
     throw error;
+  } finally {
+    if (dirHandle) await dirHandle.close().catch(() => undefined);
   }
 }
 
@@ -582,8 +613,10 @@ export async function acquireBridgeLock(options: {
   };
 
   const tempPath = await prepareLockTempFile(lockPath, metadata);
+  const reclaimDeadline =
+    Date.now() + Math.max(corruptGraceMs + 1_000, LOCK_STALE_RETRY_LIMIT * 25);
   try {
-    for (let attempt = 0; attempt < LOCK_STALE_RETRY_LIMIT; attempt++) {
+    while (true) {
       if (await tryLinkPreparedLock(tempPath, lockPath)) {
         let released = false;
         return {
@@ -601,6 +634,9 @@ export async function acquireBridgeLock(options: {
         throw new Error(
           `Persistent bridge for "${adapterName}" is already running (pid ${reclaim.liveOwner.pid}).`,
         );
+      }
+      if (Date.now() >= reclaimDeadline) {
+        break;
       }
       if (!reclaim.reclaimed) {
         await new Promise((r) => setTimeout(r, STATE_LOCK_WAIT_MS));
@@ -733,12 +769,13 @@ export class PersistentFeishuStateStore {
   }
 
   async setBinding(
-    binding: Omit<PersistentSessionBinding, 'updatedAt'>,
+    binding: Omit<PersistentSessionBinding, 'updatedAt' | 'revision'>,
   ): Promise<PersistentSessionBinding> {
     return this.update((state) => {
       const saved: PersistentSessionBinding = {
         ...binding,
         updatedAt: new Date().toISOString(),
+        revision: randomUUID(),
       };
       state.bindings[binding.chatId] = saved;
       return saved;
@@ -753,12 +790,32 @@ export class PersistentFeishuStateStore {
     });
   }
 
-  async removeBindingIfMatches(chatId: string, expectedSessionFile: string): Promise<boolean> {
-    const normalizedExpected = resolve(expectedSessionFile);
+  async resetBindingIfMatches(options: {
+    boundKey: string;
+    expectedRevision: string;
+    fallbackChatId: string;
+    defaultSessionId: string;
+    defaultSessionFile: string;
+  }): Promise<boolean> {
     return this.update((state) => {
-      const current = state.bindings[chatId];
-      if (!current || resolve(current.sessionFile) !== normalizedExpected) return false;
-      delete state.bindings[chatId];
+      const current = state.bindings[options.boundKey];
+      const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
+      if (!current || currentRevision !== options.expectedRevision) return false;
+      // When resetting a thread binding whose parent chat also has a chat-wide binding, install
+      // an explicit bridge-owned binding for the thread so the next thread turn uses the fresh
+      // bridge session instead of falling back to the chat-wide binding.
+      if (options.boundKey !== options.fallbackChatId && state.bindings[options.fallbackChatId]) {
+        state.bindings[options.boundKey] = {
+          chatId: options.boundKey,
+          sessionId: options.defaultSessionId,
+          sessionFile: resolve(options.defaultSessionFile),
+          updatedAt: new Date().toISOString(),
+          revision: randomUUID(),
+          bridgeOwned: true,
+        };
+      } else {
+        delete state.bindings[options.boundKey];
+      }
       return true;
     });
   }

@@ -597,6 +597,18 @@ export function runBridgePrompt(options: {
       });
     }
 
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
+    ) {
+      resolve({
+        ok: false,
+        response: '',
+        error: `Invalid timeoutMs (${String(options.timeoutMs)}): expected a non-negative finite number`,
+      });
+      return;
+    }
+
     let child: ChildProcess;
     const useProcessGroup = process.platform !== 'win32';
     try {
@@ -624,6 +636,15 @@ export function runBridgePrompt(options: {
       stderr += chunk.toString();
     });
 
+    const isProcessGroupAlive = (pid: number): boolean => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+      }
+    };
+
     const killChild = (signal: NodeJS.Signals) => {
       if (useProcessGroup && typeof child.pid === 'number' && child.pid > 0) {
         try {
@@ -637,6 +658,7 @@ export function runBridgePrompt(options: {
     };
 
     let timedOut = false;
+    let terminated = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     const clearTimers = () => {
@@ -650,10 +672,15 @@ export function runBridgePrompt(options: {
       }
     };
     const terminate = () => {
+      terminated = true;
       killChild('SIGTERM');
       if (killTimer === undefined) {
         killTimer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) {
+          const groupAlive =
+            useProcessGroup && typeof child.pid === 'number' && child.pid > 0
+              ? isProcessGroupAlive(child.pid)
+              : child.exitCode === null && child.signalCode === null;
+          if (groupAlive) {
             killChild('SIGKILL');
           }
         }, 2_000);
@@ -673,6 +700,17 @@ export function runBridgePrompt(options: {
     child.on('close', (code) => {
       clearTimers();
       options.signal?.removeEventListener('abort', abort);
+      // If a terminated launcher exited and closed stdio while a descendant in its POSIX
+      // process group is still alive, force-kill the remaining group members before resolving.
+      if (
+        terminated &&
+        useProcessGroup &&
+        typeof child.pid === 'number' &&
+        child.pid > 0 &&
+        isProcessGroupAlive(child.pid)
+      ) {
+        killChild('SIGKILL');
+      }
       const response = stdout.trim();
       if (options.signal?.aborted) {
         resolve({ ok: false, response: response || '(aborted)', error: 'Aborted' });
