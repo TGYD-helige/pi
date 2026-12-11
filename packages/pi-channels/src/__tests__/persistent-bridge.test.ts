@@ -778,14 +778,45 @@ describe('PersistentFeishuBridge', () => {
       await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n2', text: '/new' }));
       await bridge.waitForIdle();
       expect(feishu.sent.at(-1)?.message.text).toBe('Session reset.');
+
+      // /new in a bound thread (sender = chatId:threadId) preserves the bound thread file
+      // and removes only the thread binding key.
+      const threadFile = join(cwd, 'bound-thread.jsonl');
+      writeFileSync(threadFile, '{"type":"session"}\n', 'utf-8');
+      await bridge.bindSession('oc_cmd:om_root_1', threadFile, 'sess-thread');
+      await feishu.deliver(
+        feishuMessage({
+          chatId: 'oc_cmd',
+          sender: 'oc_cmd:om_root_1',
+          messageId: 'om_n3',
+          text: '/new',
+        }),
+      );
+      await bridge.waitForIdle();
+      expect(feishu.sent.at(-1)?.message.text).toBe(
+        'Session reset (unbound; preserved bound session file).',
+      );
+      expect(existsSync(threadFile)).toBe(true);
+      expect((await bridge.stateStore.read()).bindings['oc_cmd:om_root_1']).toBeUndefined();
     } finally {
       await bridge.stop();
     }
   });
 
-  it('does not reap a lock owned by a different host and refuses to open adapter if stop races with start', async () => {
+  it('isolates adapter filenames without collisions, protects remote-host locks, and coordinates start/stop races', async () => {
     const cwd = makeTempDir();
     const stateDir = makeTempDir('pi-channels-remote-lock-');
+
+    // Distinct adapter names with punctuation must never collide on state or lock files.
+    expect(persistentStateFilePath(stateDir, 'feishu')).toBe(join(stateDir, 'state.json'));
+    expect(persistentLockFilePath(stateDir, 'feishu')).toBe(join(stateDir, 'feishu-bridge.lock'));
+    expect(persistentStateFilePath(stateDir, 'ops+a')).not.toBe(
+      persistentStateFilePath(stateDir, 'ops_a'),
+    );
+    expect(persistentLockFilePath(stateDir, 'ops+a')).not.toBe(
+      persistentLockFilePath(stateDir, 'ops_a'),
+    );
+
     const lockPath = persistentLockFilePath(stateDir, 'feishu');
     writeFileSync(
       lockPath,
@@ -810,10 +841,15 @@ describe('PersistentFeishuBridge', () => {
     const raceStateDir = makeTempDir('pi-channels-race-state-');
     const store = new PersistentFeishuStateStore(raceStateDir, 'feishu');
     let releaseStartup!: () => void;
+    let markScanEntered!: () => void;
+    const scanEntered = new Promise<void>((r) => {
+      markScanEntered = r;
+    });
     vi.spyOn(store, 'markInterruptedOnStartup').mockImplementation(
       () =>
         new Promise<number>((resolveStartup) => {
           releaseStartup = () => resolveStartup(0);
+          markScanEntered();
         }),
     );
     const adapterStart = vi.fn(async () => {});
@@ -830,11 +866,39 @@ describe('PersistentFeishuBridge', () => {
       },
     });
     const startP = raceBridge.start();
-    await new Promise((r) => setTimeout(r, 20));
+    await scanEntered;
     const stopP = raceBridge.stop();
     releaseStartup();
     await Promise.all([startP, stopP]);
     expect(adapterStart).not.toHaveBeenCalled();
     expect(raceBridge.isRunning()).toBe(false);
+
+    // Concurrent start() callers must join the same in-flight startup and observe the same rejection.
+    let rejectAdapterStart!: (err: Error) => void;
+    let markAdapterEntered!: () => void;
+    const adapterEntered = new Promise<void>((r) => {
+      markAdapterEntered = r;
+    });
+    const failingBridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir: makeTempDir('pi-channels-fail-start-'),
+      adapter: {
+        direction: 'bidirectional',
+        start: () =>
+          new Promise<void>((_res, rej) => {
+            rejectAdapterStart = rej;
+            markAdapterEntered();
+          }),
+        stop: async () => {},
+        send: async () => {},
+      },
+    });
+    const firstStart = failingBridge.start();
+    await adapterEntered;
+    const secondStart = failingBridge.start();
+    rejectAdapterStart(new Error('port already in use'));
+    await expect(firstStart).rejects.toThrow(/port already in use/);
+    await expect(secondStart).rejects.toThrow(/port already in use/);
+    expect(failingBridge.isRunning()).toBe(false);
   });
 });

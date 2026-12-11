@@ -188,6 +188,7 @@ export class PersistentFeishuBridge {
   private readonly checkProcessAlive?: (pid: number) => boolean;
 
   private lockHandle: BridgeLockHandle | null = null;
+  private pendingLockRelease: Promise<void> | null = null;
   private stopController: AbortController | null = null;
   private startPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -231,8 +232,8 @@ export class PersistentFeishuBridge {
   }
 
   async start(): Promise<void> {
-    if (this.running) return;
     if (this.startPromise) return this.startPromise;
+    if (this.running) return;
     if (!this.adapter.start || !this.adapter.send) {
       throw new Error(
         `Persistent bridge adapter "${this.adapterName}" must support both incoming and outgoing messages.`,
@@ -378,14 +379,35 @@ export class PersistentFeishuBridge {
         'ERROR',
       );
       // Keep the lock until in-flight workers settle so a replacement bridge cannot write the same session file.
-      void drainAll.finally(() => {
-        void this.releaseLockHandle().catch(() => undefined);
+      const releaseWait: Promise<void> = drainAll
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(async () => {
+          await this.releaseLockHandle().catch(() => undefined);
+        });
+      this.pendingLockRelease = releaseWait;
+      void releaseWait.finally(() => {
+        if (this.pendingLockRelease === releaseWait) {
+          this.pendingLockRelease = null;
+        }
       });
       return;
     }
 
     await this.releaseLockHandle();
     this.emitLog('persistent-bridge-stopped', { adapter: this.adapterName });
+  }
+
+  hasActiveLock(): boolean {
+    return this.lockHandle !== null;
+  }
+
+  async waitForLockRelease(): Promise<void> {
+    if (this.pendingLockRelease) {
+      await this.pendingLockRelease;
+    }
   }
 
   isRunning(): boolean {
@@ -461,7 +483,15 @@ export class PersistentFeishuBridge {
     const defaultSessionFile = channelSessionFilePath(this.cwd, message, chatId);
 
     // Atomically deduplicate + resolve route + persist BEFORE triggering any side effect.
-    let admission: { accepted: false } | { accepted: true; sessionId: string; sessionFile: string };
+    let admission:
+      | { accepted: false }
+      | {
+          accepted: true;
+          sessionId: string;
+          sessionFile: string;
+          boundKey?: string;
+          boundSessionFile?: string;
+        };
     try {
       admission = await this.stateStore.update((state) => {
         if (state.deliveries[dedup.key]) {
@@ -470,7 +500,10 @@ export class PersistentFeishuBridge {
         if (dedup.eventId && state.seenEventIds[dedup.eventId]) {
           return { accepted: false as const };
         }
-        const binding = state.bindings[message.sender] ?? state.bindings[chatId];
+        const senderBinding = state.bindings[message.sender];
+        const chatBinding = state.bindings[chatId];
+        const binding = senderBinding ?? chatBinding;
+        const boundKey = senderBinding ? message.sender : chatBinding ? chatId : undefined;
         const sessionId = binding?.sessionId ?? chatId;
         const sessionFile = resolve(binding?.sessionFile ?? defaultSessionFile);
         const now = new Date().toISOString();
@@ -493,6 +526,7 @@ export class PersistentFeishuBridge {
           accepted: true as const,
           sessionId,
           sessionFile,
+          ...(boundKey && binding ? { boundKey, boundSessionFile: binding.sessionFile } : {}),
         };
       });
     } catch (error) {
@@ -527,6 +561,8 @@ export class PersistentFeishuBridge {
       admission.sessionFile,
       chatId,
       message,
+      admission.boundKey,
+      admission.boundSessionFile,
     );
     if (builtInReply !== null) {
       let replySent = false;
@@ -616,6 +652,8 @@ export class PersistentFeishuBridge {
     sessionFile: string,
     chatId: string,
     message: IncomingMessage,
+    boundKey?: string,
+    boundSessionFile?: string,
   ): Promise<string | null> {
     if (!this.config.commands || !text.startsWith('/')) return null;
     const [command] = text.slice(1).trim().split(/\s+/);
@@ -641,7 +679,14 @@ export class PersistentFeishuBridge {
     }
 
     if (command === 'new') {
-      return this.resetSession(sessionKey, sessionFile, chatId, message);
+      return this.resetSession(
+        sessionKey,
+        sessionFile,
+        chatId,
+        message,
+        boundKey,
+        boundSessionFile,
+      );
     }
 
     if (command === 'help' || command === 'start') {
@@ -656,13 +701,22 @@ export class PersistentFeishuBridge {
     sessionFile: string,
     chatId: string,
     message: IncomingMessage,
+    boundKey?: string,
+    boundSessionFile?: string,
   ): Promise<string> {
     const session = this.sessions.get(sessionKey);
     const previous = this.resets.get(sessionKey);
     const dropped = session?.queue.length ?? 0;
     session?.abortController?.abort();
 
-    let preservedBoundFile = false;
+    const defaultFile = channelSessionFilePath(
+      this.cwd,
+      message,
+      channelSessionId(message) ?? chatId,
+    );
+    const defaultKey = resolve(defaultFile);
+    const extraResetKey = boundKey && defaultKey !== sessionKey ? defaultKey : undefined;
+
     const reset = (async () => {
       await previous?.catch(() => undefined);
       if (session) {
@@ -674,25 +728,20 @@ export class PersistentFeishuBridge {
         }
         await session.runDone;
       }
-      const binding = (await this.stateStore.read()).bindings[chatId];
-      if (binding) {
-        // Preserve the operator's bound interactive session file; switch this chat back to a
-        // fresh bridge-owned session by removing the binding and clearing the default file.
-        preservedBoundFile = true;
-        await this.stateStore.removeBinding(chatId);
-        const defaultFile = channelSessionFilePath(
-          this.cwd,
-          message,
-          channelSessionId(message) ?? chatId,
-        );
-        if (resolve(defaultFile) !== resolve(binding.sessionFile)) {
+      if (boundKey && boundSessionFile) {
+        // Preserve the operator's bound interactive session file; clear the destination default
+        // bridge file first so any message admitted after unbinding never runs on stale history,
+        // then remove only the exact matching binding so concurrent rebinds are preserved.
+        if (defaultKey !== resolve(boundSessionFile)) {
           await rm(defaultFile, { force: true });
         }
+        await this.stateStore.removeBindingIfMatches(boundKey, boundSessionFile);
       } else {
         await rm(sessionFile, { force: true });
       }
     })();
     this.resets.set(sessionKey, reset);
+    if (extraResetKey) this.resets.set(extraResetKey, reset);
     this.sessions.delete(sessionKey);
     try {
       await reset;
@@ -701,8 +750,11 @@ export class PersistentFeishuBridge {
       return 'Session reset failed. Please try again.';
     } finally {
       if (this.resets.get(sessionKey) === reset) this.resets.delete(sessionKey);
+      if (extraResetKey && this.resets.get(extraResetKey) === reset) {
+        this.resets.delete(extraResetKey);
+      }
     }
-    if (preservedBoundFile) {
+    if (boundKey) {
       return dropped > 0
         ? `Session reset (unbound; preserved bound session file). Dropped ${dropped} queued message(s).`
         : 'Session reset (unbound; preserved bound session file).';

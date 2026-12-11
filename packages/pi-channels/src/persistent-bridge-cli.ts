@@ -79,23 +79,34 @@ async function main(): Promise<void> {
   });
 
   let stopping = false;
+  const onSigint = () => shutdown('SIGINT');
+  const onSigterm = () => shutdown('SIGTERM');
   const shutdown = (signal: string) => {
     if (stopping) return;
     stopping = true;
     console.error(`[pi-channels] received ${signal}, shutting down persistent bridge`);
-    void bridge
-      .stop()
-      .catch(() => {
+    void (async () => {
+      try {
+        await bridge.stop();
+        if (bridge.hasActiveLock()) {
+          // Keep the CLI PID alive until in-flight session writers settle and release the lock,
+          // so a replacement daemon cannot reclaim the lock while a worker still writes the file.
+          process.exitCode = 1;
+          await bridge.waitForLockRelease();
+        }
+      } catch {
         console.error('[pi-channels] error during persistent bridge shutdown');
         process.exitCode = 1;
-      })
-      .finally(() => {
+      } finally {
+        process.off('SIGINT', onSigint);
+        process.off('SIGTERM', onSigterm);
         process.exit(process.exitCode ?? 0);
-      });
+      }
+    })();
   };
 
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
 
   await bridge.start();
   console.error(

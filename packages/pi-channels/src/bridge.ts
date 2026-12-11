@@ -598,12 +598,13 @@ export function runBridgePrompt(options: {
     }
 
     let child: ChildProcess;
+    const useProcessGroup = process.platform !== 'win32';
     try {
       child = spawn(command, commandArgs, {
         cwd: options.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, ...(options.env ?? {}) },
-        timeout: options.timeoutMs,
+        detached: useProcessGroup,
       });
     } catch (error) {
       resolve({
@@ -623,31 +624,64 @@ export function runBridgePrompt(options: {
       stderr += chunk.toString();
     });
 
+    const killChild = (signal: NodeJS.Signals) => {
+      if (useProcessGroup && typeof child.pid === 'number' && child.pid > 0) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to direct child signal if process group already exited or is unavailable.
+        }
+      }
+      child.kill(signal);
+    };
+
+    let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const clearKillTimer = () => {
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
       if (killTimer !== undefined) {
         clearTimeout(killTimer);
         killTimer = undefined;
       }
     };
-    const abort = () => {
-      child.kill('SIGTERM');
-      clearKillTimer();
-      killTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGKILL');
-        }
-      }, 2_000);
-      killTimer.unref();
+    const terminate = () => {
+      killChild('SIGTERM');
+      if (killTimer === undefined) {
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            killChild('SIGKILL');
+          }
+        }, 2_000);
+        killTimer.unref();
+      }
     };
+    if (typeof options.timeoutMs === 'number' && options.timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminate();
+      }, options.timeoutMs);
+      timeoutTimer.unref();
+    }
+    const abort = () => terminate();
     options.signal?.addEventListener('abort', abort, { once: true });
 
     child.on('close', (code) => {
-      clearKillTimer();
+      clearTimers();
       options.signal?.removeEventListener('abort', abort);
       const response = stdout.trim();
       if (options.signal?.aborted) {
         resolve({ ok: false, response: response || '(aborted)', error: 'Aborted' });
+      } else if (timedOut) {
+        resolve({
+          ok: false,
+          response,
+          error: stderr.trim() || `Timed out after ${options.timeoutMs}ms`,
+        });
       } else if (code === 0) {
         resolve({ ok: true, response: response || '(no output)' });
       } else {
@@ -656,6 +690,7 @@ export function runBridgePrompt(options: {
     });
 
     child.on('error', (error) => {
+      clearTimers();
       options.signal?.removeEventListener('abort', abort);
       resolve({ ok: false, response: '', error: error.message });
     });

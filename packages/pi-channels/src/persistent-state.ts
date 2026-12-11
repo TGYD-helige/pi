@@ -92,7 +92,11 @@ function workspaceHash(cwd: string): string {
 }
 
 function sanitizeAdapterFilePart(adapterName = 'feishu'): string {
-  return adapterName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'feishu';
+  const trimmed = adapterName.trim() || 'feishu';
+  if (trimmed === 'feishu') return 'feishu';
+  const safePrefix = trimmed.replace(/[^a-zA-Z0-9._-]/g, '_') || 'adapter';
+  const suffix = createHash('sha256').update(trimmed).digest('hex').slice(0, 8);
+  return `${safePrefix}-${suffix}`;
 }
 
 export function persistentStateFilePath(stateDir: string, adapterName = 'feishu'): string {
@@ -265,8 +269,18 @@ async function writeAtomicJson(path: string, value: unknown): Promise<void> {
     try {
       dirHandle = await open(dir, fsConstants.O_RDONLY);
       await dirHandle.sync();
-    } catch {
-      // Directory fsync is unsupported on some platforms/filesystems (e.g., Windows, tmpfs).
+    } catch (syncError) {
+      const code = (syncError as NodeJS.ErrnoException)?.code;
+      const unsupported =
+        code === 'EINVAL' ||
+        code === 'EPERM' ||
+        code === 'EISDIR' ||
+        code === 'ENOTSUP' ||
+        code === 'EOPNOTSUPP' ||
+        code === 'EBADF';
+      if (!unsupported) {
+        throw syncError;
+      }
     } finally {
       if (dirHandle) await dirHandle.close().catch(() => undefined);
     }
@@ -320,7 +334,7 @@ type LockReadResult =
   | { status: 'missing' }
   | { status: 'unreadable' }
   | { status: 'corrupt'; linkedAtMs: number }
-  | { status: 'valid'; metadata: BridgeLockMetadata };
+  | { status: 'valid'; metadata: BridgeLockMetadata; linkedAtMs: number };
 
 async function readLockMetadata(lockPath: string): Promise<LockReadResult> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -344,6 +358,7 @@ async function readLockMetadata(lockPath: string): Promise<LockReadResult> {
       }
       return {
         status: 'valid',
+        linkedAtMs,
         metadata: {
           pid: parsed.pid,
           nonce: parsed.nonce,
@@ -493,11 +508,13 @@ async function tryReclaimStaleLock(
   }
 
   if (!acquiredGuard) {
-    // Only remove a stale `.reclaim` guard if its owner is provably dead (or corrupt past grace),
-    // never while a live reclaimer is paused before unlinking `lockPath`.
+    // Only remove a stale `.reclaim` guard once its owner is provably dead past the grace window
+    // (or corrupt past grace), reducing contention on a freshly dead guard.
     const guardRead = await readLockMetadata(reclaimPath);
     if (
-      (guardRead.status === 'valid' && !isLockOwnerAlive(guardRead.metadata, isProcessAlive)) ||
+      (guardRead.status === 'valid' &&
+        !isLockOwnerAlive(guardRead.metadata, isProcessAlive) &&
+        Date.now() - guardRead.linkedAtMs >= corruptGraceMs) ||
       (guardRead.status === 'corrupt' && Date.now() - guardRead.linkedAtMs >= corruptGraceMs)
     ) {
       await rm(reclaimPath, { force: true }).catch(() => undefined);
@@ -518,6 +535,15 @@ async function tryReclaimStaleLock(
       return { reclaimed: false, liveOwner: current.metadata };
     }
     if (current.status === 'corrupt' && Date.now() - current.linkedAtMs < corruptGraceMs) {
+      return { reclaimed: false };
+    }
+    // Re-verify we still own the reclaim guard right before unlinking `lockPath`.
+    const guardCheck = await readLockMetadata(reclaimPath);
+    if (
+      guardCheck.status !== 'valid' ||
+      guardCheck.metadata.pid !== guardOwner.pid ||
+      guardCheck.metadata.nonce !== guardOwner.nonce
+    ) {
       return { reclaimed: false };
     }
     await rm(lockPath, { force: true });
@@ -722,6 +748,16 @@ export class PersistentFeishuStateStore {
   async removeBinding(chatId: string): Promise<boolean> {
     return this.update((state) => {
       if (!(chatId in state.bindings)) return false;
+      delete state.bindings[chatId];
+      return true;
+    });
+  }
+
+  async removeBindingIfMatches(chatId: string, expectedSessionFile: string): Promise<boolean> {
+    const normalizedExpected = resolve(expectedSessionFile);
+    return this.update((state) => {
+      const current = state.bindings[chatId];
+      if (!current || resolve(current.sessionFile) !== normalizedExpected) return false;
       delete state.bindings[chatId];
       return true;
     });
