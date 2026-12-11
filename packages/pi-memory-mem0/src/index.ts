@@ -24,7 +24,7 @@ import { withAgentToolErrors } from '@amaster.ai/pi-shared';
  * add, list, and delete memories on its own initiative, under the same
  * redaction and untrusted-data boundaries.
  *
- * Configuration via settings.json key "pi-memory-mem0".
+ * Configuration via settings.json keys "pi-memory-mem0" and "pi-memory-mem0-recall".
  * Supports ${ENV_VAR:-fallback} in user and agent settings.
  * Trusted project settings are loaded without environment interpolation.
  */
@@ -48,17 +48,11 @@ import { createMem0MemoryTool } from './tools.js';
 import type { Mem0ExtensionConfig, Mem0RecallFrequency, MemoryUserIdScope } from './types.js';
 
 const SETTINGS_KEY = 'pi-memory-mem0';
+const RECALL_SETTINGS_KEY = 'pi-memory-mem0-recall';
 const STATUS_KEY = 'mem0';
 const MEMORY_TOOL_NAME = 'mem0_memory';
 const SESSION_RECALL_ENTRY = 'mem0-session-recall';
 const CAPTURE_ENTRY = 'mem0-pending-capture';
-
-function loadConfig(cwd: string, projectTrusted = false): Mem0ExtensionConfig {
-  return loadPiSettings<Mem0ExtensionConfig>(SETTINGS_KEY, {
-    cwd,
-    projectTrusted,
-  });
-}
 
 function resolveUserId(configUserId?: string, scope: MemoryUserIdScope = 'project'): string {
   if (configUserId?.trim()) return configUserId.trim();
@@ -116,7 +110,8 @@ export default function mem0Extension(pi: ExtensionAPI): void {
     recallQueuedThisSession = false;
     lastUserText = '';
     pi.setActiveTools(pi.getActiveTools().filter((name) => name !== MEMORY_TOOL_NAME));
-    const config = loadConfig(ctx.cwd, isProjectTrusted(ctx));
+    const settingsOptions = { cwd: ctx.cwd, projectTrusted: isProjectTrusted(ctx) };
+    const config = loadPiSettings<Mem0ExtensionConfig>(SETTINGS_KEY, settingsOptions);
     try {
       const mode = normalizeMem0Mode(config.mode);
       const memoryMode = normalizeMemoryMode(config.memoryMode);
@@ -151,6 +146,30 @@ export default function mem0Extension(pi: ExtensionAPI): void {
       if (mode === 'platform' && !config.apiKey?.trim()) {
         ctx.ui.setStatus(STATUS_KEY, 'mem0: disabled (no API key)');
         return;
+      }
+      let autoRecall = config.autoRecall ?? memoryMode !== 'active';
+      let minRecallScore: number | undefined;
+      if (autoRecall) {
+        try {
+          const { minRecallScore: score } = loadPiSettings<{ minRecallScore?: unknown }>(
+            RECALL_SETTINGS_KEY,
+            settingsOptions,
+          );
+          if (score !== undefined && (typeof score !== 'number' || !Number.isFinite(score))) {
+            throw new ValidationError(
+              'minRecallScore must be a finite number.',
+              'configuration_error',
+            );
+          }
+          minRecallScore = score;
+        } catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          autoRecall = false;
+          ctx.ui.notify(
+            `Mem0 automatic recall is disabled. Check ${RECALL_SETTINGS_KEY}. ${error.message}`,
+            'warning',
+          );
+        }
       }
       const resolvedUserId = resolveUserId(config.userId, config.userIdScope);
       const resolvedAgentId = config.agentId?.trim() || undefined;
@@ -208,8 +227,8 @@ export default function mem0Extension(pi: ExtensionAPI): void {
       activeMemoryMode = memoryMode;
       const sessionId = ctx.sessionManager.getSessionId();
       activeAutoCapture = config.autoCapture ?? memoryMode !== 'active';
-      const autoRecall = config.autoRecall ?? memoryMode !== 'active';
       const entries = activeAutoCapture || autoRecall ? ctx.sessionManager.getEntries() : [];
+      // Preserve the capture identity used by versions that read only the main settings section.
       const scopeKey = activeAutoCapture
         ? createHash('sha256')
             .update(JSON.stringify([config, userId, agentId]))
@@ -268,6 +287,7 @@ export default function mem0Extension(pi: ExtensionAPI): void {
           searchState: recallSearchState,
           ...(agentId ? { agentId } : {}),
           topK,
+          ...(minRecallScore !== undefined ? { minRecallScore } : {}),
         });
       }
     } catch (err) {

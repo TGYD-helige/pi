@@ -1,7 +1,17 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  promises as fs,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENTRY_DELIMITER, MemoryStore } from '../store.js';
 
 const TEST_ROOT = path.join(tmpdir(), 'pi-memory-test');
@@ -41,6 +51,48 @@ describe('MemoryStore basic CRUD', () => {
     await reloaded.loadFromDisk();
     expect(reloaded.getEntries('memory')).toEqual(['first entry']);
   });
+
+  it('preserves the saved and in-memory entry when cancelled after writing the temporary file', async () => {
+    const dir = freshDir();
+    const store = makeStore(dir);
+    const filename = path.join(dir, 'MEMORY.md');
+    const original = 'Project tests use npm.';
+    await store.add('memory', original);
+
+    const controller = new AbortController();
+    const write = fs.writeFile;
+    const interrupt = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
+      await write(...args);
+      controller.abort();
+    });
+    try {
+      await expect(
+        store.replace('memory', 'npm', 'Project tests use pnpm.', controller.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      interrupt.mockRestore();
+    }
+
+    expect(readFileSync(filename, 'utf-8')).toBe(original);
+    expect(store.getEntries('memory')).toEqual([original]);
+    expect(readdirSync(dir)).toEqual(['MEMORY.md']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves private file permissions on replacement',
+    async () => {
+      const dir = freshDir();
+      const store = makeStore(dir);
+      const filename = path.join(dir, 'MEMORY.md');
+      await store.add('memory', 'Project tests use npm.');
+      chmodSync(filename, 0o400);
+
+      await store.replace('memory', 'npm', 'Project tests use pnpm.');
+
+      expect(statSync(filename).mode & 0o777).toBe(0o400);
+      expect(readFileSync(filename, 'utf-8')).toBe('Project tests use pnpm.');
+    },
+  );
 
   it('add rejects empty content', async () => {
     const store = makeStore(freshDir());

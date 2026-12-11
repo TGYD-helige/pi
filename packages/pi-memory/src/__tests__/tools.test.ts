@@ -1,8 +1,9 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { Value } from 'typebox/value';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStore } from '../store.js';
 import { createMemoryTools } from '../tools.js';
 
@@ -34,6 +35,43 @@ async function runTool(
 }
 
 describe('createMemoryTools', () => {
+  it.each([
+    'run',
+    'tool',
+  ])('leaves the saved entry intact when the %s is cancelled while waiting for its file lock', async (source) => {
+    const store = freshStore();
+    const original = 'Project tests use npm.';
+    await store.add('memory', original);
+    const filename = path.join(store.dir, 'MEMORY.md');
+    const release = await lockfile.lock(filename);
+    const lockRequested = vi.spyOn(lockfile, 'lock');
+    const run = new AbortController();
+    const tool = new AbortController();
+    const [, replace] = createMemoryTools(store, run.signal);
+    const result = replace!
+      .execute(
+        'replace',
+        { target: 'memory', oldText: 'npm', newContent: 'Project tests use pnpm.' },
+        tool.signal,
+        undefined,
+        {} as never,
+      )
+      .then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+    try {
+      await vi.waitFor(() => expect(lockRequested).toHaveBeenCalledTimes(1));
+      (source === 'run' ? run : tool).abort();
+    } finally {
+      lockRequested.mockRestore();
+      await release();
+    }
+    expect(await result).toMatchObject({ error: { name: 'AbortError' } });
+    expect(readFileSync(filename, 'utf-8')).toBe(original);
+    expect(store.getEntries('memory')).toEqual([original]);
+  });
+
   it('returns declared objects for read, write and failure', async () => {
     const store = freshStore();
     await store.loadFromDisk();

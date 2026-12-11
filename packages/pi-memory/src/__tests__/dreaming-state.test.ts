@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,8 +39,7 @@ describe('dreaming-state', () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = join(tmpdir(), `pi-dreaming-state-test-${Date.now()}`);
-    mkdirSync(tempDir, { recursive: true });
+    tempDir = mkdtempSync(join(tmpdir(), 'pi-memory-dreaming-state-'));
     mockedHome = tempDir;
   });
 
@@ -97,6 +96,18 @@ describe('dreaming-state', () => {
     expect(parsed.lastConsolidatedAt).toBe('2026-06-20T10:00:00.000Z');
   });
 
+  it('refuses oversized project checkpoints without changing normal progress', async () => {
+    const { readDreamingState, writeDreamingState } = await import('../dreaming-state.js');
+    const general = { lastConsolidatedAt: null, lastSessionCount: 0 };
+    await writeDreamingState(general, tempDir);
+    const key = 'a'.repeat(64);
+    const file = join(tempDir, `.dreaming-evidence-${key}.json`);
+    writeFileSync(file, JSON.stringify(general) + ' '.repeat(64 * 1024));
+
+    await expect(readDreamingState(tempDir, key)).rejects.toThrow(/checkpoint/i);
+    await expect(readDreamingState(tempDir)).resolves.toEqual(general);
+  });
+
   it.each([
     'not json',
     '{}',
@@ -106,7 +117,6 @@ describe('dreaming-state', () => {
     const { readDreamingState } = await import('../dreaming-state.js');
     const memoriesDir = join(tempDir, 'memories');
     mkdirSync(memoriesDir, { recursive: true });
-    const { writeFileSync } = await import('node:fs');
     writeFileSync(join(memoriesDir, 'dreaming-state.json'), raw, 'utf-8');
 
     await expect(readDreamingState()).rejects.toThrow(/checkpoint/i);

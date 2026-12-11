@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { describeToolError, withAgentToolErrors } from '@amaster.ai/pi-shared';
-import { isProjectTrusted, loadPiSettings, resolveHome } from '@amaster.ai/pi-shared/settings';
+import {
+  isProjectTrusted,
+  loadPiSettings,
+  loadPiSettingsAsync,
+  resolveHome,
+} from '@amaster.ai/pi-shared/settings';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
   createExtractionRunner,
@@ -104,6 +109,22 @@ function loadSettings(cwd: string, projectTrusted = false): PiMemoryExtensionCon
   return Object.keys(config).length > 0 ? (config as PiMemoryExtensionConfig) : undefined;
 }
 
+function getToolEvidenceApproval(dreaming: DreamingConfig | undefined) {
+  const model = dreaming?.model;
+  const toolNames = dreaming?.toolEvidenceTools;
+  if (
+    dreaming?.enabled === false ||
+    typeof model?.provider !== 'string' ||
+    typeof model.model !== 'string' ||
+    !Array.isArray(toolNames) ||
+    !toolNames.length ||
+    !toolNames.every((name) => typeof name === 'string' && name.length > 0)
+  ) {
+    return undefined;
+  }
+  return { model, toolNames };
+}
+
 export default function memoryExtension(
   pi: ExtensionAPI,
   injectedConfig?: PiMemoryExtensionConfig,
@@ -121,7 +142,8 @@ export default function memoryExtension(
       ? AbortSignal.any([ctx.signal, controller.signal])
       : controller.signal;
     systemPromptSnapshot = '';
-    const fileConfig = loadSettings(ctx.cwd, isProjectTrusted(ctx));
+    const projectTrusted = isProjectTrusted(ctx);
+    const fileConfig = loadSettings(ctx.cwd, projectTrusted);
     const config = resolveConfig({ ...fileConfig, ...injectedConfig });
 
     try {
@@ -159,6 +181,22 @@ export default function memoryExtension(
         });
       }
 
+      const { toolEvidenceTools: _projectEvidenceTools, ...dreaming } = config.dreaming ?? {};
+      // Keep tool-evidence authorization tied to the destination approved outside the project.
+      const approvedDreaming =
+        projectTrusted && !injectedConfig?.dreaming && config.dreaming
+          ? loadSettings(ctx.cwd)?.dreaming
+          : config.dreaming;
+      const toolEvidenceApproval = getToolEvidenceApproval(approvedDreaming);
+      const cwd = ctx.cwd;
+      const reloadToolEvidenceApproval = async (operationSignal?: AbortSignal) => {
+        const settings = await loadPiSettingsAsync<PiMemoryExtensionConfig>(SETTINGS_KEY, {
+          cwd,
+          projectTrusted: false,
+          ...(operationSignal ? { signal: operationSignal } : {}),
+        });
+        return getToolEvidenceApproval(settings.dreaming);
+      };
       void runDream({
         includeGlobalSessions:
           !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
@@ -166,7 +204,17 @@ export default function memoryExtension(
         modelRegistry: ctx.modelRegistry as never,
         ...(ctx.model ? { currentModel: ctx.model } : {}),
         sessionDir: ctx.sessionManager.getSessionDir(),
-        ...(config.dreaming ? { dreaming: config.dreaming } : {}),
+        ...(config.dreaming ? { dreaming } : {}),
+        ...(toolEvidenceApproval
+          ? {
+              toolEvidenceApproval,
+              evidenceMemoryLimits: {
+                memoryCharLimit: store.memoryCharLimit,
+                userCharLimit: store.userCharLimit,
+              },
+              ...(injectedConfig?.dreaming ? {} : { reloadToolEvidenceApproval }),
+            }
+          : {}),
         signal,
       }).catch((error) => {
         if (signal.aborted) return;

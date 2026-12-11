@@ -1,7 +1,9 @@
+import { constants } from 'node:fs';
 import { mkdir, open, opendir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
+import { redactMemoryText } from '@amaster.ai/pi-shared/threat-patterns';
 import {
   migrateSessionEntries,
   parseSessionEntries,
@@ -11,11 +13,19 @@ import {
 import lockfile from 'proper-lockfile';
 import {
   type ConsolidationModelRegistry,
+  type DreamToolResult,
   type DreamTurn,
+  isEvidenceToolName,
   runConsolidation,
 } from './consolidation.js';
-import { type DreamScanCursor, readDreamingState, writeDreamingState } from './dreaming-state.js';
-import { historyExcerpt } from './history-text.js';
+import {
+  type DreamingState,
+  type DreamScanCursor,
+  dreamProjectKey,
+  readDreamingState,
+  writeDreamingState,
+} from './dreaming-state.js';
+import { historyExcerpt, MAX_EVIDENCE_RESULTS_PER_TURN } from './history-text.js';
 
 export interface DreamingConfig {
   enabled?: boolean;
@@ -24,10 +34,23 @@ export interface DreamingConfig {
   /** @deprecated Use minTurnsSinceLastRun. */
   minSessionsSinceLastRun?: number;
   model?: { provider: string; model: string };
+  /** Tool names whose recorded execution status may be sent to the dreaming model. */
+  toolEvidenceTools?: readonly string[];
+}
+
+export interface ToolEvidenceApproval {
+  model: NonNullable<DreamingConfig['model']>;
+  toolNames: readonly string[];
 }
 
 export interface RunDreamOptions {
   dreaming?: DreamingConfig;
+  /** Approval from user or host settings, checked against the selected model. */
+  toolEvidenceApproval?: ToolEvidenceApproval;
+  /** Refresh user or host approval before reading and sending tool evidence. */
+  reloadToolEvidenceApproval?: (signal?: AbortSignal) => Promise<ToolEvidenceApproval | undefined>;
+  /** Limits of the live store used by the tool evidence pass. */
+  evidenceMemoryLimits?: { memoryCharLimit: number; userCharLimit: number };
   memoryDir: string;
   modelRegistry: ConsolidationModelRegistry;
   /** Active session model; replaces the default model when `dreaming.model` is unset and Pi has no default credentials. */
@@ -42,8 +65,15 @@ export interface RunDreamOptions {
 const DEFAULT_MIN_HOURS = 24;
 const DEFAULT_MIN_TURNS = 5;
 const DEFAULT_MODEL = { provider: 'openai', model: 'gpt-4.1-mini' };
+const PROJECT_EVIDENCE_TIMEOUT_MS = 120_000;
 
-/** Run one gated memory-consolidation pass from the pi-memory extension. */
+type PendingDreamWork = { active?: Promise<unknown> };
+type ProjectEvidence = {
+  approvedTools: ReadonlySet<string>;
+  authorize: (signal?: AbortSignal) => Promise<boolean>;
+};
+
+/** Run ordinary consolidation and scan approved tool outcomes for the active project. */
 export async function runDream(options: RunDreamOptions): Promise<boolean> {
   const config = options.dreaming ?? {};
   if (config.enabled === false || options.signal?.aborted) return false;
@@ -59,6 +89,40 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
   }
   if (!model) return false;
 
+  const approval =
+    options.toolEvidenceApproval ??
+    (config.model && Array.isArray(config.toolEvidenceTools)
+      ? { model: config.model, toolNames: config.toolEvidenceTools }
+      : undefined);
+  const matchesSelectedModel = (
+    candidate: ToolEvidenceApproval | undefined,
+  ): candidate is ToolEvidenceApproval =>
+    candidate?.model.provider === modelConfig.provider &&
+    candidate.model.model === modelConfig.model;
+  const approvedTools = new Set(
+    matchesSelectedModel(approval) ? approval.toolNames.filter(isEvidenceToolName) : [],
+  );
+  const authorizeEvidence = async (signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted) return false;
+    if (!options.reloadToolEvidenceApproval) return true;
+    try {
+      const fresh = await options.reloadToolEvidenceApproval(signal);
+      return (
+        !signal?.aborted &&
+        matchesSelectedModel(fresh) &&
+        Array.isArray(fresh.toolNames) &&
+        [...approvedTools].every((name) => fresh.toolNames.includes(name))
+      );
+    } catch (error) {
+      if (signal?.aborted) return false;
+      throw new SafeToolError(
+        'Refresh Dreaming tool evidence approval',
+        error,
+        'Check the user or host settings before retrying tool evidence.',
+      );
+    }
+  };
+
   await mkdir(options.memoryDir, { recursive: true });
 
   let release: (() => Promise<void>) | undefined;
@@ -69,29 +133,39 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     throw error;
   }
 
-  const discovery: { active?: Promise<unknown> } = {};
-  try {
-    const state = await readDreamingState(options.memoryDir);
-    const now = Date.now();
-    const minHours = config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS;
-    const minTurns =
-      config.minTurnsSinceLastRun ?? config.minSessionsSinceLastRun ?? DEFAULT_MIN_TURNS;
+  const pending: PendingDreamWork = {};
+  async function runPass(evidenceProjectKey?: string): Promise<boolean> {
+    if (options.signal?.aborted) return false;
+    const signal = evidenceProjectKey
+      ? AbortSignal.any([
+          AbortSignal.timeout(PROJECT_EVIDENCE_TIMEOUT_MS),
+          ...(options.signal ? [options.signal] : []),
+        ])
+      : options.signal;
+    const ready = async () => {
+      const state = await readDreamingState(options.memoryDir, evidenceProjectKey, signal);
+      const now = Date.now();
+      const minHours = config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS;
+      if (state.lastConsolidatedAt && !state.scanCursor) {
+        const elapsed = now - new Date(state.lastConsolidatedAt).getTime();
+        if (elapsed < minHours * 60 * 60 * 1000) return undefined;
+      }
+      return { state, now };
+    };
+    const plan =
+      evidenceProjectKey && signal ? await waitForDreamWork(ready, signal, pending) : await ready();
+    if (!plan || signal?.aborted) return false;
+    const { state, now } = plan;
 
-    // Gate check: enough time since last run?
-    if (state.lastConsolidatedAt && !state.scanCursor) {
-      const elapsed = now - new Date(state.lastConsolidatedAt).getTime();
-      if (elapsed < minHours * 60 * 60 * 1000) return false;
-    }
-
-    // Gate check: enough Pi session turns since last run?
     const inputs = await readDreamInputs(
       options,
-      state.lastConsolidatedAt,
+      state,
       model,
-      discovery,
-      state.scanCursor,
+      pending,
+      signal,
+      evidenceProjectKey ? { approvedTools, authorize: authorizeEvidence } : undefined,
     );
-    if (!inputs || options.signal?.aborted) return false;
+    if (!inputs || signal?.aborted) return false;
     const { turns, turnCount, credentials } = inputs;
     const { scanCursor: _previousCursor, ...previous } = state;
     const progress = {
@@ -101,30 +175,71 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         ? { scanCursor: inputs.cursor }
         : { lastConsolidatedAt: new Date(now).toISOString() }),
     };
-    if (turns.length === 0 && (state.scanCursor || inputs.hasMore)) {
-      await writeDreamingState(progress, options.memoryDir);
-      return false;
+    const saveProgress = async () => {
+      if (signal?.aborted) return false;
+      try {
+        await writeDreamingState(progress, options.memoryDir, {
+          ...(evidenceProjectKey ? { evidenceProjectKey } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        if (!signal?.aborted) throw error;
+        return false;
+      }
+      return true;
+    };
+    if (turns.length === 0) {
+      if (state.scanCursor || (evidenceProjectKey ? inputs.cursor : inputs.hasMore)) {
+        await saveProgress();
+        return false;
+      }
+      if (evidenceProjectKey) return false;
     }
     // Finish a paged scan even when its final batch has fewer than the normal gate.
-    if (turnCount < (state.scanCursor || inputs.hasMore ? 1 : minTurns)) return false;
+    const minTurns =
+      config.minTurnsSinceLastRun ?? config.minSessionsSinceLastRun ?? DEFAULT_MIN_TURNS;
+    if (!evidenceProjectKey && turnCount < (state.scanCursor || inputs.hasMore ? 1 : minTurns))
+      return false;
 
-    // Consolidation
-    const succeeded = await runConsolidation({
-      memoryDir: options.memoryDir,
-      turns,
-      modelConfig,
-      modelRegistry: {
-        find: () => model,
-        getApiKeyAndHeaders: async () => credentials,
-        ...(registry.streamSimple ? { streamSimple: registry.streamSimple.bind(registry) } : {}),
-      },
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const consolidate = () =>
+      runConsolidation({
+        memoryDir: options.memoryDir,
+        turns,
+        modelConfig,
+        modelRegistry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => credentials,
+          ...(registry.streamSimple ? { streamSimple: registry.streamSimple.bind(registry) } : {}),
+        },
+        ...(signal ? { signal } : {}),
+        ...(evidenceProjectKey
+          ? {
+              authorizeEvidence,
+              ...(options.evidenceMemoryLimits
+                ? { memoryLimits: options.evidenceMemoryLimits }
+                : {}),
+            }
+          : {}),
+      });
+    const succeeded =
+      evidenceProjectKey && signal
+        ? await waitForDreamWork(consolidate, signal, pending)
+        : await consolidate();
 
-    if (!succeeded || options.signal?.aborted) return false;
-
-    await writeDreamingState(progress, options.memoryDir);
-    return true;
+    return Boolean(succeeded && (await saveProgress()));
+  }
+  try {
+    // Run ordinary consolidation before the active project's separate evidence pass.
+    const ordinary = await runPass().then(
+      (completed) => ({ completed }),
+      (error: unknown) => ({ error }),
+    );
+    const evidence =
+      !pending.active && options.sessionDir && approvedTools.size
+        ? await runPass(dreamProjectKey(options.sessionDir))
+        : false;
+    if ('error' in ordinary) throw ordinary.error;
+    return ordinary.completed || evidence;
   } finally {
     const unlock = async () => {
       try {
@@ -133,14 +248,16 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         console.error('[pi-memory] unable to release dreaming lock');
       }
     };
-    // Keep uncancellable metadata I/O single-flight after the caller stops waiting.
-    if (discovery.active) void discovery.active.then(unlock, unlock);
+    // Keep uncancellable reads and evidence requests single-flight after the caller stops waiting.
+    if (pending.active) void pending.active.then(unlock, unlock);
     else await unlock();
   }
 }
 
 // Consolidation already uses a recent transcript window; bound discovery and decoding too.
 const MAX_SESSION_FILES = 32;
+// Leave room to present five eligible turns from each file in the 8,000-character prompt.
+const MAX_EVIDENCE_SESSION_FILES = 16;
 const MAX_SESSION_BYTES = 256 * 1024;
 const MAX_RECOVERY_BYTES = 8 * 1024 * 1024;
 const SESSION_ENTRY_TYPES: Record<SessionEntry['type'], true> = {
@@ -196,47 +313,57 @@ const INVALID_HISTORY =
 
 async function readDreamInputs(
   options: RunDreamOptions,
-  lastConsolidatedAt: string | null,
+  state: DreamingState,
   model: unknown,
-  discovery: { active?: Promise<unknown> },
-  cursor?: DreamScanCursor,
+  pending: PendingDreamWork,
+  lifetime?: AbortSignal,
+  evidence?: ProjectEvidence,
 ) {
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(5_000),
-    ...(options.signal ? [options.signal] : []),
-  ]);
-  if (signal.aborted) return undefined;
-  const operation = (async () => {
-    const credentials = await options.modelRegistry.getApiKeyAndHeaders(model);
-    if (!credentials.ok || signal.aborted) return undefined;
-    const history = await scanPiSessionTurns(
-      options.sessionDir,
-      lastConsolidatedAt,
-      options.includeGlobalSessions ?? false,
-      signal,
-      cursor,
-    ).catch((error) => {
-      throw new SafeToolError(
-        'Read memory session history',
-        error,
-        'Some history could not be read. The checkpoint was not advanced; restore access before retrying consolidation.',
-      );
-    });
-    return signal.aborted ? undefined : { ...history, credentials };
-  })();
-  discovery.active = operation;
-  void operation.then(
-    () => {
-      delete discovery.active;
+  const signal = AbortSignal.any([AbortSignal.timeout(5_000), ...(lifetime ? [lifetime] : [])]);
+  return waitForDreamWork(
+    async () => {
+      const credentials = await options.modelRegistry.getApiKeyAndHeaders(model);
+      if (!credentials.ok || signal.aborted) return undefined;
+      if (evidence && !(await evidence.authorize(signal))) return undefined;
+      if (signal.aborted) return undefined;
+      const history = await scanPiSessionTurns(
+        options.sessionDir,
+        state.lastConsolidatedAt,
+        !evidence && (options.includeGlobalSessions ?? false),
+        signal,
+        state.scanCursor,
+        evidence?.approvedTools,
+      ).catch((error) => {
+        throw new SafeToolError(
+          'Read memory session history',
+          error,
+          'Some history could not be read. The checkpoint was not advanced; restore access before retrying consolidation.',
+        );
+      });
+      return signal.aborted ? undefined : { ...history, credentials };
     },
-    () => {
-      delete discovery.active;
-    },
+    signal,
+    pending,
   );
+}
+
+async function waitForDreamWork<T>(
+  start: () => Promise<T>,
+  signal: AbortSignal,
+  pending: PendingDreamWork,
+): Promise<T | undefined> {
+  if (signal.aborted) return undefined;
+  const operation = start();
+  pending.active = operation;
+  const clear = () => {
+    delete pending.active;
+  };
+  void operation.then(clear, clear);
   let onAbort = () => {};
   const cancelled = new Promise<undefined>((resolve) => {
     onAbort = () => resolve(undefined);
     signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
   try {
     return await Promise.race([operation, cancelled]);
@@ -259,9 +386,11 @@ async function scanPiSessionTurns(
   includeGlobalSessions: boolean,
   signal?: AbortSignal,
   cursor?: DreamScanCursor,
+  approvedTools?: ReadonlySet<string>,
 ) {
   const since = lastConsolidatedAt ? new Date(lastConsolidatedAt).getTime() : undefined;
-  const dirs = new Set(sessionDir ? [resolve(sessionDir)] : []);
+  const activeSessionDir = sessionDir ? resolve(sessionDir) : undefined;
+  const dirs = new Set(activeSessionDir ? [activeSessionDir] : []);
   if (includeGlobalSessions) {
     const root = join(resolveConfigDir(), 'sessions');
     for await (const entry of directoryEntries(root)) {
@@ -269,6 +398,7 @@ async function scanPiSessionTurns(
       if (entry.isDirectory() || entry.isSymbolicLink()) dirs.add(join(root, entry.name));
     }
   }
+  const fileLimit = approvedTools ? MAX_EVIDENCE_SESSION_FILES : MAX_SESSION_FILES;
   const files: DreamScanCursor[] = [];
   const compare = (a: DreamScanCursor, b: DreamScanCursor) =>
     a.modified - b.modified || a.path.localeCompare(b.path);
@@ -276,7 +406,7 @@ async function scanPiSessionTurns(
     for await (const entry of directoryEntries(dir)) {
       const name = entry.name;
       if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
-      if (!name.endsWith('.jsonl')) continue;
+      if (!name.endsWith('.jsonl') || (approvedTools && !entry.isFile())) continue;
       const path = join(dir, name);
       const metadata = await stat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
@@ -284,20 +414,26 @@ async function scanPiSessionTurns(
       });
       if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
       if (!metadata?.isFile() || (since !== undefined && metadata.mtimeMs <= since)) continue;
-      const file = { path, modified: metadata.mtimeMs };
+      const file = {
+        path,
+        modified: metadata.mtimeMs,
+      };
       if (cursor && compare(file, cursor) <= 0) continue;
       files.push(file);
       files.sort(compare);
-      if (files.length > MAX_SESSION_FILES + 1) files.pop();
+      if (files.length > fileLimit + 1) files.pop();
     }
   }
-  const hasMore = files.length > MAX_SESSION_FILES;
+  const hasMore = files.length > fileLimit;
   if (hasMore) files.pop();
   const turns: DreamTurn[] = [];
   let turnCount = 0;
   for (const file of files) {
     if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
-    const handle = await open(file.path, 'r').catch((error: NodeJS.ErrnoException) => {
+    const flags = approvedTools
+      ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+      : 'r';
+    const handle = await open(file.path, flags).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
     });
@@ -306,6 +442,7 @@ async function scanPiSessionTurns(
       if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
       const metadata = await handle.stat();
       if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (approvedTools && !metadata.isFile()) continue;
       let window = Math.min(metadata.size, MAX_SESSION_BYTES);
       for (;;) {
         const start = Math.max(0, metadata.size - window);
@@ -412,7 +549,13 @@ async function scanPiSessionTurns(
           branch.push(leaf);
           leaf = leaf.parentId ? byId.get(leaf.parentId) : undefined;
         }
-        const recovered = sessionEntriesToTurns(branch.reverse(), header.id, since);
+        const recovered = sessionEntriesToTurns(
+          branch.reverse(),
+          header.id,
+          file.path,
+          since,
+          approvedTools,
+        );
         const chars = recovered.reduce(
           (n, turn) => n + turn.userMessage.length + turn.assistantMessage.length,
           0,
@@ -426,8 +569,11 @@ async function scanPiSessionTurns(
           window = Math.min(metadata.size, MAX_RECOVERY_BYTES, window * 4);
           continue;
         }
-        turnCount += recovered.length;
-        turns.push(...recovered.slice(-DEFAULT_MIN_TURNS));
+        const eligible = approvedTools
+          ? recovered.filter((turn) => turn.toolResults?.length)
+          : recovered;
+        turnCount += eligible.length;
+        turns.push(...eligible.slice(-DEFAULT_MIN_TURNS));
         turns.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
         break;
       }
@@ -435,20 +581,30 @@ async function scanPiSessionTurns(
       await handle.close();
     }
   }
-  return { turns, turnCount, hasMore, cursor: files.at(-1) };
+  const last = files.at(-1);
+  return {
+    turns,
+    turnCount,
+    hasMore,
+    cursor: last ? { path: last.path, modified: last.modified } : undefined,
+  };
 }
 
 function sessionEntriesToTurns(
   entries: SessionEntry[],
   sessionId: string,
+  sourceFile: string,
   since: number | undefined,
+  toolEvidenceTools?: ReadonlySet<string>,
 ): DreamTurn[] {
   const turns: DreamTurn[] = [];
+  const pendingToolCalls = new Map<string, string | null>();
   let pending:
     | {
         id: string;
         userMessage: string;
         assistantParts: string[];
+        toolResults: DreamToolResult[];
         provider: string;
         model: string;
         completedAt: number;
@@ -464,8 +620,10 @@ function sessionEntriesToTurns(
       id: pending.id,
       sessionId,
       conversationId: sessionId,
-      userMessage: historyExcerpt(pending.userMessage, 8000),
-      assistantMessage: historyExcerpt(pending.assistantParts.join('\n'), 8000),
+      sourceFile,
+      userMessage: historyExcerpt(redactMemoryText(pending.userMessage), 8000),
+      assistantMessage: historyExcerpt(redactMemoryText(pending.assistantParts.join('\n')), 8000),
+      ...(pending.toolResults.length ? { toolResults: pending.toolResults } : {}),
       model: { provider: pending.provider, model: pending.model },
       createdAt: new Date(pending.completedAt).toISOString(),
     });
@@ -476,34 +634,67 @@ function sessionEntriesToTurns(
     if (entry.type !== 'message') continue;
     if (entry.message.role === 'user') {
       flush();
+      pendingToolCalls.clear();
       pending = {
         id: entry.id,
-        userMessage: messageText(entry),
+        userMessage: messageText(entry.message),
         assistantParts: [],
+        toolResults: [],
         provider: 'unknown',
         model: 'unknown',
         completedAt: messageTimestamp(entry),
       };
     } else if (entry.message.role === 'assistant' && pending) {
-      const text = messageText(entry);
+      const text = messageText(entry.message);
       if (text) pending.assistantParts.push(text);
       pending.provider = entry.message.provider;
       pending.model = entry.message.model;
       pending.completedAt = messageTimestamp(entry);
+      if (toolEvidenceTools?.size && Array.isArray(entry.message.content)) {
+        for (const block of entry.message.content) {
+          if (block.type !== 'toolCall' || typeof block.id !== 'string' || !block.id) continue;
+          const approved = typeof block.name === 'string' && toolEvidenceTools.has(block.name);
+          pendingToolCalls.set(
+            block.id,
+            approved && !pendingToolCalls.has(block.id) ? block.name : null,
+          );
+        }
+      }
+    } else if (
+      entry.message.role === 'toolResult' &&
+      pending &&
+      typeof entry.message.toolName === 'string' &&
+      typeof entry.message.toolCallId === 'string' &&
+      pendingToolCalls.get(entry.message.toolCallId) === entry.message.toolName
+    ) {
+      pendingToolCalls.set(entry.message.toolCallId, null);
+      if (typeof entry.message.isError !== 'boolean') continue;
+      if (pending.toolResults.length === MAX_EVIDENCE_RESULTS_PER_TURN) pending.toolResults.shift();
+      pending.toolResults.push({
+        toolName: entry.message.toolName,
+        isError: entry.message.isError,
+      });
     }
   }
   flush();
   return turns;
 }
 
-function messageText(entry: SessionMessageEntry): string {
-  if (!('content' in entry.message)) return '';
-  const content = entry.message.content;
+function messageText(
+  message: Extract<SessionMessageEntry['message'], { role: 'user' | 'assistant' }>,
+): string {
+  if (!('content' in message)) return '';
+  const content = message.content;
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
     .filter((block): block is { type: 'text'; text: string } =>
-      Boolean(block && typeof block === 'object' && block.type === 'text' && 'text' in block),
+      Boolean(
+        block &&
+          typeof block === 'object' &&
+          block.type === 'text' &&
+          typeof block.text === 'string',
+      ),
     )
     .map((block) => block.text)
     .join('\n');

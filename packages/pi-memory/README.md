@@ -149,6 +149,10 @@ On session start, pi-memory checks whether enough Pi session history has accumul
 
 3. **Consolidation** — An agentic loop (using pi-agent-core) reviews recent Pi sessions and updates `MEMORY.md`/`USER.md` via the memory tools. Follows a 4-phase prompt: Orient → Gather recent signal → Consolidate → Verify and report.
 
+To correct a saved fact, tell Pi what it got wrong and what it should remember in the conversation. Pi can update the entry using its normal memory tools. Dreaming also considers explicit user corrections in session history.
+
+The consolidation agent can look up a turn shown in its current transcript preview. The lookup uses the same preview, with a smaller output limit when needed. An optional project-specific pass can also retrieve the names and recorded success or failure of up to three approved tool calls. Each result must match a recorded call in the same turn by tool name and call ID. The lookup omits tool-result text, arguments, and details. A recorded outcome describes execution status. Claims about the underlying facts need support from the conversation.
+
 ### Configuration
 
 Add to `settings.json` under the `pi-memory` key:
@@ -171,6 +175,10 @@ Add to `settings.json` under the `pi-memory` key:
 
 All fields are optional with sensible defaults. The `model` field accepts any provider/model pair known to Pi, including built-in models, `models.json` entries and providers registered by extensions. Without `model`, dreaming uses `openai/gpt-4.1-mini` when its credentials are available and otherwise the active session model. `minSessionsSinceLastRun` is accepted as a deprecated alias for `minTurnsSinceLastRun`.
 
+Tool-outcome evidence is off by default. To enable it, set `dreaming.toolEvidenceTools` to an array of exact tool names in user or agent settings, for example `["check_runtime"]` if you have that tool. In the same settings, specify the exact destination with `dreaming.model`. Dreaming selects its model using the model settings above. Tool evidence is available when that model matches the approved provider and model. The pass checks permission again before sending each model request. Project settings cannot grant tool-evidence permission.
+
+Tool outcomes come only from regular files in the active project session directory. Each project keeps its own evidence checkpoint. The first eligible visit can process bounded historical turns even if the global transcript pass already reviewed them. The evidence pass uses its own `minHoursSinceLastRun` interval and a two-minute deadline. It continues unfinished pages at the next startup. Adding an approved tool applies to history the project has yet to scan with evidence enabled.
+
 Set `"enabled": false` to disable background dreaming.
 
 Dreaming is opportunistic: it runs while a Pi host is active and catches up on the next session start. It does not run while every Pi host is closed.
@@ -190,4 +198,4 @@ Structured output is limited to 12 KiB and top-level lists to 100 complete recor
 
 Background turn extraction keeps only a bounded recent-message buffer and drains each batch after scheduling it. The serialized review context is capped at 4,000 characters, including a single oversized message; processed history is not retained in the extraction buffer.
 
-Dreaming checks model availability before discovering history and filters files by modification time. Each pass reads at most 32 eligible session files, oldest first; a persisted cursor resumes remaining pages at the next startup without advancing the completed-scan watermark early. Reads begin with a 256 KiB tail and expand up to 8 MiB when recent turns are hidden behind large records, following the active branch within that window. At most five recent turns per file (160 per page) are retained, with beginning-and-conclusion excerpts for oversized messages and an 8,000-character consolidation prompt shared fairly across the selected sessions. History discovery shares a 5-second budget and stops on session cancellation. Session shutdown also cancels the running consolidation agent. Dangling history links and files removed during discovery are skipped. Malformed session history, permission errors, and I/O errors leave the checkpoint unchanged; restore access before the next run. Content outside these bounds is not consolidation input; omission does not authorize deleting existing facts.
+Dreaming checks model availability before discovering history and filters files by modification time. The transcript pass reads at most 32 eligible session files per page, and the tool-evidence pass reads at most 16. Each pass reads oldest first. A persisted cursor resumes remaining pages at the next startup without advancing the completed-scan watermark early. Reads begin with a 256 KiB tail and can expand to 8 MiB to follow the active branch. Each file contributes at most five recent eligible turns. The consolidation prompt has an 8,000-character budget shared across the selected sessions. History discovery uses a 5-second budget. Session cancellation stops discovery and consolidation. Dangling history links and files removed during discovery are skipped. Malformed session history, permission errors, and I/O errors leave the affected checkpoint unchanged. Preserve existing facts when the selected history provides insufficient evidence.

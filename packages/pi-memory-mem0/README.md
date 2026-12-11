@@ -91,6 +91,20 @@ Session frequency counts the first search attempt even when it returns no matche
 
 When `autoRecall` is `false`, no automatic search is started and `recallFrequency` has no runtime effect. It does not affect manual `mem0_memory` or `/mem0 search` calls.
 
+To limit automatic recall by backend score, set a finite `minRecallScore` in the top-level `pi-memory-mem0-recall` section of `settings.json`.
+
+```json
+{
+  "pi-memory-mem0-recall": {
+    "minRecallScore": 0.8
+  }
+}
+```
+
+Automatic recall injects results with a finite score at or above the threshold. Leave the setting unset to include unscored results. Choose a threshold for the configured backend and embedding model. The filter uses the scores already returned by search and adds no model request. A malformed recall section or an invalid threshold disables automatic recall for the session and reports a warning. Capture, pending replay, and manual searches remain available. The threshold is ignored when automatic recall is off.
+
+Older versions with durable capture ignore the recall section and can replay pending captures when you resume the original session with the same capture settings. If you tried the preview with `pi-memory-mem0.minRecallScore`, move that key to `pi-memory-mem0-recall` in each settings file where you added it.
+
 ## Architecture (Embedded Mode)
 
 ```
@@ -324,6 +338,8 @@ The configured vector store always owns persistence. To request an intentionally
 | `oss.historyStore` | object | SQLite at `<home>/memories/mem0-history.db` | Custom mem0 history store config |
 | `oss.historyDbPath` | string | `<home>/memories/mem0-history.db` | Shortcut for SQLite history DB path |
 | `oss.disableHistory` | boolean | `false` | Disable mem0 operation history |
+
+The separate `pi-memory-mem0-recall` section accepts the optional finite number `minRecallScore` for automatic injection.
 
 Embedded and self-hosted modes read and write the exact `userId` + `agentId` scope; Platform mode reads the user and agent entity scopes with OR because Mem0 Platform stores them as separate records. Existing memories with a null `agent_id` are not backfilled automatically.
 

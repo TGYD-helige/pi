@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -97,11 +97,50 @@ describe('memoryExtension', () => {
     await new Promise((resolve) => setImmediate(resolve));
   });
 
-  it('scans global sessions only for the default global store', async () => {
+  it.each([
+    'default',
+    'project-only',
+    'same-model',
+    'omitted-model',
+    'different-model',
+  ])('uses the global store and binds evidence to the approved model (%s)', async (mode) => {
+    const projectSettings = mode !== 'default';
+    const approvedModel = { provider: 'approved', model: 'reviewer' };
+    const projectModel =
+      mode === 'different-model' ? { provider: 'other', model: 'reviewer' } : approvedModel;
     const dir = path.join(TEST_ROOT, `global-${Date.now()}`);
     const previousHome = process.env.PI_AGENT_HOME;
+    const previousConfig = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_AGENT_HOME = dir;
+    process.env.PI_CODING_AGENT_DIR = dir;
     try {
+      if (mode !== 'default' && mode !== 'project-only') {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          path.join(dir, 'settings.json'),
+          JSON.stringify({
+            'pi-memory': {
+              dreaming: { model: approvedModel, toolEvidenceTools: ['approved-tool'] },
+            },
+          }),
+        );
+      }
+      if (projectSettings) {
+        mkdirSync(path.join(dir, '.pi'), { recursive: true });
+        writeFileSync(
+          path.join(dir, '.pi', 'settings.json'),
+          JSON.stringify({
+            'pi-memory': {
+              dreaming: {
+                minHoursSinceLastRun: 12,
+                ...(mode === 'omitted-model'
+                  ? {}
+                  : { model: projectModel, toolEvidenceTools: ['project-tool'] }),
+              },
+            },
+          }),
+        );
+      }
       const eventHandlers: Record<
         string,
         Array<(event: unknown, ctx: unknown) => Promise<void>>
@@ -118,6 +157,7 @@ describe('memoryExtension', () => {
       };
       const ctx = {
         cwd: dir,
+        isProjectTrusted: () => true,
         sessionManager: {
           getSessionDir: () => path.join(dir, 'sessions'),
           getBranch: () => [],
@@ -133,14 +173,43 @@ describe('memoryExtension', () => {
 
       expect(runDreamMock).toHaveBeenCalledWith({
         includeGlobalSessions: true,
+        ...(projectSettings
+          ? {
+              dreaming: {
+                ...(mode === 'omitted-model' ? {} : { model: projectModel }),
+                minHoursSinceLastRun: 12,
+              },
+            }
+          : {}),
+        ...(mode !== 'default' && mode !== 'project-only'
+          ? {
+              toolEvidenceApproval: { model: approvedModel, toolNames: ['approved-tool'] },
+              evidenceMemoryLimits: { memoryCharLimit: 2200, userCharLimit: 1375 },
+              reloadToolEvidenceApproval: expect.any(Function),
+            }
+          : {}),
         signal: expect.any(AbortSignal),
         memoryDir: path.join(dir, 'memories'),
         modelRegistry: ctx.modelRegistry,
         sessionDir: path.join(dir, 'sessions'),
       });
+      if (mode === 'same-model') {
+        const reload = runDreamMock.mock.lastCall?.[0]?.reloadToolEvidenceApproval;
+        await expect(reload()).resolves.toEqual({
+          model: approvedModel,
+          toolNames: ['approved-tool'],
+        });
+        writeFileSync(
+          path.join(dir, 'settings.json'),
+          JSON.stringify({ 'pi-memory': { dreaming: { enabled: false } } }),
+        );
+        await expect(reload()).resolves.toBeUndefined();
+      }
     } finally {
       if (previousHome === undefined) delete process.env.PI_AGENT_HOME;
       else process.env.PI_AGENT_HOME = previousHome;
+      if (previousConfig === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousConfig;
     }
   });
 });
