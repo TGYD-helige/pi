@@ -27,7 +27,7 @@ import { streamModelRequest } from '@amaster.ai/pi-shared/models';
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ConsolidationModelRegistry } from './consolidation.js';
-import { MEMORY_GUIDANCE } from './guidance.js';
+import { MEMORY_GUIDANCE, withGuidanceFile } from './guidance.js';
 import type { MemoryStore } from './store.js';
 import { createMemoryTools, preserveMemoryToolFailure } from './tools.js';
 
@@ -41,6 +41,7 @@ export interface ExtractionModelConfig {
 }
 
 export interface ExtractionRunnerOptions {
+  guidanceFile?: string | undefined;
   store: MemoryStore;
   modelConfig: ExtractionModelConfig;
   /** How many user turns between extraction runs. */
@@ -212,6 +213,9 @@ export function createExtractionRunner(opts: ExtractionRunnerOptions): Extractio
         'configuration_error',
       );
 
+    const systemPrompt = await withGuidanceFile(REVIEW_SYSTEM_PROMPT, opts.guidanceFile);
+    if (shutdownFlag) return 0;
+
     // Reuse the same tool definitions as the main agent — structurally compatible.
     const tools = createMemoryTools(store) as unknown as AgentTool[];
     const serialized = serializeMessages(messages);
@@ -221,7 +225,7 @@ export function createExtractionRunner(opts: ExtractionRunnerOptions): Extractio
     const modelErrors = createModelErrorCapture();
     const agent = new Agent({
       initialState: {
-        systemPrompt: REVIEW_SYSTEM_PROMPT,
+        systemPrompt,
         model: model as never,
         tools,
       },

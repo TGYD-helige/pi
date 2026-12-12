@@ -12,7 +12,7 @@ import {
   streamModelRequest,
 } from '@amaster.ai/pi-shared/models';
 import { Agent } from '@earendil-works/pi-agent-core';
-import { MEMORY_GUIDANCE } from './guidance.js';
+import { MEMORY_GUIDANCE, withGuidanceFile } from './guidance.js';
 import { historyExcerpt } from './history-text.js';
 import { MemoryStore } from './store.js';
 import { createMemoryTools, preserveMemoryToolFailure } from './tools.js';
@@ -37,6 +37,7 @@ export interface ConsolidationModelRegistry extends ModelRequestRegistry {
 }
 
 export interface ConsolidationOptions {
+  guidanceFile?: string | undefined;
   memoryDir: string;
   turns: DreamTurn[];
   modelConfig: { provider: string; model: string };
@@ -130,7 +131,7 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
   const modelErrors = createModelErrorCapture();
   const agent = new Agent({
     initialState: {
-      systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
+      systemPrompt: await withGuidanceFile(CONSOLIDATION_SYSTEM_PROMPT, opts.guidanceFile, signal),
       model: model as never,
       tools: tools as never[],
     },
