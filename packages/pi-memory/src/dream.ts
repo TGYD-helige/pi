@@ -18,6 +18,7 @@ import { type DreamScanCursor, readDreamingState, writeDreamingState } from './d
 import { historyExcerpt } from './history-text.js';
 
 export interface DreamingConfig {
+  guidanceFile?: string;
   enabled?: boolean;
   minHoursSinceLastRun?: number;
   minTurnsSinceLastRun?: number;
@@ -110,6 +111,7 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
 
     // Consolidation
     const succeeded = await runConsolidation({
+      guidanceFile: config.guidanceFile,
       memoryDir: options.memoryDir,
       turns,
       modelConfig,

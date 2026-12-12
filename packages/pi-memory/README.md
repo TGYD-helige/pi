@@ -171,6 +171,10 @@ Add to `settings.json` under the `pi-memory` key:
 
 All fields are optional with sensible defaults. The `model` field accepts any provider/model pair known to Pi, including built-in models, `models.json` entries and providers registered by extensions. Without `model`, dreaming uses `openai/gpt-4.1-mini` when its credentials are available and otherwise the active session model. `minSessionsSinceLastRun` is accepted as a deprecated alias for `minTurnsSinceLastRun`.
 
+Set `"guidanceFile": "~/.pi/memory-guidance.md"` under `dreaming` to append custom review instructions to both dreaming and background turn extraction. Each reviewer reads the file when it runs. Turn extraction still uses the file when dreaming is disabled. The main agent's prompt stays unchanged. Reviewers are instructed to treat the file as policy only and never save it as evidence.
+
+Use an absolute path or `~/` relative to your home directory. The file contents go to the reviewer model, so keep secrets out. Missing, unreadable or oversized files (over 128 KiB) log a warning and leave the built-in guidance in effect.
+
 Set `"enabled": false` to disable background dreaming.
 
 Dreaming is opportunistic: it runs while a Pi host is active and catches up on the next session start. It does not run while every Pi host is closed.

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Agent } from '@earendil-works/pi-agent-core';
@@ -6,6 +6,7 @@ import type { Context } from '@earendil-works/pi-ai';
 import {
   fauxAssistantMessage,
   fauxToolCall,
+  getCurrentSystemPrompt,
   registerFauxProvider,
   streamSimple,
 } from '@earendil-works/pi-ai/compat';
@@ -79,13 +80,22 @@ describe('background extraction Agent boundary', () => {
     }
   });
 
-  it('streams through the registry for providers registered by extensions', async () => {
+  it('sends custom guidance through the extension provider registry', async () => {
     const prompt = vi.spyOn(Agent.prototype, 'prompt');
     const provider = registerFauxProvider({ provider: 'pi-memory-extraction-extension' });
     const backing = provider.getModel();
     // compat streaming has no provider for this api; only the registry can serve it.
     const model = { ...backing, api: 'pi-memory-extension-only-api' };
-    provider.setResponses([() => fauxAssistantMessage('Nothing missed.')]);
+    const guidanceFile = path.join(dir, 'guidance.md');
+    await writeFile(guidanceFile, 'Only keep language preferences.');
+    provider.setResponses([
+      (context) => {
+        expect(getCurrentSystemPrompt(context.messages)).toContain(
+          'Only keep language preferences.',
+        );
+        return fauxAssistantMessage('Nothing missed.');
+      },
+    ]);
     const store = new MemoryStore({ dir });
     await store.loadFromDisk();
     const onNotify = vi.fn();
@@ -101,6 +111,7 @@ describe('background extraction Agent boundary', () => {
     const runner = createExtractionRunner({
       store,
       interval: 1,
+      guidanceFile,
       modelConfig: { provider: model.provider, model: model.id },
       modelRegistry: modelRegistry as never,
       onNotify,
