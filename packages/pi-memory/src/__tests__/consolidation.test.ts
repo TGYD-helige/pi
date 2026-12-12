@@ -34,11 +34,15 @@ describe('consolidation', () => {
       'present',
       'missing',
       'oversized',
-    ])('uses a %s guidance file only as system policy', async (state) => {
+      'oversized with BOM',
+    ])('handles guidance file (%s) as system policy', async (state) => {
       const guidanceFile = path.join(memoryDir, 'policy.md');
       const policy = 'Keep only cross-project preferences.';
-      if (state === 'present') await writeFile(guidanceFile, policy);
-      if (state === 'oversized') await writeFile(guidanceFile, 'x'.repeat(50 * 1024 + 1));
+      const limit = 128 * 1024;
+      if (state === 'present') await writeFile(guidanceFile, policy.padStart(limit));
+      if (state === 'oversized') await writeFile(guidanceFile, 'x'.repeat(limit + 1));
+      if (state === 'oversized with BOM')
+        await writeFile(guidanceFile, '\uFEFF' + 'x'.repeat(limit - 2));
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const provider = registerFauxProvider({ provider: 'pi-memory-policy' });
       const model = provider.getModel();

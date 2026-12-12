@@ -173,7 +173,7 @@ All fields are optional with sensible defaults. The `model` field accepts any pr
 
 Set `"guidanceFile": "~/.pi/memory-guidance.md"` under `dreaming` to append custom review instructions to both dreaming and background turn extraction. Each reviewer reads the file when it runs. Turn extraction still uses the file when dreaming is disabled. The main agent's prompt stays unchanged. Reviewers are instructed to treat the file as policy only and never save it as evidence.
 
-Use an absolute path or `~/` relative to your home directory. The file contents go to the reviewer model, so keep secrets out. Missing, unreadable or oversized files (over 50 KiB) log a warning and leave the built-in guidance in effect.
+Use an absolute path or `~/` relative to your home directory. The file contents go to the reviewer model, so keep secrets out. Missing, unreadable or oversized files (over 128 KiB) log a warning and leave the built-in guidance in effect.
 
 Set `"enabled": false` to disable background dreaming.
 

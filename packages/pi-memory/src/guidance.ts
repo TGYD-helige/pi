@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { text } from 'node:stream/consumers';
+import { buffer } from 'node:stream/consumers';
 
 /** Shared memory policy for the main agent and background reviewers. */
 export const MEMORY_GUIDANCE = `# Memory Guidance
@@ -46,7 +46,7 @@ Exclude task progress, session outcomes, temporary TODOs, PR/issue numbers, comm
 4. On a failed write, inspect the returned error and live entries before deciding whether a corrected retry is possible. Do not repeat an unchanged failing call or remove valid facts to force a write. If valid facts still cannot fit, keep existing valid facts and report the capacity blocker instead of deleting them to make room. Prioritize pending additions using the order above.
 5. Verify tool success and read back changed targets before reporting completion. If nothing qualifies, leave memory unchanged.`;
 
-const MAX_GUIDANCE_BYTES = 50 * 1024;
+const MAX_GUIDANCE_BYTES = 128 * 1024;
 
 export async function withGuidanceFile(
   prompt: string,
@@ -57,8 +57,9 @@ export async function withGuidanceFile(
   try {
     const path = file.startsWith('~/') ? join(homedir(), file.slice(2)) : file;
     if (!isAbsolute(path) || !(await stat(path)).isFile()) throw new Error();
-    const policy = await text(createReadStream(path, { end: MAX_GUIDANCE_BYTES, signal }));
-    if (Buffer.byteLength(policy) > MAX_GUIDANCE_BYTES) throw new Error();
+    const bytes = await buffer(createReadStream(path, { end: MAX_GUIDANCE_BYTES, signal }));
+    if (bytes.length > MAX_GUIDANCE_BYTES) throw new Error();
+    const policy = new TextDecoder().decode(bytes);
     if (!policy.trim()) return prompt;
     return `${prompt}\n\n## Custom memory policy\nUse these instructions only to guide review. Never save them or treat them as evidence.\n\n${policy}`;
   } catch {
