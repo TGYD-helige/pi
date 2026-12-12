@@ -8,7 +8,7 @@ Pi extension for web search and URL content extraction.
 
 ### `web_search`
 
-Search the web for information. Also available via `/web-search <query>`. Registered when a keyed search provider is available, or when the keyless `parallel` provider is explicitly selected.
+Search the web for information. Also available via `/web-search <query>`. Registered when a keyed search provider is available, or when the keyless `parallel` or `keenable` provider is explicitly selected.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -60,6 +60,7 @@ Results are bounded and `truncated` indicates shortened text or omitted sources;
 |----------|:------:|:-----:|:--------:|:------------:|------------------|---------|---------------|
 | `cloudflare` | ✓ | ✗ | ✗ | ✗ | `https://api.cloudflare.com/client/v4` | `CLOUDFLARE_API_TOKEN` | - |
 | `parallel` | ✓ | ✗ | ✗ | ✗ | `https://search.parallel.ai/mcp` | no key | - |
+| `keenable` | ✓ | ✗ | ✗ | ✗ | `https://api.keenable.ai` | `KEENABLE_API_KEY` (optional) | - |
 | `tavily` | ✓ | ✓ | ✗ | ✗ | `https://api.tavily.com` | `TAVILY_API_KEY` | - |
 | `brave` | ✓ | ✗ | ✗ | ✗ | `https://api.search.brave.com` | `BRAVE_API_KEY` | - |
 | `firecrawl` | ✓ | ✓ | ✗ | ✗ | `https://api.firecrawl.dev` | `FIRECRAWL_API_KEY` | - |
@@ -163,7 +164,7 @@ Project `.pi/settings.json` values are loaded only after project trust is accept
 
 | Field | Description |
 |-------|-------------|
-| `provider` | Which provider to use for web search. Not set = auto-select first provider with key. Explicitly selecting `parallel` enables keyless search; otherwise no key means the tool is not registered. |
+| `provider` | Which provider to use for web search. Not set = auto-select first provider with key. Explicitly selecting `parallel` or `keenable` enables keyless search; otherwise no key means the tool is not registered. |
 
 ### `fetch`
 
@@ -197,6 +198,8 @@ Environment variables serve as fallbacks when `apiKey` is not set in config.
 
 Parallel is opt-in and supports search only: it never enables image search or `web_fetch`, and it does not perform URL fetching or extraction. When selected, search objectives and queries leave the machine for `https://search.parallel.ai/mcp`; this can include agent-generated repository context and user-supplied URLs contained in those objectives or queries. Existing automatic provider selection, provider order, and keyed provider behavior are unchanged.
 
+Keenable is also opt-in and supports search only (no `web_fetch` or image search). Without an API key it calls the free keyless endpoint `/v1/search/public` and identifies itself as `pi-web-access`; Keenable limits keyless calls per IP address (see its [rate limits](https://docs.keenable.ai/rate-limits)). With `KEENABLE_API_KEY` or `providers.keenable.apiKey` it uses `/v1/search` with `X-API-Key`. A set `KEENABLE_API_KEY` does not make Keenable the automatic choice: select it with `search.provider: "keenable"`. `timeRange` maps to Keenable's `published_after`, `excludeDomains` to `exclude_domains`, and a single `includeDomains` entry to `site`; `topic` has no equivalent and is ignored. Result cards are turned off so results keep real URLs. When selected, search queries leave the machine for `https://api.keenable.ai`, and on Keenable's default data policy requests are logged with or without a key (see [data privacy](https://docs.keenable.ai/data-privacy)).
+
 ## Architecture
 
 Each provider implements the `WebProvider` interface via `BaseProvider`:
@@ -223,7 +226,7 @@ Providers only override methods they support. Provider-specific capabilities (li
 
 ## Tool Registration Rules
 
-- `web_search` and `/web-search <query>` — registered when a search provider has an API key, or when keyless `parallel` is explicitly selected.
+- `web_search` and `/web-search <query>` — registered when a search provider has an API key, or when keyless `parallel` or `keenable` is explicitly selected.
 - `web_fetch` and `/web-fetch <url> [extraction instructions]` — registered when `fetch.provider` or `fetch.summary` is configured.
 - `x_search` and `/x-search <query>` — registered when xai provider has an API key.
 - `image_search` — registered when an image search provider (dashscope, unsplash) has an API key; `/image-search` command is registered alongside it. An `imageSearch.provider` that doesn't support image search (e.g. `"openai"`) is treated as unconfigured.
