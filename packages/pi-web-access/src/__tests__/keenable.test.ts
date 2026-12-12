@@ -90,6 +90,19 @@ describe('keenable search provider', () => {
     });
   });
 
+  it.each([
+    'example.com',
+    'example.com.',
+    'example.com。',
+  ])('normalizes %s for both the site filter and result matching', async (domain) => {
+    const result = await search(
+      { query: 'q', includeDomains: [domain] },
+      { search: { provider: 'keenable' } },
+    );
+    expect(JSON.parse(mockFetch.mock.calls[0]![1].body).site).toBe('example.com');
+    expect(result.results).toHaveLength(2);
+  });
+
   it('searches multiple domains and drops results outside them', async () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({

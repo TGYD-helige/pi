@@ -29,7 +29,7 @@ export class KeenableProvider extends BaseProvider {
     signal?: AbortSignal,
   ): Promise<SearchResponse> {
     const domains = (params.includeDomains ?? []).map((value) => {
-      const domain = domainToASCII(value.trim().replace(/\.$/, ''));
+      const domain = domainToASCII(value.trim()).replace(/\.$/, '');
       if (!domain || /[/?#\\]/.test(value) || !/^[a-z0-9.-]+$/.test(domain)) {
         throw new ValidationError('Expected a hostname in includeDomains.', 'invalid_request');
       }
