@@ -793,44 +793,37 @@ export class PersistentFeishuStateStore {
   async resetBindingIfMatches(options: {
     boundKey: string;
     expectedRevision: string;
-    fallbackChatId: string;
-    chatDefaultSessionFile: string;
-    threadDefaultSessionId: string;
-    threadDefaultSessionFile: string;
+    createFreshSession: (nonce: string) => { sessionId: string; sessionFile: string };
   }): Promise<boolean> {
-    return this.update(async (state) => {
+    return this.update((state) => {
       const current = state.bindings[options.boundKey];
       const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
       if (!current || currentRevision !== options.expectedRevision) {
         return false;
       }
       const previousFile = resolve(current.sessionFile);
-      let destinationFile: string;
-      // When resetting a thread binding whose parent chat also has a chat-wide binding, install
-      // an explicit bridge-owned binding for the thread so the next thread turn uses the fresh
-      // bridge session instead of falling back to the chat-wide binding.
-      if (options.boundKey !== options.fallbackChatId && state.bindings[options.fallbackChatId]) {
-        destinationFile = resolve(options.threadDefaultSessionFile);
-        state.bindings[options.boundKey] = {
-          chatId: options.boundKey,
-          sessionId: options.threadDefaultSessionId,
-          sessionFile: destinationFile,
-          updatedAt: new Date().toISOString(),
-          revision: randomUUID(),
-          bridgeOwned: true,
-        };
-      } else {
-        destinationFile = resolve(options.chatDefaultSessionFile);
-        delete state.bindings[options.boundKey];
-      }
-      // Only clear the destination file under the state lock when it is not the preserved bound
-      // file and no operator-owned binding currently references it.
-      const referencedByOperator = Object.values(state.bindings).some(
-        (b) => !b.bridgeOwned && resolve(b.sessionFile) === destinationFile,
+      const operatorFiles = new Set(
+        Object.values(state.bindings)
+          .filter((b) => !b.bridgeOwned)
+          .map((b) => resolve(b.sessionFile)),
       );
-      if (destinationFile !== previousFile && !referencedByOperator) {
-        await rm(destinationFile, { force: true });
+      // Allocate a guaranteed-fresh bridge-owned session file that never collides with the
+      // preserved bound file, a parent chat's conversation, or any other operator binding.
+      let fresh = options.createFreshSession(randomUUID().slice(0, 8));
+      while (
+        resolve(fresh.sessionFile) === previousFile ||
+        operatorFiles.has(resolve(fresh.sessionFile))
+      ) {
+        fresh = options.createFreshSession(randomUUID().slice(0, 8));
       }
+      state.bindings[options.boundKey] = {
+        chatId: options.boundKey,
+        sessionId: fresh.sessionId,
+        sessionFile: resolve(fresh.sessionFile),
+        updatedAt: new Date().toISOString(),
+        revision: randomUUID(),
+        bridgeOwned: true,
+      };
       return true;
     });
   }

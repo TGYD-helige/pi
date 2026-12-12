@@ -768,20 +768,22 @@ describe('PersistentFeishuBridge', () => {
 
       await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n1', text: '/new' }));
       await bridge.waitForIdle();
-      // /new on a bound chat unbinds it and preserves the bound interactive session file.
+      // /new on a bound chat switches to a fresh bridge-owned session and preserves the bound file.
       expect(feishu.sent.at(-1)?.message.text).toBe(
-        'Session reset (unbound; preserved bound session file).',
+        'Session reset (switched to a new bridge session; preserved bound session file).',
       );
       expect(existsSync(sessionFile)).toBe(true);
-      expect((await bridge.stateStore.read()).bindings.oc_cmd).toBeUndefined();
+      const chatResetBinding = (await bridge.stateStore.read()).bindings.oc_cmd;
+      expect(chatResetBinding?.bridgeOwned).toBe(true);
+      expect(chatResetBinding?.sessionFile).not.toBe(sessionFile);
 
-      // /new on an unbound chat deletes its bridge-owned deterministic session file.
+      // A subsequent /new deletes the bridge-owned session file cleanly.
       await feishu.deliver(feishuMessage({ chatId: 'oc_cmd', messageId: 'om_n2', text: '/new' }));
       await bridge.waitForIdle();
       expect(feishu.sent.at(-1)?.message.text).toBe('Session reset.');
 
-      // /new in a bound thread (sender = chatId:threadId) preserves the bound thread file
-      // and removes only the thread binding key.
+      // /new in a bound thread (sender = chatId:threadId) switches to a fresh bridge-owned thread
+      // session and preserves the bound thread file without affecting any parent chat session.
       const threadFile = join(cwd, 'bound-thread.jsonl');
       writeFileSync(threadFile, '{"type":"session"}\n', 'utf-8');
       await bridge.bindSession('oc_cmd:om_root_1', threadFile, 'sess-thread');
@@ -795,10 +797,12 @@ describe('PersistentFeishuBridge', () => {
       );
       await bridge.waitForIdle();
       expect(feishu.sent.at(-1)?.message.text).toBe(
-        'Session reset (unbound; preserved bound session file).',
+        'Session reset (switched to a new bridge session; preserved bound session file).',
       );
       expect(existsSync(threadFile)).toBe(true);
-      expect((await bridge.stateStore.read()).bindings['oc_cmd:om_root_1']).toBeUndefined();
+      const threadResetBinding = (await bridge.stateStore.read()).bindings['oc_cmd:om_root_1'];
+      expect(threadResetBinding?.bridgeOwned).toBe(true);
+      expect(threadResetBinding?.sessionFile).not.toBe(threadFile);
 
       // When BOTH a chat-wide binding and a thread binding exist, /new in the thread installs
       // a bridge-owned thread override so subsequent thread turns do not fall back to the chat-wide binding.

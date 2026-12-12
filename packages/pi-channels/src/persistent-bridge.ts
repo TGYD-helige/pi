@@ -792,50 +792,30 @@ export class PersistentFeishuBridge {
     const isOperatorBound = Boolean(boundKey && boundSessionFile && !boundBridgeOwned);
     const session = this.sessions.get(sessionKey);
     const previous = this.resets.get(sessionKey);
-    const chatDefaultFile = channelSessionFilePath(
-      this.cwd,
-      message,
-      channelSessionId(message) ?? chatId,
-    );
-    const threadDefaultSessionId =
-      boundKey && boundKey !== chatId ? boundKey : (channelSessionId(message) ?? chatId);
-    const threadDefaultFile = channelSessionFilePath(this.cwd, message, threadDefaultSessionId);
-
-    const extraResetKeys = new Set<string>();
-    if (isOperatorBound) {
-      for (const candidate of [resolve(chatDefaultFile), resolve(threadDefaultFile)]) {
-        if (candidate !== sessionKey) extraResetKeys.add(candidate);
-      }
-    }
-    const previousExtras = [...extraResetKeys].map((key) => this.resets.get(key));
-    const extraSessions = [...extraResetKeys].map((key) => this.sessions.get(key));
-
-    let dropped = session?.queue.length ?? 0;
-    for (const extra of extraSessions) dropped += extra?.queue.length ?? 0;
+    const dropped = session?.queue.length ?? 0;
     session?.abortController?.abort();
-    for (const extra of extraSessions) extra?.abortController?.abort();
 
     let resetApplied = true;
     const reset = (async () => {
       await previous?.catch(() => undefined);
-      for (const prev of previousExtras) {
-        await prev?.catch(() => undefined);
-      }
       await this.drainSessionForReset(session);
-      for (const extra of extraSessions) {
-        await this.drainSessionForReset(extra);
-      }
       if (isOperatorBound) {
-        // Check revision, update/remove binding, and clear destination file atomically under
-        // the state lock so concurrent rebinds can never lose their selected session file.
+        // Check revision and switch to a fresh bridge-owned session file atomically under the
+        // state lock: never deletes the bound file, never cancels a parent chat conversation,
+        // and never collides with another operator-bound session file.
         if (boundKey && boundSessionFile && boundRevision) {
+          const baseSessionId =
+            boundKey !== chatId ? boundKey : (channelSessionId(message) ?? chatId);
           resetApplied = await this.stateStore.resetBindingIfMatches({
             boundKey,
             expectedRevision: boundRevision,
-            fallbackChatId: chatId,
-            chatDefaultSessionFile: chatDefaultFile,
-            threadDefaultSessionId,
-            threadDefaultSessionFile: threadDefaultFile,
+            createFreshSession: (nonce) => {
+              const sessionId = `${baseSessionId}-reset-${nonce}`;
+              return {
+                sessionId,
+                sessionFile: channelSessionFilePath(this.cwd, message, sessionId),
+              };
+            },
           });
         } else {
           resetApplied = false;
@@ -849,9 +829,7 @@ export class PersistentFeishuBridge {
       }
     })();
     this.resets.set(sessionKey, reset);
-    for (const key of extraResetKeys) this.resets.set(key, reset);
     this.sessions.delete(sessionKey);
-    for (const key of extraResetKeys) this.sessions.delete(key);
     try {
       await reset;
     } catch {
@@ -859,9 +837,6 @@ export class PersistentFeishuBridge {
       return 'Session reset failed. Please try again.';
     } finally {
       if (this.resets.get(sessionKey) === reset) this.resets.delete(sessionKey);
-      for (const key of extraResetKeys) {
-        if (this.resets.get(key) === reset) this.resets.delete(key);
-      }
     }
     if (!resetApplied) {
       return dropped > 0
@@ -870,8 +845,8 @@ export class PersistentFeishuBridge {
     }
     if (isOperatorBound) {
       return dropped > 0
-        ? `Session reset (unbound; preserved bound session file). Dropped ${dropped} queued message(s).`
-        : 'Session reset (unbound; preserved bound session file).';
+        ? `Session reset (switched to a new bridge session; preserved bound session file). Dropped ${dropped} queued message(s).`
+        : 'Session reset (switched to a new bridge session; preserved bound session file).';
     }
     return dropped > 0 ? `Session reset. Dropped ${dropped} queued message(s).` : 'Session reset.';
   }
