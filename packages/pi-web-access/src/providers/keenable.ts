@@ -1,8 +1,10 @@
-import { readErrorBodyText } from '@amaster.ai/pi-shared';
+import { domainToASCII } from 'node:url';
+import { readErrorBodyText, readResponseBytes, ValidationError } from '@amaster.ai/pi-shared';
 import type { ResolvedProvider, SearchParams, SearchResponse, SearchResult } from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const APP_TITLE = 'pi-web-access';
 /** Keenable accepts 1 to 50 results per search. */
 const MAX_RESULTS_LIMIT = 50;
@@ -26,15 +28,27 @@ export class KeenableProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<SearchResponse> {
+    const domains = (params.includeDomains ?? []).map((value) => {
+      const domain = domainToASCII(value.trim().replace(/\.$/, ''));
+      if (!domain || /[/?#\\]/.test(value) || !/^[a-z0-9.-]+$/.test(domain)) {
+        throw new ValidationError('Expected a hostname in includeDomains.', 'invalid_request');
+      }
+      return domain;
+    });
+    const maxResults = params.maxResults ?? 5;
     const body: Record<string, unknown> = {
       query: params.query,
-      max_results: Math.min(Math.max(params.maxResults ?? 5, 1), MAX_RESULTS_LIMIT),
+      max_results: Number.isFinite(maxResults)
+        ? Math.min(Math.max(Math.trunc(maxResults), 1), MAX_RESULTS_LIMIT)
+        : 5,
       // Short-lived card URLs would go stale in stored results.
       disable_cards: true,
     };
     if (params.timeRange) body.published_after = PUBLISHED_AFTER[params.timeRange];
-    // Keenable's `site` filter takes one site, so only a single include domain maps to it.
-    if (params.includeDomains?.length === 1) body.site = params.includeDomains[0];
+    if (domains.length === 1) body.site = domains[0];
+    if (domains.length > 1) {
+      body.query = `${params.query} ${domains.map((domain) => `site:${domain}`).join(' OR ')}`;
+    }
     if (params.excludeDomains?.length) body.exclude_domains = params.excludeDomains;
 
     const headers: Record<string, string> = {
@@ -65,17 +79,23 @@ export class KeenableProvider extends BaseProvider {
       );
     }
 
-    const data = (await response.json()) as {
-      query?: string;
+    const bytes = await readResponseBytes(response, MAX_RESPONSE_BYTES);
+    const data = JSON.parse(new TextDecoder().decode(bytes)) as {
       results?: Array<{ title?: string | null; url: string; snippet?: string | null }>;
     };
 
-    const results: SearchResult[] = (data.results ?? []).map((item) => ({
-      title: item.title || item.url,
-      url: item.url,
-      content: item.snippet ?? '',
-    }));
+    const results: SearchResult[] = (data.results ?? [])
+      .filter((item) => {
+        if (!domains.length) return true;
+        const host = URL.parse(item.url)?.hostname.replace(/\.$/, '');
+        return host && domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+      })
+      .map((item) => ({
+        title: item.title || item.url,
+        url: item.url,
+        content: item.snippet ?? '',
+      }));
 
-    return { provider: provider.id, query: data.query ?? params.query, results };
+    return { provider: provider.id, query: params.query, results };
   }
 }

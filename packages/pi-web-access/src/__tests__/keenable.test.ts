@@ -22,7 +22,7 @@ describe('keenable search provider', () => {
     originalEnv = { ...process.env };
     delete process.env.KEENABLE_API_KEY;
     mockFetch.mockReset();
-    mockFetch.mockResolvedValue({ ok: true, json: async () => reply });
+    mockFetch.mockImplementation(async () => Response.json(reply));
   });
 
   afterEach(() => {
@@ -88,12 +88,58 @@ describe('keenable search provider', () => {
       site: 'arxiv.org',
       exclude_domains: ['spam.example'],
     });
+  });
 
-    await search(
+  it('searches multiple domains and drops results outside them', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
+        query: 'q site:a.com OR site:b.com',
+        results: [
+          { url: 'https://a.com/' },
+          { url: 'https://sub.b.com/' },
+          { url: 'https://nota.com/' },
+        ],
+      }),
+    );
+    const result = await search(
       { query: 'q', includeDomains: ['a.com', 'b.com'] },
       { search: { provider: 'keenable' } },
     );
-    expect(JSON.parse(mockFetch.mock.calls[1]![1].body).site).toBeUndefined();
+    expect(JSON.parse(mockFetch.mock.calls[0]![1].body).query).toBe('q site:a.com OR site:b.com');
+    expect(result.query).toBe('q');
+    expect(result.results.map((item) => item.url)).toEqual([
+      'https://a.com/',
+      'https://sub.b.com/',
+    ]);
+  });
+
+  it('rejects invalid domain filters before searching', async () => {
+    await expect(
+      search(
+        { query: 'q', includeDomains: ['a.com', 'b.com OR site:c.com'] },
+        { search: { provider: 'keenable' } },
+      ),
+    ).rejects.toThrow(/hostname/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1.5, 1],
+    [0, 1],
+    [Number.NaN, 5],
+    [Infinity, 5],
+  ])('normalizes maxResults %s to %s', async (maxResults, expected) => {
+    await search({ query: 'q', maxResults }, { search: { provider: 'keenable' } });
+    expect(JSON.parse(mockFetch.mock.calls[0]![1].body).max_results).toBe(expected);
+  });
+
+  it('rejects oversized success bodies without a content-length header', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ results: [], padding: 'x'.repeat(2 * 1024 * 1024) }),
+    );
+    await expect(search({ query: 'q' }, { search: { provider: 'keenable' } })).rejects.toThrow(
+      /size ceiling/i,
+    );
   });
 
   it('reports HTTP errors with the status', async () => {
@@ -112,7 +158,7 @@ describe('keenable search provider', () => {
   });
 
   it('stays opt-in: a Keenable key never makes it the automatic search provider', () => {
-    process.env.KEENABLE_API_KEY = 'env-key';
+    process.env = { KEENABLE_API_KEY: 'env-key' };
     expect(resolveSearchProvider({})).toHaveProperty('error');
     expect(resolveSearchProvider({ providers: { tavily: { apiKey: 't' } } })).toMatchObject({
       id: 'tavily',
