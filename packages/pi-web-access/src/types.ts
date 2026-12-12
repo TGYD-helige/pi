@@ -2,6 +2,7 @@
 export type BuiltInProviderId =
   | 'cloudflare'
   | 'parallel'
+  | 'keenable'
   | 'tavily'
   | 'brave'
   | 'firecrawl'
