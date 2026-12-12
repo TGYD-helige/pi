@@ -107,6 +107,16 @@ Messages sharing the same persisted conversation also share a queue. In Feishu, 
 
 `/new` waits for the aborted child process to exit before deleting the file, because Pi rewrites the whole session file when it saves. New prompts wait until all overlapping resets finish. Bridge turns mirrored to the local pi-agent API by `bridge.persistSessions` are not removed by `/new`.
 
+### Persistent Feishu bridge (opt-in)
+
+By default (`bridge.mode: "cli"`), the bridge starts on `session_start` and stops on `session_shutdown`. To keep one Feishu connection alive after the interactive Pi CLI exits, opt into persistent mode (`bridge.mode: "persistent"`, with optional `bridge.persistentAdapter` defaulting to `"feishu"` and optional `bridge.stateDir` defaulting under Pi's user home directory) and run the standalone `pi-channels-bridge` process:
+
+```sh
+pi-channels-bridge --cwd /path/to/workspace [--adapter feishu] [--state-dir /path/to/state] [--project-trusted]
+```
+
+The persistent bridge acquires an exclusive single-owner lock (`<stateDir>/<adapter>-bridge.lock`), loads and atomically persists adapter-scoped session bindings and processed message records (`<stateDir>/state.json` for `feishu` or `state-<adapter>.json` for custom adapters, `0o600`), and routes each inbound Feishu message to either its bound session file (`/channel bridge bind <chatId> [sessionFile]`) or the default deterministic `.pi/channel-sessions/feishu-<hash>.jsonl` file. Interactive Pi CLI sessions detect `bridge.mode: "persistent"` or a live bridge lock and skip opening a duplicate Feishu WebSocket while keeping outgoing `notify` tool sends available. When overriding `--state-dir` or `--adapter` on the CLI, configure the same `bridge.stateDir` and `bridge.persistentAdapter` in settings so `/channel bridge bind` and `status` read the same adapter-scoped store. The standalone CLI treats the workspace as untrusted by default and ignores project `.pi/settings.json` (and resolves relative `bridge.stateDir` values under Pi's user home directory) unless `--project-trusted` is passed; pass `--project-trusted` when your Feishu adapter or relative `bridge.stateDir` lives in a trusted project's `.pi/settings.json`. Bound sessions are intended for resuming a closed interactive session rather than concurrent writes alongside an open Pi CLI; sending `/new` in a bound chat switches it to a fresh bridge-owned session without deleting the bound file. Because `messageId` and `eventId` records are persisted before dispatching a turn (retaining up to 2,000 recent records, with in-flight records from a crashed run marked `interrupted` on restart), reconnecting or restarting suppresses duplicate deliveries within the retained history window.
+
 ### Feishu modes
 
 WebSocket is the default and recommended mode because it does not require a public callback URL:
@@ -228,4 +238,6 @@ cid_xxx
 /channel bridge on
 /channel bridge off
 /channel bridge status
+/channel bridge bind <chatId> [sessionFile]
+/channel bridge unbind <chatId>
 ```

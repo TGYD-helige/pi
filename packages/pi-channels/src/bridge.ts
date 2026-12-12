@@ -14,7 +14,7 @@ import {
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig, IncomingAttachment, IncomingMessage } from './types.js';
 
-type BridgeRunResult = {
+export type BridgeRunResult = {
   ok: boolean;
   response: string;
   error?: string;
@@ -35,8 +35,10 @@ type SessionState = {
 // The reply waits on turn persistence, so a hung internal API must not hold the channel queue.
 const CHANNEL_SESSION_PERSIST_TIMEOUT_MS = 10_000;
 
-const DEFAULTS: Required<BridgeConfig> = {
+const DEFAULTS: Required<Omit<BridgeConfig, 'mode' | 'stateDir' | 'persistentAdapter'>> &
+  Pick<BridgeConfig, 'mode' | 'stateDir' | 'persistentAdapter'> = {
   enabled: false,
+  mode: 'cli',
   timeoutMs: 300_000,
   maxQueuePerSender: 5,
   maxConcurrent: 2,
@@ -53,7 +55,7 @@ const DEFAULTS: Required<BridgeConfig> = {
 let idCounter = 0;
 
 export class ChatBridge {
-  private config: Required<BridgeConfig>;
+  private config: typeof DEFAULTS;
   private cwd: string;
   private registry: ChannelRegistry;
   private running = false;
@@ -283,7 +285,7 @@ export class ChatBridge {
     const sessionId = channelSessionId(queued.message);
     let result: BridgeRunResult;
     try {
-      const run = runPrompt({
+      const run = runBridgePrompt({
         cwd: this.cwd,
         prompt: queued.message.text,
         ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
@@ -453,7 +455,7 @@ function channelSessionKey(message: IncomingMessage): string {
   return `${message.adapter}:${channelSessionId(message) ?? message.sender}`;
 }
 
-function channelSessionId(message: IncomingMessage): string | undefined {
+export function channelSessionId(message: IncomingMessage): string | undefined {
   const metadata = message.metadata ?? {};
   if (message.adapter === 'feishu') {
     return (
@@ -524,7 +526,7 @@ function resolvePiAgentApiBase(configured: string): string | undefined {
   return port ? `http://127.0.0.1:${port}` : undefined;
 }
 
-function runPrompt(options: {
+export function runBridgePrompt(options: {
   cwd: string;
   prompt: string;
   attachments?: IncomingAttachment[];
@@ -538,6 +540,21 @@ function runPrompt(options: {
   signal?: AbortSignal;
 }): Promise<BridgeRunResult> {
   return new Promise((resolve) => {
+    if (options.signal?.aborted) {
+      resolve({ ok: false, response: '(aborted)', error: 'Aborted' });
+      return;
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
+    ) {
+      resolve({
+        ok: false,
+        response: '',
+        error: `Invalid timeoutMs (${String(options.timeoutMs)}): expected a non-negative finite number`,
+      });
+      return;
+    }
     const args = ['-p', '--offline', '--no-extensions'];
     if (options.sessionFile) {
       args.push('--session', options.sessionFile);
@@ -592,12 +609,13 @@ function runPrompt(options: {
     }
 
     let child: ChildProcess;
+    const useProcessGroup = process.platform !== 'win32';
     try {
       child = spawn(command, commandArgs, {
         cwd: options.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, ...(options.env ?? {}) },
-        timeout: options.timeoutMs,
+        detached: useProcessGroup,
       });
     } catch (error) {
       resolve({
@@ -617,14 +635,90 @@ function runPrompt(options: {
       stderr += chunk.toString();
     });
 
-    const abort = () => child.kill('SIGTERM');
+    const isProcessGroupAlive = (pid: number): boolean => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+      }
+    };
+
+    const killChild = (signal: NodeJS.Signals) => {
+      if (useProcessGroup && typeof child.pid === 'number' && child.pid > 0) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to direct child signal if process group already exited or is unavailable.
+        }
+      }
+      child.kill(signal);
+    };
+
+    let timedOut = false;
+    let terminated = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
+    const terminate = () => {
+      terminated = true;
+      killChild('SIGTERM');
+      if (killTimer === undefined) {
+        killTimer = setTimeout(() => {
+          const groupAlive =
+            useProcessGroup && typeof child.pid === 'number' && child.pid > 0
+              ? isProcessGroupAlive(child.pid)
+              : child.exitCode === null && child.signalCode === null;
+          if (groupAlive) {
+            killChild('SIGKILL');
+          }
+        }, 2_000);
+        killTimer.unref();
+      }
+    };
+    if (typeof options.timeoutMs === 'number' && options.timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminate();
+      }, options.timeoutMs);
+      timeoutTimer.unref();
+    }
+    const abort = () => terminate();
     options.signal?.addEventListener('abort', abort, { once: true });
 
     child.on('close', (code) => {
+      clearTimers();
       options.signal?.removeEventListener('abort', abort);
+      // If a terminated launcher exited and closed stdio while a descendant in its POSIX
+      // process group is still alive, force-kill the remaining group members before resolving.
+      if (
+        terminated &&
+        useProcessGroup &&
+        typeof child.pid === 'number' &&
+        child.pid > 0 &&
+        isProcessGroupAlive(child.pid)
+      ) {
+        killChild('SIGKILL');
+      }
       const response = stdout.trim();
       if (options.signal?.aborted) {
         resolve({ ok: false, response: response || '(aborted)', error: 'Aborted' });
+      } else if (timedOut) {
+        resolve({
+          ok: false,
+          response,
+          error: stderr.trim() || `Timed out after ${options.timeoutMs}ms`,
+        });
       } else if (code === 0) {
         resolve({ ok: true, response: response || '(no output)' });
       } else {
@@ -633,6 +727,7 @@ function runPrompt(options: {
     });
 
     child.on('error', (error) => {
+      clearTimers();
       options.signal?.removeEventListener('abort', abort);
       resolve({ ok: false, response: '', error: error.message });
     });
@@ -650,7 +745,11 @@ function channelPromptSessionFile(
 }
 
 /** Deterministic per-conversation session path; `/new` deletes exactly this file. */
-function channelSessionFilePath(cwd: string, message: IncomingMessage, sessionId: string): string {
+export function channelSessionFilePath(
+  cwd: string,
+  message: IncomingMessage,
+  sessionId: string,
+): string {
   const fingerprint = createHash('sha256')
     .update(`${message.adapter}:${sessionId}`)
     .digest('hex')
@@ -658,7 +757,7 @@ function channelSessionFilePath(cwd: string, message: IncomingMessage, sessionId
   return join(cwd, '.pi', 'channel-sessions', `${message.adapter}-${fingerprint}.jsonl`);
 }
 
-function formatBridgeErrorReply(error: string | undefined): string {
+export function formatBridgeErrorReply(error: string | undefined): string {
   const message = error?.trim();
   if (!message) return 'Error: unknown';
   if (
@@ -675,7 +774,7 @@ function formatBridgePrompt(prompt: string): string {
   return `来自即时通讯的用户消息：\n${prompt}`;
 }
 
-async function cleanupBridgeAttachments(
+export async function cleanupBridgeAttachments(
   attachments: IncomingAttachment[] | undefined,
 ): Promise<void> {
   const tempRoot = resolve(tmpdir());
@@ -689,11 +788,11 @@ async function cleanupBridgeAttachments(
   );
 }
 
-function resolveDefaultBridgeModel(): string | null {
+export function resolveDefaultBridgeModel(): string | null {
   return trimToNull(process.env.ANTHROPIC_MODEL) ?? trimToNull(process.env.MODEL) ?? null;
 }
 
-function resolveDefaultBridgeProvider(model: string | null): string | null {
+export function resolveDefaultBridgeProvider(model: string | null): string | null {
   if (!model || model.includes('/')) return null;
   if (process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_API_KEY) {
     return 'anthropic-compatible';
