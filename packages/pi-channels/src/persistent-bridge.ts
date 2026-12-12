@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import {
@@ -190,6 +190,7 @@ export class PersistentFeishuBridge {
   private lockHandle: BridgeLockHandle | null = null;
   private pendingDrain: Promise<void> | null = null;
   private pendingLockRelease: Promise<void> | null = null;
+  private lockReleaseInFlight: Promise<void> | null = null;
   private stopController: AbortController | null = null;
   private startPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -309,7 +310,16 @@ export class PersistentFeishuBridge {
     }
   }
 
-  private async releaseLockHandle(): Promise<void> {
+  private releaseLockHandle(): Promise<void> {
+    if (!this.lockReleaseInFlight) {
+      this.lockReleaseInFlight = this.performLockRelease().finally(() => {
+        this.lockReleaseInFlight = null;
+      });
+    }
+    return this.lockReleaseInFlight;
+  }
+
+  private async performLockRelease(): Promise<void> {
     if (!this.lockHandle) {
       this.pendingLockRelease = null;
       return;
@@ -434,6 +444,9 @@ export class PersistentFeishuBridge {
   }
 
   async waitForLockRelease(): Promise<void> {
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
     if (this.pendingDrain) {
       await this.pendingDrain;
     }
@@ -449,7 +462,7 @@ export class PersistentFeishuBridge {
         throw error;
       }
     }
-    if (this.lockHandle) {
+    if (!this.running && !this.startPromise && !this.stopPromise && this.lockHandle) {
       await this.releaseLockHandle();
     }
   }
@@ -779,50 +792,66 @@ export class PersistentFeishuBridge {
     const isOperatorBound = Boolean(boundKey && boundSessionFile && !boundBridgeOwned);
     const session = this.sessions.get(sessionKey);
     const previous = this.resets.get(sessionKey);
-    const defaultSessionId =
+    const chatDefaultFile = channelSessionFilePath(
+      this.cwd,
+      message,
+      channelSessionId(message) ?? chatId,
+    );
+    const threadDefaultSessionId =
       boundKey && boundKey !== chatId ? boundKey : (channelSessionId(message) ?? chatId);
-    const defaultFile = channelSessionFilePath(this.cwd, message, defaultSessionId);
-    const defaultKey = resolve(defaultFile);
-    const extraResetKey = isOperatorBound && defaultKey !== sessionKey ? defaultKey : undefined;
-    const previousDefault = extraResetKey ? this.resets.get(extraResetKey) : undefined;
-    const defaultSession = extraResetKey ? this.sessions.get(extraResetKey) : undefined;
+    const threadDefaultFile = channelSessionFilePath(this.cwd, message, threadDefaultSessionId);
 
-    const dropped = (session?.queue.length ?? 0) + (defaultSession?.queue.length ?? 0);
+    const extraResetKeys = new Set<string>();
+    if (isOperatorBound) {
+      for (const candidate of [resolve(chatDefaultFile), resolve(threadDefaultFile)]) {
+        if (candidate !== sessionKey) extraResetKeys.add(candidate);
+      }
+    }
+    const previousExtras = [...extraResetKeys].map((key) => this.resets.get(key));
+    const extraSessions = [...extraResetKeys].map((key) => this.sessions.get(key));
+
+    let dropped = session?.queue.length ?? 0;
+    for (const extra of extraSessions) dropped += extra?.queue.length ?? 0;
     session?.abortController?.abort();
-    defaultSession?.abortController?.abort();
+    for (const extra of extraSessions) extra?.abortController?.abort();
 
-    let bindingResetApplied = true;
+    let resetApplied = true;
     const reset = (async () => {
       await previous?.catch(() => undefined);
-      await previousDefault?.catch(() => undefined);
+      for (const prev of previousExtras) {
+        await prev?.catch(() => undefined);
+      }
       await this.drainSessionForReset(session);
-      await this.drainSessionForReset(defaultSession);
+      for (const extra of extraSessions) {
+        await this.drainSessionForReset(extra);
+      }
       if (isOperatorBound) {
-        // Preserve the operator's bound interactive session file; drain & clear the destination
-        // default bridge file first so any message admitted after unbinding never runs on stale
-        // history, then conditionally update/remove only if the binding revision still matches.
+        // Check revision, update/remove binding, and clear destination file atomically under
+        // the state lock so concurrent rebinds can never lose their selected session file.
         if (boundKey && boundSessionFile && boundRevision) {
-          if (defaultKey !== resolve(boundSessionFile)) {
-            await rm(defaultFile, { force: true });
-          }
-          bindingResetApplied = await this.stateStore.resetBindingIfMatches({
+          resetApplied = await this.stateStore.resetBindingIfMatches({
             boundKey,
             expectedRevision: boundRevision,
             fallbackChatId: chatId,
-            defaultSessionId,
-            defaultSessionFile: defaultFile,
+            chatDefaultSessionFile: chatDefaultFile,
+            threadDefaultSessionId,
+            threadDefaultSessionFile: threadDefaultFile,
           });
         } else {
-          bindingResetApplied = false;
+          resetApplied = false;
         }
       } else {
-        await rm(sessionFile, { force: true });
+        resetApplied = await this.stateStore.clearBridgeOwnedSessionIfMatches({
+          ...(boundKey ? { boundKey } : {}),
+          ...(boundRevision ? { expectedRevision: boundRevision } : {}),
+          sessionFile,
+        });
       }
     })();
     this.resets.set(sessionKey, reset);
-    if (extraResetKey) this.resets.set(extraResetKey, reset);
+    for (const key of extraResetKeys) this.resets.set(key, reset);
     this.sessions.delete(sessionKey);
-    if (extraResetKey) this.sessions.delete(extraResetKey);
+    for (const key of extraResetKeys) this.sessions.delete(key);
     try {
       await reset;
     } catch {
@@ -830,16 +859,16 @@ export class PersistentFeishuBridge {
       return 'Session reset failed. Please try again.';
     } finally {
       if (this.resets.get(sessionKey) === reset) this.resets.delete(sessionKey);
-      if (extraResetKey && this.resets.get(extraResetKey) === reset) {
-        this.resets.delete(extraResetKey);
+      for (const key of extraResetKeys) {
+        if (this.resets.get(key) === reset) this.resets.delete(key);
       }
     }
+    if (!resetApplied) {
+      return dropped > 0
+        ? `Session reset (binding was updated concurrently; keeping replacement binding). Dropped ${dropped} queued message(s).`
+        : 'Session reset (binding was updated concurrently; keeping replacement binding).';
+    }
     if (isOperatorBound) {
-      if (!bindingResetApplied) {
-        return dropped > 0
-          ? `Session reset (binding was updated concurrently; keeping replacement binding). Dropped ${dropped} queued message(s).`
-          : 'Session reset (binding was updated concurrently; keeping replacement binding).';
-      }
       return dropped > 0
         ? `Session reset (unbound; preserved bound session file). Dropped ${dropped} queued message(s).`
         : 'Session reset (unbound; preserved bound session file).';

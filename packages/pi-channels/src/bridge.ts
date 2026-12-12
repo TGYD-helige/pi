@@ -544,6 +544,17 @@ export function runBridgePrompt(options: {
       resolve({ ok: false, response: '(aborted)', error: 'Aborted' });
       return;
     }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
+    ) {
+      resolve({
+        ok: false,
+        response: '',
+        error: `Invalid timeoutMs (${String(options.timeoutMs)}): expected a non-negative finite number`,
+      });
+      return;
+    }
     const args = ['-p', '--offline', '--no-extensions'];
     if (options.sessionFile) {
       args.push('--session', options.sessionFile);
@@ -595,18 +606,6 @@ export function runBridgePrompt(options: {
           ? resolveBridgeProviderExtensionPath()
           : undefined,
       });
-    }
-
-    if (
-      options.timeoutMs !== undefined &&
-      (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
-    ) {
-      resolve({
-        ok: false,
-        response: '',
-        error: `Invalid timeoutMs (${String(options.timeoutMs)}): expected a non-negative finite number`,
-      });
-      return;
     }
 
     let child: ChildProcess;

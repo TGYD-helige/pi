@@ -1145,21 +1145,27 @@ describe('PersistentFeishuBridge', () => {
       },
     });
     await bridge.start();
+    // waitForLockRelease() on a running bridge must be a no-op and must not drop the lock.
+    await bridge.waitForLockRelease();
+    expect(bridge.hasActiveLock()).toBe(true);
     await feishu.deliver(
       feishuMessage({ chatId: 'oc_slow', messageId: 'om_slow_1', text: 'hold' }),
     );
     await slowEntered;
 
-    await bridge.stop();
+    // Calling waitForLockRelease() concurrently with an in-flight stop() must NOT unlock
+    // while the slow worker is still running.
+    const stopP = bridge.stop();
+    const concurrentWaitP = bridge.waitForLockRelease();
+    await stopP;
     expect(bridge.hasActiveLock()).toBe(true);
     // Second stop() while draining must not prematurely release lock or re-stop adapter.
     await bridge.stop();
     expect(bridge.hasActiveLock()).toBe(true);
     expect(feishu.stopCount).toBe(1);
 
-    const waitP = bridge.waitForLockRelease();
     releaseSlow();
-    await waitP;
+    await concurrentWaitP;
     expect(bridge.hasActiveLock()).toBe(false);
     expect((await inspectBridgeLock(stateDir, 'feishu')).running).toBe(false);
   });

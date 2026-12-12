@@ -794,28 +794,73 @@ export class PersistentFeishuStateStore {
     boundKey: string;
     expectedRevision: string;
     fallbackChatId: string;
-    defaultSessionId: string;
-    defaultSessionFile: string;
+    chatDefaultSessionFile: string;
+    threadDefaultSessionId: string;
+    threadDefaultSessionFile: string;
   }): Promise<boolean> {
-    return this.update((state) => {
+    return this.update(async (state) => {
       const current = state.bindings[options.boundKey];
       const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
-      if (!current || currentRevision !== options.expectedRevision) return false;
+      if (!current || currentRevision !== options.expectedRevision) {
+        return false;
+      }
+      const previousFile = resolve(current.sessionFile);
+      let destinationFile: string;
       // When resetting a thread binding whose parent chat also has a chat-wide binding, install
       // an explicit bridge-owned binding for the thread so the next thread turn uses the fresh
       // bridge session instead of falling back to the chat-wide binding.
       if (options.boundKey !== options.fallbackChatId && state.bindings[options.fallbackChatId]) {
+        destinationFile = resolve(options.threadDefaultSessionFile);
         state.bindings[options.boundKey] = {
           chatId: options.boundKey,
-          sessionId: options.defaultSessionId,
-          sessionFile: resolve(options.defaultSessionFile),
+          sessionId: options.threadDefaultSessionId,
+          sessionFile: destinationFile,
           updatedAt: new Date().toISOString(),
           revision: randomUUID(),
           bridgeOwned: true,
         };
       } else {
+        destinationFile = resolve(options.chatDefaultSessionFile);
         delete state.bindings[options.boundKey];
       }
+      // Only clear the destination file under the state lock when it is not the preserved bound
+      // file and no operator-owned binding currently references it.
+      const referencedByOperator = Object.values(state.bindings).some(
+        (b) => !b.bridgeOwned && resolve(b.sessionFile) === destinationFile,
+      );
+      if (destinationFile !== previousFile && !referencedByOperator) {
+        await rm(destinationFile, { force: true });
+      }
+      return true;
+    });
+  }
+
+  async clearBridgeOwnedSessionIfMatches(options: {
+    boundKey?: string;
+    expectedRevision?: string;
+    sessionFile: string;
+  }): Promise<boolean> {
+    const targetFile = resolve(options.sessionFile);
+    return this.update(async (state) => {
+      if (options.boundKey) {
+        const current = state.bindings[options.boundKey];
+        const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
+        if (
+          current?.bridgeOwned !== true ||
+          currentRevision !== options.expectedRevision ||
+          resolve(current.sessionFile) !== targetFile
+        ) {
+          return false;
+        }
+      }
+      // Never delete a file if any operator-owned binding currently references it.
+      const referencedByOperator = Object.values(state.bindings).some(
+        (b) => !b.bridgeOwned && resolve(b.sessionFile) === targetFile,
+      );
+      if (referencedByOperator) {
+        return false;
+      }
+      await rm(targetFile, { force: true });
       return true;
     });
   }
