@@ -2846,6 +2846,41 @@ describe('computerUseExtension', () => {
       expect(active).not.toContain('computer_use_browser_click');
     });
   });
+
+  it('does not cache launch_app approval when the call is cancelled before the prompt resolves', async () => {
+    await start({ confirmAppLaunch: true });
+    let resolveConfirm!: (value: boolean) => void;
+    let markPromptShown!: () => void;
+    const promptShown = new Promise<void>((resolve) => {
+      markPromptShown = resolve;
+    });
+    mockCtx.ui.confirm = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+          markPromptShown();
+        }),
+    );
+
+    const ac = new AbortController();
+    const pendingLaunch = tools
+      .get('computer_use_launch_app')!
+      .execute('c1', { name: 'Notes' }, ac.signal, undefined, mockCtx);
+    await promptShown;
+    ac.abort(new Error('user cancelled'));
+    await expect(pendingLaunch).rejects.toThrow();
+
+    // A late Yes must not populate approvedLaunchApprovalKeys.
+    resolveConfirm(true);
+    await Promise.resolve();
+
+    mockCtx.ui.confirm = vi.fn().mockResolvedValue(false);
+    const second = (await tools
+      .get('computer_use_launch_app')!
+      .execute('c2', { name: 'Notes' }, undefined, undefined, mockCtx)) as { isError?: boolean };
+    expect(second.isError).toBe(true);
+    expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('config', () => {

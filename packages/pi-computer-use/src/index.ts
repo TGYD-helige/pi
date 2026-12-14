@@ -213,6 +213,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     toolName: string,
     params: Record<string, unknown>,
     ctx: ExtensionContext,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const requestedRecordingDir = params.output_dir;
     if (toolName === 'launch_app' && config?.confirmAppLaunch !== false) {
@@ -230,10 +231,21 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       );
       if (approvedLaunchApprovalKeys.has(approvalKey)) return true;
       if (!ctx.hasUI) return false;
-      const approved = await ctx.ui.confirm(
-        'Allow computer use?',
-        `Allow pi-computer-use to launch and control ${target} for this session?`,
+      const sessionBefore = sessionAbortController;
+      const approved = await waitForPromise(
+        ctx.ui.confirm(
+          'Allow computer use?',
+          `Allow pi-computer-use to launch and control ${target} for this session?`,
+        ),
+        signal,
       );
+      if (
+        signal?.aborted ||
+        sessionBefore !== sessionAbortController ||
+        sessionBefore?.signal.aborted
+      ) {
+        return false;
+      }
       if (approved) approvedLaunchApprovalKeys.add(approvalKey);
       return approved;
     }
@@ -252,11 +264,14 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         config?.confirmDangerousActions !== false)
     ) {
       if (!ctx.hasUI) return false;
-      const approved = await ctx.ui.confirm(
-        'Confirm high-risk computer action',
-        `Allow ${toolName} with arguments ${JSON.stringify(params)}?`,
+      const approved = await waitForPromise(
+        ctx.ui.confirm(
+          'Confirm high-risk computer action',
+          `Allow ${toolName} with arguments ${JSON.stringify(params)}?`,
+        ),
+        signal,
       );
-      if (!approved) return false;
+      if (!approved || signal?.aborted) return false;
       if (toolName === 'start_recording') {
         const outputDir = await approvedRecordingDir(requestedRecordingDir, ctx.cwd);
         if (!outputDir || outputDir !== params.output_dir) return false;
@@ -474,7 +489,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           ctx: ExtensionContext,
         ) {
-          if (!(await confirmToolCall(originalName, params, ctx))) {
+          if (!(await confirmToolCall(originalName, params, ctx, signal))) {
             return {
               content: [
                 {
