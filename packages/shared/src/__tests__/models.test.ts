@@ -1,4 +1,9 @@
-import type { Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import {
+  type Context,
+  createAssistantMessageEventStream,
+  type Model,
+  type SimpleStreamOptions,
+} from '@earendil-works/pi-ai';
 import {
   fauxAssistantMessage,
   registerFauxProvider,
@@ -300,24 +305,37 @@ describe('models', () => {
       setStatus() {},
     };
 
-    const queuedEvents = [
-      { type: 'start', partial: finalMsg },
-      { type: 'text_end', contentIndex: 0, content: 'queued synchronously', partial: finalMsg },
-      { type: 'done', reason: 'stop', message: finalMsg },
-    ];
-    const syncStream = {
-      queue: queuedEvents,
-      async *[Symbol.asyncIterator]() {
-        for (const ev of queuedEvents) yield ev;
-      },
-      result: () => Promise.resolve(finalMsg),
-    };
-    const registry = {
-      streamSimple: () => syncStream as unknown as ReturnType<typeof streamSimple>,
+    const makePreFilledStream = () => {
+      const s = createAssistantMessageEventStream();
+      s.push({ type: 'start', partial: finalMsg });
+      s.push({
+        type: 'text_end',
+        contentIndex: 0,
+        content: 'queued synchronously',
+        partial: finalMsg,
+      });
+      s.push({ type: 'done', reason: 'stop', message: finalMsg });
+      return s;
     };
 
+    // 1) completeModelRequest only awaits .result() without iterating: must still observe pre-filled events.
+    const completed = await completeModelRequest(
+      { streamSimple: () => makePreFilledStream() },
+      provider.getModel(),
+      context,
+      { telemetry },
+      { apiKey: 'test-key' },
+    );
+    expect(text(completed)).toBe('queued synchronously');
+    expect(observedEvents.filter((e) => e.name === 'pi.ai.first_chunk')).toHaveLength(1);
+    expect(observedEvents.filter((e) => e.name === 'pi.ai.block')).toHaveLength(1);
+    expect(finalAttrs.stop).toBe('stop');
+
+    // 2) streamModelRequest iterated by caller: must deliver all 3 events intact without double-counting.
+    observedEvents.length = 0;
+    for (const k of Object.keys(finalAttrs)) delete finalAttrs[k];
     const stream = streamModelRequest(
-      registry,
+      { streamSimple: () => makePreFilledStream() },
       provider.getModel(),
       context,
       { telemetry },

@@ -375,17 +375,16 @@ function observeFallbackStream(
   };
 
   const mutable = source as unknown as {
-    queue?: unknown[];
+    queue?: unknown;
     push?: (event: unknown) => void;
     end?: (result?: AssistantMessage) => void;
     [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
   };
   // Observe any events already queued synchronously before streamSimple() returned,
   // without consuming them from the stream so the caller still receives every event.
-  if (Array.isArray(mutable.queue)) {
-    for (const queued of mutable.queue) {
-      observeEvent(queued);
-    }
+  // Supports both upstream EventStream's FifoQueue ({ outgoing, incoming }) and plain arrays.
+  for (const queued of peekQueuedEvents(mutable.queue)) {
+    observeEvent(queued);
   }
   if (typeof mutable.push === 'function') {
     const origPush = mutable.push.bind(source);
@@ -428,6 +427,24 @@ function observeFallbackStream(
     );
   }
   return source;
+}
+
+function peekQueuedEvents(queue: unknown): unknown[] {
+  if (Array.isArray(queue)) return queue;
+  if (!queue || typeof queue !== 'object') return [];
+  const fifo = queue as { outgoing?: unknown; incoming?: unknown };
+  const events: unknown[] = [];
+  if (Array.isArray(fifo.outgoing)) {
+    for (let i = fifo.outgoing.length - 1; i >= 0; i -= 1) {
+      events.push(fifo.outgoing[i]);
+    }
+  }
+  if (Array.isArray(fifo.incoming)) {
+    for (const item of fifo.incoming) {
+      events.push(item);
+    }
+  }
+  return events;
 }
 
 function definedAuth({ apiKey, headers }: ModelRequestAuth): ModelRequestAuth {
