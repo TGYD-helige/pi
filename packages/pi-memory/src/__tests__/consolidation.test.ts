@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Context } from '@earendil-works/pi-ai';
@@ -28,6 +28,58 @@ describe('consolidation', () => {
 
     afterEach(async () => {
       await rm(memoryDir, { recursive: true, force: true });
+    });
+
+    it.each([
+      'present',
+      'missing',
+      'oversized',
+      'oversized with BOM',
+    ])('handles guidance file (%s) as system policy', async (state) => {
+      const guidanceFile = path.join(memoryDir, 'policy.md');
+      const policy = 'Keep only cross-project preferences.';
+      const limit = 128 * 1024;
+      if (state === 'present') await writeFile(guidanceFile, policy.padStart(limit));
+      if (state === 'oversized') await writeFile(guidanceFile, 'x'.repeat(limit + 1));
+      if (state === 'oversized with BOM')
+        await writeFile(guidanceFile, '\uFEFF' + 'x'.repeat(limit - 2));
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const provider = registerFauxProvider({ provider: 'pi-memory-policy' });
+      const model = provider.getModel();
+      let prompt: string | undefined;
+      provider.setResponses([
+        (context) => {
+          prompt = getCurrentSystemPrompt(context.messages);
+          expect(JSON.stringify(context.messages.filter((m) => m.role === 'user'))).not.toContain(
+            policy,
+          );
+          return fauxAssistantMessage('Nothing to save.');
+        },
+      ]);
+      try {
+        expect(
+          await runConsolidation({
+            memoryDir,
+            guidanceFile,
+            turns: [],
+            modelConfig: { provider: model.provider, model: model.id },
+            modelRegistry: {
+              find: () => model,
+              getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+            },
+          }),
+        ).toBe(true);
+        if (state === 'present') {
+          expect(prompt).toContain(CONSOLIDATION_SYSTEM_PROMPT);
+          expect(prompt).toContain(policy);
+        } else {
+          expect(prompt).toBe(CONSOLIDATION_SYSTEM_PROMPT);
+          expect(log).toHaveBeenCalledWith(expect.stringContaining('guidanceFile'));
+        }
+      } finally {
+        provider.unregister();
+        log.mockRestore();
+      }
     });
 
     it.each([
