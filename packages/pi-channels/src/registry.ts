@@ -115,6 +115,7 @@ export class ChannelRegistry {
     for (const [name, adapter] of this.adapters) {
       if (adapterName && name !== adapterName) continue;
       if (!adapter.start || adapter.direction === 'outgoing') continue;
+      this.errors = this.errors.filter((error) => error.adapter !== name);
       try {
         await adapter.start((message: IncomingMessage) => {
           const withAdapter = { ...message, adapter: name };

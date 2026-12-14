@@ -850,4 +850,75 @@ describe('piChannelsExtension', () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+
+  it('claims the shared bridge lock when interactive CLI opens Feishu, blocking a concurrent daemon until session_shutdown', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-claim-'));
+    const stateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-claim-state-'));
+    const { ChannelRegistry } = await import('../registry.js');
+    const startListeningSpy = vi
+      .spyOn(ChannelRegistry.prototype, 'startListening')
+      .mockResolvedValue(undefined);
+    try {
+      vi.mocked(configModule.loadChannelConfig).mockReturnValue({
+        adapters: {
+          feishu: {
+            type: 'feishu',
+            appId: 'cli_test',
+            appSecret: 'sec_test',
+            eventMode: 'websocket',
+          },
+        },
+        routes: {},
+        bridge: {
+          enabled: true,
+          stateDir,
+        },
+      });
+
+      piChannelsExtension(mockPi as never);
+      const ctx = {
+        cwd,
+        isProjectTrusted: () => true,
+        ui: {
+          notify: vi.fn(),
+          setStatus: vi.fn(),
+        },
+      };
+
+      await handlers.get('session_start')?.({}, ctx);
+      expect(startListeningSpy).toHaveBeenCalledTimes(1);
+
+      // `/channel bridge status` must recognize CLI owns the lock itself rather than reporting a daemon.
+      await commands.get('channel')?.handler('bridge status', ctx);
+      const statusMsg = vi.mocked(ctx.ui.notify).mock.calls.at(-1)?.[0];
+      expect(statusMsg).toContain('Bridge active: true');
+      expect(statusMsg).not.toContain('Persistent mode');
+
+      // A standalone persistent daemon attempting to claim the same lock must be rejected.
+      await expect(
+        acquireBridgeLock({
+          stateDir,
+          cwd,
+          adapterName: 'feishu',
+        }),
+      ).rejects.toThrow(/already running/);
+
+      // Releasing via session_shutdown allows a persistent daemon to take ownership.
+      await handlers.get('session_shutdown')?.({}, ctx);
+      const daemonLock = await acquireBridgeLock({
+        stateDir,
+        cwd,
+        adapterName: 'feishu',
+      });
+      await daemonLock.release();
+    } finally {
+      await handlers.get('session_shutdown')?.(
+        {},
+        { cwd, ui: { notify: vi.fn(), setStatus: vi.fn() } },
+      );
+      startListeningSpy.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
 });
