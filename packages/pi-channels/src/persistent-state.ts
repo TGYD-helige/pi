@@ -73,6 +73,16 @@ export interface BridgeLockInspection {
   metadata?: BridgeLockMetadata;
 }
 
+export class BridgeLockBusyError extends Error {
+  readonly ownerPid: number;
+
+  constructor(adapterName: string, ownerPid: number) {
+    super(`Persistent bridge for "${adapterName}" is already running (pid ${ownerPid}).`);
+    this.name = 'BridgeLockBusyError';
+    this.ownerPid = ownerPid;
+  }
+}
+
 export interface ActiveWorkerMetadata {
   pid: number;
   pgid?: number;
@@ -663,9 +673,7 @@ export async function acquireBridgeLock(options: {
       }
       const reclaim = await tryReclaimStaleLock(lockPath, checkAlive, corruptGraceMs);
       if (reclaim.liveOwner) {
-        throw new Error(
-          `Persistent bridge for "${adapterName}" is already running (pid ${reclaim.liveOwner.pid}).`,
-        );
+        throw new BridgeLockBusyError(adapterName, reclaim.liveOwner.pid);
       }
       if (Date.now() >= reclaimDeadline) {
         break;

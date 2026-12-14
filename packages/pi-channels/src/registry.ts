@@ -74,7 +74,15 @@ export class ChannelRegistry {
   async loadAdapter(name: string, config: AdapterConfig, cwd: string): Promise<void> {
     this.setCredentialedWebhookPolicy(name, config);
     const fingerprint = JSON.stringify(config);
-    if (this.adapters.has(name) && this.adapterFingerprints.get(name) === fingerprint) return;
+    if (this.adapters.has(name) && this.adapterFingerprints.get(name) === fingerprint) {
+      this.errors = this.errors.filter(
+        (error) =>
+          error.adapter !== name ||
+          error.error.startsWith('Failed to start:') ||
+          error.error.startsWith('Incoming handler failed:'),
+      );
+      return;
+    }
     this.errors = this.errors.filter((error) => error.adapter !== name);
     const factory = adapterFactories[config.type];
     if (!factory) {
@@ -101,21 +109,34 @@ export class ChannelRegistry {
     }
   }
 
-  async ensureAdapter(name: string, config: ChannelConfig, cwd: string): Promise<void> {
+  async ensureAdapter(
+    name: string,
+    config: ChannelConfig,
+    cwd: string,
+  ): Promise<string | undefined> {
     const adapterConfig = config.adapters?.[name];
     if (!adapterConfig) {
+      const message = `No adapter config "${name}"`;
       this.errors = this.errors.filter((error) => error.adapter !== name);
-      this.errors.push({ adapter: name, error: `No adapter config "${name}"` });
-      return;
+      this.errors.push({ adapter: name, error: message });
+      return message;
     }
     await this.loadAdapter(name, adapterConfig, cwd);
+    return this.errors.find(
+      (error) =>
+        error.adapter === name &&
+        !error.error.startsWith('Failed to start:') &&
+        !error.error.startsWith('Incoming handler failed:'),
+    )?.error;
   }
 
   async startListening(adapterName?: string): Promise<void> {
     for (const [name, adapter] of this.adapters) {
       if (adapterName && name !== adapterName) continue;
       if (!adapter.start || adapter.direction === 'outgoing') continue;
-      this.errors = this.errors.filter((error) => error.adapter !== name);
+      this.errors = this.errors.filter(
+        (error) => !(error.adapter === name && error.error.startsWith('Failed to start:')),
+      );
       try {
         await adapter.start((message: IncomingMessage) => {
           const withAdapter = { ...message, adapter: name };

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, test, vi } from 'vitest';
@@ -919,6 +919,158 @@ describe('piChannelsExtension', () => {
       startListeningSpy.mockRestore();
       rmSync(cwd, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces non-busy lock errors instead of silently delegating, and rejects invalid ensure-listening configs', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pi-channels-ext-lockerr-'));
+    const blockingFile = join(cwd, 'not-a-dir');
+    writeFileSync(blockingFile, 'file', 'utf-8');
+    const { ChannelRegistry } = await import('../registry.js');
+    const startListeningSpy = vi
+      .spyOn(ChannelRegistry.prototype, 'startListening')
+      .mockResolvedValue(undefined);
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      vi.mocked(configModule.loadChannelConfig).mockReturnValue({
+        adapters: {
+          feishu: {
+            type: 'feishu',
+            appId: 'cli_test',
+            appSecret: 'sec_test',
+            eventMode: 'websocket',
+          },
+        },
+        routes: {},
+        bridge: {
+          enabled: true,
+          stateDir: blockingFile,
+        },
+      });
+
+      piChannelsExtension(mockPi as never);
+      const ctx = {
+        cwd,
+        isProjectTrusted: () => true,
+        ui: {
+          notify: vi.fn(),
+          setStatus: vi.fn(),
+        },
+      };
+
+      // 1) session_start with unwritable/non-directory stateDir must warn instead of silently delegating.
+      await handlers.get('session_start')?.({}, ctx);
+      expect(startListeningSpy).not.toHaveBeenCalled();
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining('pi-channels: feishu:'),
+        'warning',
+      );
+
+      // 2) channel:ensure-listening with unwritable stateDir must return { ok: false, error }.
+      const ensureListener = events.get('channel:ensure-listening');
+      expect(ensureListener).toBeTypeOf('function');
+      const lockErrResult = await new Promise<{ ok: boolean; error?: string }>((resolveResult) => {
+        ensureListener?.({
+          adapter: 'feishu',
+          cwd,
+          config: {
+            adapters: {
+              feishu: {
+                type: 'feishu',
+                appId: 'cli_test',
+                appSecret: 'sec_test',
+                eventMode: 'websocket',
+              },
+            },
+            bridge: { enabled: true, stateDir: blockingFile },
+          },
+          callback: resolveResult,
+        });
+      });
+      expect(lockErrResult.ok).toBe(false);
+      expect(lockErrResult.error).toBeTruthy();
+
+      // 3) Read-only stateDir (lock missing on inspect, EACCES on acquire) must surface lock error.
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const roStateDir = mkdtempSync(join(tmpdir(), 'pi-channels-ext-ro-'));
+        chmodSync(roStateDir, 0o555);
+        try {
+          const roResult = await new Promise<{ ok: boolean; error?: string }>((resolveResult) => {
+            ensureListener?.({
+              adapter: 'feishu',
+              cwd,
+              config: {
+                adapters: {
+                  feishu: {
+                    type: 'feishu',
+                    appId: 'cli_test',
+                    appSecret: 'sec_test',
+                    eventMode: 'websocket',
+                  },
+                },
+                bridge: { enabled: true, stateDir: roStateDir },
+              },
+              callback: resolveResult,
+            });
+          });
+          expect(roResult.ok).toBe(false);
+          expect(roResult.error).toBeTruthy();
+        } finally {
+          chmodSync(roStateDir, 0o755);
+          rmSync(roStateDir, { recursive: true, force: true });
+        }
+      }
+
+      // 4) channel:ensure-listening with a missing adapter config must fail without restarting the old adapter,
+      // and a subsequent retry with the restored valid config must succeed.
+      const validStateDir = join(cwd, 'valid-state');
+      const rejectedCfgResult = await new Promise<{ ok: boolean; error?: string }>(
+        (resolveResult) => {
+          ensureListener?.({
+            adapter: 'feishu',
+            cwd,
+            config: {
+              adapters: {},
+              bridge: { enabled: true, stateDir: validStateDir },
+            },
+            callback: resolveResult,
+          });
+        },
+      );
+      expect(rejectedCfgResult.ok).toBe(false);
+      expect(rejectedCfgResult.error).toContain('No adapter config "feishu"');
+      expect(startListeningSpy).not.toHaveBeenCalled();
+
+      const recoveredResult = await new Promise<{ ok: boolean; error?: string }>(
+        (resolveResult) => {
+          ensureListener?.({
+            adapter: 'feishu',
+            cwd,
+            config: {
+              adapters: {
+                feishu: {
+                  type: 'feishu',
+                  appId: 'cli_test',
+                  appSecret: 'sec_test',
+                  eventMode: 'websocket',
+                },
+              },
+              bridge: { enabled: true, stateDir: validStateDir },
+            },
+            callback: resolveResult,
+          });
+        },
+      );
+      expect(recoveredResult).toEqual({ ok: true });
+      expect(startListeningSpy).toHaveBeenCalledWith('feishu');
+    } finally {
+      await handlers.get('session_shutdown')?.(
+        {},
+        { cwd, ui: { notify: vi.fn(), setStatus: vi.fn() } },
+      );
+      consoleErrSpy.mockRestore();
+      startListeningSpy.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
     }
   });
 });

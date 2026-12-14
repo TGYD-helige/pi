@@ -11,6 +11,7 @@ import { ChatBridge } from './bridge.js';
 import { loadChannelConfig, updateLocalChannelConfig } from './config.js';
 import {
   acquireBridgeLock,
+  BridgeLockBusyError,
   type BridgeLockHandle,
   defaultPersistentStateDir,
   inspectBridgeLock,
@@ -142,23 +143,34 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     cwd: string,
     adapterName: string,
     epoch: number,
-  ): Promise<'acquired' | 'busy' | 'stale'> {
+  ): Promise<
+    | { status: 'acquired' }
+    | { status: 'busy'; pid: number }
+    | { status: 'stale' }
+    | { status: 'error'; error: string }
+  > {
     let handle: BridgeLockHandle;
     try {
       handle = await acquireBridgeLock({ stateDir, cwd, adapterName });
-    } catch {
-      return 'busy';
+    } catch (error) {
+      if (error instanceof BridgeLockBusyError) {
+        return { status: 'busy', pid: error.ownerPid };
+      }
+      return {
+        status: 'error',
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
     if (epoch !== cliLockEpoch) {
       await handle.release().catch(() => undefined);
-      return 'stale';
+      return { status: 'stale' };
     }
     const previous = cliBridgeLock;
     cliBridgeLock = handle;
     if (previous) {
       await previous.release().catch(() => undefined);
     }
-    return 'acquired';
+    return { status: 'acquired' };
   }
 
   async function resolvePersistentBridgeInfo(
@@ -219,6 +231,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         registry: registry.list(),
       });
       bridge = new ChatBridge(config.bridge, ctx.cwd, registry);
+      const extraErrors: Array<{ adapter: string; error: string }> = [];
       if (config.bridge?.enabled) {
         const persistent = await resolvePersistentBridgeInfo(config, ctx.cwd, projectTrusted);
         if (epoch !== cliLockEpoch) return registry.getErrors();
@@ -234,6 +247,11 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
           if (startedOther && epoch === cliLockEpoch) bridge?.start();
         };
 
+        const persistentAdapter = registry.getAdapter(persistent.adapterName);
+        const hasIncomingPersistentAdapter = Boolean(
+          persistentAdapter?.start && persistentAdapter.direction !== 'outgoing',
+        );
+
         if (persistent.delegated) {
           log('persistent-bridge-delegated', {
             adapter: persistent.adapterName,
@@ -242,12 +260,14 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             ...(persistent.lock.unknown ? { lockUnknown: true } : {}),
             ...(persistent.lock.metadata?.pid ? { pid: persistent.lock.metadata.pid } : {}),
           });
+          if (persistent.lock.unknown && hasIncomingPersistentAdapter) {
+            extraErrors.push({
+              adapter: persistent.adapterName,
+              error: `Bridge lock state is unreadable; refusing to start "${persistent.adapterName}" listener.`,
+            });
+          }
           await startOtherAdapters();
         } else {
-          const persistentAdapter = registry.getAdapter(persistent.adapterName);
-          const hasIncomingPersistentAdapter = Boolean(
-            persistentAdapter?.start && persistentAdapter.direction !== 'outgoing',
-          );
           let claimedLock = false;
           if (hasIncomingPersistentAdapter) {
             const claim = await claimCliBridgeLock(
@@ -256,15 +276,27 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
               persistent.adapterName,
               epoch,
             );
-            if (claim === 'stale') return registry.getErrors();
-            if (claim === 'acquired') {
+            if (claim.status === 'stale') return registry.getErrors();
+            if (claim.status === 'acquired') {
               claimedLock = true;
-            } else {
+            } else if (claim.status === 'busy') {
               log('persistent-bridge-delegated', {
                 adapter: persistent.adapterName,
                 mode: config.bridge.mode ?? 'cli',
                 daemonRunning: true,
+                pid: claim.pid,
               });
+              await startOtherAdapters();
+            } else {
+              log(
+                'persistent-bridge-lock-failed',
+                {
+                  adapter: persistent.adapterName,
+                  mode: config.bridge.mode ?? 'cli',
+                },
+                'ERROR',
+              );
+              extraErrors.push({ adapter: persistent.adapterName, error: claim.error });
               await startOtherAdapters();
             }
           }
@@ -291,7 +323,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         }
       }
 
-      const errors = registry.getErrors();
+      const errors = [...registry.getErrors(), ...extraErrors];
       lastError = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || undefined;
       connectedAt = errors.length === 0 ? new Date().toISOString() : undefined;
       adapterStates = adapterStatesForRegistry(config, errors, connectedAt);
@@ -828,12 +860,35 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         daemonRunning: persistent.lock.running,
         ...(persistent.lock.unknown ? { lockUnknown: true } : {}),
       });
+      if (persistent.lock.unknown) {
+        const unknownErr = `Bridge lock state is unreadable; refusing to start "${adapter}" listener.`;
+        adapterStates = {
+          ...adapterStates,
+          [adapter]: {
+            state: 'error',
+            updatedAt: new Date().toISOString(),
+            error: unknownErr,
+          },
+        };
+        return { ok: false, error: unknownErr };
+      }
       return { ok: true };
     }
     if (config) {
       sessionCwd = targetCwd;
       registry.loadRoutes(config);
-      await registry.ensureAdapter(adapter, config, sessionCwd);
+      const ensureError = await registry.ensureAdapter(adapter, config, sessionCwd);
+      if (ensureError) {
+        adapterStates = {
+          ...adapterStates,
+          [adapter]: {
+            state: 'error',
+            updatedAt: new Date().toISOString(),
+            error: ensureError,
+          },
+        };
+        return { ok: false, error: ensureError };
+      }
     }
     const loaded = registry.getAdapter(adapter);
     if (!loaded) {
@@ -852,16 +907,29 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         persistent.adapterName,
         epoch,
       );
-      if (claim === 'stale') {
+      if (claim.status === 'stale') {
         return { ok: false, error: 'pi-channels session is shutting down.' };
       }
-      if (claim === 'busy') {
+      if (claim.status === 'busy') {
         log('persistent-bridge-delegated', {
           adapter,
           reason: 'ensure-listening',
           daemonRunning: true,
+          pid: claim.pid,
         });
         return { ok: true };
+      }
+      if (claim.status === 'error') {
+        log('persistent-bridge-lock-failed', { adapter, reason: 'ensure-listening' }, 'ERROR');
+        adapterStates = {
+          ...adapterStates,
+          [adapter]: {
+            state: 'error',
+            updatedAt: new Date().toISOString(),
+            error: claim.error,
+          },
+        };
+        return { ok: false, error: claim.error };
       }
       claimedEnsureLock = true;
     }
@@ -876,7 +944,9 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
       if (claimedEnsureLock) await releaseCliBridgeLock();
       throw error;
     }
-    const error = registry.getErrors().find((item) => item.adapter === adapter);
+    const error = registry
+      .getErrors()
+      .find((item) => item.adapter === adapter && item.error.startsWith('Failed to start:'));
     if (claimedEnsureLock && error) {
       await releaseCliBridgeLock();
     }
