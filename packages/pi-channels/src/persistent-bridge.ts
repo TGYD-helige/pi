@@ -108,6 +108,7 @@ export interface PersistentBridgeStats {
 }
 
 type QueuedDelivery = {
+  admissionSeq: number;
   deliveryKey: string;
   chatId: string;
   sessionId: string;
@@ -204,6 +205,7 @@ export class PersistentFeishuBridge {
   private running = false;
   private activeCount = 0;
   private duplicatesSkipped = 0;
+  private nextAdmissionSeq = 0;
   // Keyed by normalized sessionFile path so concurrent turns never write the same .jsonl file.
   private readonly sessions = new Map<string, WorkerSessionState>();
   private readonly resets = new Map<string, Promise<void>>();
@@ -226,6 +228,14 @@ export class PersistentFeishuBridge {
     if (options.checkProcessAlive) this.checkProcessAlive = options.checkProcessAlive;
 
     const cfg = options.bridgeConfig ?? {};
+    if (
+      cfg.maxConcurrent !== undefined &&
+      (!Number.isInteger(cfg.maxConcurrent) || cfg.maxConcurrent < 1)
+    ) {
+      throw new Error(
+        `Invalid bridge.maxConcurrent (${String(cfg.maxConcurrent)}): expected a positive integer.`,
+      );
+    }
     this.config = {
       timeoutMs: cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxQueuePerSender: cfg.maxQueuePerSender ?? DEFAULT_MAX_QUEUE_PER_SENDER,
@@ -704,6 +714,7 @@ export class PersistentFeishuBridge {
     }
 
     session.queue.push({
+      admissionSeq: ++this.nextAdmissionSeq,
       deliveryKey: dedup.key,
       chatId,
       sessionId: admission.sessionId,
@@ -912,8 +923,7 @@ export class PersistentFeishuBridge {
       }
       if (freshRoute && resolve(freshRoute.sessionFile) !== sessionKey) {
         // Move `queued` and all other pending messages for the same sender/chat together in one
-        // synchronous batch so newer messages admitted directly to the fresh session cannot jump
-        // ahead of older queued turns while state updates are in flight.
+        // synchronous batch and merge into the destination queue by admission order.
         const batch: QueuedDelivery[] = [queued];
         const remaining: QueuedDelivery[] = [];
         for (const item of session.queue.splice(0)) {
@@ -931,10 +941,15 @@ export class PersistentFeishuBridge {
         }
 
         rerouteSessionKey = resolve(freshRoute.sessionFile);
-        this.getSession(rerouteSessionKey).queue.unshift(...batch);
+        this.mergeQueueByAdmissionOrder(this.getSession(rerouteSessionKey).queue, batch);
         rerouted = true;
         await this.updateDeliveryRoutes(batch, freshRoute.sessionId, freshRoute.sessionFile);
         return;
+      }
+
+      if (freshRoute && freshRoute.sessionId !== queued.sessionId) {
+        queued.sessionId = freshRoute.sessionId;
+        await this.updateDeliveryRoutes([queued], freshRoute.sessionId, queued.sessionFile);
       }
 
       await this.markDeliveryStatus(queued.deliveryKey, 'running').catch(() => undefined);
@@ -1092,9 +1107,9 @@ export class PersistentFeishuBridge {
     }
 
     const freshSessionKey = resolve(freshSessionFile);
-    // Prepend the entire moved batch in original FIFO order ahead of any message admitted directly
-    // to `freshSessionKey` right after the binding switched.
-    this.getSession(freshSessionKey).queue.unshift(...moved);
+    // Merge the moved batch into `freshSessionKey` by admission order so older turns run ahead of
+    // newer turns admitted directly to `freshSessionKey`, without jumping ahead of even older items.
+    this.mergeQueueByAdmissionOrder(this.getSession(freshSessionKey).queue, moved);
     await this.updateDeliveryRoutes(moved, freshSessionId, freshSessionFile);
     if (this.running) {
       this.track(this.processNext(freshSessionKey));
@@ -1137,6 +1152,12 @@ export class PersistentFeishuBridge {
     } catch {
       return null;
     }
+  }
+
+  private mergeQueueByAdmissionOrder(queue: QueuedDelivery[], incoming: QueuedDelivery[]): void {
+    if (incoming.length === 0) return;
+    queue.push(...incoming);
+    queue.sort((a, b) => a.admissionSeq - b.admissionSeq);
   }
 
   private drainWaiting(): void {

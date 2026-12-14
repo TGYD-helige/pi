@@ -69,6 +69,7 @@ export interface BridgeLockHandle {
 export interface BridgeLockInspection {
   running: boolean;
   stale: boolean;
+  unknown?: boolean;
   metadata?: BridgeLockMetadata;
 }
 
@@ -450,6 +451,9 @@ export async function inspectBridgeLock(
   const result = await readLockMetadata(lockPath);
   if (result.status === 'missing') {
     return { running: false, stale: false };
+  }
+  if (result.status === 'unreadable') {
+    return { running: false, stale: false, unknown: true };
   }
   if (result.status !== 'valid') {
     return { running: false, stale: result.status === 'corrupt' };
@@ -901,14 +905,38 @@ export async function reapOrphanedWorkers(
         ? parsed.processIdentity
         : undefined;
 
+    const pidAlive = () => checkAlive(pid);
+    const groupAlive = () =>
+      process.platform !== 'win32' && pgid !== undefined && isProcessGroupAlive(pgid);
+
     // Never signal a PID without a verified process identity match; the OS may have reused the PID.
+    // If the worker or its process group may still be alive, retain the record and refuse startup.
     if (!expectedIdentity) {
+      if (pidAlive() || groupAlive()) {
+        throw new Error(
+          `Orphaned worker lock "${entry}" (pid ${pid}) has no verifiable process identity while still alive; refusing to start.`,
+        );
+      }
       await rm(lockPath, { force: true }).catch(() => undefined);
       continue;
     }
 
     const currentIdentity = await getProcessIdentity(pid);
-    if (!currentIdentity || currentIdentity !== expectedIdentity) {
+    if (!currentIdentity) {
+      if (pidAlive() || groupAlive()) {
+        throw new Error(
+          `Orphaned worker lock "${entry}" (pid ${pid}) may still be alive, but its process identity could not be verified; refusing to start.`,
+        );
+      }
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
+    }
+    if (currentIdentity !== expectedIdentity) {
+      if (pgid !== undefined && pgid !== pid && groupAlive()) {
+        throw new Error(
+          `Orphaned worker lock "${entry}" (pid ${pid}) has a mismatched process identity while process group ${pgid} is still alive; refusing to start.`,
+        );
+      }
       await rm(lockPath, { force: true }).catch(() => undefined);
       continue;
     }
@@ -1033,17 +1061,28 @@ export class PersistentFeishuStateStore {
    * Execute an atomic read-modify-write transaction serialized across both in-process
    * concurrent callers and sibling processes (such as CLI `/channel bridge bind`).
    */
-  update<T>(mutator: (state: PersistentBridgeState) => T | Promise<T>): Promise<T> {
+  update<T>(
+    mutator: (state: PersistentBridgeState) => T | Promise<T>,
+    options?: { persist?: boolean },
+  ): Promise<T> {
     const run = this.queue.then(async () => {
       const release = await acquireShortFileLock(this.lockPath);
       try {
         const state = await readStateFile(this.statePath);
         const result = await mutator(state);
-        pruneDeliveries(state);
-        await writeAtomicJson(this.statePath, state);
+        if (options?.persist !== false) {
+          pruneDeliveries(state);
+          await writeAtomicJson(this.statePath, state);
+        }
         return result;
       } finally {
-        await release();
+        try {
+          await release();
+        } catch (releaseError) {
+          console.error('[pi-channels] persistent_state_lock_release_failed', {
+            code: (releaseError as NodeJS.ErrnoException)?.code ?? 'unknown',
+          });
+        }
       }
     });
     this.queue = run.then(
@@ -1141,27 +1180,30 @@ export class PersistentFeishuStateStore {
     sessionFile: string;
   }): Promise<boolean> {
     const targetFile = resolve(options.sessionFile);
-    return this.update(async (state) => {
-      if (options.boundKey) {
-        const current = state.bindings[options.boundKey];
-        const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
-        if (
-          current?.bridgeOwned !== true ||
-          currentRevision !== options.expectedRevision ||
-          resolve(current.sessionFile) !== targetFile
-        ) {
+    return this.update(
+      async (state) => {
+        if (options.boundKey) {
+          const current = state.bindings[options.boundKey];
+          const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
+          if (
+            current?.bridgeOwned !== true ||
+            currentRevision !== options.expectedRevision ||
+            resolve(current.sessionFile) !== targetFile
+          ) {
+            return false;
+          }
+        }
+        // Never delete a file if any operator-owned binding currently references it.
+        const referencedByOperator = Object.values(state.bindings).some(
+          (b) => !b.bridgeOwned && resolve(b.sessionFile) === targetFile,
+        );
+        if (referencedByOperator) {
           return false;
         }
-      }
-      // Never delete a file if any operator-owned binding currently references it.
-      const referencedByOperator = Object.values(state.bindings).some(
-        (b) => !b.bridgeOwned && resolve(b.sessionFile) === targetFile,
-      );
-      if (referencedByOperator) {
-        return false;
-      }
-      await rm(targetFile, { force: true });
-      return true;
-    });
+        await rm(targetFile, { force: true });
+        return true;
+      },
+      { persist: false },
+    );
   }
 }

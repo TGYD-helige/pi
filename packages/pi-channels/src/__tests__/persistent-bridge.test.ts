@@ -31,6 +31,7 @@ import {
   PersistentFeishuStateStore,
   persistentLockFilePath,
   persistentStateFilePath,
+  reapOrphanedWorkers,
   recordActiveWorker,
 } from '../persistent-state.js';
 import type {
@@ -1284,49 +1285,46 @@ describe('PersistentFeishuBridge', () => {
     const stateDir = makeTempDir('pi-channels-orphan-reap-');
     const orphanSessionFile = join(cwd, 'orphan-session.jsonl');
 
-    const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
-      detached: process.platform !== 'win32',
-      stdio: 'ignore',
-    });
-    const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
-      detached: process.platform !== 'win32',
-      stdio: 'ignore',
-    });
-    const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
-      detached: process.platform !== 'win32',
-      stdio: 'ignore',
-    });
-    const orphanPid = orphan.pid;
-    const siblingPid = sibling.pid;
-    const unrelatedPid = unrelated.pid;
-    expect(typeof orphanPid).toBe('number');
-    expect(orphanPid).toBeGreaterThan(1);
-    expect(typeof siblingPid).toBe('number');
-    expect(siblingPid).toBeGreaterThan(1);
-    expect(typeof unrelatedPid).toBe('number');
-    expect(unrelatedPid).toBeGreaterThan(1);
-
+    const spawnedPids: number[] = [];
     try {
+      const spawnIdleChild = (): number => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
+          detached: process.platform !== 'win32',
+          stdio: 'ignore',
+        });
+        const pid = child.pid;
+        if (typeof pid === 'number' && pid > 1) {
+          spawnedPids.push(pid);
+        }
+        expect(typeof pid).toBe('number');
+        expect(pid).toBeGreaterThan(1);
+        return pid!;
+      };
+
+      const orphanPid = spawnIdleChild();
+      const siblingPid = spawnIdleChild();
+      const unrelatedPid = spawnIdleChild();
+
       const workerLock = await recordActiveWorker({
         stateDir,
         adapterName: 'feishu',
-        pid: orphanPid!,
-        ...(process.platform !== 'win32' ? { pgid: orphanPid! } : {}),
+        pid: orphanPid,
+        ...(process.platform !== 'win32' ? { pgid: orphanPid } : {}),
         sessionFile: orphanSessionFile,
       });
       const siblingLock = await recordActiveWorker({
         stateDir,
         adapterName: 'feishu-ops',
-        pid: siblingPid!,
-        ...(process.platform !== 'win32' ? { pgid: siblingPid! } : {}),
+        pid: siblingPid,
+        ...(process.platform !== 'win32' ? { pgid: siblingPid } : {}),
         sessionFile: join(cwd, 'sibling-session.jsonl'),
       });
       // Simulate OS PID reuse: lock points at `unrelatedPid` but with a mismatched processIdentity.
       const reusedLock = await recordActiveWorker({
         stateDir,
         adapterName: 'feishu',
-        pid: unrelatedPid!,
-        ...(process.platform !== 'win32' ? { pgid: unrelatedPid! } : {}),
+        pid: unrelatedPid,
+        ...(process.platform !== 'win32' ? { pgid: unrelatedPid } : {}),
         processIdentity: 'posix:Mon Jan 01 00:00:00 2000 /usr/bin/old-worker',
         sessionFile: join(cwd, 'reused-pid-session.jsonl'),
       });
@@ -1334,9 +1332,18 @@ describe('PersistentFeishuBridge', () => {
       expect(existsSync(workerLock)).toBe(true);
       expect(existsSync(siblingLock)).toBe(true);
       expect(existsSync(reusedLock)).toBe(true);
-      expect(isProcessAlive(orphanPid!)).toBe(true);
-      expect(isProcessAlive(siblingPid!)).toBe(true);
-      expect(isProcessAlive(unrelatedPid!)).toBe(true);
+      expect(isProcessAlive(orphanPid)).toBe(true);
+      expect(isProcessAlive(siblingPid)).toBe(true);
+      expect(isProcessAlive(unrelatedPid)).toBe(true);
+
+      // Failed identity lookup while worker is still alive must retain the lock and refuse startup.
+      await expect(
+        reapOrphanedWorkers(stateDir, 'feishu', {
+          getProcessIdentity: async () => null,
+        }),
+      ).rejects.toThrow(/process identity could not be verified/i);
+      expect(existsSync(workerLock)).toBe(true);
+      expect(isProcessAlive(orphanPid)).toBe(true);
 
       const feishu = createFakeFeishuAdapter();
       const events: string[] = [];
@@ -1352,21 +1359,21 @@ describe('PersistentFeishuBridge', () => {
 
       await bridge.start();
       try {
-        expect(isProcessAlive(orphanPid!)).toBe(false);
+        expect(isProcessAlive(orphanPid)).toBe(false);
         expect(existsSync(workerLock)).toBe(false);
         // Sibling adapter's worker and lock must not be touched by `feishu` startup.
-        expect(isProcessAlive(siblingPid!)).toBe(true);
+        expect(isProcessAlive(siblingPid)).toBe(true);
         expect(existsSync(siblingLock)).toBe(true);
         // Unrelated live process with mismatched identity must NOT be killed, while stale lock is cleaned.
-        expect(isProcessAlive(unrelatedPid!)).toBe(true);
+        expect(isProcessAlive(unrelatedPid)).toBe(true);
         expect(existsSync(reusedLock)).toBe(false);
         expect(events).toContain('persistent-bridge-reaped-orphaned-workers');
       } finally {
         await bridge.stop();
       }
     } finally {
-      for (const pid of [orphanPid, siblingPid, unrelatedPid]) {
-        if (pid && isProcessAlive(pid)) {
+      for (const pid of spawnedPids) {
+        if (isProcessAlive(pid)) {
           try {
             if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
             else process.kill(pid, 'SIGKILL');
@@ -1375,6 +1382,23 @@ describe('PersistentFeishuBridge', () => {
           }
         }
       }
+    }
+  });
+
+  it('rejects nonpositive or noninteger bridge.maxConcurrent', () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-bad-concurrency-');
+    const feishu = createFakeFeishuAdapter();
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      expect(
+        () =>
+          new PersistentFeishuBridge({
+            cwd,
+            stateDir,
+            adapter: feishu.adapter,
+            bridgeConfig: { maxConcurrent: bad },
+          }),
+      ).toThrow(/Invalid bridge\.maxConcurrent/);
     }
   });
 });

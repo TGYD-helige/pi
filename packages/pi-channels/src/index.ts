@@ -134,7 +134,8 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
     const adapterName = config?.bridge?.persistentAdapter?.trim() || 'feishu';
     const stateDir = defaultPersistentStateDir(cwd, config?.bridge?.stateDir, { projectTrusted });
     const lock = await inspectBridgeLock(stateDir, adapterName);
-    const delegated = config?.bridge?.mode === 'persistent' || lock.running;
+    const delegated =
+      config?.bridge?.mode === 'persistent' || lock.running || lock.unknown === true;
     return { adapterName, stateDir, lock, delegated };
   }
 
@@ -181,6 +182,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             adapter: persistent.adapterName,
             mode: config.bridge.mode ?? 'cli',
             daemonRunning: persistent.lock.running,
+            ...(persistent.lock.unknown ? { lockUnknown: true } : {}),
             ...(persistent.lock.metadata?.pid ? { pid: persistent.lock.metadata.pid } : {}),
           });
           let startedOther = false;
@@ -344,7 +346,9 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
             `Persistent mode (${persistent.adapterName}): ${
               persistent.lock.running
                 ? `running (pid ${persistent.lock.metadata?.pid ?? 'unknown'})`
-                : 'stopped'
+                : persistent.lock.unknown
+                  ? 'unknown (lock unreadable)'
+                  : 'stopped'
             }`,
           );
           if (persisted) {
@@ -725,6 +729,7 @@ export default function piChannelsExtension(pi: ExtensionAPI): void {
         adapter,
         reason: 'ensure-listening',
         daemonRunning: persistent.lock.running,
+        ...(persistent.lock.unknown ? { lockUnknown: true } : {}),
       });
       return { ok: true };
     }
