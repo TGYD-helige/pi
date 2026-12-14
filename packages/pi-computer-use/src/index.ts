@@ -220,23 +220,34 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     signal?: AbortSignal,
   ): Promise<{ allowed: boolean; errorResult?: ReturnType<typeof agentToolErrorResult> }> {
+    const originSession = sessionAbortController;
+    const isSameSession = () =>
+      originSession !== undefined &&
+      originSession === sessionAbortController &&
+      !originSession.signal.aborted;
+    const confirmSignal =
+      originSession && signal
+        ? AbortSignal.any([originSession.signal, signal])
+        : (originSession?.signal ?? signal);
+
     const needsAuthPolicy =
       toolName === 'launch_app' ||
       toolName === 'start_recording' ||
       toolName === 'run_script' ||
       HIGH_RISK_TOOLS.has(toolName) ||
       (toolName === 'install_extension' && params.confirm === true);
-    if (!needsAuthPolicy) return { allowed: true };
+    if (!needsAuthPolicy) return { allowed: isSameSession() };
 
     let authConfig: ComputerUseConfig;
     try {
       authConfig = await loadAuthorizationConfigAsync({
         cwd: ctx.cwd,
         projectTrusted: isProjectTrusted(ctx),
-        ...(signal ? { signal } : {}),
+        ...(confirmSignal ? { signal: confirmSignal } : {}),
       });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (!isSameSession()) return { allowed: false };
       console.error(
         `[pi-computer-use] authorization settings load failed (category=${classifyError(error).errorCategory})`,
       );
@@ -249,6 +260,23 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         }),
       };
     }
+
+    if (!isSameSession()) return { allowed: false };
+
+    const confirmOptions = confirmSignal ? { signal: confirmSignal } : undefined;
+    const awaitConfirmation = async (title: string, message: string): Promise<boolean> => {
+      try {
+        const approved = await waitForPromise(
+          ctx.ui.confirm(title, message, confirmOptions),
+          confirmSignal,
+        );
+        return approved && !signal?.aborted && isSameSession();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (!isSameSession()) return false;
+        throw error;
+      }
+    };
 
     const requestedRecordingDir = params.output_dir;
     if (toolName === 'launch_app' && authConfig.confirmAppLaunch !== false) {
@@ -266,28 +294,17 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       );
       if (approvedLaunchApprovalKeys.has(approvalKey)) return { allowed: true };
       if (!ctx.hasUI) return { allowed: false };
-      const sessionBefore = sessionAbortController;
-      const approved = await waitForPromise(
-        ctx.ui.confirm(
-          'Allow computer use?',
-          `Allow pi-computer-use to launch and control ${target} for this session?`,
-        ),
-        signal,
+      const approved = await awaitConfirmation(
+        'Allow computer use?',
+        `Allow pi-computer-use to launch and control ${target} for this session?`,
       );
-      if (
-        signal?.aborted ||
-        sessionBefore !== sessionAbortController ||
-        sessionBefore?.signal.aborted
-      ) {
-        return { allowed: false };
-      }
       if (approved) approvedLaunchApprovalKeys.add(approvalKey);
       return { allowed: approved };
     }
 
     if (toolName === 'start_recording') {
       const outputDir = await approvedRecordingDir(requestedRecordingDir, ctx.cwd);
-      if (!outputDir) return { allowed: false };
+      if (!outputDir || !isSameSession()) return { allowed: false };
       params.output_dir = outputDir;
     }
 
@@ -299,23 +316,22 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         authConfig.confirmDangerousActions !== false)
     ) {
       if (!ctx.hasUI) return { allowed: false };
-      const approved = await waitForPromise(
-        ctx.ui.confirm(
-          'Confirm high-risk computer action',
-          `Allow ${toolName} with arguments ${JSON.stringify(params)}?`,
-        ),
-        signal,
+      const approved = await awaitConfirmation(
+        'Confirm high-risk computer action',
+        `Allow ${toolName} with arguments ${JSON.stringify(params)}?`,
       );
-      if (!approved || signal?.aborted) return { allowed: false };
+      if (!approved) return { allowed: false };
       if (toolName === 'start_recording') {
         const outputDir = await approvedRecordingDir(requestedRecordingDir, ctx.cwd);
-        if (!outputDir || outputDir !== params.output_dir) return { allowed: false };
+        if (!outputDir || outputDir !== params.output_dir || !isSameSession()) {
+          return { allowed: false };
+        }
         params.output_dir = outputDir;
       }
       return { allowed: true };
     }
 
-    return { allowed: true };
+    return { allowed: isSameSession() };
   }
 
   function formatGroupList(): string {
@@ -515,7 +531,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 'Continue computer_use_list_sessions with a nonempty next_cursor from an untruncated page. If sessions were truncated, repeat that page with a smaller limit.',
               ],
             }
-          : {}),
+          : originalName === 'get_window_state'
+            ? {
+                promptGuidelines: [
+                  'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.',
+                ],
+              }
+            : {}),
         parameters: Type.Unsafe(sanitizeSchemaFormats(tool.inputSchema) as object),
         async execute(
           _toolCallId: string,

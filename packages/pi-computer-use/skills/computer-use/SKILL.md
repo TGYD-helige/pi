@@ -16,7 +16,7 @@ Choose the least disruptive action level that can complete the task:
 1. **Level 4 — Silent background**: read accessibility state or invoke background-capable actions without restoring windows, taking focus, or using physical input.
 2. **Level 3 — Background window restore**: restore a minimized window without taking foreground focus only when the step requires it visible, and minimize it again when done unless the user interacted with it.
 3. **Level 2 — Foreground focus**: bring an app forward (`bring_to_front`) only when background delivery is insufficient, and explain the focus change first.
-4. **Level 1 — Physical / system input**: foreground pointer/keyboard takeover (`delivery_mode:"foreground"` or `escalate_session`) interrupts the user's own input and requires an explicit handover or session approval. In unattended, scheduled, or subagent runs where nobody can be asked, restrict actions to Levels 3 and 4 unless the task explicitly authorizes higher disruption.
+4. **Level 1 — Physical / system input**: any action that moves the user's real OS pointer or sends physical foreground input—including `scope:"desktop"` pointer/keyboard calls (such as desktop `move_cursor`, clicks, or keystrokes), `delivery_mode:"foreground"`, or session escalation (`escalate_session`, where exposed by the Driver)—interrupts the user's own input and requires an explicit handover. A previous `launch_app` approval does not authorize a new physical-input handover. In unattended, scheduled, or subagent runs where nobody can be asked, restrict actions to Levels 3 and 4 unless the task explicitly authorizes higher disruption.
 
 ## Working alongside the user
 

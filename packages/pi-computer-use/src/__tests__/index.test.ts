@@ -2223,6 +2223,7 @@ describe('computerUseExtension', () => {
     expect(mockCtx.ui.confirm).toHaveBeenCalledWith(
       'Allow computer use?',
       expect.stringContaining('com.apple.TextEdit'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -2936,6 +2937,54 @@ describe('computerUseExtension', () => {
     expect(malformed.isError).toBe(true);
     expect(malformed.content[0]!.text).toContain('configuration_error');
     expect(driverCalls).toEqual([]);
+  });
+
+  it('rejects a stale kill_app confirmation across session replacement and forwards AbortSignal to ctx.ui.confirm', async () => {
+    await start({ confirmDangerousActions: true });
+    const driverCalls: string[] = [];
+    mockCallTool = async (name) => {
+      driverCalls.push(name);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    };
+
+    let resolveConfirm!: (value: boolean) => void;
+    let markPromptShown!: () => void;
+    let capturedOpts: { signal?: AbortSignal } | undefined;
+    const promptShown = new Promise<void>((resolve) => {
+      markPromptShown = resolve;
+    });
+    mockCtx.ui.confirm = vi.fn(
+      (_title: string, _msg: string, opts?: { signal?: AbortSignal }) =>
+        new Promise<boolean>((resolve) => {
+          capturedOpts = opts;
+          resolveConfirm = resolve;
+          markPromptShown();
+        }),
+    );
+
+    const caller = new AbortController();
+    const pendingKill = tools
+      .get('computer_use_kill_app')!
+      .execute('c1', { pid: 123 }, caller.signal, undefined, mockCtx) as Promise<{
+      isError?: boolean;
+    }>;
+    await promptShown;
+    expect(capturedOpts?.signal).toBeInstanceOf(AbortSignal);
+    expect(capturedOpts?.signal?.aborted).toBe(false);
+
+    // Replace the session while the confirmation dialog is still open and caller signal is live.
+    for (const handler of handlers.session_shutdown ?? []) await handler({}, mockCtx);
+    expect(capturedOpts?.signal?.aborted).toBe(true);
+    for (const handler of handlers.session_start ?? []) await handler({}, mockCtx);
+
+    resolveConfirm(true);
+    const result = await pendingKill;
+    expect(result.isError).toBe(true);
+    expect(driverCalls).toEqual([]);
+
+    // Core get_window_state surfaces shared-desktop guidance once.
+    const getWindowState = tools.get('computer_use_get_window_state');
+    expect(getWindowState?.promptGuidelines?.join(' ')).toContain('Prefer background actions');
   });
 });
 
