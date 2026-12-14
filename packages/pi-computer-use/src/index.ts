@@ -47,6 +47,24 @@ export { loadConfigFromFile, resolveConfig };
 
 const TOOL_PREFIX = 'computer_use_';
 
+const SHARED_DESKTOP_GUIDELINE =
+  'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.';
+
+const SHARED_DESKTOP_GUIDELINE_TOOLS = new Set([
+  'get_window_state',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'type_text',
+  'press_key',
+  'hotkey',
+  'set_value',
+  'scroll',
+  'bring_to_front',
+  'move_cursor',
+]);
+
 const OPTIONAL_EXTENSION_HINTS: Record<string, string> = {
   parse_visual_regions:
     'Requires optional Perception. If not_installed, use accessibility/browser state or screenshot reasoning, or consult computer_use_install_extension.',
@@ -531,11 +549,9 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 'Continue computer_use_list_sessions with a nonempty next_cursor from an untruncated page. If sessions were truncated, repeat that page with a smaller limit.',
               ],
             }
-          : originalName === 'get_window_state'
+          : SHARED_DESKTOP_GUIDELINE_TOOLS.has(originalName)
             ? {
-                promptGuidelines: [
-                  'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.',
-                ],
+                promptGuidelines: [SHARED_DESKTOP_GUIDELINE],
               }
             : {}),
         parameters: Type.Unsafe(sanitizeSchemaFormats(tool.inputSchema) as object),

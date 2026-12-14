@@ -278,6 +278,8 @@ interface RegisteredTool {
   exposure?: string;
   name: string;
   description: string;
+  promptSnippet?: string;
+  promptGuidelines?: readonly string[];
   parameters?: { properties?: Record<string, unknown> };
   execute: (
     id: string,
@@ -2982,9 +2984,12 @@ describe('computerUseExtension', () => {
     expect(result.isError).toBe(true);
     expect(driverCalls).toEqual([]);
 
-    // Core get_window_state surfaces shared-desktop guidance once.
-    const getWindowState = tools.get('computer_use_get_window_state');
-    expect(getWindowState?.promptGuidelines?.join(' ')).toContain('Prefer background actions');
+    // Core observation and input tools share the identical shared-desktop guideline so lazy single-tool selection sees it and Pi deduplicates it across core/full sets.
+    const getWindowStateGuidelines = tools.get('computer_use_get_window_state')?.promptGuidelines;
+    const clickGuidelines = tools.get('computer_use_click')?.promptGuidelines;
+    expect(getWindowStateGuidelines).toHaveLength(1);
+    expect(clickGuidelines).toEqual(getWindowStateGuidelines);
+    expect(clickGuidelines?.[0]).toContain('Prefer background actions');
   });
 });
 
