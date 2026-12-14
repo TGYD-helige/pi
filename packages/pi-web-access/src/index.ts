@@ -108,7 +108,8 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
     const hasSearch =
       !('error' in searchResolved) &&
       (Boolean(searchResolved.apiKey) ||
-        (searchResolved.id === 'parallel' && settings.search?.provider === 'parallel'));
+        ((searchResolved.id === 'parallel' || searchResolved.id === 'keenable') &&
+          settings.search?.provider === searchResolved.id));
     const hasFetch = Boolean(settings.fetch?.provider) || Boolean(settings.fetch?.summary);
 
     if (hasSearch) {

@@ -7,6 +7,7 @@ import { DashscopeProvider } from './dashscope.js';
 import { DeepSeekProvider } from './deepseek.js';
 import { FirecrawlProvider } from './firecrawl.js';
 import { GeminiProvider } from './gemini.js';
+import { KeenableProvider } from './keenable.js';
 import { KimiProvider } from './kimi.js';
 import { MimoProvider } from './mimo.js';
 import { OpenAIProvider } from './openai.js';
@@ -35,6 +36,7 @@ export { BaseProvider, getEnvironmentContext, SEARCH_SYSTEM_PROMPT } from './bas
 const providers: WebProvider[] = [
   new CloudflareProvider(),
   new ParallelProvider(),
+  new KeenableProvider(),
   new TavilyProvider(),
   new BraveProvider(),
   new FirecrawlProvider(),

@@ -151,6 +151,7 @@ export default function memoryExtension(
 
       if (config.extractionModel && store) {
         extractionRunner = createExtractionRunner({
+          guidanceFile: config.dreaming?.guidanceFile,
           store,
           modelConfig: config.extractionModel,
           interval: config.extractionInterval,
