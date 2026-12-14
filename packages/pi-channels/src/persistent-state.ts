@@ -1,9 +1,13 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, readlinkSync } from 'node:fs';
 import { chmod, link, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { hostname as osHostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
+
+const execFileAsync = promisify(execFile);
 
 export const PERSISTENT_STATE_VERSION = 1;
 export const MAX_PERSISTED_DELIVERIES = 2_000;
@@ -71,6 +75,7 @@ export interface BridgeLockInspection {
 export interface ActiveWorkerMetadata {
   pid: number;
   pgid?: number;
+  processIdentity?: string;
   sessionFile: string;
   adapterName: string;
   startedAt: string;
@@ -675,6 +680,64 @@ export async function acquireBridgeLock(options: {
 const DEFAULT_ORPHAN_REAP_GRACE_MS = 2_000;
 const ORPHAN_REAP_KILL_WAIT_MS = 1_000;
 const ORPHAN_REAP_POLL_MS = 50;
+const PROCESS_IDENTITY_TIMEOUT_MS = 1_000;
+
+/**
+ * Return a stable OS-level identity token for `pid` (start time + executable where available)
+ * so orphan reaping never signals an unrelated process that reused a dead worker's PID.
+ */
+export async function readProcessIdentity(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (process.platform === 'linux') {
+    try {
+      const statRaw = await readFile(`/proc/${pid}/stat`, 'utf-8');
+      const closeParen = statRaw.lastIndexOf(')');
+      if (closeParen === -1) return null;
+      const fields = statRaw
+        .slice(closeParen + 1)
+        .trim()
+        .split(/\s+/);
+      // Field 22 in /proc/<pid>/stat (index 19 after ')') is starttime in clock ticks since boot.
+      const startTicks = fields[19];
+      if (!startTicks) return null;
+      return `linux:${startTicks}`;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform !== 'win32') {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,comm=', '-p', String(pid)], {
+        timeout: PROCESS_IDENTITY_TIMEOUT_MS,
+        encoding: 'utf-8',
+        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+      });
+      const normalized = stdout.trim().replace(/\s+/g, ' ');
+      return normalized ? `posix:${normalized}` : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('O')`,
+      ],
+      {
+        timeout: PROCESS_IDENTITY_TIMEOUT_MS * 2,
+        encoding: 'utf-8',
+      },
+    );
+    const normalized = stdout.trim();
+    return normalized ? `win32:${normalized}` : null;
+  } catch {
+    return null;
+  }
+}
 
 function isProcessGroupAlive(pgid: number): boolean {
   if (!Number.isInteger(pgid) || pgid <= 1) return false;
@@ -686,16 +749,24 @@ function isProcessGroupAlive(pgid: number): boolean {
   }
 }
 
-function signalWorker(pid: number, pgid: number | undefined, signal: NodeJS.Signals): void {
+function signalWorker(
+  pid: number,
+  pgid: number | undefined,
+  signal: NodeJS.Signals,
+  target: 'leader' | 'pgid',
+): void {
   if (process.platform !== 'win32' && pgid && pgid > 1 && pgid !== process.pid) {
     try {
       process.kill(-pgid, signal);
-      return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ESRCH') {
-        // Fall through to direct PID signal if signaling the group failed.
+        throw error;
       }
     }
+    return;
+  }
+  if (target === 'pgid') {
+    return;
   }
   if (pid > 1 && pid !== process.pid) {
     try {
@@ -713,13 +784,17 @@ export async function recordActiveWorker(options: {
   adapterName?: string;
   pid: number;
   pgid?: number;
+  processIdentity?: string;
   sessionFile: string;
 }): Promise<string> {
   const adapterName = options.adapterName ?? 'feishu';
   const lockPath = activeWorkerLockPath(options.stateDir, adapterName, options.sessionFile);
+  const processIdentity =
+    options.processIdentity ?? (await readProcessIdentity(options.pid)) ?? undefined;
   const metadata: ActiveWorkerMetadata = {
     pid: options.pid,
     ...(typeof options.pgid === 'number' && options.pgid > 1 ? { pgid: options.pgid } : {}),
+    ...(processIdentity ? { processIdentity } : {}),
     sessionFile: resolve(options.sessionFile),
     adapterName,
     startedAt: new Date().toISOString(),
@@ -750,6 +825,7 @@ export async function reapOrphanedWorkers(
   options?: {
     graceMs?: number;
     checkAlive?: (pid: number) => boolean;
+    getProcessIdentity?: (pid: number) => Promise<string | null>;
   },
 ): Promise<number> {
   const resolvedDir = resolve(stateDir);
@@ -765,6 +841,7 @@ export async function reapOrphanedWorkers(
 
   const prefix = workerLockPrefix(adapterName);
   const checkAlive = options?.checkAlive ?? isProcessAlive;
+  const getProcessIdentity = options?.getProcessIdentity ?? readProcessIdentity;
   const graceMs = options?.graceMs ?? DEFAULT_ORPHAN_REAP_GRACE_MS;
   let reaped = 0;
 
@@ -819,30 +896,53 @@ export async function reapOrphanedWorkers(
       typeof parsed.pgid === 'number' && Number.isInteger(parsed.pgid) && parsed.pgid > 1
         ? parsed.pgid
         : undefined;
-    const isAlive = (): boolean =>
-      checkAlive(pid) ||
-      (process.platform !== 'win32' && pgid !== undefined && isProcessGroupAlive(pgid));
+    const expectedIdentity =
+      typeof parsed.processIdentity === 'string' && parsed.processIdentity.trim()
+        ? parsed.processIdentity
+        : undefined;
 
-    if (!isAlive()) {
+    // Never signal a PID without a verified process identity match; the OS may have reused the PID.
+    if (!expectedIdentity) {
       await rm(lockPath, { force: true }).catch(() => undefined);
       continue;
     }
 
-    signalWorker(pid, pgid, 'SIGTERM');
-    const termDeadline = Date.now() + graceMs;
-    while (isAlive() && Date.now() < termDeadline) {
-      await new Promise((r) => setTimeout(r, ORPHAN_REAP_POLL_MS));
+    const currentIdentity = await getProcessIdentity(pid);
+    if (!currentIdentity || currentIdentity !== expectedIdentity) {
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
     }
 
-    if (isAlive()) {
-      signalWorker(pid, pgid, 'SIGKILL');
+    const getAliveState = async (): Promise<'leader' | 'pgid' | 'dead'> => {
+      if (checkAlive(pid)) {
+        const liveIdentity = await getProcessIdentity(pid);
+        return liveIdentity === expectedIdentity ? 'leader' : 'dead';
+      }
+      if (process.platform !== 'win32' && pgid !== undefined && isProcessGroupAlive(pgid)) {
+        return 'pgid';
+      }
+      return 'dead';
+    };
+
+    signalWorker(pid, pgid, 'SIGTERM', 'leader');
+    const termDeadline = Date.now() + graceMs;
+    let aliveState = await getAliveState();
+    while (aliveState !== 'dead' && Date.now() < termDeadline) {
+      await new Promise((r) => setTimeout(r, ORPHAN_REAP_POLL_MS));
+      aliveState = await getAliveState();
+    }
+
+    if (aliveState !== 'dead') {
+      signalWorker(pid, pgid, 'SIGKILL', aliveState);
       const killDeadline = Date.now() + ORPHAN_REAP_KILL_WAIT_MS;
-      while (isAlive() && Date.now() < killDeadline) {
+      aliveState = await getAliveState();
+      while (aliveState !== 'dead' && Date.now() < killDeadline) {
         await new Promise((r) => setTimeout(r, ORPHAN_REAP_POLL_MS));
+        aliveState = await getAliveState();
       }
     }
 
-    if (isAlive()) {
+    if (aliveState !== 'dead') {
       throw new Error(
         `Orphaned worker process ${pid} for "${adapterName}" did not exit after SIGKILL.`,
       );
@@ -1000,12 +1100,12 @@ export class PersistentFeishuStateStore {
     boundKey: string;
     expectedRevision: string;
     createFreshSession: (nonce: string) => { sessionId: string; sessionFile: string };
-  }): Promise<boolean> {
+  }): Promise<{ applied: true; sessionId: string; sessionFile: string } | { applied: false }> {
     return this.update((state) => {
       const current = state.bindings[options.boundKey];
       const currentRevision = current ? (current.revision ?? current.updatedAt) : undefined;
       if (!current || currentRevision !== options.expectedRevision) {
-        return false;
+        return { applied: false as const };
       }
       const previousFile = resolve(current.sessionFile);
       const operatorFiles = new Set(
@@ -1022,15 +1122,16 @@ export class PersistentFeishuStateStore {
       ) {
         fresh = options.createFreshSession(randomUUID().slice(0, 8));
       }
+      const resolvedFreshFile = resolve(fresh.sessionFile);
       state.bindings[options.boundKey] = {
         chatId: options.boundKey,
         sessionId: fresh.sessionId,
-        sessionFile: resolve(fresh.sessionFile),
+        sessionFile: resolvedFreshFile,
         updatedAt: new Date().toISOString(),
         revision: randomUUID(),
         bridgeOwned: true,
       };
-      return true;
+      return { applied: true as const, sessionId: fresh.sessionId, sessionFile: resolvedFreshFile };
     });
   }
 

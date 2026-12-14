@@ -1243,11 +1243,15 @@ describe('PersistentFeishuBridge', () => {
         feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_4', text: 'after reset 3' }),
       );
 
-      // Now let the aborted first turn finish so /new switches the binding and queued turns run in FIFO order.
+      // Now let the aborted first turn finish so /new switches the binding, and immediately deliver
+      // a post-reset message `after reset 4` that must NOT jump ahead of `after reset 2` / `3`.
       releaseFirstTurn();
       await resetDeliver;
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_5', text: 'after reset 4' }),
+      );
       await vi.waitFor(() => {
-        expect(feishu.sent.some((item) => item.message.text === 'reply:after reset 3')).toBe(true);
+        expect(feishu.sent.some((item) => item.message.text === 'reply:after reset 4')).toBe(true);
       });
 
       expect(seenRequests.map((r) => r.prompt)).toEqual([
@@ -1255,6 +1259,7 @@ describe('PersistentFeishuBridge', () => {
         'after reset 1',
         'after reset 2',
         'after reset 3',
+        'after reset 4',
       ]);
       expect(resolve(seenRequests[0]!.sessionFile)).toBe(resolve(boundFile));
       expect(existsSync(boundFile)).toBe(true);
@@ -1287,12 +1292,19 @@ describe('PersistentFeishuBridge', () => {
       detached: process.platform !== 'win32',
       stdio: 'ignore',
     });
+    const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+    });
     const orphanPid = orphan.pid;
     const siblingPid = sibling.pid;
+    const unrelatedPid = unrelated.pid;
     expect(typeof orphanPid).toBe('number');
     expect(orphanPid).toBeGreaterThan(1);
     expect(typeof siblingPid).toBe('number');
     expect(siblingPid).toBeGreaterThan(1);
+    expect(typeof unrelatedPid).toBe('number');
+    expect(unrelatedPid).toBeGreaterThan(1);
 
     try {
       const workerLock = await recordActiveWorker({
@@ -1309,11 +1321,22 @@ describe('PersistentFeishuBridge', () => {
         ...(process.platform !== 'win32' ? { pgid: siblingPid! } : {}),
         sessionFile: join(cwd, 'sibling-session.jsonl'),
       });
+      // Simulate OS PID reuse: lock points at `unrelatedPid` but with a mismatched processIdentity.
+      const reusedLock = await recordActiveWorker({
+        stateDir,
+        adapterName: 'feishu',
+        pid: unrelatedPid!,
+        ...(process.platform !== 'win32' ? { pgid: unrelatedPid! } : {}),
+        processIdentity: 'posix:Mon Jan 01 00:00:00 2000 /usr/bin/old-worker',
+        sessionFile: join(cwd, 'reused-pid-session.jsonl'),
+      });
       expect(workerLock).toBe(activeWorkerLockPath(stateDir, 'feishu', orphanSessionFile));
       expect(existsSync(workerLock)).toBe(true);
       expect(existsSync(siblingLock)).toBe(true);
+      expect(existsSync(reusedLock)).toBe(true);
       expect(isProcessAlive(orphanPid!)).toBe(true);
       expect(isProcessAlive(siblingPid!)).toBe(true);
+      expect(isProcessAlive(unrelatedPid!)).toBe(true);
 
       const feishu = createFakeFeishuAdapter();
       const events: string[] = [];
@@ -1334,12 +1357,15 @@ describe('PersistentFeishuBridge', () => {
         // Sibling adapter's worker and lock must not be touched by `feishu` startup.
         expect(isProcessAlive(siblingPid!)).toBe(true);
         expect(existsSync(siblingLock)).toBe(true);
+        // Unrelated live process with mismatched identity must NOT be killed, while stale lock is cleaned.
+        expect(isProcessAlive(unrelatedPid!)).toBe(true);
+        expect(existsSync(reusedLock)).toBe(false);
         expect(events).toContain('persistent-bridge-reaped-orphaned-workers');
       } finally {
         await bridge.stop();
       }
     } finally {
-      for (const pid of [orphanPid, siblingPid]) {
+      for (const pid of [orphanPid, siblingPid, unrelatedPid]) {
         if (pid && isProcessAlive(pid)) {
           try {
             if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');

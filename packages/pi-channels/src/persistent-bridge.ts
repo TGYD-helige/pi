@@ -819,7 +819,7 @@ export class PersistentFeishuBridge {
         if (boundKey && boundSessionFile && boundRevision) {
           const baseSessionId =
             boundKey !== chatId ? boundKey : (channelSessionId(message) ?? chatId);
-          resetApplied = await this.stateStore.resetBindingIfMatches({
+          const resetResult = await this.stateStore.resetBindingIfMatches({
             boundKey,
             expectedRevision: boundRevision,
             createFreshSession: (nonce) => {
@@ -830,6 +830,15 @@ export class PersistentFeishuBridge {
               };
             },
           });
+          resetApplied = resetResult.applied;
+          if (resetResult.applied) {
+            await this.movePendingQueueToFreshSession(
+              sessionKey,
+              boundKey,
+              resetResult.sessionId,
+              resetResult.sessionFile,
+            );
+          }
         } else {
           resetApplied = false;
         }
@@ -902,29 +911,29 @@ export class PersistentFeishuBridge {
         return;
       }
       if (freshRoute && resolve(freshRoute.sessionFile) !== sessionKey) {
-        queued.sessionId = freshRoute.sessionId;
-        queued.sessionFile = freshRoute.sessionFile;
-        await this.stateStore
-          .update((state) => {
-            const record = state.deliveries[queued.deliveryKey];
-            if (record) {
-              record.sessionId = freshRoute.sessionId;
-              record.sessionFile = freshRoute.sessionFile;
-              record.updatedAt = new Date().toISOString();
-            }
-          })
-          .catch(() => undefined);
-        if (!this.running || ac.signal.aborted) {
-          await this.markDeliveryStatus(
-            queued.deliveryKey,
-            'interrupted',
-            'Cancelled before turn started',
-          ).catch(() => undefined);
-          return;
+        // Move `queued` and all other pending messages for the same sender/chat together in one
+        // synchronous batch so newer messages admitted directly to the fresh session cannot jump
+        // ahead of older queued turns while state updates are in flight.
+        const batch: QueuedDelivery[] = [queued];
+        const remaining: QueuedDelivery[] = [];
+        for (const item of session.queue.splice(0)) {
+          if (item.chatId === queued.chatId && item.message.sender === queued.message.sender) {
+            batch.push(item);
+          } else {
+            remaining.push(item);
+          }
         }
+        session.queue.push(...remaining);
+
+        for (const item of batch) {
+          item.sessionId = freshRoute.sessionId;
+          item.sessionFile = freshRoute.sessionFile;
+        }
+
         rerouteSessionKey = resolve(freshRoute.sessionFile);
-        this.getSession(rerouteSessionKey).queue.push(queued);
+        this.getSession(rerouteSessionKey).queue.unshift(...batch);
         rerouted = true;
+        await this.updateDeliveryRoutes(batch, freshRoute.sessionId, freshRoute.sessionFile);
         return;
       }
 
@@ -1042,6 +1051,75 @@ export class PersistentFeishuBridge {
         this.drainWaiting();
       }
     }
+  }
+
+  private async movePendingQueueToFreshSession(
+    oldSessionKey: string,
+    boundKey: string,
+    freshSessionId: string,
+    freshSessionFile: string,
+  ): Promise<void> {
+    const oldSession = this.sessions.get(oldSessionKey);
+    if (!oldSession || oldSession.queue.length === 0) return;
+
+    const moved: QueuedDelivery[] = [];
+    const remaining: QueuedDelivery[] = [];
+    for (const item of oldSession.queue.splice(0)) {
+      if (item.chatId === boundKey || item.message.sender === boundKey) {
+        item.sessionId = freshSessionId;
+        item.sessionFile = freshSessionFile;
+        moved.push(item);
+      } else {
+        remaining.push(item);
+      }
+    }
+    oldSession.queue.push(...remaining);
+    if (oldSession.queue.length === 0 && !oldSession.processing) {
+      this.sessions.delete(oldSessionKey);
+    }
+    if (moved.length === 0) return;
+
+    if (!this.running) {
+      for (const item of moved) {
+        await this.markDeliveryStatus(
+          item.deliveryKey,
+          'interrupted',
+          'Bridge stopped during reset reroute',
+        ).catch(() => undefined);
+        await cleanupBridgeAttachments(item.message.attachments);
+      }
+      return;
+    }
+
+    const freshSessionKey = resolve(freshSessionFile);
+    // Prepend the entire moved batch in original FIFO order ahead of any message admitted directly
+    // to `freshSessionKey` right after the binding switched.
+    this.getSession(freshSessionKey).queue.unshift(...moved);
+    await this.updateDeliveryRoutes(moved, freshSessionId, freshSessionFile);
+    if (this.running) {
+      this.track(this.processNext(freshSessionKey));
+    }
+  }
+
+  private async updateDeliveryRoutes(
+    deliveries: QueuedDelivery[],
+    sessionId: string,
+    sessionFile: string,
+  ): Promise<void> {
+    if (deliveries.length === 0) return;
+    await this.stateStore
+      .update((state) => {
+        const now = new Date().toISOString();
+        for (const item of deliveries) {
+          const record = state.deliveries[item.deliveryKey];
+          if (record) {
+            record.sessionId = sessionId;
+            record.sessionFile = sessionFile;
+            record.updatedAt = now;
+          }
+        }
+      })
+      .catch(() => undefined);
   }
 
   private async resolveCurrentRoute(
