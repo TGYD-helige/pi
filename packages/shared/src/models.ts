@@ -278,6 +278,7 @@ function observeFallbackStream(
 
   let firstEvent = true;
   const toolChars = new Map<number, number>();
+  const seenEvents = new WeakSet<object>();
 
   const settle = (finalMessage: AssistantMessage | undefined, thrown?: unknown) => {
     if (finished) return;
@@ -329,6 +330,8 @@ function observeFallbackStream(
 
   const observeEvent = (event: unknown) => {
     if (finished || !event || typeof event !== 'object') return;
+    if (seenEvents.has(event)) return;
+    seenEvents.add(event);
     const e = event as Record<string, unknown>;
     try {
       if (firstEvent) {
@@ -372,14 +375,43 @@ function observeFallbackStream(
   };
 
   const mutable = source as unknown as {
+    queue?: unknown[];
     push?: (event: unknown) => void;
     end?: (result?: AssistantMessage) => void;
+    [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
   };
+  // Observe any events already queued synchronously before streamSimple() returned,
+  // without consuming them from the stream so the caller still receives every event.
+  if (Array.isArray(mutable.queue)) {
+    for (const queued of mutable.queue) {
+      observeEvent(queued);
+    }
+  }
   if (typeof mutable.push === 'function') {
     const origPush = mutable.push.bind(source);
     mutable.push = (event: unknown) => {
       observeEvent(event);
       origPush(event);
+    };
+  }
+  const rawIterator = mutable[Symbol.asyncIterator];
+  if (typeof rawIterator === 'function') {
+    const origIterator = rawIterator.bind(source);
+    mutable[Symbol.asyncIterator] = () => {
+      const inner = origIterator();
+      return {
+        async next() {
+          const step = await inner.next();
+          if (!step.done) observeEvent(step.value);
+          return step;
+        },
+        ...(typeof inner.return === 'function'
+          ? { return: (value?: unknown) => inner.return!(value) }
+          : {}),
+        ...(typeof inner.throw === 'function'
+          ? { throw: (err?: unknown) => inner.throw!(err) }
+          : {}),
+      };
     };
   }
   if (typeof mutable.end === 'function') {

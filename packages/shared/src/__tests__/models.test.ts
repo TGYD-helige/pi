@@ -274,4 +274,60 @@ describe('models', () => {
       traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
     });
   });
+
+  it('observes events queued synchronously before streamSimple returns', async () => {
+    const provider = fauxModel('pi-shared-telemetry-sync-queue');
+    const finalMsg = fauxAssistantMessage('queued synchronously');
+    const observedEvents: Array<{ name: string; attrs?: Record<string, unknown> }> = [];
+    const finalAttrs: Record<string, unknown> = {};
+    const telemetry: ModelTelemetrySpan = {
+      startSpan(_opts, cb) {
+        return Promise.resolve(
+          cb({
+            startSpan: telemetry.startSpan,
+            addEvent(name, attrs) {
+              observedEvents.push({ name, ...(attrs ? { attrs } : {}) });
+            },
+            setAttributes(attrs) {
+              Object.assign(finalAttrs, attrs);
+            },
+            setStatus() {},
+          }),
+        );
+      },
+      addEvent() {},
+      setAttributes() {},
+      setStatus() {},
+    };
+
+    const queuedEvents = [
+      { type: 'start', partial: finalMsg },
+      { type: 'text_end', contentIndex: 0, content: 'queued synchronously', partial: finalMsg },
+      { type: 'done', reason: 'stop', message: finalMsg },
+    ];
+    const syncStream = {
+      queue: queuedEvents,
+      async *[Symbol.asyncIterator]() {
+        for (const ev of queuedEvents) yield ev;
+      },
+      result: () => Promise.resolve(finalMsg),
+    };
+    const registry = {
+      streamSimple: () => syncStream as unknown as ReturnType<typeof streamSimple>,
+    };
+
+    const stream = streamModelRequest(
+      registry,
+      provider.getModel(),
+      context,
+      { telemetry },
+      { apiKey: 'test-key' },
+    );
+    const received: unknown[] = [];
+    for await (const ev of stream) received.push(ev);
+    expect(received).toHaveLength(3);
+    expect(observedEvents.filter((e) => e.name === 'pi.ai.first_chunk')).toHaveLength(1);
+    expect(observedEvents.filter((e) => e.name === 'pi.ai.block')).toHaveLength(1);
+    expect(finalAttrs.stop).toBe('stop');
+  });
 });

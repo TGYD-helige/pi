@@ -336,7 +336,7 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
     await exporter.close();
   });
 
-  it('keeps redactFields from corrupting usage/routing keys, respects redactEvent, bounds arrays, and keeps pi.ai.poll as span', async () => {
+  it('keeps redactFields from corrupting usage/routing keys, bounds arrays, protects generation type, and keeps pi.ai.poll as span', async () => {
     const memory = new InMemorySpanExporter();
     const provider = new BasicTracerProvider({
       spanProcessors: [new SimpleSpanProcessor(memory)],
@@ -351,11 +351,9 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
         maxAttributeBytes: 256,
         previewBytes: 128,
         redactFields: ['input', 'output', 'sessionId', 'provider', 'secretCustom'],
-        redactEvent: (event) => event,
       },
       { provider },
     );
-    exporter.setContext({ metadata: { privateNote: 'must-not-leak-when-redactEvent-set' } });
 
     await exporter.publish({
       id: 'sub-1',
@@ -401,6 +399,7 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
           'usage.input': 44,
           'usage.output': 12,
           'cost.total': 0.001,
+          'langfuse.observation.type': 'span', // update must also not downgrade generation
         });
       },
     );
@@ -466,9 +465,6 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
       JSON.parse(String(aiRequest!.attributes['langfuse.observation.usage_details'])),
     ).toMatchObject({ input: 44, output: 12 });
 
-    // requestContext.metadata omitted when redactEvent is configured.
-    expect(aiRequest!.attributes['langfuse.trace.metadata.privateNote']).toBeUndefined();
-
     // Array attributes bounded by total byte budget and type-preserved.
     const longStrings = aiRequest!.attributes.longStrings as string[];
     expect(Array.isArray(longStrings)).toBe(true);
@@ -523,5 +519,141 @@ describe('OtelRuntimeEventExporter upstream TelemetrySpan integration', () => {
     expect(obsUser).toEqual({ email: '[redacted]', role: 'admin' });
 
     await exporter.close();
+  });
+
+  it('returns an inert span when redactEvent is configured, snapshots requestContext, clears stale trace seeds, and survives onSpanEnd errors', async () => {
+    // 1. redactEvent drop/redaction policies are never bypassed by upstream spans.
+    const dropMemory = new InMemorySpanExporter();
+    const dropProvider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(dropMemory)],
+    });
+    const dropExporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        redactEvent: () => undefined,
+      },
+      { provider: dropProvider },
+    );
+    const noopHandle = dropExporter.getTelemetrySpan({ sessionId: 'drop-sess' });
+    const callbackResult = await noopHandle.startSpan(
+      { name: 'pi.ai.request', attributes: { provider: 'openai', model: 'gpt-5' } },
+      () => 'callback-ok',
+    );
+    expect(callbackResult).toBe('callback-ok');
+    expect(dropMemory.getFinishedSpans()).toHaveLength(0);
+    await dropExporter.close();
+
+    // 2. Snapshot requestContext at lookup time & clear leftover nextTraceId on unseeded standalone roots.
+    const memory = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(memory)],
+    });
+    const exporter = new OtelRuntimeEventExporter(
+      {
+        enabled: true,
+        endpoint: 'https://otel.example.test',
+        flushAt: 20,
+        flushIntervalMs: 5000,
+        includePayloads: true,
+      },
+      { provider },
+    );
+
+    await exporter.publish({
+      id: 'turn-seed-1',
+      traceId: 'trace-turn-a',
+      sessionId: 'sess-a',
+      conversationId: 'sess-a',
+      type: 'chat_turn_started',
+      createdAt: new Date().toISOString(),
+    });
+    await exporter.publish({
+      id: 'tool-seed-1',
+      traceId: 'trace-turn-a',
+      sessionId: 'sess-a',
+      conversationId: 'sess-a',
+      toolCallId: 'tool-a',
+      toolName: 'bash',
+      status: 'started',
+      createdAt: new Date().toISOString(),
+    });
+    await exporter.publish({
+      id: 'tool-seed-2',
+      traceId: 'trace-turn-a',
+      sessionId: 'sess-a',
+      conversationId: 'sess-a',
+      toolCallId: 'tool-a',
+      toolName: 'bash',
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+    });
+    await exporter.publish({
+      id: 'turn-seed-2',
+      traceId: 'trace-turn-a',
+      sessionId: 'sess-a',
+      conversationId: 'sess-a',
+      type: 'chat_turn_completed',
+      createdAt: new Date().toISOString(),
+    });
+
+    // Restore correlation env as extension.ts does at turn end; tool start left nextTraceId seeded.
+    delete process.env.PI_TELEMETRY_TRACEPARENT;
+    const idGen = (exporter as unknown as { idGenerator: { nextTraceId?: string } }).idGenerator;
+    expect(idGen.nextTraceId).toBeDefined();
+
+    exporter.setContext({
+      userId: 'user-a',
+      traceName: 'trace-a',
+      tags: ['tag-a'],
+      metadata: { origin: 'req-a' },
+    });
+    const standaloneHandle = exporter.getTelemetrySpan({ sessionId: 'standalone-sess' });
+    exporter.setContext({
+      userId: 'user-b',
+      traceName: 'trace-b',
+      tags: ['tag-b'],
+      metadata: { origin: 'req-b' },
+    });
+    await standaloneHandle.startSpan(
+      { name: 'pi.ai.request', attributes: { provider: 'openai' } },
+      () => {},
+    );
+    expect(idGen.nextTraceId).toBeUndefined();
+
+    const finished = memory.getFinishedSpans();
+    const turnASpan = finished.find((s) => s.name === 'chat-turn');
+    const standaloneSpan = finished.find((s) => s.name === 'pi.ai.request');
+    expect(turnASpan).toBeDefined();
+    expect(standaloneSpan).toBeDefined();
+    expect(standaloneSpan!.spanContext().traceId).not.toBe(turnASpan!.spanContext().traceId);
+    expect(standaloneSpan!.attributes['user.id']).toBe('user-a');
+    expect(standaloneSpan!.attributes['langfuse.trace.name']).toBe('trace-a');
+    expect(standaloneSpan!.attributes['langfuse.trace.metadata.origin']).toBe('req-a');
+    await exporter.close();
+
+    // 3. Throwing onSpanEnd hook still ends the OTel span and preserves callback result/rejection.
+    const hookMemory = new InMemorySpanExporter();
+    const hookProvider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(hookMemory)],
+    });
+    const ctx = createOtelTelemetryContext({
+      tracer: hookProvider.getTracer('test'),
+      hooks: {
+        onSpanEnd: () => {
+          throw new Error('enrichment boom');
+        },
+      },
+    });
+    expect(await ctx.startSpan({ name: 'ok.op' }, () => 42)).toBe(42);
+    await expect(
+      ctx.startSpan({ name: 'err.op' }, () => {
+        throw new Error('original failure');
+      }),
+    ).rejects.toThrow('original failure');
+    expect(hookMemory.getFinishedSpans().map((s) => s.name)).toEqual(['ok.op', 'err.op']);
+    await hookProvider.shutdown();
   });
 });

@@ -372,29 +372,36 @@ export function createOtelTelemetryContext(
             }
           : { status: 'ok' });
 
-      const extraEnd = hooks?.onSpanEnd?.(spanOptions.name, mergedAttributes, finalStatus);
-      if (extraEnd && Object.keys(extraEnd).length > 0) {
-        otelSpan.setAttributes(extraEnd);
-      }
-
-      if (finalStatus.status === 'ok') {
-        otelSpan.setStatus({ code: SpanStatusCode.OK });
-      } else {
-        const errorName = finalStatus.error?.name;
-        const rawMessage = finalStatus.error?.message;
-        const sanitizedMessage =
-          rawMessage !== undefined && rawMessage.length > 0
-            ? sanitizeErrorMessage(rawMessage)
-            : undefined;
-        if (errorName) {
-          otelSpan.setAttribute('error.type', sanitizeErrorMessage(errorName));
+      try {
+        try {
+          const extraEnd = hooks?.onSpanEnd?.(spanOptions.name, mergedAttributes, finalStatus);
+          if (extraEnd && Object.keys(extraEnd).length > 0) {
+            otelSpan.setAttributes(extraEnd);
+          }
+        } catch {
+          // Enrichment hook failures must never replace the callback outcome or prevent span.end().
         }
-        otelSpan.setStatus({
-          code: SpanStatusCode.ERROR,
-          ...(sanitizedMessage ? { message: sanitizedMessage } : {}),
-        });
+
+        if (finalStatus.status === 'ok') {
+          otelSpan.setStatus({ code: SpanStatusCode.OK });
+        } else {
+          const errorName = finalStatus.error?.name;
+          const rawMessage = finalStatus.error?.message;
+          const sanitizedMessage =
+            rawMessage !== undefined && rawMessage.length > 0
+              ? sanitizeErrorMessage(rawMessage)
+              : undefined;
+          if (errorName) {
+            otelSpan.setAttribute('error.type', sanitizeErrorMessage(errorName));
+          }
+          otelSpan.setStatus({
+            code: SpanStatusCode.ERROR,
+            ...(sanitizedMessage ? { message: sanitizedMessage } : {}),
+          });
+        }
+      } finally {
+        otelSpan.end();
       }
-      otelSpan.end();
     }
 
     let result: T | Promise<T>;

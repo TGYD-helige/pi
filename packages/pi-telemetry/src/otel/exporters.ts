@@ -439,6 +439,16 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
   }
 
   getTelemetrySpan(options: TelemetrySpanLookupOptions): UpstreamTelemetrySpan {
+    // Programmatic redactEvent hooks can drop or rewrite runtime events; return an inert span
+    // so upstream spans never bypass event-level drop/redaction policies while callbacks still run.
+    if (this.config.redactEvent) {
+      return createNoopUpstreamTelemetrySpan();
+    }
+    const requestContext: TelemetryRequestContext = {
+      ...this.requestContext,
+      ...(this.requestContext.tags ? { tags: [...this.requestContext.tags] } : {}),
+      ...(this.requestContext.metadata ? { metadata: { ...this.requestContext.metadata } } : {}),
+    };
     const toolParent = options.parentToolCallId
       ? this.findToolSpan(options.sessionId, options.parentToolCallId)
       : undefined;
@@ -452,7 +462,7 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
     const parentContext =
       parentContextOf(toolParent ?? subagentParent ?? chatParent) ??
       remoteParentContext() ??
-      contextFromTraceparent(this.requestContext.traceparent) ??
+      contextFromTraceparent(requestContext.traceparent) ??
       ROOT_CONTEXT;
 
     const rootSessionId = compactSessionId(options.parentSessionId ?? options.sessionId);
@@ -473,6 +483,8 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
       const customAttrs: JsonObject = {};
       for (const [key, value] of Object.entries(attributes)) {
         if (value === undefined) continue;
+        // Reserve exporter-owned observation type so caller updates cannot downgrade generation -> span.
+        if (key === 'langfuse.observation.type') continue;
         if (this.config.includePayloads !== true && isPayloadAttributeKey(key)) continue;
         if (isProtectedUpstreamKey(key)) {
           schemaAttrs[key] = value as JsonValue;
@@ -503,8 +515,7 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
 
     const baseEnrichment = (): JsonObject => {
       const enriched: JsonObject = {
-        'langfuse.trace.name':
-          this.requestContext.traceName || this.config.traceName || 'chat-turn',
+        'langfuse.trace.name': requestContext.traceName || this.config.traceName || 'chat-turn',
         ...(rootSessionId ? { 'langfuse.session.id': rootSessionId } : {}),
         ...(compactSessionId(options.sessionId)
           ? { sessionId: compactSessionId(options.sessionId)! }
@@ -513,14 +524,8 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
           ? { parentSessionId: compactSessionId(options.parentSessionId)! }
           : {}),
       };
-      // Skip requestContext.metadata when a custom redactEvent callback is configured so
-      // custom event-level redaction/drop policies cannot be bypassed on upstream spans.
-      if (
-        this.config.includePayloads === true &&
-        !this.config.redactEvent &&
-        this.requestContext.metadata
-      ) {
-        const redactedMetadata = redactTelemetryValue(this.config, this.requestContext.metadata);
+      if (this.config.includePayloads === true && requestContext.metadata) {
+        const redactedMetadata = redactTelemetryValue(this.config, requestContext.metadata);
         if (
           redactedMetadata &&
           typeof redactedMetadata === 'object' &&
@@ -533,7 +538,7 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
           }
         }
       }
-      const userId = this.requestContext.userId ?? this.config.userId;
+      const userId = requestContext.userId ?? this.config.userId;
       if (userId) enriched['user.id'] = userId;
       if (this.config.environment) enriched['langfuse.environment'] = this.config.environment;
       if (this.config.release) enriched['langfuse.release'] = this.config.release;
@@ -544,7 +549,7 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
       enriched['langfuse.trace.tags'] = stringList([
         this.config.serviceName,
         ...(this.config.tags ?? []),
-        ...(this.requestContext.tags ?? []),
+        ...(requestContext.tags ?? []),
       ]);
       if (taskRunId) {
         enriched['langfuse.trace.metadata.taskRunId'] = taskRunId;
@@ -560,13 +565,11 @@ export class OtelRuntimeEventExporter implements RuntimeEventExporter {
     };
 
     const hooks: OtelTelemetryAdapterHooks = {
-      ...(traceId
-        ? {
-            beforeStartRootSpan: () => {
-              this.idGenerator.nextTraceId = langfuseTraceId(traceId);
-            },
-          }
-        : {}),
+      beforeStartRootSpan: () => {
+        // Always set or clear nextTraceId so an unseeded standalone root never inherits
+        // a leftover seed from an earlier child span (such as a tool call).
+        this.idGenerator.nextTraceId = traceId ? langfuseTraceId(traceId) : undefined;
+      },
       sanitizeAttributes: sanitizeUpstreamAttributes,
       sanitizeErrorMessage: sanitizeUpstreamError,
       onSpanStart: (spanName, startAttrs) => {
@@ -1372,4 +1375,21 @@ function upstreamModelUsage(
     costSource: hasPositiveCost ? 'model-pricing' : 'unknown',
     ...(hasPositiveCost ? { cost: { total: costTotal } } : {}),
   };
+}
+
+function createNoopUpstreamTelemetrySpan(): UpstreamTelemetrySpan {
+  const noop: UpstreamTelemetrySpan = {
+    addEvent() {},
+    setAttributes() {},
+    setStatus() {},
+    addLink() {},
+    startSpan(_options, callback) {
+      try {
+        return Promise.resolve(callback(noop));
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    },
+  };
+  return noop;
 }
