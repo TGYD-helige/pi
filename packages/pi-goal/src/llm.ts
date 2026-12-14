@@ -2,6 +2,8 @@ import { createModelErrorCapture, describeToolError, ValidationError } from '@am
 import {
   type ModelRequestAuth,
   type ModelRequestRegistry,
+  type ModelStreamOptions,
+  type ModelTelemetrySpan,
   streamModelRequest,
 } from '@amaster.ai/pi-shared/models';
 /**
@@ -40,6 +42,7 @@ export async function completeOnce(
   userPrompt: string,
   signal?: AbortSignal,
   onError?: (failure: CompletionFailure) => void,
+  telemetry?: ModelTelemetrySpan,
 ): Promise<string | null> {
   try {
     if (signal?.aborted) return null;
@@ -60,7 +63,11 @@ export async function completeOnce(
     const agent = new Agent({
       initialState: { systemPrompt, model: model as never, tools: [] as never[] },
       streamFn: (m, c, streamOpts) => {
-        const merged = { ...streamOpts, ...modelErrors.fetchOptions(m.api, streamOpts?.fetch) };
+        const merged: ModelStreamOptions = {
+          ...streamOpts,
+          ...modelErrors.fetchOptions(m.api, streamOpts?.fetch),
+          ...(telemetry ? { telemetry } : {}),
+        };
         if (signal)
           merged.signal = streamOpts?.signal
             ? AbortSignal.any([streamOpts.signal, signal])

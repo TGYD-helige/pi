@@ -454,6 +454,34 @@ export default function telemetryExtension(pi: ExtensionAPI): void {
         }),
       );
       subscriptions.push(
+        pi.events.on('pi-telemetry:span-context', (value) => {
+          const request = value as
+            | {
+                parentToolCallId?: unknown;
+                producer?: unknown;
+                operation?: unknown;
+                respond?: unknown;
+              }
+            | undefined;
+          if (typeof request?.respond !== 'function') return;
+          const parentToolCallId =
+            typeof request.parentToolCallId === 'string' ? request.parentToolCallId : undefined;
+          const producer = typeof request.producer === 'string' ? request.producer : undefined;
+          const operation = typeof request.operation === 'string' ? request.operation : undefined;
+          request.respond(
+            exporter.getTelemetrySpan?.({
+              sessionId: localSessionId,
+              ...(parentSessionId ? { parentSessionId } : {}),
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              ...(currentTraceId ? { traceId: currentTraceId } : {}),
+              ...(taskRunId ? { taskRunId } : {}),
+              ...(producer ? { producer } : {}),
+              ...(operation ? { operation } : {}),
+            }),
+          );
+        }),
+      );
+      subscriptions.push(
         pi.events.on('pi-telemetry:llm', (value) => {
           return publishExactAuxiliary(value).catch(() =>
             console.error('[pi-telemetry] auxiliary observation failed'),
