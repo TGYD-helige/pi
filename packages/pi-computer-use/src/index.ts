@@ -14,7 +14,12 @@ import type {
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { type ComputerUseConfig, loadConfigFromFile, resolveConfig } from './config.js';
+import {
+  type ComputerUseConfig,
+  loadAuthorizationConfigAsync,
+  loadConfigFromFile,
+  resolveConfig,
+} from './config.js';
 import {
   CuaDriverClient,
   CuaDriverRequestNotDispatched,
@@ -214,9 +219,39 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     params: Record<string, unknown>,
     ctx: ExtensionContext,
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<{ allowed: boolean; errorResult?: ReturnType<typeof agentToolErrorResult> }> {
+    const needsAuthPolicy =
+      toolName === 'launch_app' ||
+      toolName === 'start_recording' ||
+      toolName === 'run_script' ||
+      HIGH_RISK_TOOLS.has(toolName) ||
+      (toolName === 'install_extension' && params.confirm === true);
+    if (!needsAuthPolicy) return { allowed: true };
+
+    let authConfig: ComputerUseConfig;
+    try {
+      authConfig = await loadAuthorizationConfigAsync({
+        cwd: ctx.cwd,
+        projectTrusted: isProjectTrusted(ctx),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.error(
+        `[pi-computer-use] authorization settings load failed (category=${classifyError(error).errorCategory})`,
+      );
+      return {
+        allowed: false,
+        errorResult: agentToolErrorResult({
+          code: 'configuration_error',
+          message: `${toolName} was not executed because pi-computer-use authorization settings are unreadable or invalid.`,
+          recovery: 'Fix settings.json before retrying.',
+        }),
+      };
+    }
+
     const requestedRecordingDir = params.output_dir;
-    if (toolName === 'launch_app' && config?.confirmAppLaunch !== false) {
+    if (toolName === 'launch_app' && authConfig.confirmAppLaunch !== false) {
       const target = String(
         params.bundle_id ??
           params.aumid ??
@@ -229,8 +264,8 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       const approvalKey = JSON.stringify(
         Object.fromEntries(Object.entries(params).sort(([a], [b]) => a.localeCompare(b))),
       );
-      if (approvedLaunchApprovalKeys.has(approvalKey)) return true;
-      if (!ctx.hasUI) return false;
+      if (approvedLaunchApprovalKeys.has(approvalKey)) return { allowed: true };
+      if (!ctx.hasUI) return { allowed: false };
       const sessionBefore = sessionAbortController;
       const approved = await waitForPromise(
         ctx.ui.confirm(
@@ -244,26 +279,26 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         sessionBefore !== sessionAbortController ||
         sessionBefore?.signal.aborted
       ) {
-        return false;
+        return { allowed: false };
       }
       if (approved) approvedLaunchApprovalKeys.add(approvalKey);
-      return approved;
+      return { allowed: approved };
     }
 
     if (toolName === 'start_recording') {
       const outputDir = await approvedRecordingDir(requestedRecordingDir, ctx.cwd);
-      if (!outputDir) return false;
+      if (!outputDir) return { allowed: false };
       params.output_dir = outputDir;
     }
 
     if (
       toolName === 'start_recording' ||
-      (toolName === 'run_script' && config?.confirmAppLaunch !== false) ||
+      (toolName === 'run_script' && authConfig.confirmAppLaunch !== false) ||
       ((HIGH_RISK_TOOLS.has(toolName) ||
         (toolName === 'install_extension' && params.confirm === true)) &&
-        config?.confirmDangerousActions !== false)
+        authConfig.confirmDangerousActions !== false)
     ) {
-      if (!ctx.hasUI) return false;
+      if (!ctx.hasUI) return { allowed: false };
       const approved = await waitForPromise(
         ctx.ui.confirm(
           'Confirm high-risk computer action',
@@ -271,16 +306,16 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         ),
         signal,
       );
-      if (!approved || signal?.aborted) return false;
+      if (!approved || signal?.aborted) return { allowed: false };
       if (toolName === 'start_recording') {
         const outputDir = await approvedRecordingDir(requestedRecordingDir, ctx.cwd);
-        if (!outputDir || outputDir !== params.output_dir) return false;
+        if (!outputDir || outputDir !== params.output_dir) return { allowed: false };
         params.output_dir = outputDir;
       }
-      return true;
+      return { allowed: true };
     }
 
-    return true;
+    return { allowed: true };
   }
 
   function formatGroupList(): string {
@@ -489,7 +524,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           ctx: ExtensionContext,
         ) {
-          if (!(await confirmToolCall(originalName, params, ctx, signal))) {
+          const confirmation = await confirmToolCall(originalName, params, ctx, signal);
+          if (!confirmation.allowed) {
+            if (confirmation.errorResult) {
+              return { ...confirmation.errorResult, details: undefined };
+            }
             return {
               content: [
                 {

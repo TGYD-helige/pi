@@ -221,6 +221,27 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    open: async (file: string, flags?: string | number) => {
+      if (String(file).endsWith('settings.json')) {
+        if (mockConfigContent === null)
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        const data = Buffer.from(mockConfigContent, 'utf8');
+        let offset = 0;
+        return {
+          stat: async () => ({ isFile: () => true, size: data.length }),
+          read: async (buf: Buffer, bufOffset: number, length: number) => {
+            const remaining = data.length - offset;
+            if (remaining <= 0) return { bytesRead: 0, buffer: buf };
+            const count = Math.min(length, remaining);
+            data.copy(buf, bufOffset, offset, offset + count);
+            offset += count;
+            return { bytesRead: count, buffer: buf };
+          },
+          close: async () => {},
+        } as unknown as Awaited<ReturnType<typeof actual.open>>;
+      }
+      return actual.open(file, flags);
+    },
     readFile: async (file: string, options: { encoding: BufferEncoding; signal?: AbortSignal }) => {
       if (file.endsWith('tools.json')) {
         if (mockManifestJson === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -2880,6 +2901,41 @@ describe('computerUseExtension', () => {
       .execute('c2', { name: 'Notes' }, undefined, undefined, mockCtx)) as { isError?: boolean };
     expect(second.isError).toBe(true);
     expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads authorization settings on confirmable tools and denies on malformed settings', async () => {
+    await start({ confirmDangerousActions: false });
+    const driverCalls: string[] = [];
+    mockCallTool = async (name) => {
+      driverCalls.push(name);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    };
+
+    // Enable confirmation mid-session without restarting Pi.
+    mockConfigContent = JSON.stringify({
+      'pi-computer-use': { confirmDangerousActions: true },
+    });
+    mockCtx.ui.confirm = vi.fn().mockResolvedValue(false);
+    const blocked = (await tools
+      .get('computer_use_kill_app')!
+      .execute('c1', { pid: 123 }, undefined, undefined, mockCtx)) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(blocked.isError).toBe(true);
+    expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(1);
+
+    // Malformed settings deny authorization instead of falling back to defaults.
+    mockConfigContent = '{ invalid json';
+    const malformed = (await tools
+      .get('computer_use_kill_app')!
+      .execute('c2', { pid: 123 }, undefined, undefined, mockCtx)) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(malformed.isError).toBe(true);
+    expect(malformed.content[0]!.text).toContain('configuration_error');
+    expect(driverCalls).toEqual([]);
   });
 });
 
