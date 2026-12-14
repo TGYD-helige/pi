@@ -2,6 +2,7 @@
  * Evaluate whether a goal condition is satisfied, given the conversation so far.
  */
 
+import type { ModelTelemetrySpan } from '@amaster.ai/pi-shared/models';
 import type { GoalModelConfig } from './config.js';
 import { type CompletionFailure, completeOnce, type GoalModelRegistry } from './llm.js';
 import { buildEvaluateUserPrompt, EVALUATE_SYSTEM_PROMPT } from './prompts.js';
@@ -21,6 +22,7 @@ export interface EvaluateOptions {
   omittedCount?: number;
   signal?: AbortSignal;
   onError?: (failure: CompletionFailure) => void;
+  telemetry?: ModelTelemetrySpan;
 }
 
 /**
@@ -38,6 +40,7 @@ export async function evaluateCondition(opts: EvaluateOptions): Promise<GoalVerd
     buildEvaluateUserPrompt(condition, transcript, omittedCount ?? 0),
     signal,
     opts.onError,
+    opts.telemetry,
   );
   if (raw === null) {
     console.error('[pi-goal] evaluate: model unavailable or call failed');
