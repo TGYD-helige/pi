@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -24,11 +24,14 @@ import {
 import { parseBridgeCliArgs } from '../persistent-bridge-cli.js';
 import {
   acquireBridgeLock,
+  activeWorkerLockPath,
   defaultPersistentStateDir,
   inspectBridgeLock,
+  isProcessAlive,
   PersistentFeishuStateStore,
   persistentLockFilePath,
   persistentStateFilePath,
+  recordActiveWorker,
 } from '../persistent-state.js';
 import type {
   ChannelAdapter,
@@ -1172,5 +1175,180 @@ describe('PersistentFeishuBridge', () => {
     await concurrentWaitP;
     expect(bridge.hasActiveLock()).toBe(false);
     expect((await inspectBridgeLock(stateDir, 'feishu')).running).toBe(false);
+  });
+
+  it('reroutes messages queued during /new onto the fresh bridge-owned session file', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-reset-reroute-');
+    const boundFile = join(cwd, 'bound-operator.jsonl');
+    writeFileSync(boundFile, '{"type":"session","id":"bound"}\n', 'utf-8');
+
+    const store = new PersistentFeishuStateStore(stateDir, 'feishu');
+    await store.setBinding({
+      chatId: 'oc_reroute',
+      sessionId: 'sess-bound',
+      sessionFile: boundFile,
+    });
+
+    const seenRequests: SessionWorkerRequest[] = [];
+    let releaseFirstTurn!: () => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((r) => {
+      markFirstEntered = r;
+    });
+
+    const feishu = createFakeFeishuAdapter();
+    const bridge = new PersistentFeishuBridge({
+      cwd,
+      stateDir,
+      adapter: feishu.adapter,
+      bridgeConfig: { maxConcurrent: 2 },
+      worker: {
+        runTurn: async (req) => {
+          seenRequests.push(req);
+          if (seenRequests.length === 1) {
+            markFirstEntered();
+            await new Promise<void>((r) => {
+              releaseFirstTurn = r;
+            });
+            return { ok: false, response: '(aborted)', error: 'Aborted' };
+          }
+          await new Promise((r) => setTimeout(r, 15));
+          return { ok: true, response: `reply:${req.prompt}` };
+        },
+      },
+    });
+
+    await bridge.start();
+    try {
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_1', text: 'first slow turn' }),
+      );
+      await firstEntered;
+
+      // Start /new while the first turn is still draining.
+      const resetDeliver = feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_new', text: '/new' }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Queue multiple follow-up messages while /new is still waiting for the aborted turn to exit.
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_2', text: 'after reset 1' }),
+      );
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_3', text: 'after reset 2' }),
+      );
+      await feishu.deliver(
+        feishuMessage({ chatId: 'oc_reroute', messageId: 'om_rr_4', text: 'after reset 3' }),
+      );
+
+      // Now let the aborted first turn finish so /new switches the binding and queued turns run in FIFO order.
+      releaseFirstTurn();
+      await resetDeliver;
+      await vi.waitFor(() => {
+        expect(feishu.sent.some((item) => item.message.text === 'reply:after reset 3')).toBe(true);
+      });
+
+      expect(seenRequests.map((r) => r.prompt)).toEqual([
+        'first slow turn',
+        'after reset 1',
+        'after reset 2',
+        'after reset 3',
+      ]);
+      expect(resolve(seenRequests[0]!.sessionFile)).toBe(resolve(boundFile));
+      expect(existsSync(boundFile)).toBe(true);
+
+      const finalState = await store.read();
+      const freshBinding = finalState.bindings.oc_reroute;
+      expect(freshBinding?.bridgeOwned).toBe(true);
+      for (const req of seenRequests.slice(1)) {
+        expect(resolve(req.sessionFile)).toBe(resolve(freshBinding!.sessionFile));
+        expect(resolve(req.sessionFile)).not.toBe(resolve(boundFile));
+      }
+      expect(resolve(finalState.deliveries['feishu:msg:om_rr_2']!.sessionFile)).toBe(
+        resolve(freshBinding!.sessionFile),
+      );
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it('reaps orphaned detached workers on startup before accepting new work', async () => {
+    const cwd = makeTempDir();
+    const stateDir = makeTempDir('pi-channels-orphan-reap-');
+    const orphanSessionFile = join(cwd, 'orphan-session.jsonl');
+
+    const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+    });
+    const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+    });
+    const orphanPid = orphan.pid;
+    const siblingPid = sibling.pid;
+    expect(typeof orphanPid).toBe('number');
+    expect(orphanPid).toBeGreaterThan(1);
+    expect(typeof siblingPid).toBe('number');
+    expect(siblingPid).toBeGreaterThan(1);
+
+    try {
+      const workerLock = await recordActiveWorker({
+        stateDir,
+        adapterName: 'feishu',
+        pid: orphanPid!,
+        ...(process.platform !== 'win32' ? { pgid: orphanPid! } : {}),
+        sessionFile: orphanSessionFile,
+      });
+      const siblingLock = await recordActiveWorker({
+        stateDir,
+        adapterName: 'feishu-ops',
+        pid: siblingPid!,
+        ...(process.platform !== 'win32' ? { pgid: siblingPid! } : {}),
+        sessionFile: join(cwd, 'sibling-session.jsonl'),
+      });
+      expect(workerLock).toBe(activeWorkerLockPath(stateDir, 'feishu', orphanSessionFile));
+      expect(existsSync(workerLock)).toBe(true);
+      expect(existsSync(siblingLock)).toBe(true);
+      expect(isProcessAlive(orphanPid!)).toBe(true);
+      expect(isProcessAlive(siblingPid!)).toBe(true);
+
+      const feishu = createFakeFeishuAdapter();
+      const events: string[] = [];
+      const bridge = new PersistentFeishuBridge({
+        cwd,
+        stateDir,
+        adapter: feishu.adapter,
+        log: (event) => events.push(event),
+        worker: {
+          runTurn: async () => ({ ok: true, response: 'fresh' }),
+        },
+      });
+
+      await bridge.start();
+      try {
+        expect(isProcessAlive(orphanPid!)).toBe(false);
+        expect(existsSync(workerLock)).toBe(false);
+        // Sibling adapter's worker and lock must not be touched by `feishu` startup.
+        expect(isProcessAlive(siblingPid!)).toBe(true);
+        expect(existsSync(siblingLock)).toBe(true);
+        expect(events).toContain('persistent-bridge-reaped-orphaned-workers');
+      } finally {
+        await bridge.stop();
+      }
+    } finally {
+      for (const pid of [orphanPid, siblingPid]) {
+        if (pid && isProcessAlive(pid)) {
+          try {
+            if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+            else process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already dead
+          }
+        }
+      }
+    }
   });
 });

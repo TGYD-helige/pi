@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, readlinkSync } from 'node:fs';
-import { chmod, link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { chmod, link, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { hostname as osHostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
@@ -68,6 +68,16 @@ export interface BridgeLockInspection {
   metadata?: BridgeLockMetadata;
 }
 
+export interface ActiveWorkerMetadata {
+  pid: number;
+  pgid?: number;
+  sessionFile: string;
+  adapterName: string;
+  startedAt: string;
+  hostname?: string;
+  pidNamespace?: string;
+}
+
 /**
  * Default persistent bridge runtime directory under Pi's user home (`resolveHome()`),
  * isolated per workspace so untrusted project trees cannot plant lock or state files.
@@ -110,6 +120,19 @@ export function persistentStateFilePath(stateDir: string, adapterName = 'feishu'
 export function persistentLockFilePath(stateDir: string, adapterName = 'feishu'): string {
   const safeName = sanitizeAdapterFilePart(adapterName);
   return join(resolve(stateDir), `${safeName}-bridge.lock`);
+}
+
+function workerLockPrefix(adapterName = 'feishu'): string {
+  return `worker-${sanitizeAdapterFilePart(adapterName)}-`;
+}
+
+export function activeWorkerLockPath(
+  stateDir: string,
+  adapterName: string,
+  sessionFile: string,
+): string {
+  const digest = createHash('sha256').update(resolve(sessionFile)).digest('hex').slice(0, 16);
+  return join(resolve(stateDir), `${workerLockPrefix(adapterName)}${digest}.lock`);
 }
 
 function emptyState(): PersistentBridgeState {
@@ -647,6 +670,189 @@ export async function acquireBridgeLock(options: {
   }
 
   throw new Error(`Could not acquire persistent bridge lock at "${lockPath}".`);
+}
+
+const DEFAULT_ORPHAN_REAP_GRACE_MS = 2_000;
+const ORPHAN_REAP_KILL_WAIT_MS = 1_000;
+const ORPHAN_REAP_POLL_MS = 50;
+
+function isProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+function signalWorker(pid: number, pgid: number | undefined, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' && pgid && pgid > 1 && pgid !== process.pid) {
+    try {
+      process.kill(-pgid, signal);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ESRCH') {
+        // Fall through to direct PID signal if signaling the group failed.
+      }
+    }
+  }
+  if (pid > 1 && pid !== process.pid) {
+    try {
+      process.kill(pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ESRCH') {
+        throw error;
+      }
+    }
+  }
+}
+
+export async function recordActiveWorker(options: {
+  stateDir: string;
+  adapterName?: string;
+  pid: number;
+  pgid?: number;
+  sessionFile: string;
+}): Promise<string> {
+  const adapterName = options.adapterName ?? 'feishu';
+  const lockPath = activeWorkerLockPath(options.stateDir, adapterName, options.sessionFile);
+  const metadata: ActiveWorkerMetadata = {
+    pid: options.pid,
+    ...(typeof options.pgid === 'number' && options.pgid > 1 ? { pgid: options.pgid } : {}),
+    sessionFile: resolve(options.sessionFile),
+    adapterName,
+    startedAt: new Date().toISOString(),
+    hostname: CURRENT_HOSTNAME,
+    ...(CURRENT_PID_NAMESPACE ? { pidNamespace: CURRENT_PID_NAMESPACE } : {}),
+  };
+  await writeAtomicJson(lockPath, metadata);
+  return lockPath;
+}
+
+export async function clearActiveWorker(lockPath: string): Promise<void> {
+  try {
+    await rm(lockPath, { force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+}
+
+/**
+ * Terminate any detached worker processes left behind after an abrupt daemon crash (e.g. SIGKILL)
+ * before the replacement daemon accepts new work on the same session files.
+ */
+export async function reapOrphanedWorkers(
+  stateDir: string,
+  adapterName = 'feishu',
+  options?: {
+    graceMs?: number;
+    checkAlive?: (pid: number) => boolean;
+  },
+): Promise<number> {
+  const resolvedDir = resolve(stateDir);
+  let entries: string[];
+  try {
+    entries = await readdir(resolvedDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return 0;
+    }
+    throw error;
+  }
+
+  const prefix = workerLockPrefix(adapterName);
+  const checkAlive = options?.checkAlive ?? isProcessAlive;
+  const graceMs = options?.graceMs ?? DEFAULT_ORPHAN_REAP_GRACE_MS;
+  let reaped = 0;
+
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const suffix = entry.slice(prefix.length);
+    if (!/^[0-9a-f]{16}\.lock$/.test(suffix)) continue;
+    const lockPath = join(resolvedDir, entry);
+    let raw: string;
+    try {
+      raw = await readFile(lockPath, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw error;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
+    }
+
+    if (
+      !isObjectRecord(parsed) ||
+      typeof parsed.pid !== 'number' ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid <= 1
+    ) {
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
+    }
+
+    if (typeof parsed.adapterName === 'string' && parsed.adapterName !== adapterName) {
+      continue;
+    }
+
+    const hostname = typeof parsed.hostname === 'string' ? parsed.hostname : undefined;
+    const pidNamespace = typeof parsed.pidNamespace === 'string' ? parsed.pidNamespace : undefined;
+    if (
+      (hostname && hostname !== CURRENT_HOSTNAME) ||
+      (pidNamespace && CURRENT_PID_NAMESPACE && pidNamespace !== CURRENT_PID_NAMESPACE)
+    ) {
+      throw new Error(
+        `Orphaned worker lock "${entry}" belongs to a different host or PID namespace; refusing to start.`,
+      );
+    }
+
+    const pid = parsed.pid;
+    const pgid =
+      typeof parsed.pgid === 'number' && Number.isInteger(parsed.pgid) && parsed.pgid > 1
+        ? parsed.pgid
+        : undefined;
+    const isAlive = (): boolean =>
+      checkAlive(pid) ||
+      (process.platform !== 'win32' && pgid !== undefined && isProcessGroupAlive(pgid));
+
+    if (!isAlive()) {
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
+    }
+
+    signalWorker(pid, pgid, 'SIGTERM');
+    const termDeadline = Date.now() + graceMs;
+    while (isAlive() && Date.now() < termDeadline) {
+      await new Promise((r) => setTimeout(r, ORPHAN_REAP_POLL_MS));
+    }
+
+    if (isAlive()) {
+      signalWorker(pid, pgid, 'SIGKILL');
+      const killDeadline = Date.now() + ORPHAN_REAP_KILL_WAIT_MS;
+      while (isAlive() && Date.now() < killDeadline) {
+        await new Promise((r) => setTimeout(r, ORPHAN_REAP_POLL_MS));
+      }
+    }
+
+    if (isAlive()) {
+      throw new Error(
+        `Orphaned worker process ${pid} for "${adapterName}" did not exit after SIGKILL.`,
+      );
+    }
+
+    await rm(lockPath, { force: true }).catch(() => undefined);
+    reaped += 1;
+  }
+
+  return reaped;
 }
 
 function pruneDeliveries(state: PersistentBridgeState): void {

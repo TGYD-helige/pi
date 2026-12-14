@@ -16,9 +16,12 @@ import { loadChannelConfig } from './config.js';
 import {
   acquireBridgeLock,
   type BridgeLockHandle,
+  clearActiveWorker,
   defaultPersistentStateDir,
   PersistentFeishuStateStore,
   type PersistentSessionBinding,
+  reapOrphanedWorkers,
+  recordActiveWorker,
 } from './persistent-state.js';
 import type {
   BridgeConfig,
@@ -50,6 +53,7 @@ export interface SessionWorkerRequest {
   env: Record<string, string>;
   extensions: string[];
   signal: AbortSignal;
+  onSpawn?: (pid: number) => void;
 }
 
 export interface SessionWorkerPort {
@@ -74,6 +78,7 @@ export const defaultPiCliSessionWorker: SessionWorkerPort = {
       env: request.env,
       extensions: request.extensions,
       signal: request.signal,
+      ...(request.onSpawn ? { onSpawn: request.onSpawn } : {}),
     });
   },
 };
@@ -104,6 +109,7 @@ export interface PersistentBridgeStats {
 
 type QueuedDelivery = {
   deliveryKey: string;
+  chatId: string;
   sessionId: string;
   sessionFile: string;
   message: IncomingMessage;
@@ -276,6 +282,12 @@ export class PersistentFeishuBridge {
     });
 
     try {
+      const reapedWorkers = await reapOrphanedWorkers(this.stateDir, this.adapterName, {
+        ...(this.checkProcessAlive ? { checkAlive: this.checkProcessAlive } : {}),
+      });
+      if (reapedWorkers > 0) {
+        this.emitLog('persistent-bridge-reaped-orphaned-workers', { count: reapedWorkers });
+      }
       const interrupted = await this.stateStore.markInterruptedOnStartup();
       if (interrupted > 0) {
         this.emitLog('persistent-bridge-recovered-interrupted', { count: interrupted });
@@ -693,6 +705,7 @@ export class PersistentFeishuBridge {
 
     session.queue.push({
       deliveryKey: dedup.key,
+      chatId,
       sessionId: admission.sessionId,
       sessionFile: admission.sessionFile,
       message,
@@ -874,7 +887,47 @@ export class PersistentFeishuBridge {
       resolveRunDone = done;
     });
 
+    let rerouted = false;
+    let rerouteSessionKey: string | undefined;
+    const workerLockState: { write: Promise<string | null> | null } = { write: null };
+
     try {
+      const freshRoute = await this.resolveCurrentRoute(queued.message, queued.chatId);
+      if (!this.running || ac.signal.aborted) {
+        await this.markDeliveryStatus(
+          queued.deliveryKey,
+          'interrupted',
+          'Cancelled before turn started',
+        ).catch(() => undefined);
+        return;
+      }
+      if (freshRoute && resolve(freshRoute.sessionFile) !== sessionKey) {
+        queued.sessionId = freshRoute.sessionId;
+        queued.sessionFile = freshRoute.sessionFile;
+        await this.stateStore
+          .update((state) => {
+            const record = state.deliveries[queued.deliveryKey];
+            if (record) {
+              record.sessionId = freshRoute.sessionId;
+              record.sessionFile = freshRoute.sessionFile;
+              record.updatedAt = new Date().toISOString();
+            }
+          })
+          .catch(() => undefined);
+        if (!this.running || ac.signal.aborted) {
+          await this.markDeliveryStatus(
+            queued.deliveryKey,
+            'interrupted',
+            'Cancelled before turn started',
+          ).catch(() => undefined);
+          return;
+        }
+        rerouteSessionKey = resolve(freshRoute.sessionFile);
+        this.getSession(rerouteSessionKey).queue.push(queued);
+        rerouted = true;
+        return;
+      }
+
       await this.markDeliveryStatus(queued.deliveryKey, 'running').catch(() => undefined);
       if (!this.running || ac.signal.aborted) {
         await this.markDeliveryStatus(
@@ -905,6 +958,15 @@ export class PersistentFeishuBridge {
           env: this.config.env,
           extensions: this.config.extensions,
           signal: ac.signal,
+          onSpawn: (pid) => {
+            workerLockState.write = recordActiveWorker({
+              stateDir: this.stateDir,
+              adapterName: this.adapterName,
+              pid,
+              ...(process.platform !== 'win32' ? { pgid: pid } : {}),
+              sessionFile: queued.sessionFile,
+            }).catch(() => null);
+          },
         });
       } catch (error) {
         result = {
@@ -956,7 +1018,15 @@ export class PersistentFeishuBridge {
         ).catch(() => undefined);
       }
     } finally {
-      await cleanupBridgeAttachments(queued.message.attachments);
+      if (workerLockState.write) {
+        const workerLockPath = await workerLockState.write.catch(() => null);
+        if (workerLockPath) {
+          await clearActiveWorker(workerLockPath).catch(() => undefined);
+        }
+      }
+      if (!rerouted) {
+        await cleanupBridgeAttachments(queued.message.attachments);
+      }
       session.abortController = undefined;
       session.runDone = undefined;
       session.processing = false;
@@ -967,9 +1037,27 @@ export class PersistentFeishuBridge {
       resolveRunDone();
 
       if (this.running) {
+        if (rerouteSessionKey) this.track(this.processNext(rerouteSessionKey));
         if (session.queue.length > 0) this.track(this.processNext(sessionKey));
         this.drainWaiting();
       }
+    }
+  }
+
+  private async resolveCurrentRoute(
+    message: IncomingMessage,
+    chatId: string,
+  ): Promise<{ sessionId: string; sessionFile: string } | null> {
+    try {
+      const state = await this.stateStore.read();
+      const binding = state.bindings[message.sender] ?? state.bindings[chatId];
+      const sessionId = binding?.sessionId ?? chatId;
+      const sessionFile = resolve(
+        binding?.sessionFile ?? channelSessionFilePath(this.cwd, message, chatId),
+      );
+      return { sessionId, sessionFile };
+    } catch {
+      return null;
     }
   }
 

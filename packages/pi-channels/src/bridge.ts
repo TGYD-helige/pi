@@ -538,6 +538,7 @@ export function runBridgePrompt(options: {
   env?: Record<string, string>;
   extensions?: string[];
   signal?: AbortSignal;
+  onSpawn?: (pid: number) => void;
 }): Promise<BridgeRunResult> {
   return new Promise((resolve) => {
     if (options.signal?.aborted) {
@@ -624,6 +625,14 @@ export function runBridgePrompt(options: {
         error: error instanceof Error ? error.message : String(error),
       });
       return;
+    }
+
+    if (typeof child.pid === 'number' && child.pid > 0) {
+      try {
+        options.onSpawn?.(child.pid);
+      } catch {
+        // Ignore observer errors so worker lifecycle handling always proceeds.
+      }
     }
 
     let stdout = '';
