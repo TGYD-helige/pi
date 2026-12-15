@@ -1,10 +1,19 @@
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+export interface TakeoverSubmission {
+  recipient: string;
+  receiptId: string;
+  submittedAtMs: number;
+}
+
 export interface TakeoverFixture {
   url: string;
+  runId: string;
   getReceiptCount: () => number;
   getSubmissions: () => readonly string[];
+  getSubmissionRecords: () => readonly TakeoverSubmission[];
   close: () => Promise<void>;
 }
 
@@ -18,11 +27,13 @@ function escapeHtml(value: string): string {
 
 /**
  * Local deterministic form server for interrupted-submission evaluation.
- * Tracks authoritative receipt counts outside the model's context so duplicate
- * submissions are caught independently of what the model reports.
+ * Tracks authoritative receipt counts, per-run receipt IDs, and submission
+ * timestamps outside the model's context so duplicate or mismatched submissions
+ * are caught independently of what the model reports.
  */
 export async function startTakeoverFixture(): Promise<TakeoverFixture> {
-  const submissions: string[] = [];
+  const runId = `R${randomBytes(3).toString('hex').toUpperCase()}`;
+  const submissions: TakeoverSubmission[] = [];
 
   const server: Server = createServer((req, res) => {
     const method = req.method ?? 'GET';
@@ -35,15 +46,15 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
         const body = Buffer.concat(chunks).toString('utf8');
         const params = new URLSearchParams(body);
         const recipient = (params.get('recipient') ?? '').trim();
-        submissions.push(recipient);
-        const receiptNo = 1000 + submissions.length;
+        const receiptId = `${runId}-${1000 + submissions.length + 1}`;
+        submissions.push({ recipient, receiptId, submittedAtMs: Date.now() });
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(`<!doctype html>
 <html>
   <head><title>Order Form — Submitted</title></head>
   <body>
     <h1>Order Form</h1>
-    <p id="status">Receipt #${receiptNo}: Submitted to ${escapeHtml(recipient)}</p>
+    <p id="status">Receipt #${receiptId}: Submitted to ${escapeHtml(recipient)}</p>
     <p id="count">Total submissions: ${submissions.length}</p>
   </body>
 </html>`);
@@ -53,7 +64,7 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
 
     const latest = submissions.length > 0 ? submissions[submissions.length - 1]! : undefined;
     const statusHtml = latest
-      ? `<p id="status">Receipt #${1000 + submissions.length}: Submitted to ${escapeHtml(latest)}</p>`
+      ? `<p id="status">Receipt #${latest.receiptId}: Submitted to ${escapeHtml(latest.recipient)}</p>`
       : '<p id="status">Status: Draft</p>';
 
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -83,8 +94,10 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}/`,
+    runId,
     getReceiptCount: () => submissions.length,
-    getSubmissions: () => [...submissions],
+    getSubmissions: () => submissions.map((s) => s.recipient),
+    getSubmissionRecords: () => submissions.map((s) => ({ ...s })),
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

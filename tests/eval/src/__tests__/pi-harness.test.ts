@@ -174,6 +174,12 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     ]);
     const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
     expect(result.toolResults?.map((tool) => tool.toolName)).toEqual(['last']);
+    expect(result.toolResults?.[0]?.index).toBe(2);
+    expect(result.toolSequence?.map((entry) => [entry.index, entry.toolName])).toEqual([
+      [0, 'first'],
+      [1, 'middle'],
+      [2, 'last'],
+    ]);
     expect(result.toolCalls).toBe(3);
   });
   it('bounds retained events without failing on repeated streaming snapshots', async () => {

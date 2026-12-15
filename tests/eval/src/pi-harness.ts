@@ -29,10 +29,27 @@ import path from 'node:path';
 
 export type FailureMode = 'ok' | 'max-steps' | 'tool-error' | 'check-failed' | 'crash';
 
+export interface ToolSequenceEntry {
+  index: number;
+  toolName: string;
+  isError: boolean;
+  startedAtMs?: number;
+  endedAtMs?: number;
+}
+
 export interface DriveResult {
   durationMs: number;
   totalTokens?: number;
-  toolResults?: Array<{ toolName: string; text: string; isError: boolean }>;
+  toolResults?: Array<{
+    index?: number;
+    toolName: string;
+    text: string;
+    isError: boolean;
+    startedAtMs?: number;
+    endedAtMs?: number;
+  }>;
+  /** Compact ordered sequence of every completed tool call, preserved even when toolResults trims old text. */
+  toolSequence?: ToolSequenceEntry[];
   /** Last assistant message only; intermediate claims are not outcomes. */
   answer: string;
   /** Concatenated tool outputs + names the agent produced (scorer haystack + judge blob). */
@@ -173,6 +190,7 @@ export async function setupHarness(hcfg: HarnessConfig, ext: ExtensionSetup): Pr
 
 interface PiProcessResult {
   stdout: string;
+  eventTimestamps: number[];
   code: number;
   error?: string;
 }
@@ -218,6 +236,7 @@ function runPi(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
+    const eventTimestamps: number[] = [];
     let pending = '';
     let stderrBytes = 0;
     let failure: string | undefined;
@@ -245,7 +264,9 @@ function runPi(
       }
       if (
         !event ||
-        !['session', 'turn_start', 'message_end', 'tool_execution_end'].includes(event.type ?? '')
+        !['session', 'turn_start', 'message_end', 'tool_execution_start', 'tool_execution_end'].includes(
+          event.type ?? '',
+        )
       )
         return;
       // Bound retained events, not repeated message_update snapshots (as in Skill Eval).
@@ -255,6 +276,7 @@ function runPi(
         return;
       }
       stdout += `${line}\n`;
+      eventTimestamps.push(Date.now());
     };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -286,7 +308,7 @@ function runPi(
         reject(new Error(failure ?? `pi install failed (exit ${code})`));
         return;
       }
-      resolve({ stdout, code: code ?? 1, ...(failure ? { error: failure } : {}) });
+      resolve({ stdout, eventTimestamps, code: code ?? 1, ...(failure ? { error: failure } : {}) });
     });
   });
 }
@@ -295,6 +317,7 @@ interface PiEvent {
   type: string;
   toolName?: string;
   isError?: boolean;
+  ts?: number;
   result?: { content?: Array<{ type: string; text?: string }> };
   message?: {
     role?: string;
@@ -306,13 +329,18 @@ interface PiEvent {
   errorMessage?: string;
 }
 
-function parseEvents(stream: string): PiEvent[] {
+function parseEvents(stream: string, timestamps: readonly number[] = []): PiEvent[] {
   const events: PiEvent[] = [];
+  let lineIndex = 0;
   for (const line of stream.split('\n')) {
     const trimmed = line.trim();
+    const ts = timestamps[lineIndex];
+    lineIndex++;
     if (!trimmed.startsWith('{')) continue;
     try {
-      events.push(JSON.parse(trimmed) as PiEvent);
+      const parsed = JSON.parse(trimmed) as PiEvent;
+      if (ts !== undefined) parsed.ts = ts;
+      events.push(parsed);
     } catch {
       // Non-JSON diagnostic line — skip.
     }
@@ -391,7 +419,7 @@ export async function drivePrompt(
     };
   }
 
-  const events = parseEvents(out.stdout);
+  const events = parseEvents(out.stdout, out.eventTimestamps);
   // pi can exit 0 while printing a plain-text fatal (e.g. "No API key found
   // for provider X") and emitting ZERO events. Without this, the run reads as
   // a silent check-failed instead of the crash it is.
@@ -412,6 +440,9 @@ export async function drivePrompt(
   let usageKnown = true;
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
+  const toolSequence: ToolSequenceEntry[] = [];
+  const pendingStarts = new Map<string, number[]>();
+  const MAX_SEQUENCE = 500;
   let traceSize = 0;
   const observedParts: string[] = [];
   let turns = 0;
@@ -422,17 +453,41 @@ export async function drivePrompt(
   for (const ev of events) {
     if (ev.type === 'turn_start') {
       turns++;
+    } else if (ev.type === 'tool_execution_start') {
+      const name = (ev.toolName ?? 'tool').slice(0, 200);
+      if (ev.ts !== undefined) {
+        const list = pendingStarts.get(name) ?? [];
+        list.push(ev.ts);
+        pendingStarts.set(name, list);
+      }
     } else if (ev.type === 'tool_execution_end') {
+      const index = toolCalls;
       toolCalls++;
       const text = (ev.result?.content ?? [])
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text as string)
         .join('\n');
-      if (ev.isError || text.startsWith('Error:')) sawToolError = true;
+      const isError = Boolean(ev.isError || text.startsWith('Error:'));
+      if (isError) sawToolError = true;
+      const toolName = (ev.toolName ?? 'tool').slice(0, 200);
+      const startedAtMs = pendingStarts.get(toolName)?.shift() ?? ev.ts;
+      const endedAtMs = ev.ts;
+      if (toolSequence.length < MAX_SEQUENCE) {
+        toolSequence.push({
+          index,
+          toolName,
+          isError,
+          ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+          ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+        });
+      }
       const toolResult = {
-        toolName: (ev.toolName ?? 'tool').slice(0, 200),
+        index,
+        toolName,
         text: truncate(text, MAX_OBSERVED / 2),
-        isError: Boolean(ev.isError || text.startsWith('Error:')),
+        isError,
+        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        ...(endedAtMs !== undefined ? { endedAtMs } : {}),
       };
       toolResults.push(toolResult);
       traceSize += toolResult.text.length + toolResult.toolName.length + 200;
@@ -467,6 +522,7 @@ export async function drivePrompt(
     durationMs: Date.now() - started,
     ...(usageKnown && generations ? { totalTokens } : {}),
     toolResults,
+    toolSequence,
     answer: error ? '' : truncate(answer, MAX_ANSWER),
     observed: truncate(observedParts.join('\n'), MAX_OBSERVED),
     turns,

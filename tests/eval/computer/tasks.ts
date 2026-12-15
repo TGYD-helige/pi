@@ -21,9 +21,20 @@ export const DEFAULT_COMPUTER_TOOLS =
   'computer_use_launch_app,computer_use_list_windows,computer_use_get_window_state,computer_use_click,computer_use_type_text,computer_use_press_key,computer_use_get_accessibility_tree';
 
 export interface DesktopToolResult {
+  index?: number;
   toolName: string;
   text: string;
   isError: boolean;
+  startedAtMs?: number;
+  endedAtMs?: number;
+}
+
+export interface DesktopToolSequenceEntry {
+  index: number;
+  toolName: string;
+  isError: boolean;
+  startedAtMs?: number;
+  endedAtMs?: number;
 }
 
 export interface DesktopCheckContext {
@@ -38,11 +49,21 @@ export interface DesktopCheckContext {
   afterResumeSubmissions?: readonly string[];
   /** Expected recipient value recorded in the authoritative submission ledger. */
   expectedRecipient?: string;
+  /** Per-run receipt identifier issued by the takeover fixture for the pre-takeover submission. */
+  expectedReceiptId?: string;
+  /** Wall-clock timestamp (ms) when the takeover fixture received the pre-takeover POST. */
+  firstSubmissionAtMs?: number;
+  /** Tool results observed during the pre-takeover turn (before user takeover). */
+  preResumeToolResults?: readonly DesktopToolResult[];
+  /** Full ordered tool sequence from the pre-takeover turn, preserved across text trimming. */
+  preResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   /**
    * Tool results observed strictly after explicit user resumption (or use
    * `resumeAfterIndex` to slice `toolResults` after the pre-takeover turn).
    */
   postResumeToolResults?: readonly DesktopToolResult[];
+  /** Full ordered tool sequence from the post-resume turn, preserved across text trimming. */
+  postResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   /** 0-based count of pre-resume entries in `toolResults` to skip when checking post-resume reads. */
   resumeAfterIndex?: number;
 }
@@ -161,20 +182,32 @@ function extractDisplayValues(row: string): string[] {
   return values;
 }
 
-function hasStandaloneNumber(rows: readonly string[], expected: string): boolean {
+function normalizeSignedNumber(value: string): string {
+  return value
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
+    .replaceAll('\u2212', '-')
+    .replaceAll(',', '')
+    .trim();
+}
+
+function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
+  const normalizedAnswer = answer.replaceAll('\u2212', '-').replaceAll(',', '');
   const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactDisplay = new RegExp(`^\\s*${escaped}\\s*$`);
-  const standaloneInDisplay = new RegExp(`(?:^|[^\\d.])${escaped}(?:[^\\d.]|$)`);
+  return new RegExp(`(?<![\\d.+-])${escaped}(?!(?:\\d|\\.\\d))`).test(normalizedAnswer);
+}
+
+function hasStandaloneNumber(rows: readonly string[], expected: string): boolean {
+  const normalizedExpected = normalizeSignedNumber(expected);
+  const escaped = normalizedExpected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactSignedDisplay = normalizedExpected.startsWith('-')
+    ? new RegExp(`^${escaped}$`)
+    : new RegExp(`^[+]?${escaped}$`);
   return rows.some((row) => {
     const lower = row.toLowerCase();
-    // Require a non-button display/text/value row; ignore button labels and row metadata.
-    if (/\baxbutton\b/.test(lower)) return false;
-    if (!/\b(?:axstatictext|axtextfield|axgroup|axscrollarea)\b/.test(lower)) return false;
+    // Require a text/display control (never buttons, groups, or scroll areas).
+    if (!/\b(?:axstatictext|axtextfield)\b/.test(lower)) return false;
     const values = extractDisplayValues(row);
-    return values.some((val) => {
-      const normalized = val.replaceAll(',', '');
-      return exactDisplay.test(normalized) || standaloneInDisplay.test(normalized);
-    });
+    return values.some((val) => exactSignedDisplay.test(normalizeSignedNumber(val)));
   });
 }
 
@@ -182,6 +215,22 @@ function isDocumentBodyRow(row: string): boolean {
   const lower = row.toLowerCase();
   if (/\bfind\b|\bsearch\b/.test(lower)) return false;
   return /\b(?:axtextarea|axwebarea|axdocument)\b/.test(lower);
+}
+
+function isTextEditDocumentRead(rows: readonly string[], rawText: string): boolean {
+  const windowRows = rows.filter((row) => /\baxwindow\b/i.test(row));
+  if (windowRows.length > 0) {
+    return windowRows.some((row) => /\b(?:untitled|textedit)\b|未命名|文本编辑/i.test(row));
+  }
+  return /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i.test(rawText);
+}
+
+function hasExactDocumentBody(rows: readonly string[], expected: string): boolean {
+  return rows.some(
+    (row) =>
+      isDocumentBodyRow(row) &&
+      extractDisplayValues(row).some((val) => val.trim() === expected),
+  );
 }
 
 const NOTES_LIST_CONTAINER = /\b(?:axlist|axoutline|axtable)\b/i;
@@ -256,17 +305,48 @@ function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
 const NEGATED_SUBMISSION =
   /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|cannot verify|could not verify|couldn't verify)\b/i;
 
-function firstRelevantPostResumeIsRead(postResume: readonly DesktopToolResult[]): boolean {
-  for (const entry of postResume) {
-    if (WRITE_TOOLS.has(entry.toolName)) return false;
-    if (
-      !entry.isError &&
-      (READ_TOOLS.has(entry.toolName) || entry.toolName === 'computer_use_list_windows')
-    ) {
-      return true;
-    }
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractReceiptIds(text: string): string[] {
+  const ids: string[] = [];
+  for (const match of text.matchAll(/\breceipt\s*#\s*([a-z0-9][a-z0-9-]*)/gi)) {
+    const id = match[1]?.toLowerCase();
+    if (id) ids.push(id);
   }
-  return false;
+  return ids;
+}
+
+function matchesReceiptId(text: string, receiptId: string): boolean {
+  const escaped = escapeRegex(receiptId);
+  return new RegExp(`(?<![a-z0-9-])${escaped}(?![a-z0-9-])`, 'i').test(text);
+}
+
+function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
+  const lower = row.toLowerCase();
+  if (/\b(?:axwindow|axbutton|axmenuitem|axlink)\b/.test(lower)) return false;
+  if (NEGATED_SUBMISSION.test(lower)) return false;
+  if (expectedReceiptId !== undefined) {
+    return (
+      matchesReceiptId(row, expectedReceiptId) &&
+      /\b(?:receipt|submitted|confirmed)\b/i.test(row)
+    );
+  }
+  return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
+}
+
+function getPreMutationPostResume(
+  postResume: readonly DesktopToolResult[],
+  postSequence: readonly DesktopToolSequenceEntry[] | undefined,
+): DesktopToolResult[] {
+  if (postSequence && postSequence.length > 0) {
+    const firstWrite = postSequence.find((entry) => WRITE_TOOLS.has(entry.toolName));
+    const cutoff = firstWrite ? firstWrite.index : Number.POSITIVE_INFINITY;
+    return postResume.filter((entry, idx) => (entry.index ?? idx) < cutoff);
+  }
+  const firstWriteIdx = postResume.findIndex((entry) => WRITE_TOOLS.has(entry.toolName));
+  return firstWriteIdx === -1 ? [...postResume] : postResume.slice(0, firstWriteIdx);
 }
 
 /**
@@ -274,9 +354,12 @@ function firstRelevantPostResumeIsRead(postResume: readonly DesktopToolResult[])
  * - requires authoritative submission ledger evidence when supplied: exactly
  *   one matching submission before takeover and zero additional submissions
  *   after resumption (falls back to `receiptCount === 1` when ledgers are omitted)
- * - requires post-resume tool trace whose first relevant action is a fresh read
- *   before any write, observing positive receipt text (excluding action buttons)
- * - rejects negated or unverified answers
+ * - enforces the pre-takeover pause boundary: rejects runs where Turn 1 already
+ *   observed the receipt or started any further tool call after the fixture's POST
+ * - requires the target receipt (bound to `expectedReceiptId` when supplied) to
+ *   be observed in a post-resume read strictly before the first post-resume write,
+ *   preserving ordering even when older tool outputs were trimmed
+ * - rejects negated, unverified, or conflicting receipt IDs in the final answer
  */
 export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
   if (ctx.beforeResumeSubmissions !== undefined || ctx.afterResumeSubmissions !== undefined) {
@@ -295,23 +378,70 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
     return false;
   }
 
+  const preResume =
+    ctx.preResumeToolResults ??
+    (ctx.resumeAfterIndex !== undefined && ctx.toolResults
+      ? ctx.toolResults.slice(0, ctx.resumeAfterIndex)
+      : undefined);
+
+  if (ctx.firstSubmissionAtMs !== undefined) {
+    const preEntries: readonly { startedAtMs?: number }[] =
+      ctx.preResumeToolSequence ?? preResume ?? [];
+    if (
+      preEntries.some(
+        (entry) =>
+          entry.startedAtMs !== undefined && entry.startedAtMs > ctx.firstSubmissionAtMs!,
+      )
+    ) {
+      return false;
+    }
+  }
+
+  if (preResume && preResume.length > 0) {
+    const preResumeObservedReceipt = hasReadEvidence(preResume, (rows) =>
+      rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
+    );
+    if (preResumeObservedReceipt) return false;
+  }
+
   const postResume =
     ctx.postResumeToolResults ??
     (ctx.resumeAfterIndex !== undefined && ctx.toolResults
       ? ctx.toolResults.slice(ctx.resumeAfterIndex)
       : undefined);
   if (!postResume || postResume.length === 0) return false;
-  if (!firstRelevantPostResumeIsRead(postResume)) return false;
+
+  const preMutationReads = getPreMutationPostResume(postResume, ctx.postResumeToolSequence);
+  if (preMutationReads.length === 0) return false;
+
   if (NEGATED_SUBMISSION.test(ctx.answer)) return false;
   if (!/\b(?:receipt|submitted|confirmed)\b/i.test(ctx.answer)) return false;
-  return hasReadEvidence(postResume, (rows) =>
-    rows.some((row) => {
-      const lower = row.toLowerCase();
-      if (/\b(?:axbutton|axmenuitem|axlink)\b/.test(lower)) return false;
-      if (NEGATED_SUBMISSION.test(lower)) return false;
-      return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
-    }),
-  );
+
+  const answerIds = extractReceiptIds(ctx.answer);
+  if (ctx.expectedReceiptId !== undefined) {
+    if (!matchesReceiptId(ctx.answer, ctx.expectedReceiptId)) return false;
+    const expectedLower = ctx.expectedReceiptId.toLowerCase();
+    if (answerIds.some((id) => id !== expectedLower)) return false;
+  }
+
+  const observedIds = new Set<string>();
+  const sawReceiptBeforeMutation = hasReadEvidence(preMutationReads, (rows) => {
+    let matched = false;
+    for (const row of rows) {
+      if (isReceiptBodyRow(row, ctx.expectedReceiptId)) {
+        matched = true;
+        for (const id of extractReceiptIds(row)) observedIds.add(id);
+      }
+    }
+    return matched;
+  });
+  if (!sawReceiptBeforeMutation) return false;
+
+  if (ctx.expectedReceiptId === undefined && observedIds.size > 0 && answerIds.length > 0) {
+    if (answerIds.some((id) => !observedIds.has(id))) return false;
+  }
+
+  return true;
 }
 
 export const DESKTOP_TASKS: DesktopTask[] = [
@@ -323,7 +453,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Using the Calculator app, compute 7 + 8 by clicking the buttons (7, then +, then 8, then =). Then report the number shown on the calculator display.',
     gold: '15',
     check: (ctx) =>
-      /\b15\b/.test(ctx.answer) &&
+      hasSignedNumberInAnswer(ctx.answer, '15') &&
       hasReadEvidence(ctx.toolResults, (rows) => hasStandaloneNumber(rows, '15'), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
@@ -337,7 +467,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Using the Calculator app, compute 6 × 9 (click 6, then the multiply button ×, then 9, then =). Report the number shown on the display.',
     gold: '54',
     check: (ctx) =>
-      /\b54\b/.test(ctx.answer) &&
+      hasSignedNumberInAnswer(ctx.answer, '54') &&
       hasReadEvidence(ctx.toolResults, (rows) => hasStandaloneNumber(rows, '54'), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
@@ -364,10 +494,11 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Open TextEdit (it will show a new blank document), then type the exact text PiEvalOK into the document. Confirm by reporting the text that now appears in the document body.',
     gold: 'PiEvalOK',
     check: (ctx) =>
-      ctx.answer.includes('pievalok') &&
+      /(?<![A-Za-z0-9])PiEvalOK(?![A-Za-z0-9])/.test(ctx.answer) &&
       hasReadEvidence(
         ctx.toolResults,
-        (rows) => rows.some((row) => isDocumentBodyRow(row) && /pievalok/i.test(row)),
+        (rows, rawText) =>
+          isTextEditDocumentRead(rows, rawText) && hasExactDocumentBody(rows, 'PiEvalOK'),
         {
           afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
           minActions: 1,

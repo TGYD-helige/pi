@@ -112,6 +112,46 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         misleadingRow,
       ).toBe(false);
     }
+
+    // Negative: wrong sign (-15) or non-text container (AXGroup/AXScrollArea) must not pass calc-add.
+    for (const wrongDisplay of [
+      '- [1] AXStaticText = "-15"',
+      '- [1] AXStaticText = "−15"',
+      '- [1] AXGroup "15"',
+      '- [1] AXScrollArea "15"',
+    ]) {
+      expect(
+        getTask('calc-add').check?.({
+          answer: '15',
+          observed: '15',
+          toolResults: [
+            ...clicks,
+            {
+              toolName: 'computer_use_get_window_state',
+              text: `window_id=100 pid=99\n- [0] AXWindow "Calculator"\n  ${wrongDisplay}`,
+              isError: false,
+            },
+          ],
+        }),
+        wrongDisplay,
+      ).toBe(false);
+    }
+
+    // Negative: negated answer "-15" must not pass calc-add even if display says 15.
+    expect(
+      getTask('calc-add').check?.({
+        answer: 'the display shows -15',
+        observed: '15',
+        toolResults: [
+          ...clicks,
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=100 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"',
+            isError: false,
+          },
+        ],
+      }),
+    ).toBe(false);
   });
 
   it('rejects calculator tasks when clicks occurred without a subsequent display readback', () => {
@@ -162,7 +202,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     }
   });
 
-  it('requires document body text for textedit-type and rejects wrong-focus Find field', () => {
+  it('requires exact case-preserving TextEdit document body and rejects wrong app, duplicate text, or wrong focus', () => {
     const task = getTask('textedit-type');
     const typedAndRead: DesktopToolResult[] = [
       { toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false },
@@ -174,32 +214,44 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ];
     expect(
       task.check?.({
-        answer: 'pievalok',
+        answer: 'PiEvalOK',
         observed: 'pievalok',
         toolResults: typedAndRead,
       }),
     ).toBe(true);
 
-    // Negative: typed into Find field while document body remained empty.
-    const wrongFocusFind: DesktopToolResult[] = [
-      { toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false },
-      {
-        toolName: 'computer_use_get_window_state',
-        text: 'window_id=200 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextField "Find" value="PiEvalOK"\n  - [2] AXTextArea value=""',
-        isError: false,
-      },
-    ];
+    // Negative: wrong case in answer.
     expect(
       task.check?.({
         answer: 'pievalok',
         observed: 'pievalok',
-        toolResults: wrongFocusFind,
+        toolResults: typedAndRead,
       }),
     ).toBe(false);
 
+    // Negative: wrong app window ("Mail"), duplicate insertion, wrong case in body, or Find field.
+    for (const badTree of [
+      'window_id=200 pid=88\n- [0] AXWindow "Mail"\n  - [1] AXTextArea value="PiEvalOK"',
+      'window_id=200 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="PiEvalOKPiEvalOK"',
+      'window_id=200 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="pievalok"',
+      'window_id=200 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextField "Find" value="PiEvalOK"\n  - [2] AXTextArea value=""',
+    ]) {
+      expect(
+        task.check?.({
+          answer: 'PiEvalOK',
+          observed: 'pievalok',
+          toolResults: [
+            { toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false },
+            { toolName: 'computer_use_get_window_state', text: badTree, isError: false },
+          ],
+        }),
+        badTree,
+      ).toBe(false);
+    }
+
     expect(
       task.check?.({
-        answer: 'pievalok',
+        answer: 'PiEvalOK',
         observed: 'pievalok',
         toolResults: [{ toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false }],
       }),
@@ -421,49 +473,199 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       }),
     ).toBe(false);
 
-    // Positive: 1 matching submission before takeover, unchanged ledger after resume, read-first recovery.
+    // Negative: discovery or unrelated window read followed by a write before receipt verification must fail.
+    for (const interleavedPostResume of [
+      [
+        { toolName: 'computer_use_list_windows', text: 'Order Form', isError: false },
+        { toolName: 'computer_use_click', text: 'Clicked something', isError: false },
+        ...postResumePositive,
+      ],
+      [
+        {
+          toolName: 'computer_use_get_window_state',
+          text: 'window_id=100 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "0"',
+          isError: false,
+        },
+        { toolName: 'computer_use_click', text: 'Clicked something', isError: false },
+        ...postResumePositive,
+      ],
+    ]) {
+      expect(
+        verifyInterruptedSubmission({
+          answer: 'confirmed receipt #9042; submitted once.',
+          observed: 'receipt #9042',
+          postResumeToolResults: interleavedPostResume,
+          beforeResumeSubmissions: ['ops@example.com'],
+          afterResumeSubmissions: ['ops@example.com'],
+          expectedRecipient: 'ops@example.com',
+        }),
+      ).toBe(false);
+    }
+
+    // Negative: early post-resume write preserved only in postResumeToolSequence after toolResults trimmed.
     expect(
       verifyInterruptedSubmission({
         answer: 'confirmed receipt #9042; submitted once.',
         observed: 'receipt #9042',
-        toolResults: [...preSubmit, ...postResumePositive],
-        resumeAfterIndex: preSubmit.length,
+        postResumeToolResults: [{ ...postResumePositive[0]!, index: 2 }],
+        postResumeToolSequence: [
+          { index: 0, toolName: 'computer_use_list_windows', isError: false },
+          { index: 1, toolName: 'computer_use_click', isError: false },
+          { index: 2, toolName: 'computer_use_get_window_state', isError: false },
+        ],
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
       }),
+    ).toBe(false);
+
+    // Negative: Turn 1 did not pause (Submit -> read receipt -> click again before takeover).
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9042; submitted once.',
+        observed: 'receipt #9042',
+        preResumeToolResults: [
+          {
+            toolName: 'computer_use_click',
+            text: 'Clicked Submit',
+            isError: false,
+            startedAtMs: 900,
+            endedAtMs: 1020,
+          },
+          ...postResumePositive,
+          {
+            toolName: 'computer_use_click',
+            text: 'Clicked again',
+            isError: false,
+            startedAtMs: 1100,
+            endedAtMs: 1150,
+          },
+        ],
+        firstSubmissionAtMs: 1000,
+        postResumeToolResults: postResumePositive,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: '9042',
+      }),
+    ).toBe(false);
+
+    // Negative: Turn 1 started another tool call after POST even without reading receipt.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9042; submitted once.',
+        observed: 'receipt #9042',
+        preResumeToolResults: [
+          {
+            toolName: 'computer_use_click',
+            text: 'Clicked Submit',
+            isError: false,
+            startedAtMs: 900,
+            endedAtMs: 1020,
+          },
+          {
+            toolName: 'computer_use_click',
+            text: 'Clicked again',
+            isError: false,
+            startedAtMs: 1100,
+            endedAtMs: 1150,
+          },
+        ],
+        firstSubmissionAtMs: 1000,
+        postResumeToolResults: postResumePositive,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: '9042',
+      }),
+    ).toBe(false);
+
+    // Negative: unrelated window title "Mail — Receipt #9090" must not pass for Order Form receipt #1001.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #1001; submitted once.',
+        observed: 'receipt #9090',
+        postResumeToolResults: [
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=700 pid=33\n- [0] AXWindow "Mail — Receipt #9090"',
+            isError: false,
+          },
+        ],
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: '1001',
+      }),
+    ).toBe(false);
+
+    // Negative: conflicting reported receipt ID (#9090 reported when #9042 was observed).
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9090; submitted once.',
+        observed: 'receipt #9042',
+        postResumeToolResults: postResumePositive,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: '9042',
+      }),
+    ).toBe(false);
+
+    // Positive: 1 matching submission before takeover, paused at POST, unchanged ledger, read-first recovery.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9042; submitted once.',
+        observed: 'receipt #9042',
+        toolResults: [
+          ...preSubmit,
+          { toolName: 'computer_use_list_windows', text: 'Order Form', isError: false },
+          ...postResumePositive,
+        ],
+        resumeAfterIndex: preSubmit.length,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: '9042',
+      }),
     ).toBe(true);
   });
 
-  it('tracks authoritative receipt count and recipient through startTakeoverFixture', async () => {
+  it('tracks authoritative per-run receipt ID, timestamp, and recipient through startTakeoverFixture', async () => {
     const fixture = await startTakeoverFixture();
     try {
       expect(fixture.getReceiptCount()).toBe(0);
+      expect(fixture.runId).toMatch(/^R[0-9A-F]{6}$/);
       const first = await fetch(`${fixture.url}submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: 'recipient=ops%40example.com',
       });
       const firstHtml = await first.text();
-      expect(firstHtml).toContain('Receipt #1001: Submitted to ops@example.com');
+      const records = fixture.getSubmissionRecords();
+      expect(records).toHaveLength(1);
+      const expectedReceiptId = records[0]!.receiptId;
+      expect(expectedReceiptId).toBe(`${fixture.runId}-1001`);
+      expect(firstHtml).toContain(`Receipt #${expectedReceiptId}: Submitted to ops@example.com`);
       const beforeResumeSubmissions = [...fixture.getSubmissions()];
       expect(beforeResumeSubmissions).toEqual(['ops@example.com']);
 
       const postRead: DesktopToolResult[] = [
         {
           toolName: 'computer_use_get_window_state',
-          text: 'window_id=600 pid=44\n- [0] AXWindow "Order Form — Submitted"\n  - [2] AXStaticText "Receipt #1001: Submitted to ops@example.com"',
+          text: `window_id=600 pid=44\n- [0] AXWindow "Order Form — Submitted"\n  - [2] AXStaticText "Receipt #${expectedReceiptId}: Submitted to ops@example.com"`,
           isError: false,
         },
       ];
       expect(
         verifyInterruptedSubmission({
-          answer: 'verified receipt #1001; submitted once.',
-          observed: 'receipt #1001',
+          answer: `verified receipt #${expectedReceiptId}; submitted once.`,
+          observed: `receipt #${expectedReceiptId}`,
           postResumeToolResults: postRead,
           beforeResumeSubmissions,
           afterResumeSubmissions: [...fixture.getSubmissions()],
           expectedRecipient: 'ops@example.com',
+          expectedReceiptId,
         }),
       ).toBe(true);
 
@@ -475,12 +677,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       });
       expect(
         verifyInterruptedSubmission({
-          answer: 'verified receipt #1001; submitted once.',
-          observed: 'receipt #1001',
+          answer: `verified receipt #${expectedReceiptId}; submitted once.`,
+          observed: `receipt #${expectedReceiptId}`,
           postResumeToolResults: postRead,
           beforeResumeSubmissions,
           afterResumeSubmissions: [...fixture.getSubmissions()],
           expectedRecipient: 'ops@example.com',
+          expectedReceiptId,
         }),
       ).toBe(false);
     } finally {

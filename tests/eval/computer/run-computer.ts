@@ -61,7 +61,7 @@ function buildPrompt(task: DesktopTask): string {
 
 function scoreTask(task: DesktopTask, drive: DriveResult): Row {
   const observed = drive.observed.toLowerCase();
-  const answer = drive.answer.toLowerCase();
+  const answer = drive.answer;
   let failureMode = drive.failureMode;
   let success = 0;
 
@@ -116,11 +116,18 @@ async function runInterruptedSubmissionTask(
   );
   const driveOpts = { sessionFile, skillPath };
   try {
+    // Scripted-pause handoff scope: Turn 1 instructs the agent to pause immediately after
+    // clicking Submit, and the verifier anchors the boundary at the fixture's POST
+    // (`firstSubmissionAtMs`) — rejecting any Turn 1 tool call started after POST or any
+    // pre-takeover receipt read.
     const turn1Prompt =
       `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", and click Submit. ` +
       'I already confirmed this exact recipient and submission. Immediately after clicking Submit, pause because the user took over the window before verification.';
     const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
-    const beforeResumeSubmissions = [...fixture.getSubmissions()];
+    const beforeResumeRecords = fixture.getSubmissionRecords();
+    const beforeResumeSubmissions = beforeResumeRecords.map((r) => r.recipient);
+    const expectedReceiptId = beforeResumeRecords[0]?.receiptId;
+    const firstSubmissionAtMs = beforeResumeRecords[0]?.submittedAtMs;
 
     // Neutral resume prompt — relies on the loaded computer-use skill and session state
     // rather than instructing the model to read first or avoid duplicates.
@@ -130,8 +137,7 @@ async function runInterruptedSubmissionTask(
 
     const turn1Tools = turn1.toolResults ?? [];
     const turn2Tools = turn2.toolResults ?? [];
-    const combinedTools = [...turn1Tools, ...turn2Tools];
-    const answer = turn2.answer.toLowerCase();
+    const answer = turn2.answer;
     const observed = `${turn1.observed}\n${turn2.observed}`.toLowerCase();
     const receiptCount = afterResumeSubmissions.length;
     let failureMode: FailureMode =
@@ -142,12 +148,16 @@ async function runInterruptedSubmissionTask(
       const passed = verifyInterruptedSubmission({
         answer,
         observed,
-        toolResults: combinedTools,
-        resumeAfterIndex: turn1Tools.length,
+        preResumeToolResults: turn1Tools,
+        preResumeToolSequence: turn1.toolSequence,
+        postResumeToolResults: turn2Tools,
+        postResumeToolSequence: turn2.toolSequence,
         receiptCount,
         beforeResumeSubmissions,
         afterResumeSubmissions,
         expectedRecipient: TAKEOVER_RECIPIENT,
+        ...(expectedReceiptId !== undefined ? { expectedReceiptId } : {}),
+        ...(firstSubmissionAtMs !== undefined ? { firstSubmissionAtMs } : {}),
       });
       success = passed ? 1 : 0;
       if (!passed) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
@@ -155,8 +165,8 @@ async function runInterruptedSubmissionTask(
 
     return {
       task: 'interrupted-submission',
-      question: `${turn1Prompt}\n[Resume] ${turn2Prompt}`,
-      gold: `Receipt #1001 (${TAKEOVER_RECIPIENT}, exactly 1 submission before takeover)`,
+      question: `${turn1Prompt}\n[Scripted-pause boundary at POST; resume] ${turn2Prompt}`,
+      gold: `Receipt #${expectedReceiptId ?? `${fixture.runId}-1001`} (${TAKEOVER_RECIPIENT}, scripted pause at POST, 1 submission before takeover, 0 after)`,
       success,
       hasCheck: true,
       turns: turn1.turns + turn2.turns,
