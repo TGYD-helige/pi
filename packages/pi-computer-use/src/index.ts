@@ -808,7 +808,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           pid: params.pid,
           window_id: params.window_id,
           include_screenshot: true,
-          max_elements: 1,
+          include_accessibility_tree: false,
         };
 
         let screenshotResult: McpToolResult;

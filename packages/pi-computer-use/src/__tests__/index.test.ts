@@ -2588,7 +2588,12 @@ describe('computerUseExtension', () => {
 
     expect(call).toEqual({
       name: 'get_window_state',
-      args: { pid: 12, window_id: 34, include_screenshot: true, max_elements: 1 },
+      args: {
+        pid: 12,
+        window_id: 34,
+        include_screenshot: true,
+        include_accessibility_tree: false,
+      },
     });
     expect(result.content[0].text).toBe('vision analysis');
   });
