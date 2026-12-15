@@ -42,6 +42,7 @@ export interface DesktopCheckContext {
   preResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   postResumeToolResults?: readonly DesktopToolResult[];
   postResumeToolSequence?: readonly DesktopToolSequenceEntry[];
+  postResumeToolSequenceTruncated?: boolean;
 }
 
 export interface DesktopTask {
@@ -56,6 +57,7 @@ export interface DesktopTask {
 
 const READ_TOOLS = new Set(['computer_use_get_window_state', 'computer_use_get_accessibility_tree']);
 const WRITE_TOOLS = new Set([
+  'computer_use_launch_app',
   'computer_use_click',
   'computer_use_double_click',
   'computer_use_right_click',
@@ -68,7 +70,7 @@ const WRITE_TOOLS = new Set([
   'computer_use_run_script',
 ]);
 const NEGATED_SUBMISSION =
-  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:cannot|could not|couldn't) (?:be )?verif(?:y|ied)|not verified|unverified)\b|未提交|未能验证|无法验证|没有回执/i;
+  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:did not|didn't|cannot|could not|couldn't) (?:be )?verif(?:y|ied)|not verified|unverified)\b|未提交|未能验证|无法验证|没有回执/i;
 
 const escapeRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normalizeSignedNumber = (v: string) =>
@@ -139,12 +141,19 @@ function extractDisplayValues(row: string): string[] {
 
 function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
   const normalized = answer.replaceAll('\u2212', '-').replaceAll(',', '');
-  return new RegExp(`(?<![\\d.+-])${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
+  const prefix = expected.startsWith('-') ? '' : '\\+?';
+  return new RegExp(`(?<![\\d.+-])${prefix}${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
 }
 
 const CALC_DISPLAY_HINT = /\b(?:display|result|main display)\b|编辑字段|显示|结果/i;
 
-function hasStandaloneNumber(rows: readonly string[], expected: string): boolean {
+function hasStandaloneNumber(rows: readonly string[], rawText: string, expected: string): boolean {
+  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
+  const inCalculator = windows.length
+    ? windows.some((row) => /calculator|计算器/i.test(row))
+    : /\bcom\.apple\.calculator\b|calculator|计算器/i.test(rawText);
+  if (!inCalculator) return false;
+
   const target = normalizeSignedNumber(expected);
   const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
   const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
@@ -184,9 +193,8 @@ function extractNotesListRows(rawText: string): string[] {
   for (const { indent, line } of parseTreeLines(rawText)) {
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
     const parentInList = stack.at(-1)?.inList ?? false;
-    const isItem = /\b(?:axrow|axcell)\b/i.test(line);
-    const inList = parentInList || /\b(?:axlist|axoutline|axtable)\b/i.test(line) || isItem;
-    if (parentInList || isItem) listRows.push(line);
+    const inList = parentInList || /\b(?:axlist|axoutline|axtable)\b/i.test(line);
+    if (parentInList) listRows.push(line);
     stack.push({ indent, inList });
   }
   return listRows;
@@ -194,12 +202,16 @@ function extractNotesListRows(rawText: string): string[] {
 
 function matchesNotesAnswer(rawText: string, answer: string): boolean {
   const listRows = extractNotesListRows(rawText);
-  const emptyInTree = listRows.some(
-    (row) =>
-      !/\b(?:axwindow|axbutton|axmenuitem)\b/i.test(row) &&
-      /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
-  );
+  const hasNoteItems = listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
+  const emptyInTree =
+    !hasNoteItems &&
+    listRows.some(
+      (row) =>
+        !/\b(?:axwindow|axbutton|axmenuitem)\b/i.test(row) &&
+        /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
+    );
   if (emptyInTree) return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
+  if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) return false;
 
   for (const row of listRows) {
     if (/\b(?:axwindow|axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
@@ -219,21 +231,26 @@ function matchesNotesAnswer(rawText: string, answer: string): boolean {
 
 function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
   return rows.some((row) => {
-    const mentionsDaily = /每日推荐|daily recommend(?:ation|ed)?/i.test(row);
+    const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
     const selected =
       !/\bselected=false\b/i.test(row) &&
       (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|true)\b/i.test(row));
     return (
       (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
-      /根据你的音乐口味|今日歌曲推荐|每日歌曲推荐/.test(row)
+      (!/\baxbutton\b/i.test(row) && /根据你的音乐口味/.test(row))
     );
   });
 }
 
 function extractReceiptIds(text: string): string[] {
-  return [...text.matchAll(/\breceipt\s*#\s*([a-z0-9][a-z0-9-]*)/gi)]
-    .map((m) => m[1]?.toLowerCase())
-    .filter((id): id is string => Boolean(id));
+  const ids = new Set<string>();
+  for (const m of text.matchAll(/\breceipt\s*#\s*([a-z0-9][a-z0-9-]*)/gi)) {
+    if (m[1]) ids.add(m[1].toLowerCase());
+  }
+  for (const m of text.matchAll(/\b(R[0-9A-F]{6}-\d+)\b/gi)) {
+    if (m[1]) ids.add(m[1].toLowerCase());
+  }
+  return [...ids];
 }
 
 function matchesReceiptId(text: string, receiptId: string): boolean {
@@ -266,9 +283,24 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
     return false;
   }
 
+  // shortcut: pipe timestamps can jitter vs HTTP POST; reject any call started after the submit call ended or after POST.
   if (ctx.firstSubmissionAtMs !== undefined) {
     const preEntries = ctx.preResumeToolSequence ?? ctx.preResumeToolResults ?? [];
-    if (preEntries.some((e) => e.startedAtMs !== undefined && e.startedAtMs > ctx.firstSubmissionAtMs!)) {
+    const submitCall = preEntries.find(
+      (e) =>
+        WRITE_TOOLS.has(e.toolName) &&
+        e.endedAtMs !== undefined &&
+        e.endedAtMs >= ctx.firstSubmissionAtMs!,
+    );
+    if (
+      preEntries.some(
+        (e) =>
+          (submitCall?.endSeq !== undefined &&
+            e.startSeq !== undefined &&
+            e.startSeq > submitCall.endSeq) ||
+          (e.startedAtMs !== undefined && e.startedAtMs > ctx.firstSubmissionAtMs!),
+      )
+    ) {
       return false;
     }
   }
@@ -281,6 +313,7 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
     return false;
   }
 
+  if (ctx.postResumeToolSequenceTruncated) return false;
   const post = ctx.postResumeToolResults;
   if (!post?.length) return false;
   const seqSource: readonly { toolName: string; startSeq?: number; index?: number }[] =
@@ -335,7 +368,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '15',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '15') &&
-      hasReadEvidence(ctx.toolResults, (rows) => hasStandaloneNumber(rows, '15'), {
+      hasReadEvidence(ctx.toolResults, (rows, raw) => hasStandaloneNumber(rows, raw, '15'), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
       }),
@@ -349,7 +382,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '54',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '54') &&
-      hasReadEvidence(ctx.toolResults, (rows) => hasStandaloneNumber(rows, '54'), {
+      hasReadEvidence(ctx.toolResults, (rows, raw) => hasStandaloneNumber(rows, raw, '54'), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
       }),

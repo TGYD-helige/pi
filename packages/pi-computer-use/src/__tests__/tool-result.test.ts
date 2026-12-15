@@ -1922,5 +1922,33 @@ describe('toPiToolResult', () => {
         DEFAULT_MAX_BYTES,
       );
     });
+
+    it('matches complete capture_id tokens before suppressing provenance', () => {
+      const prefixOnly = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-1234.' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'analyze_screenshot',
+      );
+      const prefixText = prefixOnly.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(prefixText).toContain('capture_id=capture-123 (source screenshot');
+
+      const exact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-123.' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'analyze_screenshot',
+      );
+      const exactText = exact.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(exactText).not.toContain('(source screenshot');
+    });
   });
 });

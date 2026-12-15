@@ -791,7 +791,9 @@ function buildEnrichment(
   ) {
     if (
       typeof sc.capture_id === 'string' &&
-      !visibleFieldText.includes(`capture_id=${sc.capture_id}`)
+      !new RegExp(
+        `(?:\\bcapture_id\\s*[=:]\\s*|"capture_id"\\s*:\\s*)${escapeRegex(sc.capture_id)}(?![A-Za-z0-9_-])`,
+      ).test(visibleFieldText)
     ) {
       parts.push(
         `capture_id=${sc.capture_id} (source screenshot for pixel actions and visual parsing)`,

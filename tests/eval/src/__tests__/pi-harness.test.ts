@@ -247,16 +247,23 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     expect(result.toolResults?.[0]?.text).toBe('clicked');
   });
 
-  it('pairs overlapping tool_execution_start/end by toolCallId across same-chunk events and rejects in-flight writes', async () => {
+  it('pairs overlapping tool_execution_start/end by toolCallId (including same-name calls) and rejects in-flight writes', async () => {
     const receiptText =
       'window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
-    // Overlapping: click starts first (seq 0) and finishes last (seq 3); read starts second (seq 1) and finishes first (seq 2), emitted in one stdout chunk.
+    // Overlapping: click starts first (seq 0) and ends last (seq 5); two same-name reads overlap and end in reverse order (read_b: 2->3, read_a: 1->4).
     await cli([
       { type: 'tool_execution_start', toolCallId: 'call_click', toolName: 'computer_use_click' },
-      { type: 'tool_execution_start', toolCallId: 'call_read', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_start', toolCallId: 'read_a', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_start', toolCallId: 'read_b', toolName: 'computer_use_get_window_state' },
       {
         type: 'tool_execution_end',
-        toolCallId: 'call_read',
+        toolCallId: 'read_b',
+        toolName: 'computer_use_get_window_state',
+        result: { content: [{ type: 'text', text: receiptText }] },
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'read_a',
         toolName: 'computer_use_get_window_state',
         result: { content: [{ type: 'text', text: receiptText }] },
       },
@@ -272,6 +279,13 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
       },
     ]);
     const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(
+      overlapping.toolSequence?.map((e) => [e.toolCallId, e.startSeq, e.endSeq]),
+    ).toEqual([
+      ['read_b', 2, 3],
+      ['read_a', 1, 4],
+      ['call_click', 0, 5],
+    ]);
     expect(
       verifyInterruptedSubmission({
         answer: overlapping.answer,

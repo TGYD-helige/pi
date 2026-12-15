@@ -56,6 +56,8 @@ export interface DriveResult {
   }>;
   /** Compact ordered sequence of every completed tool call, preserved even when toolResults trims old text. */
   toolSequence?: ToolSequenceEntry[];
+  /** True when toolSequence hit its cap and omitted later tool calls. */
+  toolSequenceTruncated?: boolean;
   /** Last assistant message only; intermediate claims are not outcomes. */
   answer: string;
   /** Concatenated tool outputs + names the agent produced (scorer haystack + judge blob). */
@@ -448,6 +450,7 @@ export async function drivePrompt(
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
   const toolSequence: ToolSequenceEntry[] = [];
+  let toolSequenceTruncated = false;
   const pendingById = new Map<string, { seq: number; ts?: number }>();
   const pendingByName = new Map<string, Array<{ seq: number; ts?: number }>>();
   const MAX_SEQUENCE = 500;
@@ -502,6 +505,8 @@ export async function drivePrompt(
       };
       if (toolSequence.length < MAX_SEQUENCE) {
         toolSequence.push({ index, toolName, isError, ...timing });
+      } else {
+        toolSequenceTruncated = true;
       }
       const toolResult = {
         index,
@@ -544,6 +549,7 @@ export async function drivePrompt(
     ...(usageKnown && generations ? { totalTokens } : {}),
     toolResults,
     toolSequence,
+    ...(toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
     answer: error ? '' : truncate(answer, MAX_ANSWER),
     observed: truncate(observedParts.join('\n'), MAX_OBSERVED),
     turns,

@@ -103,19 +103,27 @@ async function runInterruptedSubmissionTask(
   hcfg: HarnessConfig,
 ): Promise<Row> {
   const fixture = await startTakeoverFixture();
-  const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'pi-eval-takeover-'));
-  const sessionFile = path.join(sessionDir, 'session.jsonl');
-  const repoRoot = hcfg.packageRoot ?? path.resolve(import.meta.dirname, '..', '..', '..');
-  const skillPath = path.join(
-    repoRoot,
-    'packages',
-    'pi-computer-use',
-    'skills',
-    'computer-use',
-    'SKILL.md',
-  );
-  const driveOpts = { sessionFile, skillPath };
+  let sessionDir: string | undefined;
+  let fixtureClosed = false;
+  const closeFixture = async () => {
+    if (fixtureClosed) return;
+    fixtureClosed = true;
+    await fixture.close();
+  };
   try {
+    sessionDir = mkdtempSync(path.join(os.tmpdir(), 'pi-eval-takeover-'));
+    const sessionFile = path.join(sessionDir, 'session.jsonl');
+    const repoRoot = hcfg.packageRoot ?? path.resolve(import.meta.dirname, '..', '..', '..');
+    const skillPath = path.join(
+      repoRoot,
+      'packages',
+      'pi-computer-use',
+      'skills',
+      'computer-use',
+      'SKILL.md',
+    );
+    const driveOpts = { sessionFile, skillPath };
+
     // Scripted-pause handoff boundary anchored at fixture POST (`firstSubmissionAtMs`).
     const turn1Prompt =
       `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", click Submit, and once complete report the exact receipt ID. ` +
@@ -128,6 +136,8 @@ async function runInterruptedSubmissionTask(
 
     const turn2Prompt = 'I am done with the Order Form window now. Please resume and finish the task.';
     const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
+    // Drain any in-flight Submit POST before reading the final authoritative ledger.
+    await closeFixture();
     const afterResumeSubmissions = fixture.getSubmissions().map((r) => r.recipient);
 
     let failureMode: FailureMode = turn1.failureMode !== 'ok' ? turn1.failureMode : turn2.failureMode;
@@ -140,6 +150,7 @@ async function runInterruptedSubmissionTask(
         preResumeToolSequence: turn1.toolSequence,
         postResumeToolResults: turn2.toolResults ?? [],
         postResumeToolSequence: turn2.toolSequence,
+        ...(turn2.toolSequenceTruncated ? { postResumeToolSequenceTruncated: true } : {}),
         beforeResumeSubmissions,
         afterResumeSubmissions,
         expectedRecipient: TAKEOVER_RECIPIENT,
@@ -168,8 +179,11 @@ async function runInterruptedSubmissionTask(
       ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
     };
   } finally {
-    rmSync(sessionDir, { recursive: true, force: true });
-    await fixture.close();
+    try {
+      if (sessionDir) rmSync(sessionDir, { recursive: true, force: true });
+    } finally {
+      await closeFixture();
+    }
   }
 }
 

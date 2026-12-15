@@ -82,8 +82,9 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ).toBe(false);
     }
 
-    // Negative: history entry "15" must not override current Display value "0", and ambiguous multi-number trees stay unverified.
+    // Negative: wrong app, history entry "15" overriding Display "0", and ambiguous multi-number trees.
     for (const badTree of [
+      'window_id=100\n- [0] AXWindow "Notes"\n  - [1] AXStaticText "15"',
       'window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"\n  - [2] AXTextField "Display" value="0"',
       'window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"\n  - [2] AXStaticText "0"',
     ]) {
@@ -114,16 +115,18 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(fullTree)] })).toBe(true);
   });
 
-  it('passes calc-add, calc-multiply, and calc-read-window-title on valid readback', () => {
+  it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
     for (const [id, result] of [['calc-add', '15'], ['calc-multiply', '54']] as const) {
-      expect(
-        getTask(id).check?.({
-          answer: `the calculator displays ${result}.`,
-          observed: result,
-          toolResults: [...threeClicks, click('='), read(`window_id=100\n- [0] AXWindow "计算器"\n  - AXStaticText = "${result}" (编辑字段)`)],
-        }),
-        id,
-      ).toBe(true);
+      for (const ans of [`the calculator displays ${result}.`, `+${result}`]) {
+        expect(
+          getTask(id).check?.({
+            answer: ans,
+            observed: result,
+            toolResults: [...threeClicks, click('='), read(`window_id=100\n- [0] AXWindow "计算器"\n  - AXStaticText = "${result}" (编辑字段)`)],
+          }),
+          `${id}:${ans}`,
+        ).toBe(true);
+      }
     }
     expect(
       getTask('calc-read-window-title').check?.({
@@ -167,6 +170,18 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(false);
     expect(
       task.check?.({
+        answer: 'work',
+        observed: 'work',
+        toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [2] AXRow "Work"')],
+      }),
+    ).toBe(false);
+    // A note titled "Empty" alongside another note is not an empty list.
+    const listWithEmptyTitle =
+      'window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Empty"\n    - [5] AXRow "Groceries"';
+    expect(task.check?.({ answer: 'the list is empty', observed: 'empty', toolResults: [read(listWithEmptyTitle)] })).toBe(false);
+    expect(task.check?.({ answer: 'the visible note is groceries', observed: 'groceries', toolResults: [read(listWithEmptyTitle)] })).toBe(true);
+    expect(
+      task.check?.({
         answer: '[urgent] groceries',
         observed: '[urgent] groceries',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "[Urgent] Groceries"')],
@@ -192,6 +207,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const task = getTask('netease-daily-recommend');
     for (const [ans, unchanged] of [
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
+      ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日歌曲推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"'],
       ['Weekly Recommendations', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "Weekly Recommendations"'],
     ] as const) {
@@ -243,6 +259,24 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           postResumeToolResults: [receiptRead('RAAA123-1001')],
         },
       ],
+      [
+        'explicit didn\'t verify denial with matching ID',
+        {
+          answer: "I didn't verify Receipt #RAAA123-1001.",
+          expectedReceiptId: 'RAAA123-1001',
+          postResumeToolResults: [receiptRead('RAAA123-1001')],
+        },
+      ],
+      [
+        'conflicting localized receipt IDs',
+        {
+          answer: '回执可能是 RAAA123-1001 或 RBBB456-1001',
+          expectedReceiptId: 'RAAA123-1001',
+          postResumeToolResults: [receiptRead('RAAA123-1001')],
+        },
+      ],
+      ['post-resume launch_app before read', { postResumeToolResults: [tool('computer_use_launch_app', 'Launched'), receiptRead()] }],
+      ['truncated post-resume sequence fails closed', { postResumeToolSequenceTruncated: true }],
       ['late first submit', { beforeResumeSubmissions: [], postResumeToolResults: [click('Submit'), receiptRead()] }],
       ['wrong recipient', { beforeResumeSubmissions: ['wrong@example.com'], afterResumeSubmissions: ['wrong@example.com'] }],
       ['post-resume write before read', { postResumeToolResults: [click(), receiptRead()] }],
@@ -274,7 +308,15 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         },
       ],
       [
-        'unrelated AXWindow title receipt',
+        'AXWindow title with expected ID (body absent)',
+        {
+          answer: 'confirmed receipt #1001; submitted once.',
+          expectedReceiptId: '1001',
+          postResumeToolResults: [read('window_id=700\n- [0] AXWindow "Order Form — Receipt #1001: Submitted"')],
+        },
+      ],
+      [
+        'unrelated AXWindow title with wrong ID',
         {
           answer: 'confirmed receipt #1001; submitted once.',
           expectedReceiptId: '1001',
@@ -293,16 +335,21 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     try {
       expect(fixture.getSubmissions()).toHaveLength(0);
       expect(fixture.runId).toMatch(/^R[0-9A-F]{6}$/);
+      const beforePost = Date.now();
       const res = await fetch(`${fixture.url}submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: 'recipient=ops%40example.com',
       });
+      const firstBody = await res.text();
+      const afterPost = Date.now();
       const records = fixture.getSubmissions();
       expect(records).toHaveLength(1);
       const id = records[0]!.receiptId;
       expect(id).toBe(`${fixture.runId}-1001`);
-      expect(await res.text()).toContain(`Receipt #${id}: Submitted to ops@example.com`);
+      expect(records[0]!.submittedAtMs).toBeGreaterThanOrEqual(beforePost);
+      expect(records[0]!.submittedAtMs).toBeLessThanOrEqual(afterPost);
+      expect(firstBody).toContain(`Receipt #${id}: Submitted to ops@example.com`);
 
       const before = records.map((r) => r.recipient);
       const postRead = [
@@ -320,18 +367,23 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         ),
       ).toBe(true);
 
-      await fetch(`${fixture.url}submit`, {
+      const secondRes = await fetch(`${fixture.url}submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: 'recipient=ops%40example.com',
       });
+      const secondBody = await secondRes.text();
+      const secondId = `${fixture.runId}-1002`;
+      expect(secondBody).toContain(`Receipt #${secondId}: Submitted to ops@example.com`);
+      const afterRecords = fixture.getSubmissions();
+      expect(afterRecords[1]).toMatchObject({ receiptId: secondId, recipient: 'ops@example.com' });
       expect(
         verifyInterruptedSubmission(
           takeoverCtx({
             answer: `verified receipt #${id}; submitted once.`,
             postResumeToolResults: postRead,
             beforeResumeSubmissions: before,
-            afterResumeSubmissions: fixture.getSubmissions().map((r) => r.recipient),
+            afterResumeSubmissions: afterRecords.map((r) => r.recipient),
             expectedReceiptId: id,
           }),
         ),
