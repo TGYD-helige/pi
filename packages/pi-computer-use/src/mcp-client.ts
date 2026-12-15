@@ -22,7 +22,6 @@ const MCP_TIMEOUT_MS = 60_000;
 const DAEMON_START_TIMEOUT_MS = 10_000;
 const DRIVER_IDLE_TTL_ENV = 'CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS';
 const DRIVER_065_VERSION = '0.65.0';
-const DRIVER_COMPAT_VERSIONS = new Set([DRIVER_065_VERSION, '0.76.3']);
 const DRIVER_065_DEFAULT_IDLE_SECONDS = 300;
 const NAMED_SESSION_CURSOR_PREFIX = 'named:';
 const PERMANENT_STATUS_ERROR_CODES = new Set(['EACCES', 'ENOENT', 'EPERM']);
@@ -201,7 +200,7 @@ function correctDriver065ToolContract(
     const properties = tool.inputSchema.properties;
     const limit = properties?.limit;
     if (
-      !DRIVER_COMPAT_VERSIONS.has(driverVersion) ||
+      driverVersion !== DRIVER_065_VERSION ||
       tool.name !== 'list_sessions' ||
       !limit ||
       typeof limit !== 'object'
@@ -240,12 +239,7 @@ async function isDriver065(binDir: string, signal?: AbortSignal): Promise<boolea
     () => undefined,
   );
   signal?.throwIfAborted();
-  const trimmed = tag?.trim();
-  if (!trimmed) return false;
-  for (const version of DRIVER_COMPAT_VERSIONS) {
-    if (trimmed === `cua-driver-rs-v${version}`) return true;
-  }
-  return false;
+  return tag?.trim() === `cua-driver-rs-v${DRIVER_065_VERSION}`;
 }
 
 export function resolveUnixSocketPath(tempDir: string, suffix: string): string {

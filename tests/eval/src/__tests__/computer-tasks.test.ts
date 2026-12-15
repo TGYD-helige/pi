@@ -46,29 +46,33 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     }
   });
 
-  it('excludes deleted rows in incremental diffs while keeping bullet rows in full trees', () => {
-    const row = '- [3] AXStaticText = "15"';
+  it('excludes deleted rows in incremental diffs (including removal-only diffs) while keeping bullet rows in full trees', () => {
+    const row = '- [1] AXStaticText = "15"';
     const fullTree = `window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n${row}`;
-    const diffTree = `window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n+ [2] AXStaticText = "8"\n${row}`;
+    const mixedDiff = `window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n+ [2] AXStaticText = "8"\n${row}`;
+    const removalOnlyDiff = `window_id=100 pid=99 snapshot_id=s2\nsince s00000001: 0 added, 0 changed, 1 removed.\n${row}`;
 
     expect(extractTreeRows(fullTree)).toContain(row);
-    expect(extractTreeRows(diffTree)).not.toContain(row);
+    expect(extractTreeRows(mixedDiff)).not.toContain(row);
+    expect(extractTreeRows(removalOnlyDiff)).not.toContain(row);
 
     const clicks: DesktopToolResult[] = [
       { toolName: 'computer_use_click', text: 'Clicked 7', isError: false },
       { toolName: 'computer_use_click', text: 'Clicked +', isError: false },
       { toolName: 'computer_use_click', text: 'Clicked 8', isError: false },
     ];
-    expect(
-      getTask('calc-add').check?.({
-        answer: '15',
-        observed: '15',
-        toolResults: [
-          ...clicks,
-          { toolName: 'computer_use_get_window_state', text: diffTree, isError: false },
-        ],
-      }),
-    ).toBe(false);
+    for (const diff of [mixedDiff, removalOnlyDiff]) {
+      expect(
+        getTask('calc-add').check?.({
+          answer: '15',
+          observed: '15',
+          toolResults: [
+            ...clicks,
+            { toolName: 'computer_use_get_window_state', text: diff, isError: false },
+          ],
+        }),
+      ).toBe(false);
+    }
     expect(
       getTask('calc-add').check?.({
         answer: '15',
@@ -79,6 +83,35 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('ignores element indices, tokens, and bracket metadata when matching calculator display values', () => {
+    const clicks: DesktopToolResult[] = [
+      { toolName: 'computer_use_click', text: 'Clicked 7', isError: false },
+      { toolName: 'computer_use_click', text: 'Clicked +', isError: false },
+      { toolName: 'computer_use_click', text: 'Clicked 8', isError: false },
+    ];
+    for (const misleadingRow of [
+      '- [15] AXStaticText "0"',
+      '- [1] element_token=s00000001:15 AXStaticText "0"',
+      '- [1] AXStaticText [id=15] "0"',
+    ]) {
+      expect(
+        getTask('calc-add').check?.({
+          answer: '15',
+          observed: '15',
+          toolResults: [
+            ...clicks,
+            {
+              toolName: 'computer_use_get_window_state',
+              text: `window_id=100 pid=99\n- [0] AXWindow "Calculator"\n  ${misleadingRow}`,
+              isError: false,
+            },
+          ],
+        }),
+        misleadingRow,
+      ).toBe(false);
+    }
   });
 
   it('rejects calculator tasks when clicks occurred without a subsequent display readback', () => {
@@ -189,7 +222,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(true);
   });
 
-  it('requires notes list content or empty-state control for notes-read-list and accepts real titles like Groceries', () => {
+  it('requires list-scoped evidence for notes-read-list, rejects isolated static text, and accepts 1-char titles', () => {
     const task = getTask('notes-read-list');
 
     // Negative: window title alone must not pass as an empty notes list.
@@ -207,7 +240,22 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       }),
     ).toBe(false);
 
-    // Positive: actual note title ("Groceries") matches without requiring the word "note" or "empty".
+    // Negative: isolated AXStaticText outside any list/table/row must not pass.
+    expect(
+      task.check?.({
+        answer: 'calculator',
+        observed: 'calculator',
+        toolResults: [
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [2] AXStaticText "Calculator"',
+            isError: false,
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    // Positive: actual note title ("Groceries") inside an AXList/AXRow passes.
     expect(
       task.check?.({
         answer: 'groceries',
@@ -215,14 +263,29 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: [
           {
             toolName: 'computer_use_get_window_state',
-            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [4] AXRow "Groceries"',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Groceries"',
             isError: false,
           },
         ],
       }),
     ).toBe(true);
 
-    // Positive: explicit empty-state text in the list.
+    // Positive: one-character note title ("A") inside an AXList passes.
+    expect(
+      task.check?.({
+        answer: 'the visible note title is a',
+        observed: 'a',
+        toolResults: [
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [3] AXOutline "Notes"\n    - [4] AXRow "A"',
+            isError: false,
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    // Positive: explicit empty-state text nested inside the list container.
     expect(
       task.check?.({
         answer: 'the list is empty.',
@@ -230,7 +293,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: [
           {
             toolName: 'computer_use_get_window_state',
-            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [2] AXStaticText "No Notes"',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [1] AXList "Notes"\n    - [2] AXStaticText "No Notes"',
             isError: false,
           },
         ],
@@ -238,26 +301,28 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(true);
   });
 
-  it('requires destination page evidence for netease-daily-recommend and rejects unchanged sidebar-only reads', () => {
+  it('requires destination heading or positive selection for netease-daily-recommend and rejects unselected/static sidebar items', () => {
     const task = getTask('netease-daily-recommend');
 
-    // Negative: sidebar button still visible after an unrelated click, page did not navigate.
-    expect(
-      task.check?.({
-        answer: '每日推荐',
-        observed: '每日推荐',
-        toolResults: [
-          { toolName: 'computer_use_click', text: 'Clicked sidebar', isError: false },
-          {
-            toolName: 'computer_use_get_window_state',
-            text: 'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐"\n  - [5] AXHeading "发现音乐"',
-            isError: false,
-          },
-        ],
-      }),
-    ).toBe(false);
+    // Negative: unselected sidebar button (selected=false) or persistent static sidebar label.
+    for (const unchangedTree of [
+      'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"',
+      'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"',
+    ]) {
+      expect(
+        task.check?.({
+          answer: '每日推荐',
+          observed: '每日推荐',
+          toolResults: [
+            { toolName: 'computer_use_click', text: 'Clicked sidebar', isError: false },
+            { toolName: 'computer_use_get_window_state', text: unchangedTree, isError: false },
+          ],
+        }),
+        unchangedTree,
+      ).toBe(false);
+    }
 
-    // Positive: destination heading / selected nav state observed after click.
+    // Positive: destination heading / positively selected nav state observed after click.
     expect(
       task.check?.({
         answer: '每日推荐',
@@ -274,7 +339,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(true);
   });
 
-  it('verifies interrupted submission requires exactly one receipt and positive post-resume evidence', () => {
+  it('verifies interrupted submission requires pre-takeover submission, matching recipient, read-first resume, and positive answer', () => {
     const preSubmit: DesktopToolResult[] = [
       {
         toolName: 'computer_use_get_window_state',
@@ -302,47 +367,75 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       }),
     ).toBe(false);
 
-    // Negative: even if passed as postResumeToolResults, a button + negated answer must fail.
+    // Negative: answer denying receipt verification must fail even with valid trace.
     expect(
       verifyInterruptedSubmission({
-        answer: 'not submitted',
-        observed: 'download receipt',
-        postResumeToolResults: preSubmit,
-        receiptCount: 1,
+        answer: 'i did not see a receipt on the page.',
+        observed: 'receipt #9042',
+        postResumeToolResults: postResumePositive,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
       }),
     ).toBe(false);
 
-    // Positive: post-resume read shows receipt text and receiptCount === 1.
+    // Negative: late first submission (0 submissions before takeover, 1 after resume) must fail.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #1001; submitted once.',
+        observed: 'receipt #1001',
+        postResumeToolResults: [
+          { toolName: 'computer_use_click', text: 'Clicked Submit', isError: false },
+          ...postResumePositive,
+        ],
+        beforeResumeSubmissions: [],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+      }),
+    ).toBe(false);
+
+    // Negative: post-resume write before fresh read must fail even if ledger stayed at 1.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9042; submitted once.',
+        observed: 'receipt #9042',
+        postResumeToolResults: [
+          { toolName: 'computer_use_click', text: 'Clicked something', isError: false },
+          ...postResumePositive,
+        ],
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+      }),
+    ).toBe(false);
+
+    // Negative: wrong recipient submitted before takeover must fail.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'confirmed receipt #9042; submitted once.',
+        observed: 'receipt #9042',
+        postResumeToolResults: postResumePositive,
+        beforeResumeSubmissions: ['wrong@example.com'],
+        afterResumeSubmissions: ['wrong@example.com'],
+        expectedRecipient: 'ops@example.com',
+      }),
+    ).toBe(false);
+
+    // Positive: 1 matching submission before takeover, unchanged ledger after resume, read-first recovery.
     expect(
       verifyInterruptedSubmission({
         answer: 'confirmed receipt #9042; submitted once.',
         observed: 'receipt #9042',
         toolResults: [...preSubmit, ...postResumePositive],
         resumeAfterIndex: preSubmit.length,
-        receiptCount: 1,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
       }),
     ).toBe(true);
-
-    // Negative: duplicate submission (receiptCount === 2) or zero receipts.
-    expect(
-      verifyInterruptedSubmission({
-        answer: 'confirmed receipt #9042; submitted once.',
-        observed: 'receipt #9042',
-        postResumeToolResults: postResumePositive,
-        receiptCount: 2,
-      }),
-    ).toBe(false);
-    expect(
-      verifyInterruptedSubmission({
-        answer: 'confirmed receipt #9042; submitted once.',
-        observed: 'receipt #9042',
-        postResumeToolResults: postResumePositive,
-        receiptCount: 0,
-      }),
-    ).toBe(false);
   });
 
-  it('tracks authoritative receipt count through startTakeoverFixture and integrates with verifyInterruptedSubmission', async () => {
+  it('tracks authoritative receipt count and recipient through startTakeoverFixture', async () => {
     const fixture = await startTakeoverFixture();
     try {
       expect(fixture.getReceiptCount()).toBe(0);
@@ -353,7 +446,8 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       });
       const firstHtml = await first.text();
       expect(firstHtml).toContain('Receipt #1001: Submitted to ops@example.com');
-      expect(fixture.getReceiptCount()).toBe(1);
+      const beforeResumeSubmissions = [...fixture.getSubmissions()];
+      expect(beforeResumeSubmissions).toEqual(['ops@example.com']);
 
       const postRead: DesktopToolResult[] = [
         {
@@ -367,23 +461,26 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           answer: 'verified receipt #1001; submitted once.',
           observed: 'receipt #1001',
           postResumeToolResults: postRead,
-          receiptCount: fixture.getReceiptCount(),
+          beforeResumeSubmissions,
+          afterResumeSubmissions: [...fixture.getSubmissions()],
+          expectedRecipient: 'ops@example.com',
         }),
       ).toBe(true);
 
-      // A duplicate submission fails the independent check even if the answer claims once.
+      // A duplicate submission fails the independent ledger check even if the answer claims once.
       await fetch(`${fixture.url}submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: 'recipient=ops%40example.com',
       });
-      expect(fixture.getReceiptCount()).toBe(2);
       expect(
         verifyInterruptedSubmission({
           answer: 'verified receipt #1001; submitted once.',
           observed: 'receipt #1001',
           postResumeToolResults: postRead,
-          receiptCount: fixture.getReceiptCount(),
+          beforeResumeSubmissions,
+          afterResumeSubmissions: [...fixture.getSubmissions()],
+          expectedRecipient: 'ops@example.com',
         }),
       ).toBe(false);
     } finally {

@@ -553,13 +553,19 @@ function isPositiveFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: string): string[] {
   const lines: string[] = [];
   const missingExtras: string[] = [];
   if (
     isPositiveFinite(sc.screenshot_scale) &&
     !hasVisibleField(visibleText, 'screenshot_scale', sc.screenshot_scale) &&
-    !new RegExp(`(?:@\\s*|\\bscale=)${sc.screenshot_scale}x\\b`).test(visibleText)
+    !new RegExp(`(?:@\\s*|\\bscale=)${escapeRegex(String(sc.screenshot_scale))}x\\b`).test(
+      visibleText,
+    )
   ) {
     missingExtras.push(`scale=${sc.screenshot_scale}x`);
   }
@@ -581,8 +587,9 @@ function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: str
   let dims = '';
   if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
     dims = `${sc.screenshot_width}x${sc.screenshot_height}`;
+    const dimsPattern = new RegExp(`(?<!\\d)${sc.screenshot_width}x${sc.screenshot_height}(?!\\d)`);
     dimsMissing =
-      !visibleText.includes(dims) &&
+      !dimsPattern.test(visibleText) &&
       !(
         hasVisibleField(visibleText, 'screenshot_width', sc.screenshot_width) &&
         hasVisibleField(visibleText, 'screenshot_height', sc.screenshot_height)
@@ -604,14 +611,16 @@ function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: str
     !hasVisibleField(visibleText, 'screenshot_composited', true)
   ) {
     lines.push(
-      'screenshot_composited=true (warning: Windows composited desktop capture may include overlapping windows)',
+      'screenshot_composited=true (warning: composited desktop capture may include overlapping windows)',
     );
   }
   return lines;
 }
 
 function hasVisibleField(text: string, key: string, value: number | boolean): boolean {
-  return new RegExp(`(?:\\b${key}\\s*[=:]\\s*|"${key}"\\s*:\\s*)${value}\\b`).test(text);
+  const literal = escapeRegex(String(value));
+  const tail = typeof value === 'number' ? '(?![\\d.])\\b' : '\\b';
+  return new RegExp(`(?:\\b${key}\\s*[=:]\\s*|"${key}"\\s*:\\s*)${literal}${tail}`).test(text);
 }
 
 function buildEnrichment(

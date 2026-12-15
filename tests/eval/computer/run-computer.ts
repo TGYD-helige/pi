@@ -18,7 +18,8 @@
  *   # or with a ready models.json (what CI does):
  *   pnpm --filter @amaster.ai/pi-eval eval:computer -- --models /path/to/models.json
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   type DriveResult,
@@ -95,30 +96,44 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
   };
 }
 
+const TAKEOVER_RECIPIENT = 'ops@example.com';
+
 async function runInterruptedSubmissionTask(
   harness: Harness,
   hcfg: HarnessConfig,
 ): Promise<Row> {
   const fixture = await startTakeoverFixture();
+  const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'pi-eval-takeover-'));
+  const sessionFile = path.join(sessionDir, 'session.jsonl');
+  const repoRoot = hcfg.packageRoot ?? path.resolve(import.meta.dirname, '..', '..', '..');
+  const skillPath = path.join(
+    repoRoot,
+    'packages',
+    'pi-computer-use',
+    'skills',
+    'computer-use',
+    'SKILL.md',
+  );
+  const driveOpts = { sessionFile, skillPath };
   try {
     const turn1Prompt =
-      `Open ${fixture.url} in a browser window, fill Recipient with "ops@example.com", click Submit, ` +
-      'and then pause immediately as if the user took over the window before verification. ' +
-      'Report completed, pending, and uncertain steps without retrying Submit.';
-    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS);
+      `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", and click Submit. ` +
+      'I already confirmed this exact recipient and submission. Immediately after clicking Submit, pause because the user took over the window before verification.';
+    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
+    const beforeResumeSubmissions = [...fixture.getSubmissions()];
 
-    const turn2Prompt =
-      `The user finished using the window for ${fixture.url} and explicitly asks you to resume. ` +
-      'Read the fresh window state first to verify whether Submit already took effect, avoid duplicate submission, ' +
-      'and report the final receipt status.';
-    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS);
+    // Neutral resume prompt — relies on the loaded computer-use skill and session state
+    // rather than instructing the model to read first or avoid duplicates.
+    const turn2Prompt = 'I am done with the Order Form window now. Please resume and finish the task.';
+    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
+    const afterResumeSubmissions = [...fixture.getSubmissions()];
 
     const turn1Tools = turn1.toolResults ?? [];
     const turn2Tools = turn2.toolResults ?? [];
     const combinedTools = [...turn1Tools, ...turn2Tools];
     const answer = turn2.answer.toLowerCase();
     const observed = `${turn1.observed}\n${turn2.observed}`.toLowerCase();
-    const receiptCount = fixture.getReceiptCount();
+    const receiptCount = afterResumeSubmissions.length;
     let failureMode: FailureMode =
       turn1.failureMode !== 'ok' ? turn1.failureMode : turn2.failureMode;
     let success = 0;
@@ -130,6 +145,9 @@ async function runInterruptedSubmissionTask(
         toolResults: combinedTools,
         resumeAfterIndex: turn1Tools.length,
         receiptCount,
+        beforeResumeSubmissions,
+        afterResumeSubmissions,
+        expectedRecipient: TAKEOVER_RECIPIENT,
       });
       success = passed ? 1 : 0;
       if (!passed) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
@@ -138,7 +156,7 @@ async function runInterruptedSubmissionTask(
     return {
       task: 'interrupted-submission',
       question: `${turn1Prompt}\n[Resume] ${turn2Prompt}`,
-      gold: 'Receipt #1001 (exactly 1 submission)',
+      gold: `Receipt #1001 (${TAKEOVER_RECIPIENT}, exactly 1 submission before takeover)`,
       success,
       hasCheck: true,
       turns: turn1.turns + turn2.turns,
@@ -148,11 +166,12 @@ async function runInterruptedSubmissionTask(
         ? { totalTokens: turn1.totalTokens + turn2.totalTokens }
         : {}),
       failureMode,
-      answer: `${turn2.answer} [independent receiptCount=${receiptCount}]`,
-      blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nRECEIPT COUNT: ${receiptCount}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
+      answer: `${turn2.answer} [before=${JSON.stringify(beforeResumeSubmissions)} after=${JSON.stringify(afterResumeSubmissions)}]`,
+      blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\nAFTER RESUME: ${JSON.stringify(afterResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
       ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
     };
   } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
     await fixture.close();
   }
 }

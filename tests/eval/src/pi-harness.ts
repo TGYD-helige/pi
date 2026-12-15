@@ -327,6 +327,13 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}\n…[${s.length - max} chars truncated]` : s;
 }
 
+export interface DrivePromptOptions {
+  /** Reuse a persisted Pi session file across turns instead of passing `--no-session`. */
+  sessionFile?: string;
+  /** Explicitly load a skill file (for example, the candidate SKILL.md) instead of `--no-skills`. */
+  skillPath?: string;
+}
+
 /**
  * Run one task prompt through `pi --mode json` and distill the event stream into
  * a DriveResult. `tools` is the comma-separated allowlist passed to --tools.
@@ -336,6 +343,7 @@ export async function drivePrompt(
   hcfg: HarnessConfig,
   prompt: string,
   tools: string,
+  options: DrivePromptOptions = {},
 ): Promise<DriveResult> {
   const started = Date.now();
   let out: PiProcessResult;
@@ -356,9 +364,9 @@ export async function drivePrompt(
         hcfg.model,
         '--thinking',
         hcfg.thinking,
-        '--no-session',
+        ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
         '--no-context-files',
-        '--no-skills',
+        ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : ['--no-skills']),
         '--no-prompt-templates',
         '--no-mcp',
         ...(tools ? ['--tools', tools] : ['--no-tools']),

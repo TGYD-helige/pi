@@ -1379,6 +1379,50 @@ describe('toPiToolResult', () => {
       );
       expect(text).toContain('screenshot_composited=true');
       expect(text).toContain('overlapping windows');
+      expect(text).not.toContain('Windows');
+    });
+
+    it('compares complete numeric values and complete dimensions when deduplicating screenshot fields', () => {
+      const partialMatches = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: 'analysis mentions 1280x7200 and 21280x720 with screenshot_scale=1.5 and frame_scale=0.55',
+            },
+          ],
+          structuredContent: {
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 1,
+            frame_scale: 0.5,
+          },
+        },
+        'analyze_screenshot',
+      );
+      const partialText = partialMatches.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(partialText).toContain('screenshot_dimensions=1280x720 (scale=1x, frame_scale=0.5)');
+
+      const exactMatches = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: 'window 1280x720 screenshot_scale=1 frame_scale=0.5',
+            },
+          ],
+          structuredContent: {
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 1,
+            frame_scale: 0.5,
+          },
+        },
+        'get_window_state',
+      );
+      expect(exactMatches.content).toEqual([
+        { type: 'text', text: 'window 1280x720 screenshot_scale=1 frame_scale=0.5' },
+      ]);
     });
 
     it('surfaces screenshot scale info even when dimensions already appear in driver text', () => {

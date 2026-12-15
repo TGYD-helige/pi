@@ -2,11 +2,11 @@
 
 ![pi-computer-use preview](https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-computer-use/preview.png)
 
-Cross-platform computer-use tools for Pi desktop automation. The extension exposes a native MCP tool surface with a `computer_use_` prefix. The bundled runtime comes from the official [Cua Driver Rust 0.76.3 release](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.3).
+Cross-platform computer-use tools for Pi desktop automation. The extension exposes a native MCP tool surface with a `computer_use_` prefix. The bundled runtime comes from the official [Cua Driver Rust 0.65.0 release](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.65.0).
 
 ## What it provides
 
-- One Rust 0.76.3 driver line across macOS, Linux, and Windows
+- One Rust 0.65.0 driver line across macOS, Linux, and Windows
 - Platform-specific, version-pinned upstream tools, including sessions, element tokens, accessibility + screenshot state, native input, browser tools, diagnostics, recording, and permission policy support
 - Deferred tool activation: only the core toolset is active by default; extra groups are activated on demand via `computer_use_tools` or `/computer-use-tools`
 - Full MCP text, image, and `structuredContent` forwarding
@@ -56,16 +56,16 @@ Project settings are loaded only after project trust is accepted. `${ENV_VAR}` i
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `mode` | `"bundled" \| "path"` | `"bundled"` | Use the packaged 0.76.3 driver or a compatible custom binary |
+| `mode` | `"bundled" \| "path"` | `"bundled"` | Use the packaged 0.65.0 driver or a compatible custom binary |
 | `binaryPath` | `string` | — | Custom driver path when `mode` is `"path"` |
 | `extraArgs` | `string[]` | — | Additional arguments appended to `cua-driver mcp` |
 | `sessionIdleTimeoutSeconds` | positive integer | `300` | Default Driver session idle timeout in seconds |
 | `confirmAppLaunch` | `boolean` | `true` | Ask once per app target before `launch_app` |
 | `confirmDangerousActions` | `boolean` | `true` | Confirm high-risk tools such as `kill_app`, `replay_trajectory`, and `install_extension` with `confirm:true`; recording always requires confirmation |
-| `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 63 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
+| `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 62 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
 | `visionModel` | `{ provider, model }` | — | Register `computer_use_analyze_screenshot` |
 
-A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.76.3, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
+A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.65.0, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
 
 In non-interactive modes, confirmation-required tools return an error unless the corresponding confirmation setting is explicitly disabled.
 
@@ -75,12 +75,12 @@ With the default `core` profile, only everyday tools are visible to the model (`
 
 | Group | Tools |
 | --- | --- |
-| `browser` | CDP browser automation: `browser_prepare`, `browser_navigate`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_motion_policy`, `browser_pointer`, `get_browser_state`, `page` |
+| `browser` | CDP browser automation: `browser_prepare`, `browser_navigate`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_pointer`, `get_browser_state`, `page` |
 | `automation` | `run_steps`, `run_script` |
 | `recording` | `start_recording`, `stop_recording`, `get_recording_state`, `replay_trajectory`, `install_ffmpeg` |
 | `session` | `start_session`, `escalate_session`, `get_session`, `get_session_state`, `list_sessions`, `end_session` |
-| `cursor` | `move_cursor`, `set_agent_cursor_enabled`, `set_agent_cursor_badge`, `set_agent_cursor_motion`, `set_agent_cursor_theme`, `get_agent_cursor_state` |
-| `window` | `list_windows`, `bring_to_front`, `set_window_frame`, `invoke_menu`, `kill_app`, `agent_display` |
+| `cursor` | `move_cursor`, `set_agent_cursor_enabled`, `set_agent_cursor_motion`, `set_agent_cursor_theme`, `get_agent_cursor_state` |
+| `window` | `list_windows`, `bring_to_front`, `set_window_frame`, `invoke_menu`, `kill_app` |
 | `clipboard` | `clipboard_read`, `clipboard_write` |
 | `diagnostics` | `get_guide`, `check_permissions`, `health_report`, `get_config`, `set_config`, `check_for_update`, `get_desktop_state`, `get_screen_size`, `get_cursor_position`, `get_accessibility_tree`, `parse_visual_regions`, `install_extension` |
 
@@ -98,8 +98,8 @@ The extension includes bounded structured results in model-visible text for thes
 
 | Tools | Model-visible data |
 | --- | --- |
-| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, screenshot dimensions/scale, Windows `screenshot_composited` warning, and `degraded_reason` |
-| `get_desktop_state`, `analyze_screenshot` | Source `capture_id`, screenshot dimensions/scale, and Windows `screenshot_composited` warning when present |
+| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, screenshot dimensions/scale, `screenshot_composited` overlap warning, and `degraded_reason` |
+| `get_desktop_state`, `analyze_screenshot` | Source `capture_id`, screenshot dimensions/scale, and `screenshot_composited` overlap warning when present |
 | `launch_app` | `self_activation_suppressed` when the focus-steal check ran |
 | `get_browser_state` | Bind IDs; snapshot action/content refs, semantic outline, snapshot continuation, frame limitations, and screenshot coordinate metadata |
 | `browser_prepare`, `browser_dialog` | Newly launched browser PID, attachment state, and isolated browser lifecycle; current dialog ID required for accept/dismiss |
@@ -118,7 +118,7 @@ Recovery guidance also covers stale window IDs, element tokens, and `ui_tree_rev
 
 Long descriptive text and large lists are shortened with a truncation notice; opaque IDs and continuation tokens are never shortened. Narrow browser reads with `query` or `scope_ref` in `semantic_v2` when needed. If session records are omitted locally, repeat `list_sessions` with a smaller `limit` before using `next_cursor` to avoid skipping unseen records. Original structured results remain available in bounded details.
 
-Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available. The bundled Driver 0.76.3 accepts a `limit` from 1 to 100.
+Pass the same nonempty `session` label when launching and controlling a browser in a named session. Pi routes named sessions through a separate MCP proxy on the same daemon, so expiry of the unnamed session leaves named browsers running. `list_sessions` lists sessions from both proxies and returns a continuation cursor when more records are available. The bundled Driver 0.65.0 accepts a `limit` from 1 to 100.
 
 To record named-session actions, use that same label on `start_recording`, the actions, and `stop_recording`.
 
