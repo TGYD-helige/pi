@@ -411,7 +411,7 @@ export function toPiToolResult(
   }
 
   const shouldRecomputeEnrichment =
-    Boolean(toolName) &&
+    (toolName === 'get_window_state' || toolName === 'launch_app') &&
     (anyTextTruncatedOrSkipped ||
       (Boolean(reservedEnrichment) && !isSmallText(joinTextContent(result.content ?? []))));
   const enrichment = shouldRecomputeEnrichment
@@ -558,11 +558,11 @@ function buildEnrichment(
   const sc = result.structuredContent;
   if (!sc || typeof sc !== 'object') return undefined;
   const originalText = joinTextContent(result.content ?? []);
-  // When retainedText is supplied (post-truncation), deduplicate against what
-  // actually survived in content; otherwise only suppress when originalText is
-  // small enough to survive truncation.
-  const existingText =
-    retainedText !== undefined ? retainedText : isSmallText(originalText) ? originalText : '';
+  // Only suppress existing enrichments when the original text is small enough to survive truncation.
+  const existingText = isSmallText(originalText) ? originalText : '';
+  // Post-truncation deduplication for ui_tree_revision and self_activation_suppressed
+  // checks what actually survived in content without changing existing tool behavior.
+  const visibleFieldText = retainedText ?? existingText;
   const parts = structuredFieldLines(
     {
       effect: sc.effect,
@@ -580,7 +580,7 @@ function buildEnrichment(
       case 'launch_app': {
         if (typeof sc.self_activation_suppressed === 'boolean') {
           const suppressed = sc.self_activation_suppressed;
-          if (!hasVisibleField(existingText, 'self_activation_suppressed', suppressed)) {
+          if (!hasVisibleField(visibleFieldText, 'self_activation_suppressed', suppressed)) {
             parts.push(
               suppressed
                 ? 'self_activation_suppressed=true'
@@ -735,7 +735,7 @@ function buildEnrichment(
         : undefined;
     if (
       uiTreeRevision !== undefined &&
-      !hasVisibleField(existingText, 'ui_tree_revision', uiTreeRevision)
+      !hasVisibleField(visibleFieldText, 'ui_tree_revision', uiTreeRevision)
     ) {
       parts.push(
         `ui_tree_revision=${uiTreeRevision} (pass to supported actions to guard against stale UI state)`,

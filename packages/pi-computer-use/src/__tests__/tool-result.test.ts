@@ -1707,6 +1707,39 @@ describe('toPiToolResult', () => {
       expect(text.match(/window_id=/g)?.length).toBe(20);
     });
 
+    it('preserves on-screen window summary when list_windows text is truncated', () => {
+      const windows = Array.from({ length: 350 }, (_, index) => {
+        const id = index + 1;
+        return {
+          window_id: id,
+          pid: 42,
+          app_name: 'Google Chrome',
+          title: `window ${id} ${'x'.repeat(160)}`,
+          bounds: { x: 0, y: 0, width: 100, height: 100 },
+          is_on_screen: id === 350,
+          on_current_space: id === 350,
+        };
+      });
+      const primaryLines = windows.map(
+        (w) => `window_id=${w.window_id} pid=${w.pid} ${w.app_name} "${w.title}"`,
+      );
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: primaryLines.join('\n') }],
+          structuredContent: { windows },
+        },
+        'list_windows',
+      );
+      const primary =
+        result.content[0] && 'text' in result.content[0] ? result.content[0].text : '';
+      const enriched =
+        result.content[1] && 'text' in result.content[1] ? result.content[1].text : '';
+      expect(primary).toContain('window_id=1 ');
+      expect(primary).toContain('truncated output');
+      expect(primary).not.toContain('window_id=350');
+      expect(enriched).toContain('window_id=350');
+    });
+
     it('passes through unchanged when structuredContent is null', () => {
       const result = toPiToolResult({ content: [{ type: 'text', text: 'plain' }] }, 'list_windows');
       expect(result.content).toEqual([{ type: 'text', text: 'plain' }]);
