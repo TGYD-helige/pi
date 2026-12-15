@@ -349,19 +349,21 @@ export function toPiToolResult(
       }
     }
   }
-  const enrichment = fitSerializedString(
+  const reservedEnrichment = fitSerializedString(
     toolName ? (buildEnrichment(toolName, result) ?? '') : '',
     ENRICHMENT_MAX_BYTES,
     ENRICHMENT_MAX_LINES,
   );
-  const enrichmentBytes = enrichment ? byteLength(enrichment) : 0;
+  const enrichmentBytes = reservedEnrichment ? byteLength(reservedEnrichment) : 0;
+  const enrichmentLines = reservedEnrichment ? reservedEnrichment.split('\n').length + 1 : 0;
   let remainingBytes = Math.max(
     0,
     MAX_RESULT_BYTES - byteLength(details) - SERIALIZATION_OVERHEAD_BYTES - enrichmentBytes,
   );
-  let remainingLines = DEFAULT_MAX_LINES - (enrichment ? enrichment.split('\n').length + 1 : 0);
+  let remainingLines = DEFAULT_MAX_LINES - enrichmentLines;
 
   const textBlockOverhead = byteLength({ type: 'text', text: '' }) - byteLength('') + 1;
+  let anyTextTruncatedOrSkipped = false;
   for (const item of result.content ?? []) {
     if (item.type === 'image' && item.data) {
       // Keep image blocks valid; Pi's image pipeline applies its own decode/resize
@@ -369,13 +371,11 @@ export function toPiToolResult(
       content.push({ type: 'image', data: item.data, mimeType: item.mimeType ?? 'image/png' });
       continue;
     }
-    if (
-      item.type !== 'text' ||
-      !item.text ||
-      remainingBytes <= textBlockOverhead ||
-      remainingLines <= 0
-    )
+    if (item.type !== 'text' || !item.text) continue;
+    if (remainingBytes <= textBlockOverhead || remainingLines <= 0) {
+      anyTextTruncatedOrSkipped = true;
       continue;
+    }
     remainingBytes -= textBlockOverhead;
 
     const sourceText = item.text.replace(
@@ -392,6 +392,7 @@ export function toPiToolResult(
       maxLines: remainingLines,
     });
     const needsTruncation = initial.truncated || byteLength(initial.content) > remainingBytes;
+    if (needsTruncation) anyTextTruncatedOrSkipped = true;
     const noticeCandidate = needsTruncation
       ? `\n\n[pi-computer-use truncated output: ${initial.totalBytes} bytes, ${initial.totalLines} lines]`
       : '';
@@ -409,6 +410,17 @@ export function toPiToolResult(
     remainingLines -= text.split('\n').length + 1;
   }
 
+  const shouldRecomputeEnrichment =
+    (toolName === 'get_window_state' || toolName === 'launch_app') &&
+    (anyTextTruncatedOrSkipped ||
+      (Boolean(reservedEnrichment) && !isSmallText(joinTextContent(result.content ?? []))));
+  const enrichment = shouldRecomputeEnrichment
+    ? fitSerializedString(
+        buildEnrichment(toolName!, result, joinTextContent(content)) ?? '',
+        Math.min(ENRICHMENT_MAX_BYTES, remainingBytes + enrichmentBytes),
+        Math.max(0, Math.min(ENRICHMENT_MAX_LINES, remainingLines + enrichmentLines)),
+      )
+    : reservedEnrichment;
   if (enrichment) content.push({ type: 'text', text: enrichment });
 
   if (content.length === 0) content.push({ type: 'text', text: 'Action executed.' });
@@ -523,19 +535,34 @@ function structuredFieldLines(fields: Record<string, unknown>, existingText: str
   return lines;
 }
 
-function buildEnrichment(toolName: string, result: McpToolResult): string | undefined {
-  const sc = result.structuredContent;
-  if (!sc || typeof sc !== 'object') return undefined;
-  const originalText = (result.content ?? [])
+function joinTextContent(items: readonly { type: string; text?: string }[]): string {
+  return items
     .filter((item) => item.type === 'text')
     .map((item) => item.text ?? '')
     .join('\n');
-  // Only suppress enrichment when the original text is small enough to survive truncation.
-  const existingText =
-    byteLength(originalText) < ENRICHMENT_MAX_BYTES &&
-    originalText.split('\n').length < ENRICHMENT_MAX_LINES
-      ? originalText
-      : '';
+}
+
+function isSmallText(text: string): boolean {
+  return byteLength(text) < ENRICHMENT_MAX_BYTES && text.split('\n').length < ENRICHMENT_MAX_LINES;
+}
+
+function hasVisibleField(text: string, key: string, value: number | boolean): boolean {
+  return new RegExp(`(?:\\b${key}\\s*[=:]\\s*|"${key}"\\s*:\\s*)${value}\\b`).test(text);
+}
+
+function buildEnrichment(
+  toolName: string,
+  result: McpToolResult,
+  retainedText?: string,
+): string | undefined {
+  const sc = result.structuredContent;
+  if (!sc || typeof sc !== 'object') return undefined;
+  const originalText = joinTextContent(result.content ?? []);
+  // Only suppress existing enrichments when the original text is small enough to survive truncation.
+  const existingText = isSmallText(originalText) ? originalText : '';
+  // Post-truncation deduplication for ui_tree_revision and self_activation_suppressed
+  // checks what actually survived in content without changing existing tool behavior.
+  const visibleFieldText = retainedText ?? existingText;
   const parts = structuredFieldLines(
     {
       effect: sc.effect,
@@ -550,6 +577,19 @@ function buildEnrichment(toolName: string, result: McpToolResult): string | unde
 
   if (!result.isError) {
     switch (toolName) {
+      case 'launch_app': {
+        if (typeof sc.self_activation_suppressed === 'boolean') {
+          const suppressed = sc.self_activation_suppressed;
+          if (!hasVisibleField(visibleFieldText, 'self_activation_suppressed', suppressed)) {
+            parts.push(
+              suppressed
+                ? 'self_activation_suppressed=true'
+                : 'self_activation_suppressed=false (launched app took foreground focus; pause work in that app and notify the user)',
+            );
+          }
+        }
+        break;
+      }
       case 'browser_prepare': {
         const lifecycle = asRecord(sc.lifecycle);
         const idleSeconds = lifecycle?.idle_expires_in_seconds;
@@ -686,6 +726,20 @@ function buildEnrichment(toolName: string, result: McpToolResult): string | unde
     const snapshotId = typeof sc.snapshot_id === 'string' ? sc.snapshot_id : undefined;
     if (snapshotId && !existingText.includes(`snapshot_id=${snapshotId}`)) {
       parts.push(`snapshot_id=${snapshotId} (use element_token for element addressing)`);
+    }
+    const uiTreeRevision =
+      typeof sc.ui_tree_revision === 'number' &&
+      Number.isSafeInteger(sc.ui_tree_revision) &&
+      sc.ui_tree_revision >= 0
+        ? sc.ui_tree_revision
+        : undefined;
+    if (
+      uiTreeRevision !== undefined &&
+      !hasVisibleField(visibleFieldText, 'ui_tree_revision', uiTreeRevision)
+    ) {
+      parts.push(
+        `ui_tree_revision=${uiTreeRevision} (pass to supported actions to guard against stale UI state)`,
+      );
     }
     if (sc.degraded === true || typeof sc.degraded_reason === 'string') {
       const reason = typeof sc.degraded_reason === 'string' ? sc.degraded_reason : 'unknown';
@@ -826,6 +880,8 @@ const DRIVER_RECOVERY_HINTS: Record<string, string> = {
     'The window belongs to a different process. Call computer_use_list_windows to confirm its owner before reading the window again.',
   stale_element_token:
     'The element token is stale. Call computer_use_get_window_state for the intended window in the same session, then use its fresh element_token.',
+  stale_revision:
+    'The UI tree changed since the observed ui_tree_revision, so the action was refused before input. Re-read the window with computer_use_get_window_state (use since:"latest" for the same query and limits), reselect the target, and pass the new element_token and ui_tree_revision.',
   session_ended:
     'The Driver session has ended. Call computer_use_start_session with the same session label to restart it. For an unnamed session, omit the label.',
   session_cleanup_pending:
@@ -841,6 +897,7 @@ const DRIVER_PRE_EXECUTION_REFUSALS = new Set([
   'window_id_not_found',
   'window_owner_pid_mismatch',
   'stale_element_token',
+  'stale_revision',
   'session_ended',
 ]);
 
