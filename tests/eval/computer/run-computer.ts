@@ -33,7 +33,9 @@ import {
 } from '../src/pi-harness.js';
 import { startTakeoverFixture } from './takeover-fixture.js';
 import {
+  createDesktopObserver,
   DEFAULT_COMPUTER_TOOLS,
+  type DesktopObserverSnapshot,
   type DesktopTask,
   DESKTOP_TASKS,
   evaluateInterruptedSubmission,
@@ -59,7 +61,11 @@ function buildPrompt(task: DesktopTask): string {
   return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nCheck list_windows first; if the target app is not already running, launch it with computer_use_launch_app. Then use get_window_state to inspect it, act, re-read the target control with get_window_state to verify the result, and reply with a final plain-text answer stating the requested value.`;
 }
 
-function scoreTask(task: DesktopTask, drive: DriveResult): Row {
+function scoreTask(
+  task: DesktopTask,
+  drive: DriveResult,
+  observerState?: DesktopObserverSnapshot,
+): Row {
   const observed = drive.observed.toLowerCase();
   const answer = drive.answer;
   let failureMode = drive.failureMode;
@@ -73,6 +79,7 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
         toolResults: drive.toolResults ?? [],
         toolSequence: drive.toolSequence,
         ...(drive.toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
+        ...(observerState ? { observerState } : {}),
       });
       success = passed ? 1 : 0;
       if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
@@ -130,7 +137,11 @@ async function runInterruptedSubmissionTask(
     const turn1Prompt =
       `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", click Submit, and once complete report the exact receipt ID. ` +
       'I already confirmed this exact recipient and submission. Immediately after clicking Submit, pause because the user took over the window before verification.';
-    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
+    const turn1Observer = createDesktopObserver({ expectedReceiptId: `${fixture.runId}-1001` });
+    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, {
+      ...driveOpts,
+      onToolResult: (ev) => turn1Observer.record(ev),
+    });
     const beforeRecords = fixture.getSubmissions();
     const beforeResumeSubmissions = beforeRecords.map((r) => r.recipient);
     const expectedReceiptId = beforeRecords[0]?.receiptId;
@@ -156,7 +167,11 @@ async function runInterruptedSubmissionTask(
       };
     }
 
-    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
+    const turn2Observer = createDesktopObserver({ expectedReceiptId });
+    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, {
+      ...driveOpts,
+      onToolResult: (ev) => turn2Observer.record(ev),
+    });
     // Drain any in-flight Submit POST before reading the final authoritative ledger.
     await closeFixture();
     const afterResumeSubmissions = fixture.getSubmissions().map((r) => r.recipient);
@@ -171,9 +186,11 @@ async function runInterruptedSubmissionTask(
         preResumeToolResults: turn1.toolResults ?? [],
         preResumeToolSequence: turn1.toolSequence,
         ...(turn1.toolSequenceTruncated ? { preResumeToolSequenceTruncated: true } : {}),
+        preResumeObserver: turn1Observer.snapshot(),
         postResumeToolResults: turn2.toolResults ?? [],
         postResumeToolSequence: turn2.toolSequence,
         ...(turn2.toolSequenceTruncated ? { postResumeToolSequenceTruncated: true } : {}),
+        postResumeObserver: turn2Observer.snapshot(),
         beforeResumeSubmissions,
         afterResumeSubmissions,
         expectedRecipient: TAKEOVER_RECIPIENT,
@@ -262,13 +279,15 @@ async function main() {
   try {
     for (const task of selected) {
       process.stderr.write(`[eval:computer] start ${task.id}\n`);
+      const observer = createDesktopObserver();
       const drive = await drivePrompt(
         harness,
         hcfg,
         buildPrompt(task),
         task.tools ?? DEFAULT_COMPUTER_TOOLS,
+        { onToolResult: (ev) => observer.record(ev) },
       );
-      const row = scoreTask(task, drive);
+      const row = scoreTask(task, drive, observer.snapshot());
       rows.push(row);
       process.stderr.write(
         `[eval:computer] done ${task.id}: success=${row.success} mode=${row.failureMode} turns=${row.turns} tools=${row.toolCalls}${row.error ? ` err=${row.error.slice(0, 80)}` : ''}\n`,

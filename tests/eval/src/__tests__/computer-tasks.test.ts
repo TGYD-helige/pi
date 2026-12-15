@@ -115,12 +115,24 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     }
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(fullTree)] })).toBe(true);
 
-    // Same-window incremental `since` diff preserves Calculator window identity; another window is rejected.
-    const calcBaseline = read('window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
-    const calcDiffSame = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
-    const calcDiffOther = read('window_id=101 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffSame] })).toBe(true);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOther] })).toBe(false);
+    // Same-window incremental `since` diff preserves Calculator Display binding; history-only diff, reindexed diff, and cross-window UI text fail.
+    const calcBaseline = read(
+      'window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n  - [1] AXTextField "Display" = "0"\n  - [2] AXGroup "History"\n    - [3] AXStaticText "12"',
+    );
+    const calcDiffDisplay = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXTextField = "15"');
+    const calcDiffHistoryOnly = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [3] AXStaticText = "15"');
+    const calcDiffReindexed = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\nreindexed: true\n~ [1] AXTextField = "15"');
+    const calcDiffOtherWin = read('window_id=101 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXTextField = "15"');
+    const calcUiTextImpostor = read('window_id=901 pid=77 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText "Calculator"\n~ [2] AXStaticText "15"');
+    const safariAxWindowText = read('window_id=902 pid=77\n- [0] AXWindow "Safari"\n  - [1] AXStaticText "AXWindow Calculator"\n  - [2] AXTextField "Display" = "15"');
+    const cjkHeaderCalc = read('window_id=103 pid=99 app_name=计算器\n- [2] AXStaticText "显示" "15"');
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffDisplay] })).toBe(true);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffHistoryOnly] })).toBe(false);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffReindexed] })).toBe(false);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOtherWin] })).toBe(false);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcUiTextImpostor] })).toBe(false);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, safariAxWindowText] })).toBe(false);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, cjkHeaderCalc] })).toBe(true);
 
     // Clicks trimmed from toolResults but preserved in toolSequence still satisfy minActions; toggling toolSequenceTruncated fails closed.
     const trimmedCalcCtx: DesktopCheckContext = {
@@ -354,14 +366,10 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       evaluateInterruptedSubmission(
         takeoverCtx({
           preResumeToolResults: [],
-          preResumeToolSequence: [
-            {
-              index: 0,
-              toolName: 'computer_use_get_window_state',
-              isError: false,
-              retainedReceiptText: '- [3] AXStaticText "Receipt #9042: Submitted"',
-            },
-          ],
+          preResumeObserver: {
+            readContexts: new Map(),
+            receiptObservations: [{ index: 0, startSeq: 0, endSeq: 1, observedIds: ['9042'] }],
+          },
         }),
       ).orderingOk,
     ).toBe(false);

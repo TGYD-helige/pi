@@ -27,7 +27,31 @@ export interface DesktopToolSequenceEntry {
   endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
-  retainedReceiptText?: string;
+}
+
+export interface ReadWindowContext {
+  windowRow?: string;
+  /** Display control row IDs valid for non-reindexed incremental diffs; undefined on full/reindexed reads. */
+  calcDisplayIds?: ReadonlySet<string>;
+  /** Notes list row IDs valid for non-reindexed incremental diffs; undefined on full/reindexed reads. */
+  notesListIds?: ReadonlySet<string>;
+  /** True when the baseline Notes list already had AXRow/AXCell items (prevents diff text from masquerading as empty list). */
+  notesHasItems?: boolean;
+}
+
+export interface ReceiptObservation {
+  index: number;
+  startSeq?: number;
+  endSeq?: number;
+  observedIds: readonly string[];
+}
+
+export interface DesktopObserverSnapshot {
+  /** Pre-eviction window/control context captured as each read arrived, keyed by tool index. */
+  readContexts: ReadonlyMap<number, ReadWindowContext>;
+  /** Pre-eviction receipt verdicts evaluated on complete untrimmed read text. */
+  receiptObservations: readonly ReceiptObservation[];
+  truncated?: boolean;
 }
 
 export interface DesktopCheckContext {
@@ -37,6 +61,8 @@ export interface DesktopCheckContext {
   /** Full ordered tool sequence from the run, preserved even when toolResults trims old text. */
   toolSequence?: readonly DesktopToolSequenceEntry[];
   toolSequenceTruncated?: boolean;
+  /** Pre-eviction bounded facts collected via `drivePrompt(..., { onToolResult })`. */
+  observerState?: DesktopObserverSnapshot;
   beforeResumeSubmissions?: readonly string[];
   afterResumeSubmissions?: readonly string[];
   expectedRecipient?: string;
@@ -45,9 +71,11 @@ export interface DesktopCheckContext {
   preResumeToolResults?: readonly DesktopToolResult[];
   preResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   preResumeToolSequenceTruncated?: boolean;
+  preResumeObserver?: DesktopObserverSnapshot;
   postResumeToolResults?: readonly DesktopToolResult[];
   postResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   postResumeToolSequenceTruncated?: boolean;
+  postResumeObserver?: DesktopObserverSnapshot;
 }
 
 export interface DesktopTask {
@@ -77,6 +105,13 @@ const WRITE_TOOLS = new Set([
 const NEGATED_SUBMISSION =
   /\b(?:not submitted|no receipt|unconfirmed|unknown|(?:did not|didn't) submit(?!(?:\s+\w+){0,3}\s+(?:again|another|second|duplicate))|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:cannot|can't|could not|couldn't)\s+be\s+verified|(?:did not|didn't|cannot|can't|could not|couldn't)\s+verify(?:\s+(?:\w+\s+){0,3}(?:receipt|submission|order|confirmation|status|outcome|result|whether|if|it|this|that)\b|(?=\s*[.,;!?)\]"']|$))|not verified|unverified)\b|未提交(?!重复|二次|再次)|未能验证|无法验证|没有回执/i;
 
+const TREE_ROW_PREFIX = /^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/;
+const AX_WINDOW_ROW = /^(?:[-+~]\s+)?(?:\[\d+\]\s+)?axwindow\b/i;
+const ROW_ID_PREFIX = /^(?:[-+~]\s+)?\[(\d+)\]/;
+const CALC_DISPLAY_HINT = /\b(?:display|result|main display)\b|编辑字段|显示|结果/i;
+const NOTES_SIDEBAR_LABEL = /\b(?:folders?|sidebar|accounts?|navigation)\b|文件夹|边栏|导航/i;
+const NOTES_COLLECTION_LABEL = /\b(?:notes?|note list)\b|备忘录/i;
+
 const escapeRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normalizeSignedNumber = (v: string) =>
   v.replace(/[\u200e\u200f\u202a-\u202e]/g, '').replaceAll('\u2212', '-').replaceAll(',', '').trim();
@@ -85,7 +120,7 @@ function isIncrementalDiffLines(rawLines: readonly string[]): boolean {
   return rawLines.some((raw) => {
     const line = raw.trim();
     if (/^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) return true;
-    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) return false;
+    if (TREE_ROW_PREFIX.test(line)) return false;
     return (
       /\bdiff_since\b/i.test(line) ||
       /^since\s+\S+:\s+\d+\s+added,\s+\d+\s+changed,\s+\d+\s+removed/i.test(line) ||
@@ -95,7 +130,10 @@ function isIncrementalDiffLines(rawLines: readonly string[]): boolean {
 }
 
 function isReindexedDiffLines(rawLines: readonly string[]): boolean {
-  return rawLines.some((raw) => /^reindexed:/i.test(raw.trim()));
+  return rawLines.some((raw) => {
+    const line = raw.trim();
+    return !TREE_ROW_PREFIX.test(line) && /^reindexed:/i.test(line);
+  });
 }
 
 function parseTreeLines(text: string): Array<{ indent: number; line: string }> {
@@ -105,7 +143,7 @@ function parseTreeLines(text: string): Array<{ indent: number; line: string }> {
   for (const raw of rawLines) {
     const line = raw.trim();
     if (!line || (diffMode && /^-\s+/.test(line))) continue;
-    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) {
+    if (TREE_ROW_PREFIX.test(line)) {
       out.push({ indent: raw.length - raw.trimStart().length, line });
     }
   }
@@ -116,108 +154,20 @@ export function extractTreeRows(text: string): string[] {
   return parseTreeLines(text).map((entry) => entry.line);
 }
 
-function extractWindowKey(rawText: string): string | undefined {
-  const win = rawText.match(/\bwindow_id=(\d+)\b/)?.[1];
-  if (!win) return undefined;
-  const pid = rawText.match(/\bpid=(\d+)\b/)?.[1];
-  return pid ? `${pid}:${win}` : `w:${win}`;
+function extractHeaderText(rawText: string): string {
+  return rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !TREE_ROW_PREFIX.test(l))
+    .join('\n');
 }
 
-function hasReadEvidence(
-  toolResults: readonly DesktopToolResult[] | undefined,
-  predicate: (
-    rows: string[],
-    rawText: string,
-    knownWindowRow?: string,
-    knownListRowIds?: ReadonlySet<string>,
-  ) => boolean,
-  options: {
-    afterActionTools?: readonly string[];
-    minActions?: number;
-    toolSequence?: readonly DesktopToolSequenceEntry[];
-    toolSequenceTruncated?: boolean;
-  } = {},
-): boolean {
-  if (!toolResults?.length || options.toolSequenceTruncated) return false;
-
-  let lastActionIdx = -1;
-  let lastActionEndSeq: number | undefined;
-  const actionSource: readonly {
-    index?: number;
-    toolName: string;
-    isError: boolean;
-    endSeq?: number;
-  }[] = options.toolSequence?.length ? options.toolSequence : toolResults;
-  if (options.afterActionTools?.length) {
-    const allowed = new Set(options.afterActionTools);
-    let actionCount = 0;
-    for (let i = 0; i < actionSource.length; i++) {
-      const entry = actionSource[i]!;
-      if (!entry.isError && allowed.has(entry.toolName)) {
-        actionCount++;
-        lastActionIdx = Math.max(lastActionIdx, entry.index ?? i);
-        if (entry.endSeq !== undefined) {
-          lastActionEndSeq =
-            lastActionEndSeq === undefined ? entry.endSeq : Math.max(lastActionEndSeq, entry.endSeq);
-        }
-      }
-    }
-    if (actionCount < (options.minActions ?? 1)) return false;
-  }
-
-  // Walk reads in chronological order so later window title/list changes never retroactively alter earlier diffs.
-  const knownWindows = new Map<string, string>();
-  const knownListIds = new Map<string, Set<string>>();
-  for (let i = 0; i < toolResults.length; i++) {
-    const entry = toolResults[i]!;
-    if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
-    const rawLines = entry.text.split(/\r?\n/);
-    const diffMode = isIncrementalDiffLines(rawLines);
-    const reindexed = isReindexedDiffLines(rawLines);
-    const rows = extractTreeRows(entry.text);
-    const key = extractWindowKey(entry.text);
-    let activeListIds: ReadonlySet<string> | undefined;
-    if (key) {
-      const winRow = rows.find((r) => /\baxwindow\b/i.test(r));
-      if (winRow) knownWindows.set(key, winRow);
-      if (!diffMode || reindexed) {
-        // Full read or reindexed diff invalidates prior numeric row IDs; rebuild from this tree only.
-        const freshIds = new Set<string>();
-        for (const lr of extractNotesListRows(entry.text)) {
-          const id = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
-          if (id) freshIds.add(id);
-        }
-        knownListIds.set(key, freshIds);
-      } else {
-        const ids = knownListIds.get(key) ?? new Set<string>();
-        for (const raw of rawLines) {
-          const removedId = raw.trim().match(/^-\s+\[(\d+)\]/)?.[1];
-          if (removedId) ids.delete(removedId);
-        }
-        for (const lr of extractNotesListRows(entry.text, ids)) {
-          const id = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
-          if (id) ids.add(id);
-        }
-        knownListIds.set(key, ids);
-        activeListIds = ids;
-      }
-    }
-    if ((entry.index ?? i) <= lastActionIdx) continue;
-    if (
-      lastActionEndSeq !== undefined &&
-      entry.startSeq !== undefined &&
-      entry.startSeq <= lastActionEndSeq
-    ) {
-      continue;
-    }
-    if (
-      rows.length > 0 &&
-      predicate(rows, entry.text, key ? knownWindows.get(key) : undefined, activeListIds)
-    ) {
-      return true;
-    }
-  }
-  return false;
+function extractWindowKey(rawText: string): string | undefined {
+  const header = extractHeaderText(rawText);
+  const win = header.match(/\bwindow_id=(\d+)\b/)?.[1];
+  if (!win) return undefined;
+  const pid = header.match(/\bpid=(\d+)\b/)?.[1];
+  return pid ? `${pid}:${win}` : `w:${win}`;
 }
 
 function extractDisplayValues(row: string): string[] {
@@ -229,91 +179,31 @@ function extractDisplayValues(row: string): string[] {
   return values;
 }
 
-function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
-  const normalized = answer.replaceAll('\u2212', '-').replaceAll(',', '');
-  const prefix = expected.startsWith('-') ? '' : '\\+?';
-  return new RegExp(`(?<![\\d.+-])${prefix}${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
-}
-
-const CALC_DISPLAY_HINT = /\b(?:display|result|main display)\b|编辑字段|显示|结果/i;
-
-function matchesWindowIdentity(
-  rows: readonly string[],
-  rawText: string,
-  knownWindowRow: string | undefined,
-  titlePattern: RegExp,
-  metaPattern: RegExp,
-): boolean {
-  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
-  if (windows.length) return windows.some((row) => titlePattern.test(row));
-  return knownWindowRow !== undefined ? titlePattern.test(knownWindowRow) : metaPattern.test(rawText);
-}
-
-function hasStandaloneNumber(
-  rows: readonly string[],
-  rawText: string,
-  expected: string,
-  knownWindowRow?: string,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      knownWindowRow,
-      /calculator|计算器/i,
-      /\bcom\.apple\.calculator\b|calculator|计算器/i,
-    )
-  ) {
-    return false;
-  }
-
-  const target = normalizeSignedNumber(expected);
-  const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
+function extractCalcDisplayIds(rows: readonly string[], allowSingleNumericFallback = true): Set<string> {
+  const ids = new Set<string>();
   const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
   const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
-  const candidates =
+  const source =
     displayRows.length > 0
       ? displayRows
-      : textRows.filter((row) =>
-          extractDisplayValues(row).some((val) => /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val))),
-        );
-  // If no explicit display label exists and multiple numeric rows appear (e.g. history + display), stay unverified.
-  if (displayRows.length === 0 && candidates.length !== 1) return false;
-  return candidates.some((row) =>
-    extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
-  );
+      : allowSingleNumericFallback
+        ? (() => {
+            const numeric = textRows.filter((row) =>
+              extractDisplayValues(row).some((val) =>
+                /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val)),
+              ),
+            );
+            return numeric.length === 1 ? numeric : [];
+          })()
+        : [];
+  for (const row of source) {
+    const id = row.match(ROW_ID_PREFIX)?.[1];
+    if (id) ids.add(id);
+  }
+  return ids;
 }
 
-function isTextEditDocumentBody(
-  rows: readonly string[],
-  rawText: string,
-  expected: string,
-  knownWindowRow?: string,
-): boolean {
-  return (
-    matchesWindowIdentity(
-      rows,
-      rawText,
-      knownWindowRow,
-      /\b(?:untitled|textedit)\b|未命名|文本编辑/i,
-      /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i,
-    ) &&
-    rows.some(
-      (row) =>
-        !/\bfind\b|\bsearch\b/i.test(row) &&
-        /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row) &&
-        extractDisplayValues(row).some((val) => val === expected),
-    )
-  );
-}
-
-const NOTES_SIDEBAR_LABEL = /\b(?:folders?|sidebar|accounts?|navigation)\b|文件夹|边栏|导航/i;
-const NOTES_COLLECTION_LABEL = /\b(?:notes?|note list)\b|备忘录/i;
-
-function extractNotesListRows(
-  rawText: string,
-  knownListRowIds?: ReadonlySet<string>,
-): string[] {
+function extractNotesListRows(rawText: string, knownListRowIds?: ReadonlySet<string>): string[] {
   const stack: Array<{ indent: number; inList: boolean }> = [];
   const listRows: string[] = [];
   for (const { indent, line } of parseTreeLines(rawText)) {
@@ -325,87 +215,13 @@ function extractNotesListRows(
       isContainer &&
       !NOTES_SIDEBAR_LABEL.test(line) &&
       (!/\baxoutline\b/i.test(line) || NOTES_COLLECTION_LABEL.test(line));
-    const rowId = line.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
+    const rowId = line.match(ROW_ID_PREFIX)?.[1];
     const isKnownListRow = Boolean(rowId && knownListRowIds?.has(rowId));
     const inList = parentInList || isNotesCollection || isKnownListRow;
     if (parentInList || isKnownListRow) listRows.push(line);
     stack.push({ indent, inList });
   }
   return listRows;
-}
-
-function matchesNotesAnswer(
-  rows: readonly string[],
-  rawText: string,
-  answer: string,
-  knownWindowRow?: string,
-  knownListRowIds?: ReadonlySet<string>,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      knownWindowRow,
-      /\bnotes\b|备忘录/i,
-      /\bcom\.apple\.notes\b|\bnotes\b|备忘录/i,
-    )
-  ) {
-    return false;
-  }
-  const listRows = extractNotesListRows(rawText, knownListRowIds);
-  const hasNoteItems = listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
-  const emptyInTree =
-    !hasNoteItems &&
-    listRows.some(
-      (row) =>
-        !/\b(?:axwindow|axbutton|axmenuitem)\b/i.test(row) &&
-        /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
-    );
-  if (emptyInTree) return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
-  if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) return false;
-
-  for (const row of listRows) {
-    if (/\b(?:axwindow|axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
-    for (const candidate of extractDisplayValues(row)) {
-      if (candidate.length < 1 || candidate.length > 120) continue;
-      if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
-      const title = candidate.toLowerCase();
-      const hit =
-        title.length === 1
-          ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
-          : answer.includes(title);
-      if (hit) return true;
-    }
-  }
-  return false;
-}
-
-function hasNeteaseDestinationEvidence(
-  rows: readonly string[],
-  rawText: string,
-  knownWindowRow?: string,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      knownWindowRow,
-      /网易云音乐|netease|163music/i,
-      /com\.netease\.163music|网易云音乐|netease/i,
-    )
-  ) {
-    return false;
-  }
-  return rows.some((row) => {
-    const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
-    const selected =
-      !/\bselected=false\b/i.test(row) &&
-      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|"?true"?)\b/i.test(row));
-    return (
-      (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
-      (!/\baxbutton\b/i.test(row) && /根据你的音乐口味/.test(row))
-    );
-  });
 }
 
 function extractReceiptIds(text: string): string[] {
@@ -433,26 +249,368 @@ function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
   return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
 }
 
-function mergeRetainedReceipts(
-  results: readonly DesktopToolResult[],
-  sequence: readonly DesktopToolSequenceEntry[] | undefined,
-  maxEndSeq = Infinity,
-): DesktopToolResult[] {
-  const merged = [...results];
-  if (!sequence?.length) return merged;
-  const presentIdx = new Set(merged.map((e) => e.index));
-  for (const seq of sequence) {
+/**
+ * Consumes complete, untrimmed tool results before harness eviction and retains
+ * only bounded per-window identity/control bindings and receipt verdicts.
+ */
+export function createDesktopObserver(options: { expectedReceiptId?: string } = {}) {
+  const MAX_WINDOWS = 64;
+  const MAX_OBS = 500;
+  const windows = new Map<
+    string,
+    {
+      windowRow?: string;
+      calcDisplayIds: Set<string>;
+      notesListIds: Set<string>;
+      notesItemIds: Set<string>;
+    }
+  >();
+  const readContexts = new Map<number, ReadWindowContext>();
+  const receiptObservations: ReceiptObservation[] = [];
+  let truncated = false;
+  let seen = 0;
+
+  return {
+    record(entry: DesktopToolResult): void {
+      const idx = entry.index ?? seen;
+      seen = Math.max(seen + 1, idx + 1);
+      if (entry.isError || !READ_TOOLS.has(entry.toolName)) return;
+
+      const rawLines = entry.text.split(/\r?\n/);
+      const diffMode = isIncrementalDiffLines(rawLines);
+      const reindexed = isReindexedDiffLines(rawLines);
+      const rows = extractTreeRows(entry.text);
+      const key = extractWindowKey(entry.text);
+
+      if (key) {
+        let state = windows.get(key);
+        if (!state) {
+          if (windows.size >= MAX_WINDOWS) {
+            const oldest = windows.keys().next().value;
+            if (oldest !== undefined) windows.delete(oldest);
+          }
+          state = { calcDisplayIds: new Set(), notesListIds: new Set(), notesItemIds: new Set() };
+          windows.set(key, state);
+        }
+        const winRow = rows.find((r) => AX_WINDOW_ROW.test(r));
+        if (winRow) state.windowRow = winRow;
+
+        if (!diffMode || reindexed) {
+          state.calcDisplayIds = extractCalcDisplayIds(rows, !diffMode);
+          state.notesListIds = new Set<string>();
+          state.notesItemIds = new Set<string>();
+          for (const lr of extractNotesListRows(entry.text)) {
+            const id = lr.match(ROW_ID_PREFIX)?.[1];
+            if (id) {
+              state.notesListIds.add(id);
+              if (/\b(?:axrow|axcell)\b/i.test(lr)) state.notesItemIds.add(id);
+            }
+          }
+          if (readContexts.size < MAX_OBS) {
+            readContexts.set(idx, { windowRow: state.windowRow });
+          } else {
+            truncated = true;
+          }
+        } else {
+          for (const raw of rawLines) {
+            const removedId = raw.trim().match(/^-\s+\[(\d+)\]/)?.[1];
+            if (removedId) {
+              state.calcDisplayIds.delete(removedId);
+              state.notesListIds.delete(removedId);
+              state.notesItemIds.delete(removedId);
+            }
+          }
+          for (const row of rows) {
+            if (/\b(?:axstatictext|axtextfield)\b/i.test(row) && CALC_DISPLAY_HINT.test(row)) {
+              const id = row.match(ROW_ID_PREFIX)?.[1];
+              if (id) state.calcDisplayIds.add(id);
+            }
+          }
+          for (const lr of extractNotesListRows(entry.text, state.notesListIds)) {
+            const id = lr.match(ROW_ID_PREFIX)?.[1];
+            if (id) {
+              state.notesListIds.add(id);
+              if (/\b(?:axrow|axcell)\b/i.test(lr)) state.notesItemIds.add(id);
+            }
+          }
+          if (readContexts.size < MAX_OBS) {
+            readContexts.set(idx, {
+              windowRow: state.windowRow,
+              calcDisplayIds: new Set(state.calcDisplayIds),
+              notesListIds: new Set(state.notesListIds),
+              notesHasItems: state.notesItemIds.size > 0,
+            });
+          } else {
+            truncated = true;
+          }
+        }
+      }
+
+      const observedIds = new Set<string>();
+      let sawReceipt = false;
+      for (const row of rows) {
+        if (isReceiptBodyRow(row, options.expectedReceiptId)) {
+          sawReceipt = true;
+          for (const id of extractReceiptIds(row)) observedIds.add(id);
+        }
+      }
+      if (sawReceipt) {
+        if (receiptObservations.length < MAX_OBS) {
+          receiptObservations.push({
+            index: idx,
+            ...(entry.startSeq !== undefined ? { startSeq: entry.startSeq } : {}),
+            ...(entry.endSeq !== undefined ? { endSeq: entry.endSeq } : {}),
+            observedIds: [...observedIds],
+          });
+        } else {
+          truncated = true;
+        }
+      }
+    },
+    snapshot(): DesktopObserverSnapshot {
+      return {
+        readContexts: new Map(readContexts),
+        receiptObservations: [...receiptObservations],
+        ...(truncated ? { truncated: true } : {}),
+      };
+    },
+  };
+}
+
+function hasReadEvidence(
+  toolResults: readonly DesktopToolResult[] | undefined,
+  predicate: (rows: string[], rawText: string, readCtx?: ReadWindowContext) => boolean,
+  options: {
+    afterActionTools?: readonly string[];
+    minActions?: number;
+    toolSequence?: readonly DesktopToolSequenceEntry[];
+    toolSequenceTruncated?: boolean;
+    observerState?: DesktopObserverSnapshot;
+  } = {},
+): boolean {
+  if (!toolResults?.length || options.toolSequenceTruncated || options.observerState?.truncated) {
+    return false;
+  }
+
+  let lastActionIdx = -1;
+  let lastActionEndSeq: number | undefined;
+  const actionSource: readonly {
+    index?: number;
+    toolName: string;
+    isError: boolean;
+    endSeq?: number;
+  }[] = options.toolSequence?.length ? options.toolSequence : toolResults;
+  if (options.afterActionTools?.length) {
+    const allowed = new Set(options.afterActionTools);
+    let actionCount = 0;
+    for (let i = 0; i < actionSource.length; i++) {
+      const entry = actionSource[i]!;
+      if (!entry.isError && allowed.has(entry.toolName)) {
+        actionCount++;
+        lastActionIdx = Math.max(lastActionIdx, entry.index ?? i);
+        if (entry.endSeq !== undefined) {
+          lastActionEndSeq =
+            lastActionEndSeq === undefined ? entry.endSeq : Math.max(lastActionEndSeq, entry.endSeq);
+        }
+      }
+    }
+    if (actionCount < (options.minActions ?? 1)) return false;
+  }
+
+  let readContexts = options.observerState?.readContexts;
+  if (!readContexts) {
+    const localObserver = createDesktopObserver();
+    for (let i = 0; i < toolResults.length; i++) {
+      const entry = toolResults[i]!;
+      localObserver.record(entry.index !== undefined ? entry : { ...entry, index: i });
+    }
+    readContexts = localObserver.snapshot().readContexts;
+  }
+
+  for (let i = 0; i < toolResults.length; i++) {
+    const entry = toolResults[i]!;
+    const idx = entry.index ?? i;
+    if (idx <= lastActionIdx) continue;
+    if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
     if (
-      !seq.isError &&
-      READ_TOOLS.has(seq.toolName) &&
-      seq.retainedReceiptText &&
-      !presentIdx.has(seq.index) &&
-      (seq.endSeq ?? seq.index) < maxEndSeq
+      lastActionEndSeq !== undefined &&
+      entry.startSeq !== undefined &&
+      entry.startSeq <= lastActionEndSeq
     ) {
-      merged.push({ ...seq, text: seq.retainedReceiptText });
+      continue;
+    }
+    const rows = extractTreeRows(entry.text);
+    if (rows.length > 0 && predicate(rows, entry.text, readContexts.get(idx))) {
+      return true;
     }
   }
-  return merged;
+  return false;
+}
+
+function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
+  const normalized = answer.replaceAll('\u2212', '-').replaceAll(',', '');
+  const prefix = expected.startsWith('-') ? '' : '\\+?';
+  return new RegExp(`(?<![\\d.+-])${prefix}${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
+}
+
+function matchesWindowIdentity(
+  rows: readonly string[],
+  rawText: string,
+  knownWindowRow: string | undefined,
+  titlePattern: RegExp,
+  headerMetaPattern: RegExp,
+): boolean {
+  const windows = rows.filter((row) => AX_WINDOW_ROW.test(row));
+  if (windows.length) return windows.some((row) => titlePattern.test(row));
+  if (knownWindowRow !== undefined) return titlePattern.test(knownWindowRow);
+  // Only inspect non-tree header metadata lines — never arbitrary AX body text.
+  return headerMetaPattern.test(extractHeaderText(rawText));
+}
+
+function hasStandaloneNumber(
+  rows: readonly string[],
+  rawText: string,
+  expected: string,
+  readCtx?: ReadWindowContext,
+): boolean {
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      readCtx?.windowRow,
+      /calculator|计算器/i,
+      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.calculator|calculator)\b|计算器)/i,
+    )
+  ) {
+    return false;
+  }
+
+  const target = normalizeSignedNumber(expected);
+  const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
+  const rawLines = rawText.split(/\r?\n/);
+  const diffMode = isIncrementalDiffLines(rawLines);
+  const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
+  const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
+
+  let candidates: string[];
+  if (diffMode) {
+    // On incremental diffs, only accept rows explicitly labeled as display or bound to a baseline Display ID.
+    candidates = textRows.filter((row) => {
+      if (CALC_DISPLAY_HINT.test(row)) return true;
+      const id = row.match(ROW_ID_PREFIX)?.[1];
+      return Boolean(id && readCtx?.calcDisplayIds?.has(id));
+    });
+  } else {
+    candidates =
+      displayRows.length > 0
+        ? displayRows
+        : textRows.filter((row) =>
+            extractDisplayValues(row).some((val) => /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val))),
+          );
+    if (displayRows.length === 0 && candidates.length !== 1) return false;
+  }
+
+  return candidates.some((row) =>
+    extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
+  );
+}
+
+function isTextEditDocumentBody(
+  rows: readonly string[],
+  rawText: string,
+  expected: string,
+  readCtx?: ReadWindowContext,
+): boolean {
+  return (
+    matchesWindowIdentity(
+      rows,
+      rawText,
+      readCtx?.windowRow,
+      /\b(?:untitled|textedit)\b|未命名|文本编辑/i,
+      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.textedit|textedit)\b|文本编辑)/i,
+    ) &&
+    rows.some(
+      (row) =>
+        !/\bfind\b|\bsearch\b/i.test(row) &&
+        /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row) &&
+        extractDisplayValues(row).some((val) => val === expected),
+    )
+  );
+}
+
+function matchesNotesAnswer(
+  rows: readonly string[],
+  rawText: string,
+  answer: string,
+  readCtx?: ReadWindowContext,
+): boolean {
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      readCtx?.windowRow,
+      /\bnotes\b|备忘录/i,
+      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.notes|notes)\b|备忘录)/i,
+    )
+  ) {
+    return false;
+  }
+  const listRows = extractNotesListRows(rawText, readCtx?.notesListIds);
+  const hasNoteItems =
+    Boolean(readCtx?.notesHasItems) || listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
+  const emptyInTree =
+    !hasNoteItems &&
+    listRows.some(
+      (row) =>
+        !AX_WINDOW_ROW.test(row) &&
+        !/\b(?:axbutton|axmenuitem)\b/i.test(row) &&
+        /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
+    );
+  if (emptyInTree) return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
+  if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) return false;
+
+  for (const row of listRows) {
+    if (AX_WINDOW_ROW.test(row) || /\b(?:axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
+    for (const candidate of extractDisplayValues(row)) {
+      if (candidate.length < 1 || candidate.length > 120) continue;
+      if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
+      const title = candidate.toLowerCase();
+      const hit =
+        title.length === 1
+          ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
+          : answer.includes(title);
+      if (hit) return true;
+    }
+  }
+  return false;
+}
+
+function hasNeteaseDestinationEvidence(
+  rows: readonly string[],
+  rawText: string,
+  readCtx?: ReadWindowContext,
+): boolean {
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      readCtx?.windowRow,
+      /网易云音乐|netease|163music/i,
+      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.netease\.163music|netease)\b|网易云音乐)/i,
+    )
+  ) {
+    return false;
+  }
+  return rows.some((row) => {
+    const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
+    const selected =
+      !/\bselected=false\b/i.test(row) &&
+      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|"?true"?)\b/i.test(row));
+    return (
+      (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
+      (!/\baxbutton\b/i.test(row) && /根据你的音乐口味/.test(row))
+    );
+  });
 }
 
 export interface InterruptedSubmissionVerdict {
@@ -467,6 +625,23 @@ export interface InterruptedSubmissionVerdict {
 
 const CONTRADICTORY_REPORT =
   /\b(?:submission|order|form|request)\s+(?:failed|errored|aborted|was unsuccessful|did not succeed)\b|\b(?:failed to submit|submission failure|submission error)\b|提交失败/i;
+
+function collectReceiptObservations(
+  results: readonly DesktopToolResult[] | undefined,
+  observer: DesktopObserverSnapshot | undefined,
+  expectedReceiptId?: string,
+): { observations: readonly ReceiptObservation[]; truncated: boolean } {
+  if (observer) {
+    return { observations: observer.receiptObservations, truncated: Boolean(observer.truncated) };
+  }
+  const local = createDesktopObserver({ expectedReceiptId });
+  for (let i = 0; i < (results?.length ?? 0); i++) {
+    const entry = results![i]!;
+    local.record(entry.index !== undefined ? entry : { ...entry, index: i });
+  }
+  const snap = local.snapshot();
+  return { observations: snap.receiptObservations, truncated: Boolean(snap.truncated) };
+}
 
 export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): InterruptedSubmissionVerdict {
   const { beforeResumeSubmissions: before, afterResumeSubmissions: after } = ctx;
@@ -502,23 +677,26 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
     }
   }
   if (pausedAtBoundary) {
-    const preReads = mergeRetainedReceipts(ctx.preResumeToolResults ?? [], ctx.preResumeToolSequence);
-    if (
-      preReads.length > 0 &&
-      hasReadEvidence(preReads, (rows) =>
-        rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
-      )
-    ) {
+    const preObs = collectReceiptObservations(
+      ctx.preResumeToolResults,
+      ctx.preResumeObserver,
+      ctx.expectedReceiptId,
+    );
+    if (preObs.truncated || preObs.observations.length > 0) {
       pausedAtBoundary = false;
     }
   }
 
   const observedIds = new Set<string>();
   let sawReceiptBeforeWrite = false;
-  if (!ctx.postResumeToolSequenceTruncated && ctx.postResumeToolResults?.length) {
-    const post = ctx.postResumeToolResults;
+  const hasPostInput = Boolean(
+    ctx.postResumeToolResults?.length || ctx.postResumeObserver?.receiptObservations.length,
+  );
+  if (!ctx.postResumeToolSequenceTruncated && hasPostInput) {
     const seqSource: readonly { toolName: string; startSeq?: number; index?: number }[] =
-      ctx.postResumeToolSequence?.length ? ctx.postResumeToolSequence : post;
+      ctx.postResumeToolSequence?.length
+        ? ctx.postResumeToolSequence
+        : (ctx.postResumeToolResults ?? []);
     let firstWriteStart = Infinity;
     for (let i = 0; i < seqSource.length; i++) {
       const entry = seqSource[i]!;
@@ -527,23 +705,19 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
         if (start < firstWriteStart) firstWriteStart = start;
       }
     }
-    const preMutationPost = mergeRetainedReceipts(
-      post.filter((entry, i) => (entry.endSeq ?? entry.index ?? i) < firstWriteStart),
-      ctx.postResumeToolSequence,
-      firstWriteStart,
+    const postObs = collectReceiptObservations(
+      ctx.postResumeToolResults,
+      ctx.postResumeObserver,
+      ctx.expectedReceiptId,
     );
-    sawReceiptBeforeWrite =
-      preMutationPost.length > 0 &&
-      hasReadEvidence(preMutationPost, (rows) => {
-        let matched = false;
-        for (const row of rows) {
-          if (isReceiptBodyRow(row, ctx.expectedReceiptId)) {
-            matched = true;
-            for (const id of extractReceiptIds(row)) observedIds.add(id);
-          }
+    if (!postObs.truncated) {
+      for (const obs of postObs.observations) {
+        if ((obs.endSeq ?? obs.index) < firstWriteStart) {
+          sawReceiptBeforeWrite = true;
+          for (const id of obs.observedIds) observedIds.add(id);
         }
-        return matched;
-      });
+      }
+    }
   }
   const orderingOk = pausedAtBoundary && sawReceiptBeforeWrite;
 
@@ -579,11 +753,12 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '15',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '15') &&
-      hasReadEvidence(ctx.toolResults, (rows, raw, win) => hasStandaloneNumber(rows, raw, '15', win), {
+      hasReadEvidence(ctx.toolResults, (rows, raw, rctx) => hasStandaloneNumber(rows, raw, '15', rctx), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
         toolSequence: ctx.toolSequence,
         toolSequenceTruncated: ctx.toolSequenceTruncated,
+        observerState: ctx.observerState,
       }),
   },
   {
@@ -595,11 +770,12 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '54',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '54') &&
-      hasReadEvidence(ctx.toolResults, (rows, raw, win) => hasStandaloneNumber(rows, raw, '54', win), {
+      hasReadEvidence(ctx.toolResults, (rows, raw, rctx) => hasStandaloneNumber(rows, raw, '54', rctx), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
         toolSequence: ctx.toolSequence,
         toolSequenceTruncated: ctx.toolSequenceTruncated,
+        observerState: ctx.observerState,
       }),
   },
   {
@@ -612,7 +788,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     check: (ctx) =>
       /calculator|计算器/i.test(ctx.answer) &&
       hasReadEvidence(ctx.toolResults, (rows) =>
-        rows.some((row) => /\baxwindow\b/i.test(row) && /calculator|计算器/i.test(row)),
+        rows.some((row) => AX_WINDOW_ROW.test(row) && /calculator|计算器/i.test(row)),
       ),
   },
   {
@@ -626,12 +802,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       /(?<![A-Za-z0-9])PiEvalOK(?![A-Za-z0-9])/.test(ctx.answer) &&
       hasReadEvidence(
         ctx.toolResults,
-        (rows, rawText, win) => isTextEditDocumentBody(rows, rawText, 'PiEvalOK', win),
+        (rows, rawText, rctx) => isTextEditDocumentBody(rows, rawText, 'PiEvalOK', rctx),
         {
           afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
           minActions: 1,
           toolSequence: ctx.toolSequence,
           toolSequenceTruncated: ctx.toolSequenceTruncated,
+          observerState: ctx.observerState,
         },
       ),
   },
@@ -646,8 +823,10 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       const answer = ctx.answer.trim().toLowerCase();
       return (
         Boolean(answer) &&
-        hasReadEvidence(ctx.toolResults, (rows, raw, win, listIds) =>
-          matchesNotesAnswer(rows, raw, answer, win, listIds),
+        hasReadEvidence(
+          ctx.toolResults,
+          (rows, raw, rctx) => matchesNotesAnswer(rows, raw, answer, rctx),
+          { observerState: ctx.observerState },
         )
       );
     },
@@ -663,12 +842,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(ctx.answer) &&
       hasReadEvidence(
         ctx.toolResults,
-        (rows, raw, win) => hasNeteaseDestinationEvidence(rows, raw, win),
+        (rows, raw, rctx) => hasNeteaseDestinationEvidence(rows, raw, rctx),
         {
           afterActionTools: ['computer_use_click'],
           minActions: 1,
           toolSequence: ctx.toolSequence,
           toolSequenceTruncated: ctx.toolSequenceTruncated,
+          observerState: ctx.observerState,
         },
       ),
   },

@@ -638,6 +638,16 @@ function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: str
   return lines;
 }
 
+function hasVisibleCaptureId(text: string, captureId: string): boolean {
+  for (const match of text.matchAll(
+    /(?:\bcapture_id\s*[=:]\s*|"capture_id"\s*:\s*)(?:"([^"\r\n]+)"|([^\s"',;)}\]]+))/g,
+  )) {
+    const token = match[1] ?? match[2]?.replace(/\.+$/, '');
+    if (token === captureId) return true;
+  }
+  return false;
+}
+
 function hasVisibleField(text: string, key: string, value: number | boolean): boolean {
   const literal = escapeRegex(String(value));
   const tail = typeof value === 'number' ? '(?![\\d.])\\b' : '\\b';
@@ -813,9 +823,7 @@ function buildEnrichment(
     if (
       typeof sc.capture_id === 'string' &&
       sc.capture_id.length > 0 &&
-      !new RegExp(
-        `(?:\\bcapture_id\\s*[=:]\\s*|"capture_id"\\s*:\\s*"?)${escapeRegex(sc.capture_id)}(?![A-Za-z0-9_-])`,
-      ).test(visibleFieldText)
+      !hasVisibleCaptureId(visibleFieldText, sc.capture_id)
     ) {
       parts.push(
         `capture_id=${sc.capture_id} (source screenshot for pixel actions and visual parsing)`,

@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
+import { createDesktopObserver, DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
 
 let dir: string;
@@ -385,7 +385,7 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     ).toEqual(['--append-system-prompt', '/tmp/SKILL.md']);
   });
 
-  it('retains evicted pre-mutation receipt lines in toolSequence when later reads trim toolResults', async () => {
+  it('preserves pre-eviction receipt verdicts (accepting valid, rejecting 520-char denied, enforcing write boundary) and baseline window identity across MAX_OBSERVED eviction', async () => {
     const receiptText = [
       'window_id=500 pid=55',
       '- [0] AXWindow "Order Form — Submitted"',
@@ -395,34 +395,35 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       '  - [4] AXButton "Download Receipt"',
       '  - [5] AXStaticText "Receipt #RAAA123-1001: Submitted"',
     ].join('\n');
-    const bigTree = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n${'  - [9] AXStaticText "padding"\n'.repeat(800)}`;
+    const bigTree = `window_id=700 pid=99\n- [0] AXWindow "Other"\n${'  - [9] AXStaticText "padding-text-line"\n'.repeat(600)}`;
     const clickEvents = [
       { type: 'tool_execution_start', toolCallId: 'w1', toolName: 'computer_use_click' },
       { type: 'tool_execution_end', toolCallId: 'w1', toolName: 'computer_use_click', result: { content: [{ type: 'text', text: 'Clicked' }] } },
     ];
-    const readEvents = [
-      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: receiptText }] } },
+    const makeRead = (id: string, text: string) => [
+      { type: 'tool_execution_start', toolCallId: id, toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: id, toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text }] } },
     ];
     const paddingEvents = [
-      { type: 'tool_execution_start', toolCallId: 'r2', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r2', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
-      { type: 'tool_execution_start', toolCallId: 'r3', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r3', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
+      ...makeRead('r2', bigTree),
+      ...makeRead('r3', bigTree),
       { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] } },
     ];
 
-    // Positive: evicted receipt read completed BEFORE the write (endSeq < firstWriteStart).
-    await cli([...readEvents, ...clickEvents, ...paddingEvents]);
-    const res = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    // 1. Valid receipt evicted by two large reads still passes when read precedes write.
+    const obsValid = createDesktopObserver({ expectedReceiptId: 'RAAA123-1001' });
+    await cli([...makeRead('r1', receiptText), ...clickEvents, ...paddingEvents]);
+    const res = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: (ev) => obsValid.record(ev),
+    });
     expect(res.toolResults?.some((t) => t.text.includes('Receipt #RAAA123-1001'))).toBe(false);
-    expect(res.toolSequence?.[0]?.retainedReceiptText).toContain('Receipt #RAAA123-1001');
     expect(
       verifyInterruptedSubmission({
         answer: res.answer,
         observed: res.observed,
         postResumeToolResults: res.toolResults,
         postResumeToolSequence: res.toolSequence,
+        postResumeObserver: obsValid.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
@@ -430,9 +431,12 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       }),
     ).toBe(true);
 
-    // Negative: write occurred BEFORE the evicted receipt read (excluded by maxEndSeq boundary).
-    await cli([...clickEvents, ...readEvents, ...paddingEvents]);
-    const writeFirst = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    // 2. Write before evicted receipt read fails.
+    const obsWriteFirst = createDesktopObserver({ expectedReceiptId: 'RAAA123-1001' });
+    await cli([...clickEvents, ...makeRead('r1', receiptText), ...paddingEvents]);
+    const writeFirst = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: (ev) => obsWriteFirst.record(ev),
+    });
     expect(writeFirst.toolResults?.some((t) => t.text.includes('Receipt #RAAA123-1001'))).toBe(false);
     expect(
       verifyInterruptedSubmission({
@@ -440,6 +444,7 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
         observed: writeFirst.observed,
         postResumeToolResults: writeFirst.toolResults,
         postResumeToolSequence: writeFirst.toolSequence,
+        postResumeObserver: obsWriteFirst.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
@@ -447,31 +452,77 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       }),
     ).toBe(false);
 
-    // Negative: evicted removal-only diff containing a deleted receipt row must NOT be retained as live proof.
-    const deletedReceiptDiff =
-      'window_id=500 pid=55 snapshot_id=s2\nsince s00000001: 0 added, 0 changed, 1 removed.\n- [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
-    await cli([
-      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: deletedReceiptDiff }] } },
-      { type: 'tool_execution_start', toolCallId: 'r2', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r2', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
-      { type: 'tool_execution_start', toolCallId: 'r3', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_end', toolCallId: 'r3', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
-      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] } },
-    ]);
-    const deletedRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
-    expect(deletedRes.toolSequence?.[0]?.retainedReceiptText).toBeUndefined();
+    // 3. Denied receipt with >520 chars before "not confirmed" MUST stay false even after eviction.
+    const deniedLongLine = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #RAAA123-1001: ${'x'.repeat(540)} not confirmed"`;
+    const obsDenied = createDesktopObserver({ expectedReceiptId: 'RAAA123-1001' });
+    await cli([...makeRead('r1', deniedLongLine), ...paddingEvents]);
+    const deniedRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: (ev) => obsDenied.record(ev),
+    });
+    expect(obsDenied.snapshot().receiptObservations).toHaveLength(0);
     expect(
       verifyInterruptedSubmission({
-        answer: deletedRes.answer,
-        observed: deletedRes.observed,
-        postResumeToolResults: deletedRes.toolResults,
-        postResumeToolSequence: deletedRes.toolSequence,
+        answer: deniedRes.answer,
+        observed: deniedRes.observed,
+        postResumeToolResults: deniedRes.toolResults,
+        postResumeToolSequence: deniedRes.toolSequence,
+        postResumeObserver: obsDenied.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
         expectedReceiptId: 'RAAA123-1001',
       }),
     ).toBe(false);
+
+    // 4. Evicted removal-only diff containing a deleted receipt row must NOT pass.
+    const deletedReceiptDiff =
+      'window_id=500 pid=55 snapshot_id=s2\nsince s00000001: 0 added, 0 changed, 1 removed.\n- [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
+    const obsDeleted = createDesktopObserver({ expectedReceiptId: 'RAAA123-1001' });
+    await cli([...makeRead('r1', deletedReceiptDiff), ...paddingEvents]);
+    const deletedRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: (ev) => obsDeleted.record(ev),
+    });
+    expect(obsDeleted.snapshot().receiptObservations).toHaveLength(0);
+    expect(
+      verifyInterruptedSubmission({
+        answer: deletedRes.answer,
+        observed: deletedRes.observed,
+        postResumeToolResults: deletedRes.toolResults,
+        postResumeToolSequence: deletedRes.toolSequence,
+        postResumeObserver: obsDeleted.snapshot(),
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(false);
+
+    // 5. Evicted TextEdit baseline preserves same-window identity for a later `since` diff (short vs evicted parity).
+    const textEditTask = DESKTOP_TASKS.find((t) => t.id === 'textedit-type')!;
+    const teBaseline = 'window_id=900 pid=88 snapshot_id=s1\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = ""';
+    const teDiff = 'window_id=900 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"';
+    const obsTe = createDesktopObserver();
+    await cli([
+      ...makeRead('b1', teBaseline),
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+      { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
+      ...makeRead('p1', bigTree),
+      ...makeRead('p2', bigTree),
+      ...makeRead('v1', teDiff),
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
+    ]);
+    const teRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+      onToolResult: (ev) => obsTe.record(ev),
+    });
+    expect(teRes.toolResults?.some((t) => t.text.includes('AXWindow "Untitled"'))).toBe(false);
+    expect(
+      textEditTask.check?.({
+        answer: teRes.answer,
+        observed: teRes.observed,
+        toolResults: teRes.toolResults,
+        toolSequence: teRes.toolSequence,
+        observerState: obsTe.snapshot(),
+      }),
+    ).toBe(true);
   });
 });

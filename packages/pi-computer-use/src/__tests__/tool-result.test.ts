@@ -1992,6 +1992,46 @@ describe('toPiToolResult', () => {
         .map((item) => item.text)
         .join('\n');
       expect(filenameScaleText).toContain('scale=2x');
+
+      // Oversized capture_id must not throw RegExp compilation errors before truncation.
+      expect(() =>
+        toPiToolResult(
+          {
+            content: [{ type: 'text', text: 'window_id=100' }],
+            structuredContent: { capture_id: 'a'.repeat(90_000) },
+          },
+          'get_window_state',
+        ),
+      ).not.toThrow();
+
+      // Quoted unquoted-key capture_id deduplicates; longer token with + does not suppress shorter ID.
+      const quotedExact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'capture_id="cap-1"' }],
+          structuredContent: { capture_id: 'cap-1' },
+        },
+        'analyze_screenshot',
+      );
+      expect(
+        quotedExact.content
+          .filter((i): i is { type: 'text'; text: string } => i.type === 'text')
+          .map((i) => i.text)
+          .join('\n'),
+      ).not.toContain('(source screenshot');
+
+      const plusSuffix = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'capture_id=cap-1+2' }],
+          structuredContent: { capture_id: 'cap-1' },
+        },
+        'analyze_screenshot',
+      );
+      expect(
+        plusSuffix.content
+          .filter((i): i is { type: 'text'; text: string } => i.type === 'text')
+          .map((i) => i.text)
+          .join('\n'),
+      ).toContain('capture_id=cap-1 (source screenshot');
     });
   });
 });

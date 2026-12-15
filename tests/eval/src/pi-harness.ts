@@ -38,8 +38,10 @@ export interface ToolSequenceEntry {
   endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
-  /** Bounded receipt lines retained if this read's full text was trimmed from toolResults. */
-  retainedReceiptText?: string;
+}
+
+export interface ToolResultEvent extends ToolSequenceEntry {
+  text: string;
 }
 
 export interface DriveResult {
@@ -371,6 +373,8 @@ export interface DrivePromptOptions {
   sessionFile?: string;
   /** Explicitly load a skill file (for example, the candidate SKILL.md) instead of `--no-skills`. */
   skillPath?: string;
+  /** Invoked for every completed tool call with full untrimmed text before MAX_OBSERVED eviction. */
+  onToolResult?: (event: ToolResultEvent) => void;
 }
 
 /**
@@ -511,6 +515,7 @@ export async function drivePrompt(
       } else {
         toolSequenceTruncated = true;
       }
+      options.onToolResult?.({ index, toolName, text, isError, ...timing });
       const toolResult = {
         index,
         toolName,
@@ -523,37 +528,6 @@ export async function drivePrompt(
       while (traceSize > MAX_OBSERVED) {
         const removed = toolResults.shift()!;
         traceSize -= removed.text.length + removed.toolName.length + 200;
-        if (!removed.isError && removed.index !== undefined && toolSequence[removed.index]) {
-          const lines = removed.text.split(/\r?\n/);
-          const diffMode = lines.some((raw) => {
-            const l = raw.trim();
-            if (/^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(l)) return true;
-            if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(l)) return false;
-            return (
-              /\bdiff_since\b/i.test(l) ||
-              /^since\s+\S+:\s+\d+\s+added,\s+\d+\s+changed,\s+\d+\s+removed/i.test(l) ||
-              /^(?:no change since|changes? since|reindexed:)/i.test(l)
-            );
-          });
-          const receiptCandidates = lines
-            .map((raw) => raw.trim())
-            .filter((l) => {
-              if (diffMode && /^-\s+/.test(l)) return false;
-              if (!/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(l)) return false;
-              if (/\b(?:axwindow|axbutton|axmenuitem|axlink)\b/i.test(l)) return false;
-              return /\breceipt\b|\bsubmitted\b|\bconfirmed\b/i.test(l);
-            });
-          // Prioritize explicit receipt-ID rows so chrome/container lines never crowd out the receipt.
-          receiptCandidates.sort(
-            (a, b) =>
-              Number(/\breceipt\s*#|\bR[0-9A-F]{6}-\d+\b/i.test(b)) -
-              Number(/\breceipt\s*#|\bR[0-9A-F]{6}-\d+\b/i.test(a)),
-          );
-          const receiptLines = receiptCandidates.slice(0, 4).join('\n');
-          if (receiptLines) {
-            toolSequence[removed.index]!.retainedReceiptText = receiptLines.slice(0, 500);
-          }
-        }
       }
       observedParts.push(`# ${ev.toolName ?? 'tool'}${ev.isError ? ' [error]' : ''}\n${text}`);
     } else if (ev.type === 'message_end' && ev.message?.role === 'assistant') {
