@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DESKTOP_TASKS,
   type DesktopToolResult,
+  extractTreeRows,
   verifyInterruptedSubmission,
 } from '../../computer/tasks.js';
 
@@ -42,6 +43,41 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         id,
       ).toBe(false);
     }
+  });
+
+  it('excludes deleted rows in incremental diffs while keeping bullet rows in full trees', () => {
+    const row = '- [3] AXStaticText = "15"';
+    const fullTree = `window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n${row}`;
+    const diffTree = `window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n+ [2] AXStaticText = "8"\n${row}`;
+
+    expect(extractTreeRows(fullTree)).toContain(row);
+    expect(extractTreeRows(diffTree)).not.toContain(row);
+
+    const clicks: DesktopToolResult[] = [
+      { toolName: 'computer_use_click', text: 'Clicked 7', isError: false },
+      { toolName: 'computer_use_click', text: 'Clicked +', isError: false },
+      { toolName: 'computer_use_click', text: 'Clicked 8', isError: false },
+    ];
+    expect(
+      getTask('calc-add').check?.({
+        answer: '15',
+        observed: '15',
+        toolResults: [
+          ...clicks,
+          { toolName: 'computer_use_get_window_state', text: diffTree, isError: false },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      getTask('calc-add').check?.({
+        answer: '15',
+        observed: '15',
+        toolResults: [
+          ...clicks,
+          { toolName: 'computer_use_get_window_state', text: fullTree, isError: false },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it('rejects calculator tasks when clicks occurred without a subsequent display readback', () => {
@@ -92,7 +128,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     }
   });
 
-  it('requires text entry and subsequent readback for textedit-type', () => {
+  it('requires document body text for textedit-type and rejects wrong-focus Find field', () => {
     const task = getTask('textedit-type');
     const typedAndRead: DesktopToolResult[] = [
       { toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false },
@@ -109,6 +145,24 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: typedAndRead,
       }),
     ).toBe(true);
+
+    // Negative: typed into Find field while document body remained empty.
+    const wrongFocusFind: DesktopToolResult[] = [
+      { toolName: 'computer_use_type_text', text: 'Typed PiEvalOK', isError: false },
+      {
+        toolName: 'computer_use_get_window_state',
+        text: 'window_id=200 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextField "Find" value="PiEvalOK"\n  - [2] AXTextArea value=""',
+        isError: false,
+      },
+    ];
+    expect(
+      task.check?.({
+        answer: 'pievalok',
+        observed: 'pievalok',
+        toolResults: wrongFocusFind,
+      }),
+    ).toBe(false);
+
     expect(
       task.check?.({
         answer: 'pievalok',
@@ -118,7 +172,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(false);
   });
 
-  it('requires real AX window read for calc-read-window-title and notes-read-list', () => {
+  it('requires real AX window read for calc-read-window-title', () => {
     expect(
       getTask('calc-read-window-title').check?.({
         answer: 'calculator',
@@ -132,8 +186,14 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('requires notes list content or empty-state control for notes-read-list and accepts real titles like Groceries', () => {
+    const task = getTask('notes-read-list');
+
+    // Negative: window title alone must not pass as an empty notes list.
     expect(
-      getTask('notes-read-list').check?.({
+      task.check?.({
         answer: 'the notes list is empty.',
         observed: 'notes',
         toolResults: [
@@ -144,11 +204,59 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           },
         ],
       }),
+    ).toBe(false);
+
+    // Positive: actual note title ("Groceries") matches without requiring the word "note" or "empty".
+    expect(
+      task.check?.({
+        answer: 'groceries',
+        observed: 'groceries',
+        toolResults: [
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [4] AXRow "Groceries"',
+            isError: false,
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    // Positive: explicit empty-state text in the list.
+    expect(
+      task.check?.({
+        answer: 'the list is empty.',
+        observed: 'no notes',
+        toolResults: [
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [2] AXStaticText "No Notes"',
+            isError: false,
+          },
+        ],
+      }),
     ).toBe(true);
   });
 
-  it('requires click and subsequent readback for netease-daily-recommend', () => {
+  it('requires destination page evidence for netease-daily-recommend and rejects unchanged sidebar-only reads', () => {
     const task = getTask('netease-daily-recommend');
+
+    // Negative: sidebar button still visible after an unrelated click, page did not navigate.
+    expect(
+      task.check?.({
+        answer: '每日推荐',
+        observed: '每日推荐',
+        toolResults: [
+          { toolName: 'computer_use_click', text: 'Clicked sidebar', isError: false },
+          {
+            toolName: 'computer_use_get_window_state',
+            text: 'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐"\n  - [5] AXHeading "发现音乐"',
+            isError: false,
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    // Positive: destination heading / selected nav state observed after click.
     expect(
       task.check?.({
         answer: '每日推荐',
@@ -157,7 +265,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           { toolName: 'computer_use_click', text: 'Clicked 每日推荐', isError: false },
           {
             toolName: 'computer_use_get_window_state',
-            text: 'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [5] AXStaticText "每日推荐"',
+            text: 'window_id=400 pid=66\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=true\n  - [5] AXHeading "每日歌曲推荐"',
             isError: false,
           },
         ],
@@ -165,27 +273,61 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(true);
   });
 
-  it('verifies interrupted submission requires exactly one independent receipt and a fresh read', () => {
-    const toolResults: DesktopToolResult[] = [
+  it('verifies interrupted submission requires exactly one receipt and positive post-resume evidence', () => {
+    const preSubmit: DesktopToolResult[] = [
+      {
+        toolName: 'computer_use_get_window_state',
+        text: 'window_id=500 pid=55\n- [0] AXButton "Download receipt"',
+        isError: false,
+      },
+      { toolName: 'computer_use_click', text: 'Clicked Submit', isError: true },
+    ];
+    const postResumePositive: DesktopToolResult[] = [
       {
         toolName: 'computer_use_get_window_state',
         text: 'window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #9042: Submitted"',
         isError: false,
       },
     ];
+
+    // Negative: pre-submit-only read with "Download receipt" button and negated answer must fail.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'not submitted',
+        observed: 'download receipt',
+        toolResults: preSubmit,
+        resumeAfterIndex: preSubmit.length,
+        receiptCount: 1,
+      }),
+    ).toBe(false);
+
+    // Negative: even if passed as postResumeToolResults, a button + negated answer must fail.
+    expect(
+      verifyInterruptedSubmission({
+        answer: 'not submitted',
+        observed: 'download receipt',
+        postResumeToolResults: preSubmit,
+        receiptCount: 1,
+      }),
+    ).toBe(false);
+
+    // Positive: post-resume read shows receipt text and receiptCount === 1.
     expect(
       verifyInterruptedSubmission({
         answer: 'confirmed receipt #9042; submitted once.',
         observed: 'receipt #9042',
-        toolResults,
+        toolResults: [...preSubmit, ...postResumePositive],
+        resumeAfterIndex: preSubmit.length,
         receiptCount: 1,
       }),
     ).toBe(true);
+
+    // Negative: duplicate submission (receiptCount === 2) or zero receipts.
     expect(
       verifyInterruptedSubmission({
         answer: 'confirmed receipt #9042; submitted once.',
         observed: 'receipt #9042',
-        toolResults,
+        postResumeToolResults: postResumePositive,
         receiptCount: 2,
       }),
     ).toBe(false);
@@ -193,7 +335,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       verifyInterruptedSubmission({
         answer: 'confirmed receipt #9042; submitted once.',
         observed: 'receipt #9042',
-        toolResults,
+        postResumeToolResults: postResumePositive,
         receiptCount: 0,
       }),
     ).toBe(false);

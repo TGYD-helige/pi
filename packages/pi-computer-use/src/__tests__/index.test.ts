@@ -2582,9 +2582,19 @@ describe('computerUseExtension', () => {
       return { content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }] };
     };
 
-    const result = (await tools
-      .get('computer_use_analyze_screenshot')!
-      .execute('id', { pid: 12, window_id: 34 }, undefined, undefined, mockCtx)) as any;
+    const tool = tools.get('computer_use_analyze_screenshot')!;
+    expect(tool.promptSnippet).toContain('vision model');
+    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
+    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
+    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
+
+    const result = (await tool.execute(
+      'id',
+      { pid: 12, window_id: 34 },
+      undefined,
+      undefined,
+      mockCtx,
+    )) as any;
 
     expect(call).toEqual({
       name: 'get_window_state',
@@ -2618,9 +2628,19 @@ describe('computerUseExtension', () => {
       };
     };
 
-    const result = (await tools
-      .get('computer_use_analyze_screenshot')!
-      .execute('id', { pid: 12, window_id: 34 }, undefined, undefined, mockCtx)) as any;
+    const tool = tools.get('computer_use_analyze_screenshot')!;
+    expect(tool.promptSnippet).toContain('vision model');
+    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
+    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
+    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
+
+    const result = (await tool.execute(
+      'id',
+      { pid: 12, window_id: 34 },
+      undefined,
+      undefined,
+      mockCtx,
+    )) as any;
 
     const text = result.content.map((c: { text?: string }) => c.text ?? '').join('\n');
     expect(text).toContain('vision analysis');

@@ -32,6 +32,13 @@ export interface DesktopCheckContext {
   toolResults?: readonly DesktopToolResult[];
   /** Independently verified receipt count for interrupted-submission tasks. */
   receiptCount?: number;
+  /**
+   * Tool results observed strictly after explicit user resumption (or use
+   * `resumeAfterIndex` to slice `toolResults` after the pre-takeover turn).
+   */
+  postResumeToolResults?: readonly DesktopToolResult[];
+  /** 0-based count of pre-resume entries in `toolResults` to skip when checking post-resume reads. */
+  resumeAfterIndex?: number;
 }
 
 export interface DesktopTask {
@@ -59,11 +66,35 @@ const READ_TOOLS = new Set([
   'computer_use_get_accessibility_tree',
 ]);
 
-function extractTreeRows(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => /^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line));
+function isIncrementalDiff(text: string): boolean {
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  if (
+    lines.some(
+      (line) =>
+        /\bdiff_since\b/i.test(line) ||
+        /^no change since\b/i.test(line) ||
+        /^changes? since\b/i.test(line) ||
+        /^reindexed:/i.test(line),
+    )
+  ) {
+    return true;
+  }
+  return lines.some((line) => /^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line));
+}
+
+export function extractTreeRows(text: string): string[] {
+  const diffMode = isIncrementalDiff(text);
+  const rows: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    // In incremental `since` diffs, `- ...` denotes a removed row, not a live bullet.
+    if (diffMode && /^-\s+/.test(line)) continue;
+    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) {
+      rows.push(line);
+    }
+  }
+  return rows;
 }
 
 function hasReadEvidence(
@@ -107,16 +138,77 @@ function hasStandaloneNumber(rows: readonly string[], expected: string): boolean
   });
 }
 
+function isDocumentBodyRow(row: string): boolean {
+  const lower = row.toLowerCase();
+  if (/\bfind\b|\bsearch\b/.test(lower)) return false;
+  return /\b(?:axtextarea|axwebarea|axdocument)\b/.test(lower);
+}
+
+function extractNoteListTitles(rows: readonly string[]): string[] {
+  const titles: string[] = [];
+  for (const row of rows) {
+    const lower = row.toLowerCase();
+    if (/\b(?:axwindow|axbutton|axmenubar|axmenuitem|axtoolbar)\b/.test(lower)) continue;
+    if (!/\b(?:axrow|axcell|axoutline|axtable|axlist|axstatictext|axtextfield)\b/.test(lower)) {
+      continue;
+    }
+    for (const match of row.matchAll(/"([^"]{2,120})"/g)) {
+      const candidate = match[1]!.trim();
+      if (!candidate) continue;
+      if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
+      titles.push(candidate.toLowerCase());
+    }
+  }
+  return titles;
+}
+
+function hasEmptyNotesEvidence(rows: readonly string[]): boolean {
+  return rows.some((row) => {
+    const lower = row.toLowerCase();
+    if (/\b(?:axwindow|axbutton|axmenuitem)\b/.test(lower)) return false;
+    return /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/.test(lower);
+  });
+}
+
+function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
+  return rows.some((row) => {
+    const lower = row.toLowerCase();
+    const mentionsDaily = /每日推荐|daily recommend|recommendation/i.test(row);
+    if (
+      mentionsDaily &&
+      (/\b(?:axheading|axstatictext|axwebarea)\b/.test(lower) ||
+        /\bselected(?:=true)?\b|aria-current/i.test(lower))
+    ) {
+      return true;
+    }
+    return /根据你的音乐口味|今日歌曲推荐|每日歌曲推荐/.test(row);
+  });
+}
+
+const NEGATED_SUBMISSION = /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|failed to submit)\b/i;
+
 /**
  * Independent check for interrupted-submission tasks: requires exactly one
- * externally verified receipt plus a fresh state read confirming it.
+ * externally verified receipt, a post-resume state read showing positive
+ * receipt evidence (excluding action buttons), and a non-negated answer.
  */
 export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
   if (ctx.receiptCount !== 1) return false;
-  return (
-    hasReadEvidence(ctx.toolResults, (rows) =>
-      rows.some((row) => /receipt|submitted|confirmed/i.test(row)),
-    ) && /receipt|submitted|confirmed/i.test(ctx.answer)
+  const postResume =
+    ctx.postResumeToolResults ??
+    (ctx.resumeAfterIndex !== undefined && ctx.toolResults
+      ? ctx.toolResults.slice(ctx.resumeAfterIndex)
+      : undefined);
+  if (!postResume || postResume.length === 0) return false;
+  if (NEGATED_SUBMISSION.test(ctx.answer)) return false;
+  if (!/\b(?:receipt|submitted|confirmed)\b/i.test(ctx.answer)) return false;
+  return hasReadEvidence(postResume, (rows) =>
+    rows.some((row) => {
+      const lower = row.toLowerCase();
+      if (/\b(?:axbutton|axmenuitem|axlink)\b/.test(lower)) return false;
+      if (NEGATED_SUBMISSION.test(lower)) return false;
+      return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
+    }),
   );
 }
 
@@ -173,7 +265,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       ctx.answer.includes('pievalok') &&
       hasReadEvidence(
         ctx.toolResults,
-        (rows) => rows.some((row) => /pievalok/i.test(row)),
+        (rows) => rows.some((row) => isDocumentBodyRow(row) && /pievalok/i.test(row)),
         {
           afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
           minActions: 1,
@@ -187,12 +279,17 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     instruction:
       'Launch the Notes app and inspect its window with get_window_state. Report the title of one note visible in the notes list, or state clearly that the list is empty.',
     gold: 'a note title or empty',
-    check: (ctx) =>
-      ctx.answer.trim().length > 0 &&
-      /notes|note|empty|no notes/.test(ctx.answer) &&
-      hasReadEvidence(ctx.toolResults, (rows) =>
-        rows.some((row) => /\baxwindow\b/i.test(row) || /notes|note/i.test(row)),
-      ),
+    check: (ctx) => {
+      const answer = ctx.answer.trim().toLowerCase();
+      if (!answer) return false;
+      return hasReadEvidence(ctx.toolResults, (rows) => {
+        if (hasEmptyNotesEvidence(rows)) {
+          return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
+        }
+        const titles = extractNoteListTitles(rows);
+        return titles.some((title) => answer.includes(title));
+      });
+    },
   },
   {
     // Real-world agentic interaction: launch NetEase Cloud Music and navigate to
@@ -207,13 +304,9 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '每日推荐 / Daily Recommendation view',
     check: (ctx) =>
       /每日推荐|daily recommend|recommendation/i.test(ctx.answer) &&
-      hasReadEvidence(
-        ctx.toolResults,
-        (rows) => rows.some((row) => /每日推荐|daily recommend|recommendation/i.test(row)),
-        {
-          afterActionTools: ['computer_use_click'],
-          minActions: 1,
-        },
-      ),
+      hasReadEvidence(ctx.toolResults, (rows) => hasNeteaseDestinationEvidence(rows), {
+        afterActionTools: ['computer_use_click'],
+        minActions: 1,
+      }),
   },
 ];

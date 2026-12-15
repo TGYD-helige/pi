@@ -555,26 +555,50 @@ function isPositiveFinite(value: unknown): value is number {
 
 function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: string): string[] {
   const lines: string[] = [];
-  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
-    const dims = `${sc.screenshot_width}x${sc.screenshot_height}`;
-    const alreadyVisible =
-      visibleText.includes(dims) ||
-      (hasVisibleField(visibleText, 'screenshot_width', sc.screenshot_width) &&
-        hasVisibleField(visibleText, 'screenshot_height', sc.screenshot_height));
-    if (!alreadyVisible) {
-      const extras: string[] = [];
-      if (isPositiveFinite(sc.screenshot_scale)) extras.push(`scale=${sc.screenshot_scale}x`);
-      if (isPositiveFinite(sc.frame_scale)) extras.push(`frame_scale=${sc.frame_scale}`);
-      if (isPositiveId(sc.screenshot_original_width)) {
-        extras.push(`original_width=${sc.screenshot_original_width}`);
-      }
-      lines.push(
-        extras.length > 0
-          ? `screenshot_dimensions=${dims} (${extras.join(', ')})`
-          : `screenshot_dimensions=${dims}`,
-      );
-    }
+  const missingExtras: string[] = [];
+  if (
+    isPositiveFinite(sc.screenshot_scale) &&
+    !hasVisibleField(visibleText, 'screenshot_scale', sc.screenshot_scale) &&
+    !new RegExp(`(?:@\\s*|\\bscale=)${sc.screenshot_scale}x\\b`).test(visibleText)
+  ) {
+    missingExtras.push(`scale=${sc.screenshot_scale}x`);
   }
+  if (
+    isPositiveFinite(sc.frame_scale) &&
+    !hasVisibleField(visibleText, 'frame_scale', sc.frame_scale)
+  ) {
+    missingExtras.push(`frame_scale=${sc.frame_scale}`);
+  }
+  if (
+    isPositiveId(sc.screenshot_original_width) &&
+    !hasVisibleField(visibleText, 'screenshot_original_width', sc.screenshot_original_width) &&
+    !hasVisibleField(visibleText, 'original_width', sc.screenshot_original_width)
+  ) {
+    missingExtras.push(`original_width=${sc.screenshot_original_width}`);
+  }
+
+  let dimsMissing = false;
+  let dims = '';
+  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
+    dims = `${sc.screenshot_width}x${sc.screenshot_height}`;
+    dimsMissing =
+      !visibleText.includes(dims) &&
+      !(
+        hasVisibleField(visibleText, 'screenshot_width', sc.screenshot_width) &&
+        hasVisibleField(visibleText, 'screenshot_height', sc.screenshot_height)
+      );
+  }
+
+  if (dimsMissing) {
+    lines.push(
+      missingExtras.length > 0
+        ? `screenshot_dimensions=${dims} (${missingExtras.join(', ')})`
+        : `screenshot_dimensions=${dims}`,
+    );
+  } else if (missingExtras.length > 0) {
+    lines.push(`screenshot_scale_info: ${missingExtras.join(', ')}`);
+  }
+
   if (
     sc.screenshot_composited === true &&
     !hasVisibleField(visibleText, 'screenshot_composited', true)

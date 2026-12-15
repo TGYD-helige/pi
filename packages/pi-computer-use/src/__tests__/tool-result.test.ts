@@ -1381,6 +1381,29 @@ describe('toPiToolResult', () => {
       expect(text).toContain('overlapping windows');
     });
 
+    it('surfaces screenshot scale info even when dimensions already appear in driver text', () => {
+      const driverText = 'window_id=1 pid=2 size=1280x720 capture_id=capture-999';
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: driverText }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 2,
+            frame_scale: 0.5,
+            screenshot_original_width: 2560,
+          },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text).not.toContain('screenshot_dimensions=1280x720');
+      expect(text).toContain(
+        'screenshot_scale_info: scale=2x, frame_scale=0.5, original_width=2560',
+      );
+    });
+
     it('does not duplicate screenshot dimensions or screenshot_composited when already in text', () => {
       const driverText =
         'desktop screenshot 1280x720 px screenshot_composited=true capture_id=capture-999';
