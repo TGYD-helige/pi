@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
 
 let dir: string;
@@ -244,5 +245,79 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     expect(result).toMatchObject({ failureMode: 'crash', toolCalls: 1 });
     expect(result.error).toMatch(/deadline/);
     expect(result.toolResults?.[0]?.text).toBe('clicked');
+  });
+
+  it('pairs overlapping tool_execution_start/end by toolCallId across same-chunk events and rejects in-flight writes', async () => {
+    const receiptText =
+      'window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
+    // Overlapping: click starts first (seq 0) and finishes last (seq 3); read starts second (seq 1) and finishes first (seq 2), emitted in one stdout chunk.
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 'call_click', toolName: 'computer_use_click' },
+      { type: 'tool_execution_start', toolCallId: 'call_read', toolName: 'computer_use_get_window_state' },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call_read',
+        toolName: 'computer_use_get_window_state',
+        result: { content: [{ type: 'text', text: receiptText }] },
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call_click',
+        toolName: 'computer_use_click',
+        result: { content: [{ type: 'text', text: 'Clicked' }] },
+      },
+      {
+        type: 'message_end',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] },
+      },
+    ]);
+    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(
+      verifyInterruptedSubmission({
+        answer: overlapping.answer,
+        observed: overlapping.observed,
+        postResumeToolResults: overlapping.toolResults,
+        postResumeToolSequence: overlapping.toolSequence,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(false);
+
+    // Sequential: target read completes (seq 0..1) before the follow-up click starts (seq 2..3).
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 'call_read', toolName: 'computer_use_get_window_state' },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call_read',
+        toolName: 'computer_use_get_window_state',
+        result: { content: [{ type: 'text', text: receiptText }] },
+      },
+      { type: 'tool_execution_start', toolCallId: 'call_click', toolName: 'computer_use_click' },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call_click',
+        toolName: 'computer_use_click',
+        result: { content: [{ type: 'text', text: 'Clicked' }] },
+      },
+      {
+        type: 'message_end',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] },
+      },
+    ]);
+    const sequential = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(
+      verifyInterruptedSubmission({
+        answer: sequential.answer,
+        observed: sequential.observed,
+        postResumeToolResults: sequential.toolResults,
+        postResumeToolSequence: sequential.toolSequence,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(true);
   });
 });

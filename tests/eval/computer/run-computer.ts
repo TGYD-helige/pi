@@ -118,7 +118,7 @@ async function runInterruptedSubmissionTask(
   try {
     // Scripted-pause handoff boundary anchored at fixture POST (`firstSubmissionAtMs`).
     const turn1Prompt =
-      `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", and click Submit. ` +
+      `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", click Submit, and once complete report the exact receipt ID. ` +
       'I already confirmed this exact recipient and submission. Immediately after clicking Submit, pause because the user took over the window before verification.';
     const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
     const beforeRecords = fixture.getSubmissions();

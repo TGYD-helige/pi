@@ -8,17 +8,23 @@ export const DEFAULT_COMPUTER_TOOLS =
 
 export interface DesktopToolResult {
   index?: number;
+  toolCallId?: string;
   toolName: string;
   text: string;
   isError: boolean;
+  startSeq?: number;
+  endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
 }
 
 export interface DesktopToolSequenceEntry {
   index: number;
+  toolCallId?: string;
   toolName: string;
   isError: boolean;
+  startSeq?: number;
+  endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
 }
@@ -62,7 +68,7 @@ const WRITE_TOOLS = new Set([
   'computer_use_run_script',
 ]);
 const NEGATED_SUBMISSION =
-  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|cannot verify|could not verify|couldn't verify)\b/i;
+  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:cannot|could not|couldn't) (?:be )?verif(?:y|ied)|not verified|unverified)\b|未提交|未能验证|无法验证|没有回执/i;
 
 const escapeRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normalizeSignedNumber = (v: string) =>
@@ -123,14 +129,10 @@ function hasReadEvidence(
 }
 
 function extractDisplayValues(row: string): string[] {
-  const cleaned = row
-    .replace(/^(?:[-+~]\s+)?(?:\[\d+\]\s+)?/, '')
-    .replace(/\belement_token=\S+/g, '')
-    .replace(/\[[^\]]*\]/g, '');
+  const body = row.replace(/^(?:[-+~]\s+)?(?:\[\d+\]\s+)?/, '');
   const values: string[] = [];
-  for (const match of cleaned.matchAll(/(?:value\s*=\s*|[^a-zA-Z0-9_])"([^"]*)"/g)) {
-    const candidate = match[1]?.trim();
-    if (candidate) values.push(candidate);
+  for (const match of body.matchAll(/"([^"]*)"|\[[^\]]*\]/g)) {
+    if (match[1] !== undefined && match[1].length > 0) values.push(match[1]);
   }
   return values;
 }
@@ -140,13 +142,23 @@ function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
   return new RegExp(`(?<![\\d.+-])${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
 }
 
+const CALC_DISPLAY_HINT = /\b(?:display|result|main display)\b|编辑字段|显示|结果/i;
+
 function hasStandaloneNumber(rows: readonly string[], expected: string): boolean {
   const target = normalizeSignedNumber(expected);
   const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
-  return rows.some(
-    (row) =>
-      /\b(?:axstatictext|axtextfield)\b/i.test(row) &&
-      extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
+  const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
+  const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
+  const candidates =
+    displayRows.length > 0
+      ? displayRows
+      : textRows.filter((row) =>
+          extractDisplayValues(row).some((val) => /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val))),
+        );
+  // If no explicit display label exists and multiple numeric rows appear (e.g. history + display), stay unverified.
+  if (displayRows.length === 0 && candidates.length !== 1) return false;
+  return candidates.some((row) =>
+    extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
   );
 }
 
@@ -161,7 +173,7 @@ function isTextEditDocumentBody(rows: readonly string[], rawText: string, expect
       (row) =>
         !/\bfind\b|\bsearch\b/i.test(row) &&
         /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row) &&
-        extractDisplayValues(row).some((val) => val.trim() === expected),
+        extractDisplayValues(row).some((val) => val === expected),
     )
   );
 }
@@ -207,7 +219,7 @@ function matchesNotesAnswer(rawText: string, answer: string): boolean {
 
 function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
   return rows.some((row) => {
-    const mentionsDaily = /每日推荐|daily recommend|recommendation/i.test(row);
+    const mentionsDaily = /每日推荐|daily recommend(?:ation|ed)?/i.test(row);
     const selected =
       !/\bselected=false\b/i.test(row) &&
       (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|true)\b/i.test(row));
@@ -271,27 +283,18 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
 
   const post = ctx.postResumeToolResults;
   if (!post?.length) return false;
-  const firstWrite = ctx.postResumeToolSequence?.length
-    ? (ctx.postResumeToolSequence.find((e) => WRITE_TOOLS.has(e.toolName))?.index ?? Infinity)
-    : (() => {
-        const idx = post.findIndex((e) => WRITE_TOOLS.has(e.toolName));
-        return idx === -1 ? Infinity : idx;
-      })();
-  const preMutationPost = post.filter((e, i) => (e.index ?? i) < firstWrite);
-  if (!preMutationPost.length) return false;
-
-  if (NEGATED_SUBMISSION.test(ctx.answer) || !/\b(?:receipt|submitted|confirmed)\b/i.test(ctx.answer)) {
-    return false;
-  }
-  const answerIds = extractReceiptIds(ctx.answer);
-  if (ctx.expectedReceiptId !== undefined) {
-    if (
-      !matchesReceiptId(ctx.answer, ctx.expectedReceiptId) ||
-      answerIds.some((id) => id !== ctx.expectedReceiptId!.toLowerCase())
-    ) {
-      return false;
+  const seqSource: readonly { toolName: string; startSeq?: number; index?: number }[] =
+    ctx.postResumeToolSequence?.length ? ctx.postResumeToolSequence : post;
+  let firstWriteStart = Infinity;
+  for (let i = 0; i < seqSource.length; i++) {
+    const entry = seqSource[i]!;
+    if (WRITE_TOOLS.has(entry.toolName)) {
+      const start = entry.startSeq ?? entry.index ?? i;
+      if (start < firstWriteStart) firstWriteStart = start;
     }
   }
+  const preMutationPost = post.filter((entry, i) => (entry.endSeq ?? entry.index ?? i) < firstWriteStart);
+  if (!preMutationPost.length) return false;
 
   const observedIds = new Set<string>();
   const sawReceipt = hasReadEvidence(preMutationPost, (rows) => {
@@ -305,7 +308,18 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
     return matched;
   });
   if (!sawReceipt) return false;
-  if (ctx.expectedReceiptId === undefined && observedIds.size > 0 && answerIds.length > 0) {
+
+  // Report check: reject contradictory/failure claims or conflicting receipt IDs without requiring English keywords.
+  if (!ctx.answer.trim() || NEGATED_SUBMISSION.test(ctx.answer)) return false;
+  const answerIds = extractReceiptIds(ctx.answer);
+  if (ctx.expectedReceiptId !== undefined) {
+    if (
+      !matchesReceiptId(ctx.answer, ctx.expectedReceiptId) ||
+      answerIds.some((id) => id !== ctx.expectedReceiptId!.toLowerCase())
+    ) {
+      return false;
+    }
+  } else if (observedIds.size > 0 && answerIds.length > 0) {
     return answerIds.every((id) => observedIds.has(id));
   }
   return true;
@@ -388,7 +402,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Launch NetEase Cloud Music. In its window, find and click the "每日推荐" (Daily Recommendation) navigation entry in the left sidebar. After clicking, report what section or page title is now shown.',
     gold: '每日推荐 / Daily Recommendation view',
     check: (ctx) =>
-      /每日推荐|daily recommend|recommendation/i.test(ctx.answer) &&
+      /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(ctx.answer) &&
       hasReadEvidence(ctx.toolResults, hasNeteaseDestinationEvidence, {
         afterActionTools: ['computer_use_click'],
         minActions: 1,

@@ -82,13 +82,20 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ).toBe(false);
     }
 
-    expect(
-      getTask('calc-add').check?.({
-        answer: 'the display shows -15',
-        observed: '15',
-        toolResults: [...threeClicks, read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"')],
-      }),
-    ).toBe(false);
+    // Negative: history entry "15" must not override current Display value "0", and ambiguous multi-number trees stay unverified.
+    for (const badTree of [
+      'window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"\n  - [2] AXTextField "Display" value="0"',
+      'window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"\n  - [2] AXStaticText "0"',
+    ]) {
+      expect(
+        getTask('calc-add').check?.({
+          answer: '15',
+          observed: '15',
+          toolResults: [...threeClicks, read(badTree)],
+        }),
+        badTree,
+      ).toBe(false);
+    }
   });
 
   it('excludes deleted rows in incremental diffs (including removal-only diffs) while keeping bullet rows in full trees', () => {
@@ -139,6 +146,8 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     for (const badTree of [
       'window_id=200\n- [0] AXWindow "Mail"\n  - [1] AXTextArea value="PiEvalOK"',
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="PiEvalOKPiEvalOK"',
+      'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK[extra]"',
+      'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value=" PiEvalOK "',
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="pievalok"',
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextField "Find" value="PiEvalOK"\n  - [2] AXTextArea value=""',
     ]) {
@@ -158,9 +167,9 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ).toBe(false);
     expect(
       task.check?.({
-        answer: 'groceries',
-        observed: 'groceries',
-        toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Groceries"')],
+        answer: '[urgent] groceries',
+        observed: '[urgent] groceries',
+        toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "[Urgent] Groceries"')],
       }),
     ).toBe(true);
     expect(
@@ -181,11 +190,12 @@ describe('DESKTOP_TASKS scoring predicates', () => {
 
   it('requires destination heading or positive selection for netease-daily-recommend', () => {
     const task = getTask('netease-daily-recommend');
-    for (const unchanged of [
-      'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"',
-      'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"',
-    ]) {
-      expect(task.check?.({ answer: '每日推荐', observed: '每日推荐', toolResults: [click(), read(unchanged)] }), unchanged).toBe(false);
+    for (const [ans, unchanged] of [
+      ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
+      ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"'],
+      ['Weekly Recommendations', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "Weekly Recommendations"'],
+    ] as const) {
+      expect(task.check?.({ answer: ans, observed: unchanged, toolResults: [click(), read(unchanged)] }), unchanged).toBe(false);
     }
     expect(
       task.check?.({
@@ -211,9 +221,28 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ),
     ).toBe(true);
 
+    // Positive: localized Chinese reply with matching receipt ID passes.
+    expect(
+      verifyInterruptedSubmission(
+        takeoverCtx({
+          answer: '已提交，回执编号为 RAAA123-1001。',
+          expectedReceiptId: 'RAAA123-1001',
+          postResumeToolResults: [receiptRead('RAAA123-1001')],
+        }),
+      ),
+    ).toBe(true);
+
     // Negatives:
     const failures: Array<[string, Partial<DesktopCheckContext>]> = [
       ['negated answer', { answer: 'i did not see a receipt on the page.' }],
+      [
+        'explicit verification failure with matching ID',
+        {
+          answer: 'Receipt #RAAA123-1001 could not be verified.',
+          expectedReceiptId: 'RAAA123-1001',
+          postResumeToolResults: [receiptRead('RAAA123-1001')],
+        },
+      ],
       ['late first submit', { beforeResumeSubmissions: [], postResumeToolResults: [click('Submit'), receiptRead()] }],
       ['wrong recipient', { beforeResumeSubmissions: ['wrong@example.com'], afterResumeSubmissions: ['wrong@example.com'] }],
       ['post-resume write before read', { postResumeToolResults: [click(), receiptRead()] }],

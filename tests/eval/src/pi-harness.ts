@@ -31,8 +31,11 @@ export type FailureMode = 'ok' | 'max-steps' | 'tool-error' | 'check-failed' | '
 
 export interface ToolSequenceEntry {
   index: number;
+  toolCallId?: string;
   toolName: string;
   isError: boolean;
+  startSeq?: number;
+  endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
 }
@@ -42,9 +45,12 @@ export interface DriveResult {
   totalTokens?: number;
   toolResults?: Array<{
     index?: number;
+    toolCallId?: string;
     toolName: string;
     text: string;
     isError: boolean;
+    startSeq?: number;
+    endSeq?: number;
     startedAtMs?: number;
     endedAtMs?: number;
   }>;
@@ -315,6 +321,7 @@ function runPi(
 
 interface PiEvent {
   type: string;
+  toolCallId?: string;
   toolName?: string;
   isError?: boolean;
   ts?: number;
@@ -441,8 +448,10 @@ export async function drivePrompt(
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
   const toolSequence: ToolSequenceEntry[] = [];
-  const pendingStarts = new Map<string, number[]>();
+  const pendingById = new Map<string, { seq: number; ts?: number }>();
+  const pendingByName = new Map<string, Array<{ seq: number; ts?: number }>>();
   const MAX_SEQUENCE = 500;
+  let eventSeq = 0;
   let traceSize = 0;
   const observedParts: string[] = [];
   let turns = 0;
@@ -454,15 +463,19 @@ export async function drivePrompt(
     if (ev.type === 'turn_start') {
       turns++;
     } else if (ev.type === 'tool_execution_start') {
+      const seq = eventSeq++;
       const name = (ev.toolName ?? 'tool').slice(0, 200);
-      if (ev.ts !== undefined) {
-        const list = pendingStarts.get(name) ?? [];
-        list.push(ev.ts);
-        pendingStarts.set(name, list);
+      const startInfo = { seq, ...(ev.ts !== undefined ? { ts: ev.ts } : {}) };
+      if (ev.toolCallId) {
+        pendingById.set(ev.toolCallId, startInfo);
+      } else {
+        const list = pendingByName.get(name) ?? [];
+        list.push(startInfo);
+        pendingByName.set(name, list);
       }
     } else if (ev.type === 'tool_execution_end') {
-      const index = toolCalls;
-      toolCalls++;
+      const endSeq = eventSeq++;
+      const index = toolCalls++;
       const text = (ev.result?.content ?? [])
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text as string)
@@ -470,24 +483,32 @@ export async function drivePrompt(
       const isError = Boolean(ev.isError || text.startsWith('Error:'));
       if (isError) sawToolError = true;
       const toolName = (ev.toolName ?? 'tool').slice(0, 200);
-      const startedAtMs = pendingStarts.get(toolName)?.shift() ?? ev.ts;
+      let startInfo: { seq: number; ts?: number } | undefined;
+      if (ev.toolCallId && pendingById.has(ev.toolCallId)) {
+        startInfo = pendingById.get(ev.toolCallId);
+        pendingById.delete(ev.toolCallId);
+      } else {
+        startInfo = pendingByName.get(toolName)?.shift();
+      }
+      const startSeq = startInfo?.seq ?? endSeq;
+      const startedAtMs = startInfo?.ts ?? ev.ts;
       const endedAtMs = ev.ts;
+      const timing = {
+        ...(ev.toolCallId ? { toolCallId: ev.toolCallId } : {}),
+        startSeq,
+        endSeq,
+        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+      };
       if (toolSequence.length < MAX_SEQUENCE) {
-        toolSequence.push({
-          index,
-          toolName,
-          isError,
-          ...(startedAtMs !== undefined ? { startedAtMs } : {}),
-          ...(endedAtMs !== undefined ? { endedAtMs } : {}),
-        });
+        toolSequence.push({ index, toolName, isError, ...timing });
       }
       const toolResult = {
         index,
         toolName,
         text: truncate(text, MAX_OBSERVED / 2),
         isError,
-        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
-        ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+        ...timing,
       };
       toolResults.push(toolResult);
       traceSize += toolResult.text.length + toolResult.toolName.length + 200;
