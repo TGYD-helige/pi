@@ -394,6 +394,22 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         },
       ],
       [
+        'possessive receipt verification denial',
+        {
+          answer: 'I did not verify my receipt #RABC123-1001.',
+          expectedReceiptId: 'RABC123-1001',
+          postResumeToolResults: [receiptRead('RABC123-1001')],
+        },
+      ],
+      [
+        'modified receipt verification denial',
+        {
+          answer: 'I could not verify the actual receipt #RABC123-1001.',
+          expectedReceiptId: 'RABC123-1001',
+          postResumeToolResults: [receiptRead('RABC123-1001')],
+        },
+      ],
+      [
         'conflicting localized receipt IDs',
         {
           answer: '回执可能是 RAAA123-1001 或 RBBB456-1001',
