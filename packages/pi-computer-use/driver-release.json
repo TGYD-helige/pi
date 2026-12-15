@@ -1,26 +1,26 @@
 {
-  "version": "0.65.0",
-  "tag": "cua-driver-rs-v0.65.0",
+  "version": "0.76.3",
+  "tag": "cua-driver-rs-v0.76.3",
   "targets": {
     "darwin-universal": {
-      "asset": "cua-driver-rs-0.65.0-darwin-universal.tar.gz",
-      "sha256": "e5b10276619b70eb5966516f15a578b64c16dad8eb0e17654d617d2759a6da18"
+      "asset": "cua-driver-rs-0.76.3-darwin-universal.tar.gz",
+      "sha256": "75152a94d69f0fd3577aeb0c49049e4912af0e5e59c4976cddede0938c7f6bbb"
     },
     "linux-arm64": {
-      "asset": "cua-driver-rs-0.65.0-linux-arm64.tar.gz",
-      "sha256": "bd49a2a3c79734e3596471517c4c046b99acc03edb13f3e9b4f8fc84b3d88ef9"
+      "asset": "cua-driver-rs-0.76.3-linux-arm64.tar.gz",
+      "sha256": "6334ea57563bc93420f0baea8f40861ee30e7b366fac863a70a2bf4f0fd34619"
     },
     "linux-x64": {
-      "asset": "cua-driver-rs-0.65.0-linux-x86_64.tar.gz",
-      "sha256": "2897aa730b2d20de939ac6480a3c1b091724c3592ce98b161808d3e11df3fd40"
+      "asset": "cua-driver-rs-0.76.3-linux-x86_64.tar.gz",
+      "sha256": "2e64775534a45cd8261759035f84916983e18f1b667bb17a0c116ac74bd20c9b"
     },
     "win32-arm64": {
-      "asset": "cua-driver-rs-0.65.0-windows-arm64.zip",
-      "sha256": "acdca8541f1c289f1f706e15ab022819f8a720fa0ee5bfc57c28eb5235373963"
+      "asset": "cua-driver-rs-0.76.3-windows-arm64.zip",
+      "sha256": "abdf10770957b87f078bf80ef301e57db326e9091bbbc8b304e4511eb77e22c9"
     },
     "win32-x64": {
-      "asset": "cua-driver-rs-0.65.0-windows-x86_64.zip",
-      "sha256": "53d7f44cae8286f6d7f1eef4e665e9e54cad78de6218cd4f72c932497d7eb62d"
+      "asset": "cua-driver-rs-0.76.3-windows-x86_64.zip",
+      "sha256": "736550bb9a846580e5767a11ba3f1cb71890a08e944b3ea32346bbb2d10e6382"
     }
   }
 }

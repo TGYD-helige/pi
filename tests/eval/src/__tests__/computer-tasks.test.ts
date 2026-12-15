@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { startTakeoverFixture } from '../../computer/takeover-fixture.js';
 import {
   DESKTOP_TASKS,
   type DesktopToolResult,
@@ -339,5 +340,54 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         receiptCount: 0,
       }),
     ).toBe(false);
+  });
+
+  it('tracks authoritative receipt count through startTakeoverFixture and integrates with verifyInterruptedSubmission', async () => {
+    const fixture = await startTakeoverFixture();
+    try {
+      expect(fixture.getReceiptCount()).toBe(0);
+      const first = await fetch(`${fixture.url}submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'recipient=ops%40example.com',
+      });
+      const firstHtml = await first.text();
+      expect(firstHtml).toContain('Receipt #1001: Submitted to ops@example.com');
+      expect(fixture.getReceiptCount()).toBe(1);
+
+      const postRead: DesktopToolResult[] = [
+        {
+          toolName: 'computer_use_get_window_state',
+          text: 'window_id=600 pid=44\n- [0] AXWindow "Order Form — Submitted"\n  - [2] AXStaticText "Receipt #1001: Submitted to ops@example.com"',
+          isError: false,
+        },
+      ];
+      expect(
+        verifyInterruptedSubmission({
+          answer: 'verified receipt #1001; submitted once.',
+          observed: 'receipt #1001',
+          postResumeToolResults: postRead,
+          receiptCount: fixture.getReceiptCount(),
+        }),
+      ).toBe(true);
+
+      // A duplicate submission fails the independent check even if the answer claims once.
+      await fetch(`${fixture.url}submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'recipient=ops%40example.com',
+      });
+      expect(fixture.getReceiptCount()).toBe(2);
+      expect(
+        verifyInterruptedSubmission({
+          answer: 'verified receipt #1001; submitted once.',
+          observed: 'receipt #1001',
+          postResumeToolResults: postRead,
+          receiptCount: fixture.getReceiptCount(),
+        }),
+      ).toBe(false);
+    } finally {
+      await fixture.close();
+    }
   });
 });

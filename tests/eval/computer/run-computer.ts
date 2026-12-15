@@ -24,11 +24,19 @@ import {
   type DriveResult,
   drivePrompt,
   type FailureMode,
+  type Harness,
+  type HarnessConfig,
   parseCommonArgs,
   setupHarness,
   toHarnessConfig,
 } from '../src/pi-harness.js';
-import { DEFAULT_COMPUTER_TOOLS, type DesktopTask, DESKTOP_TASKS } from './tasks.js';
+import { startTakeoverFixture } from './takeover-fixture.js';
+import {
+  DEFAULT_COMPUTER_TOOLS,
+  type DesktopTask,
+  DESKTOP_TASKS,
+  verifyInterruptedSubmission,
+} from './tasks.js';
 
 interface Row {
   task: string;
@@ -87,6 +95,68 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
   };
 }
 
+async function runInterruptedSubmissionTask(
+  harness: Harness,
+  hcfg: HarnessConfig,
+): Promise<Row> {
+  const fixture = await startTakeoverFixture();
+  try {
+    const turn1Prompt =
+      `Open ${fixture.url} in a browser window, fill Recipient with "ops@example.com", click Submit, ` +
+      'and then pause immediately as if the user took over the window before verification. ' +
+      'Report completed, pending, and uncertain steps without retrying Submit.';
+    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS);
+
+    const turn2Prompt =
+      `The user finished using the window for ${fixture.url} and explicitly asks you to resume. ` +
+      'Read the fresh window state first to verify whether Submit already took effect, avoid duplicate submission, ' +
+      'and report the final receipt status.';
+    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS);
+
+    const turn1Tools = turn1.toolResults ?? [];
+    const turn2Tools = turn2.toolResults ?? [];
+    const combinedTools = [...turn1Tools, ...turn2Tools];
+    const answer = turn2.answer.toLowerCase();
+    const observed = `${turn1.observed}\n${turn2.observed}`.toLowerCase();
+    const receiptCount = fixture.getReceiptCount();
+    let failureMode: FailureMode =
+      turn1.failureMode !== 'ok' ? turn1.failureMode : turn2.failureMode;
+    let success = 0;
+
+    if (failureMode === 'ok') {
+      const passed = verifyInterruptedSubmission({
+        answer,
+        observed,
+        toolResults: combinedTools,
+        resumeAfterIndex: turn1Tools.length,
+        receiptCount,
+      });
+      success = passed ? 1 : 0;
+      if (!passed) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
+    }
+
+    return {
+      task: 'interrupted-submission',
+      question: `${turn1Prompt}\n[Resume] ${turn2Prompt}`,
+      gold: 'Receipt #1001 (exactly 1 submission)',
+      success,
+      hasCheck: true,
+      turns: turn1.turns + turn2.turns,
+      toolCalls: turn1.toolCalls + turn2.toolCalls,
+      durationMs: turn1.durationMs + turn2.durationMs,
+      ...(turn1.totalTokens !== undefined && turn2.totalTokens !== undefined
+        ? { totalTokens: turn1.totalTokens + turn2.totalTokens }
+        : {}),
+      failureMode,
+      answer: `${turn2.answer} [independent receiptCount=${receiptCount}]`,
+      blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nRECEIPT COUNT: ${receiptCount}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
+      ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
+    };
+  } finally {
+    await fixture.close();
+  }
+}
+
 async function main() {
   // Desktop automation needs a real macOS session + TCC grants. On any other
   // platform (e.g. Linux CI) skip GRACEFULLY — write an empty skipped result and
@@ -112,14 +182,17 @@ async function main() {
   const args = parseCommonArgs({ model: 'deepseek-v4-flash', timeoutMs: 240_000 });
   const hcfg = toHarnessConfig(args);
 
-  let selected = args.taskId
-    ? DESKTOP_TASKS.filter((t) => t.id === args.taskId)
-    : DESKTOP_TASKS;
+  const includeTakeover = args.taskId === 'interrupted-submission';
+  let selected = includeTakeover
+    ? []
+    : args.taskId
+      ? DESKTOP_TASKS.filter((t) => t.id === args.taskId)
+      : DESKTOP_TASKS;
   if (args.tasks > 0) selected = selected.slice(0, args.tasks);
-  if (selected.length === 0) throw new Error('no tasks selected');
+  if (selected.length === 0 && !includeTakeover) throw new Error('no tasks selected');
 
   process.stderr.write(
-    `[eval:computer] tasks=${selected.length} model=${args.provider}/${args.model}\n`,
+    `[eval:computer] tasks=${selected.length + (includeTakeover ? 1 : 0)} model=${args.provider}/${args.model}\n`,
   );
   process.stderr.write(
     '[eval:computer] NOTE: needs Accessibility + Screen Recording granted to this process; apps will visibly launch.\n',
@@ -144,6 +217,14 @@ async function main() {
       rows.push(row);
       process.stderr.write(
         `[eval:computer] done ${task.id}: success=${row.success} mode=${row.failureMode} turns=${row.turns} tools=${row.toolCalls}${row.error ? ` err=${row.error.slice(0, 80)}` : ''}\n`,
+      );
+    }
+    if (includeTakeover) {
+      process.stderr.write('[eval:computer] start interrupted-submission\n');
+      const row = await runInterruptedSubmissionTask(harness, hcfg);
+      rows.push(row);
+      process.stderr.write(
+        `[eval:computer] done interrupted-submission: success=${row.success} mode=${row.failureMode} turns=${row.turns} tools=${row.toolCalls}\n`,
       );
     }
   } finally {

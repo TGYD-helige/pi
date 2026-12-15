@@ -45,6 +45,7 @@ export const TOOL_GROUPS: Readonly<Record<string, ToolGroup>> = {
       'browser_dialog',
       'browser_set_input_files',
       'browser_download',
+      'browser_motion_policy',
       'browser_pointer',
       'get_browser_state',
       'page',
@@ -76,6 +77,7 @@ export const TOOL_GROUPS: Readonly<Record<string, ToolGroup>> = {
     tools: [
       'move_cursor',
       'set_agent_cursor_enabled',
+      'set_agent_cursor_badge',
       'set_agent_cursor_motion',
       'set_agent_cursor_theme',
       'get_agent_cursor_state',
@@ -83,7 +85,14 @@ export const TOOL_GROUPS: Readonly<Record<string, ToolGroup>> = {
   },
   window: {
     summary: 'Window management: list windows, focus, resize, invoke menus, kill apps',
-    tools: ['list_windows', 'bring_to_front', 'set_window_frame', 'invoke_menu', 'kill_app'],
+    tools: [
+      'list_windows',
+      'bring_to_front',
+      'set_window_frame',
+      'invoke_menu',
+      'kill_app',
+      'agent_display',
+    ],
   },
   clipboard: {
     summary: 'Read and write the system clipboard',
