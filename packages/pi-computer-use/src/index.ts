@@ -881,44 +881,23 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         const sourceSc = screenshotResult.structuredContent;
         const provenance: Record<string, unknown> = {};
         if (sourceSc) {
+          const isPosInt = (v: unknown) =>
+            typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+          const isPosNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0;
           if (typeof sourceSc.capture_id === 'string' && sourceSc.capture_id) {
             provenance.capture_id = sourceSc.capture_id;
           }
-          if (
-            typeof sourceSc.screenshot_width === 'number' &&
-            Number.isSafeInteger(sourceSc.screenshot_width) &&
-            sourceSc.screenshot_width > 0 &&
-            typeof sourceSc.screenshot_height === 'number' &&
-            Number.isSafeInteger(sourceSc.screenshot_height) &&
-            sourceSc.screenshot_height > 0
-          ) {
+          if (isPosInt(sourceSc.screenshot_width) && isPosInt(sourceSc.screenshot_height)) {
             provenance.screenshot_width = sourceSc.screenshot_width;
             provenance.screenshot_height = sourceSc.screenshot_height;
           }
-          if (
-            typeof sourceSc.screenshot_scale === 'number' &&
-            Number.isFinite(sourceSc.screenshot_scale) &&
-            sourceSc.screenshot_scale > 0
-          ) {
+          if (isPosNum(sourceSc.screenshot_scale))
             provenance.screenshot_scale = sourceSc.screenshot_scale;
-          }
-          if (
-            typeof sourceSc.frame_scale === 'number' &&
-            Number.isFinite(sourceSc.frame_scale) &&
-            sourceSc.frame_scale > 0
-          ) {
-            provenance.frame_scale = sourceSc.frame_scale;
-          }
-          if (
-            typeof sourceSc.screenshot_original_width === 'number' &&
-            Number.isSafeInteger(sourceSc.screenshot_original_width) &&
-            sourceSc.screenshot_original_width > 0
-          ) {
+          if (isPosNum(sourceSc.frame_scale)) provenance.frame_scale = sourceSc.frame_scale;
+          if (isPosInt(sourceSc.screenshot_original_width)) {
             provenance.screenshot_original_width = sourceSc.screenshot_original_width;
           }
-          if (sourceSc.screenshot_composited === true) {
-            provenance.screenshot_composited = true;
-          }
+          if (sourceSc.screenshot_composited === true) provenance.screenshot_composited = true;
         }
 
         return toPiToolResult(

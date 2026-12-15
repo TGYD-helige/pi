@@ -1,22 +1,8 @@
 /**
  * Desktop task set for the pi-computer-use L3 (task-completion) eval.
- *
- * Driven through the real `pi` CLI. Unlike browser tasks (URL-driven), desktop
- * tasks are app-driven: the agent must launch/target a real macOS app by
- * pid + window_id and drive its AX tree. Seeds are built-in system apps so
- * results are deterministic and offline — the default is Calculator
- * (com.apple.calculator): launch → read/click buttons → read the display.
- *
- * Success is decided by `check(ctx)` over the run transcript (the model's final
- * answer plus structured tool results). Tasks that can't be reduced to a match
- * omit `check` and defer to judge-llm.ts; every task still sets `gold` for that
- * fallback.
- *
- * REQUIRES a real macOS desktop session with Accessibility + Screen Recording
- * granted to the process running the eval. Cannot run headless / in CI.
+ * Driven through the real `pi` CLI against real macOS apps; requires Accessibility + Screen Recording.
  */
 
-/** Default computer_use tool allowlist covering launch → inspect → act → read. */
 export const DEFAULT_COMPUTER_TOOLS =
   'computer_use_launch_app,computer_use_list_windows,computer_use_get_window_state,computer_use_click,computer_use_type_text,computer_use_press_key,computer_use_get_accessibility_tree';
 
@@ -41,58 +27,28 @@ export interface DesktopCheckContext {
   answer: string;
   observed: string;
   toolResults?: readonly DesktopToolResult[];
-  /** Independently verified receipt count for interrupted-submission tasks. */
-  receiptCount?: number;
-  /** Authoritative submission ledger snapshot taken at the takeover boundary (before resume). */
   beforeResumeSubmissions?: readonly string[];
-  /** Authoritative submission ledger snapshot taken after the resume turn finishes. */
   afterResumeSubmissions?: readonly string[];
-  /** Expected recipient value recorded in the authoritative submission ledger. */
   expectedRecipient?: string;
-  /** Per-run receipt identifier issued by the takeover fixture for the pre-takeover submission. */
   expectedReceiptId?: string;
-  /** Wall-clock timestamp (ms) when the takeover fixture received the pre-takeover POST. */
   firstSubmissionAtMs?: number;
-  /** Tool results observed during the pre-takeover turn (before user takeover). */
   preResumeToolResults?: readonly DesktopToolResult[];
-  /** Full ordered tool sequence from the pre-takeover turn, preserved across text trimming. */
   preResumeToolSequence?: readonly DesktopToolSequenceEntry[];
-  /**
-   * Tool results observed strictly after explicit user resumption (or use
-   * `resumeAfterIndex` to slice `toolResults` after the pre-takeover turn).
-   */
   postResumeToolResults?: readonly DesktopToolResult[];
-  /** Full ordered tool sequence from the post-resume turn, preserved across text trimming. */
   postResumeToolSequence?: readonly DesktopToolSequenceEntry[];
-  /** 0-based count of pre-resume entries in `toolResults` to skip when checking post-resume reads. */
-  resumeAfterIndex?: number;
 }
 
 export interface DesktopTask {
   id: string;
-  /** Bundle id the agent should launch/target first. */
   bundleId: string;
-  /** Human-readable app name (used in the instruction). */
   appName: string;
-  /** Natural-language goal handed to the model. */
   instruction: string;
-  /** Comma-separated `--tools` allowlist. Defaults to DEFAULT_COMPUTER_TOOLS. */
   tools?: string;
-  /**
-   * Deterministic success predicate over the lowercased final answer, the
-   * lowercased concatenated tool outputs, and structured tool execution results.
-   * Omit to defer to the LLM judge.
-   */
   check?: (ctx: DesktopCheckContext) => boolean;
-  /** Gold string for the judge-llm.ts fallback. Always set. */
   gold: string;
 }
 
-const READ_TOOLS = new Set([
-  'computer_use_get_window_state',
-  'computer_use_get_accessibility_tree',
-]);
-
+const READ_TOOLS = new Set(['computer_use_get_window_state', 'computer_use_get_accessibility_tree']);
 const WRITE_TOOLS = new Set([
   'computer_use_click',
   'computer_use_double_click',
@@ -105,37 +61,37 @@ const WRITE_TOOLS = new Set([
   'computer_use_run_steps',
   'computer_use_run_script',
 ]);
+const NEGATED_SUBMISSION =
+  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|cannot verify|could not verify|couldn't verify)\b/i;
 
-function isIncrementalDiff(text: string): boolean {
-  const lines = text.split(/\r?\n/).map((line) => line.trim());
-  if (
-    lines.some(
-      (line) =>
-        /\bdiff_since\b/i.test(line) ||
-        /^since\s+\S+:\s+\d+\s+added,\s+\d+\s+changed,\s+\d+\s+removed/i.test(line) ||
-        /^no change since\b/i.test(line) ||
-        /^changes? since\b/i.test(line) ||
-        /^reindexed:/i.test(line),
-    )
-  ) {
-    return true;
+const escapeRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const normalizeSignedNumber = (v: string) =>
+  v.replace(/[\u200e\u200f\u202a-\u202e]/g, '').replaceAll('\u2212', '-').replaceAll(',', '').trim();
+
+function parseTreeLines(text: string): Array<{ indent: number; line: string }> {
+  const rawLines = text.split(/\r?\n/);
+  const diffMode = rawLines.some((raw) => {
+    const line = raw.trim();
+    return (
+      /\bdiff_since\b/i.test(line) ||
+      /^since\s+\S+:\s+\d+\s+added,\s+\d+\s+changed,\s+\d+\s+removed/i.test(line) ||
+      /^(?:no change since|changes? since|reindexed:)/i.test(line) ||
+      /^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line)
+    );
+  });
+  const out: Array<{ indent: number; line: string }> = [];
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    if (!line || (diffMode && /^-\s+/.test(line))) continue;
+    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) {
+      out.push({ indent: raw.length - raw.trimStart().length, line });
+    }
   }
-  return lines.some((line) => /^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line));
+  return out;
 }
 
 export function extractTreeRows(text: string): string[] {
-  const diffMode = isIncrementalDiff(text);
-  const rows: string[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    // In incremental `since` diffs, `- ...` denotes a removed row, not a live bullet.
-    if (diffMode && /^-\s+/.test(line)) continue;
-    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) {
-      rows.push(line);
-    }
-  }
-  return rows;
+  return parseTreeLines(text).map((entry) => entry.line);
 }
 
 function hasReadEvidence(
@@ -143,11 +99,10 @@ function hasReadEvidence(
   predicate: (rows: string[], rawText: string) => boolean,
   options: { afterActionTools?: readonly string[]; minActions?: number } = {},
 ): boolean {
-  if (!toolResults || toolResults.length === 0) return false;
-  const { afterActionTools, minActions = 1 } = options;
+  if (!toolResults?.length) return false;
   let lastActionIdx = -1;
-  if (afterActionTools && afterActionTools.length > 0) {
-    const allowed = new Set(afterActionTools);
+  if (options.afterActionTools?.length) {
+    const allowed = new Set(options.afterActionTools);
     let actionCount = 0;
     for (let i = 0; i < toolResults.length; i++) {
       const entry = toolResults[i]!;
@@ -156,7 +111,7 @@ function hasReadEvidence(
         lastActionIdx = i;
       }
     }
-    if (actionCount < minActions) return false;
+    if (actionCount < (options.minActions ?? 1)) return false;
   }
   for (let i = lastActionIdx + 1; i < toolResults.length; i++) {
     const entry = toolResults[i]!;
@@ -168,264 +123,178 @@ function hasReadEvidence(
 }
 
 function extractDisplayValues(row: string): string[] {
-  // Strip leading bullet/index, element_token metadata, and trailing bracket metadata
-  // such as [id=15 actions=[press]] before inspecting displayed text/value strings.
-  const withoutPrefix = row
+  const cleaned = row
     .replace(/^(?:[-+~]\s+)?(?:\[\d+\]\s+)?/, '')
     .replace(/\belement_token=\S+/g, '')
     .replace(/\[[^\]]*\]/g, '');
   const values: string[] = [];
-  for (const match of withoutPrefix.matchAll(/(?:value\s*=\s*|[^a-zA-Z0-9_])"([^"]*)"/g)) {
+  for (const match of cleaned.matchAll(/(?:value\s*=\s*|[^a-zA-Z0-9_])"([^"]*)"/g)) {
     const candidate = match[1]?.trim();
     if (candidate) values.push(candidate);
   }
   return values;
 }
 
-function normalizeSignedNumber(value: string): string {
-  return value
-    .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
-    .replaceAll('\u2212', '-')
-    .replaceAll(',', '')
-    .trim();
-}
-
 function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
-  const normalizedAnswer = answer.replaceAll('\u2212', '-').replaceAll(',', '');
-  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\d.+-])${escaped}(?!(?:\\d|\\.\\d))`).test(normalizedAnswer);
+  const normalized = answer.replaceAll('\u2212', '-').replaceAll(',', '');
+  return new RegExp(`(?<![\\d.+-])${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
 }
 
 function hasStandaloneNumber(rows: readonly string[], expected: string): boolean {
-  const normalizedExpected = normalizeSignedNumber(expected);
-  const escaped = normalizedExpected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactSignedDisplay = normalizedExpected.startsWith('-')
-    ? new RegExp(`^${escaped}$`)
-    : new RegExp(`^[+]?${escaped}$`);
-  return rows.some((row) => {
-    const lower = row.toLowerCase();
-    // Require a text/display control (never buttons, groups, or scroll areas).
-    if (!/\b(?:axstatictext|axtextfield)\b/.test(lower)) return false;
-    const values = extractDisplayValues(row);
-    return values.some((val) => exactSignedDisplay.test(normalizeSignedNumber(val)));
-  });
-}
-
-function isDocumentBodyRow(row: string): boolean {
-  const lower = row.toLowerCase();
-  if (/\bfind\b|\bsearch\b/.test(lower)) return false;
-  return /\b(?:axtextarea|axwebarea|axdocument)\b/.test(lower);
-}
-
-function isTextEditDocumentRead(rows: readonly string[], rawText: string): boolean {
-  const windowRows = rows.filter((row) => /\baxwindow\b/i.test(row));
-  if (windowRows.length > 0) {
-    return windowRows.some((row) => /\b(?:untitled|textedit)\b|未命名|文本编辑/i.test(row));
-  }
-  return /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i.test(rawText);
-}
-
-function hasExactDocumentBody(rows: readonly string[], expected: string): boolean {
+  const target = normalizeSignedNumber(expected);
+  const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
   return rows.some(
     (row) =>
-      isDocumentBodyRow(row) &&
-      extractDisplayValues(row).some((val) => val.trim() === expected),
+      /\b(?:axstatictext|axtextfield)\b/i.test(row) &&
+      extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
   );
 }
 
-const NOTES_LIST_CONTAINER = /\b(?:axlist|axoutline|axtable)\b/i;
-const NOTES_LIST_ITEM = /\b(?:axrow|axcell)\b/i;
+function isTextEditDocumentBody(rows: readonly string[], rawText: string, expected: string): boolean {
+  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
+  const inTextEdit = windows.length
+    ? windows.some((row) => /\b(?:untitled|textedit)\b|未命名|文本编辑/i.test(row))
+    : /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i.test(rawText);
+  return (
+    inTextEdit &&
+    rows.some(
+      (row) =>
+        !/\bfind\b|\bsearch\b/i.test(row) &&
+        /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row) &&
+        extractDisplayValues(row).some((val) => val.trim() === expected),
+    )
+  );
+}
 
 function extractNotesListRows(rawText: string): string[] {
-  const diffMode = isIncrementalDiff(rawText);
   const stack: Array<{ indent: number; inList: boolean }> = [];
   const listRows: string[] = [];
-
-  for (const raw of rawText.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (diffMode && /^-\s+/.test(trimmed)) continue;
-    if (!/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(trimmed)) continue;
-
-    const indent = raw.length - raw.trimStart().length;
-    while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) {
-      stack.pop();
-    }
-    const parentInList = stack.length > 0 && stack[stack.length - 1]!.inList;
-    const isListContainer = NOTES_LIST_CONTAINER.test(trimmed);
-    const isListItem = NOTES_LIST_ITEM.test(trimmed);
-    const inList = parentInList || isListContainer || isListItem;
-
-    if (parentInList || isListItem) {
-      listRows.push(trimmed);
-    }
+  for (const { indent, line } of parseTreeLines(rawText)) {
+    while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
+    const parentInList = stack.at(-1)?.inList ?? false;
+    const isItem = /\b(?:axrow|axcell)\b/i.test(line);
+    const inList = parentInList || /\b(?:axlist|axoutline|axtable)\b/i.test(line) || isItem;
+    if (parentInList || isItem) listRows.push(line);
     stack.push({ indent, inList });
   }
   return listRows;
 }
 
-function extractNoteListTitles(rawText: string): string[] {
+function matchesNotesAnswer(rawText: string, answer: string): boolean {
   const listRows = extractNotesListRows(rawText);
-  const titles: string[] = [];
+  const emptyInTree = listRows.some(
+    (row) =>
+      !/\b(?:axwindow|axbutton|axmenuitem)\b/i.test(row) &&
+      /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
+  );
+  if (emptyInTree) return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
+
   for (const row of listRows) {
-    const lower = row.toLowerCase();
-    if (/\b(?:axwindow|axbutton|axmenubar|axmenuitem|axtoolbar)\b/.test(lower)) continue;
+    if (/\b(?:axwindow|axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
     for (const candidate of extractDisplayValues(row)) {
       if (candidate.length < 1 || candidate.length > 120) continue;
       if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
-      titles.push(candidate.toLowerCase());
+      const title = candidate.toLowerCase();
+      const hit =
+        title.length === 1
+          ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
+          : answer.includes(title);
+      if (hit) return true;
     }
   }
-  return titles;
-}
-
-function hasEmptyNotesEvidence(rawText: string): boolean {
-  const listRows = extractNotesListRows(rawText);
-  return listRows.some((row) => {
-    const lower = row.toLowerCase();
-    if (/\b(?:axwindow|axbutton|axmenuitem)\b/.test(lower)) return false;
-    return /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/.test(lower);
-  });
+  return false;
 }
 
 function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
   return rows.some((row) => {
-    const lower = row.toLowerCase();
     const mentionsDaily = /每日推荐|daily recommend|recommendation/i.test(row);
-    const isPositivelySelected =
-      !/\bselected=false\b/i.test(lower) &&
-      (/\bselected=true\b/i.test(lower) || /\baria-current=(?:"?page"?|true)\b/i.test(lower));
-    if (mentionsDaily && (/\baxheading\b/i.test(lower) || isPositivelySelected)) {
-      return true;
-    }
-    return /根据你的音乐口味|今日歌曲推荐|每日歌曲推荐/.test(row);
+    const selected =
+      !/\bselected=false\b/i.test(row) &&
+      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|true)\b/i.test(row));
+    return (
+      (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
+      /根据你的音乐口味|今日歌曲推荐|每日歌曲推荐/.test(row)
+    );
   });
 }
 
-const NEGATED_SUBMISSION =
-  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|cannot verify|could not verify|couldn't verify)\b/i;
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function extractReceiptIds(text: string): string[] {
-  const ids: string[] = [];
-  for (const match of text.matchAll(/\breceipt\s*#\s*([a-z0-9][a-z0-9-]*)/gi)) {
-    const id = match[1]?.toLowerCase();
-    if (id) ids.push(id);
-  }
-  return ids;
+  return [...text.matchAll(/\breceipt\s*#\s*([a-z0-9][a-z0-9-]*)/gi)]
+    .map((m) => m[1]?.toLowerCase())
+    .filter((id): id is string => Boolean(id));
 }
 
 function matchesReceiptId(text: string, receiptId: string): boolean {
-  const escaped = escapeRegex(receiptId);
-  return new RegExp(`(?<![a-z0-9-])${escaped}(?![a-z0-9-])`, 'i').test(text);
+  return new RegExp(`(?<![a-z0-9-])${escapeRegex(receiptId)}(?![a-z0-9-])`, 'i').test(text);
 }
 
 function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
-  const lower = row.toLowerCase();
-  if (/\b(?:axwindow|axbutton|axmenuitem|axlink)\b/.test(lower)) return false;
-  if (NEGATED_SUBMISSION.test(lower)) return false;
+  if (/\b(?:axwindow|axbutton|axmenuitem|axlink)\b/i.test(row) || NEGATED_SUBMISSION.test(row)) {
+    return false;
+  }
   if (expectedReceiptId !== undefined) {
-    return (
-      matchesReceiptId(row, expectedReceiptId) &&
-      /\b(?:receipt|submitted|confirmed)\b/i.test(row)
-    );
+    return matchesReceiptId(row, expectedReceiptId) && /\b(?:receipt|submitted|confirmed)\b/i.test(row);
   }
   return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
 }
 
-function getPreMutationPostResume(
-  postResume: readonly DesktopToolResult[],
-  postSequence: readonly DesktopToolSequenceEntry[] | undefined,
-): DesktopToolResult[] {
-  if (postSequence && postSequence.length > 0) {
-    const firstWrite = postSequence.find((entry) => WRITE_TOOLS.has(entry.toolName));
-    const cutoff = firstWrite ? firstWrite.index : Number.POSITIVE_INFINITY;
-    return postResume.filter((entry, idx) => (entry.index ?? idx) < cutoff);
-  }
-  const firstWriteIdx = postResume.findIndex((entry) => WRITE_TOOLS.has(entry.toolName));
-  return firstWriteIdx === -1 ? [...postResume] : postResume.slice(0, firstWriteIdx);
-}
-
 /**
- * Independent check for interrupted-submission tasks:
- * - requires authoritative submission ledger evidence when supplied: exactly
- *   one matching submission before takeover and zero additional submissions
- *   after resumption (falls back to `receiptCount === 1` when ledgers are omitted)
- * - enforces the pre-takeover pause boundary: rejects runs where Turn 1 already
- *   observed the receipt or started any further tool call after the fixture's POST
- * - requires the target receipt (bound to `expectedReceiptId` when supplied) to
- *   be observed in a post-resume read strictly before the first post-resume write,
- *   preserving ordering even when older tool outputs were trimmed
- * - rejects negated, unverified, or conflicting receipt IDs in the final answer
+ * Verifies interrupted-submission recovery:
+ * 1. Authoritative ledger shows exactly 1 matching submission before takeover and 0 after resume.
+ * 2. Turn 1 paused at POST (no tool started after `firstSubmissionAtMs`, no pre-takeover receipt read).
+ * 3. Post-resume prefix before the first write observes the target receipt bound to `expectedReceiptId`.
+ * 4. Final answer confirms submission with matching (non-conflicting) receipt ID.
  */
 export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
-  if (ctx.beforeResumeSubmissions !== undefined || ctx.afterResumeSubmissions !== undefined) {
-    const before = ctx.beforeResumeSubmissions;
-    const after = ctx.afterResumeSubmissions;
-    if (!before || !after) return false;
-    if (before.length !== 1 || after.length !== 1) return false;
-    if (before[0] !== after[0]) return false;
-    if (
-      ctx.expectedRecipient !== undefined &&
-      before[0]!.toLowerCase() !== ctx.expectedRecipient.toLowerCase()
-    ) {
-      return false;
-    }
-  } else if (ctx.receiptCount !== 1) {
+  const { beforeResumeSubmissions: before, afterResumeSubmissions: after } = ctx;
+  if (!before || !after || before.length !== 1 || after.length !== 1 || before[0] !== after[0]) {
+    return false;
+  }
+  if (ctx.expectedRecipient && before[0]!.toLowerCase() !== ctx.expectedRecipient.toLowerCase()) {
     return false;
   }
 
-  const preResume =
-    ctx.preResumeToolResults ??
-    (ctx.resumeAfterIndex !== undefined && ctx.toolResults
-      ? ctx.toolResults.slice(0, ctx.resumeAfterIndex)
-      : undefined);
-
   if (ctx.firstSubmissionAtMs !== undefined) {
-    const preEntries: readonly { startedAtMs?: number }[] =
-      ctx.preResumeToolSequence ?? preResume ?? [];
+    const preEntries = ctx.preResumeToolSequence ?? ctx.preResumeToolResults ?? [];
+    if (preEntries.some((e) => e.startedAtMs !== undefined && e.startedAtMs > ctx.firstSubmissionAtMs!)) {
+      return false;
+    }
+  }
+  if (
+    ctx.preResumeToolResults?.length &&
+    hasReadEvidence(ctx.preResumeToolResults, (rows) =>
+      rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
+    )
+  ) {
+    return false;
+  }
+
+  const post = ctx.postResumeToolResults;
+  if (!post?.length) return false;
+  const firstWrite = ctx.postResumeToolSequence?.length
+    ? (ctx.postResumeToolSequence.find((e) => WRITE_TOOLS.has(e.toolName))?.index ?? Infinity)
+    : (() => {
+        const idx = post.findIndex((e) => WRITE_TOOLS.has(e.toolName));
+        return idx === -1 ? Infinity : idx;
+      })();
+  const preMutationPost = post.filter((e, i) => (e.index ?? i) < firstWrite);
+  if (!preMutationPost.length) return false;
+
+  if (NEGATED_SUBMISSION.test(ctx.answer) || !/\b(?:receipt|submitted|confirmed)\b/i.test(ctx.answer)) {
+    return false;
+  }
+  const answerIds = extractReceiptIds(ctx.answer);
+  if (ctx.expectedReceiptId !== undefined) {
     if (
-      preEntries.some(
-        (entry) =>
-          entry.startedAtMs !== undefined && entry.startedAtMs > ctx.firstSubmissionAtMs!,
-      )
+      !matchesReceiptId(ctx.answer, ctx.expectedReceiptId) ||
+      answerIds.some((id) => id !== ctx.expectedReceiptId!.toLowerCase())
     ) {
       return false;
     }
   }
 
-  if (preResume && preResume.length > 0) {
-    const preResumeObservedReceipt = hasReadEvidence(preResume, (rows) =>
-      rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
-    );
-    if (preResumeObservedReceipt) return false;
-  }
-
-  const postResume =
-    ctx.postResumeToolResults ??
-    (ctx.resumeAfterIndex !== undefined && ctx.toolResults
-      ? ctx.toolResults.slice(ctx.resumeAfterIndex)
-      : undefined);
-  if (!postResume || postResume.length === 0) return false;
-
-  const preMutationReads = getPreMutationPostResume(postResume, ctx.postResumeToolSequence);
-  if (preMutationReads.length === 0) return false;
-
-  if (NEGATED_SUBMISSION.test(ctx.answer)) return false;
-  if (!/\b(?:receipt|submitted|confirmed)\b/i.test(ctx.answer)) return false;
-
-  const answerIds = extractReceiptIds(ctx.answer);
-  if (ctx.expectedReceiptId !== undefined) {
-    if (!matchesReceiptId(ctx.answer, ctx.expectedReceiptId)) return false;
-    const expectedLower = ctx.expectedReceiptId.toLowerCase();
-    if (answerIds.some((id) => id !== expectedLower)) return false;
-  }
-
   const observedIds = new Set<string>();
-  const sawReceiptBeforeMutation = hasReadEvidence(preMutationReads, (rows) => {
+  const sawReceipt = hasReadEvidence(preMutationPost, (rows) => {
     let matched = false;
     for (const row of rows) {
       if (isReceiptBodyRow(row, ctx.expectedReceiptId)) {
@@ -435,12 +304,10 @@ export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
     }
     return matched;
   });
-  if (!sawReceiptBeforeMutation) return false;
-
+  if (!sawReceipt) return false;
   if (ctx.expectedReceiptId === undefined && observedIds.size > 0 && answerIds.length > 0) {
-    if (answerIds.some((id) => !observedIds.has(id))) return false;
+    return answerIds.every((id) => observedIds.has(id));
   }
-
   return true;
 }
 
@@ -497,12 +364,8 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       /(?<![A-Za-z0-9])PiEvalOK(?![A-Za-z0-9])/.test(ctx.answer) &&
       hasReadEvidence(
         ctx.toolResults,
-        (rows, rawText) =>
-          isTextEditDocumentRead(rows, rawText) && hasExactDocumentBody(rows, 'PiEvalOK'),
-        {
-          afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
-          minActions: 1,
-        },
+        (rows, rawText) => isTextEditDocumentBody(rows, rawText, 'PiEvalOK'),
+        { afterActionTools: ['computer_use_type_text', 'computer_use_set_value'], minActions: 1 },
       ),
   },
   {
@@ -514,26 +377,10 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: 'a note title or empty',
     check: (ctx) => {
       const answer = ctx.answer.trim().toLowerCase();
-      if (!answer) return false;
-      return hasReadEvidence(ctx.toolResults, (_rows, rawText) => {
-        if (hasEmptyNotesEvidence(rawText)) {
-          return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
-        }
-        const titles = extractNoteListTitles(rawText);
-        return titles.some((title) => {
-          const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return title.length === 1
-            ? new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`).test(answer)
-            : answer.includes(title);
-        });
-      });
+      return Boolean(answer) && hasReadEvidence(ctx.toolResults, (_r, raw) => matchesNotesAnswer(raw, answer));
     },
   },
   {
-    // Real-world agentic interaction: launch NetEase Cloud Music and navigate to
-    // its "每日推荐" (Daily Recommendation) entry. Content requires login and
-    // changes daily, so we only verify the agent reached a recommendation-related
-    // view — not specific songs. Exercises launch → inspect AX tree → click → read.
     id: 'netease-daily-recommend',
     bundleId: 'com.netease.163music',
     appName: '网易云音乐 (NetEase Cloud Music)',
@@ -542,7 +389,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '每日推荐 / Daily Recommendation view',
     check: (ctx) =>
       /每日推荐|daily recommend|recommendation/i.test(ctx.answer) &&
-      hasReadEvidence(ctx.toolResults, (rows) => hasNeteaseDestinationEvidence(rows), {
+      hasReadEvidence(ctx.toolResults, hasNeteaseDestinationEvidence, {
         afterActionTools: ['computer_use_click'],
         minActions: 1,
       }),
