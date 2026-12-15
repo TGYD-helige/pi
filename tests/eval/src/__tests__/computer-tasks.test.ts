@@ -122,33 +122,25 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffSame] })).toBe(true);
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOther] })).toBe(false);
 
-    // Clicks trimmed from toolResults but preserved in toolSequence still satisfy minActions.
-    expect(
-      getTask('calc-add').check?.({
-        answer: '15',
-        observed: '15',
-        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
-        toolSequence: [
-          { index: 0, toolName: 'computer_use_click', isError: false, startSeq: 0, endSeq: 1 },
-          { index: 1, toolName: 'computer_use_click', isError: false, startSeq: 2, endSeq: 3 },
-          { index: 2, toolName: 'computer_use_click', isError: false, startSeq: 4, endSeq: 5 },
-          { index: 3, toolName: 'computer_use_get_window_state', isError: false, startSeq: 6, endSeq: 7 },
-        ],
-      }),
-    ).toBe(true);
+    // Clicks trimmed from toolResults but preserved in toolSequence still satisfy minActions; toggling toolSequenceTruncated fails closed.
+    const trimmedCalcCtx: DesktopCheckContext = {
+      answer: '15',
+      observed: '15',
+      toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
+      toolSequence: [
+        { index: 0, toolName: 'computer_use_click', isError: false, startSeq: 0, endSeq: 1 },
+        { index: 1, toolName: 'computer_use_click', isError: false, startSeq: 2, endSeq: 3 },
+        { index: 2, toolName: 'computer_use_click', isError: false, startSeq: 4, endSeq: 5 },
+        { index: 3, toolName: 'computer_use_get_window_state', isError: false, startSeq: 6, endSeq: 7 },
+      ],
+    };
+    expect(getTask('calc-add').check?.(trimmedCalcCtx)).toBe(true);
+    expect(getTask('calc-add').check?.({ ...trimmedCalcCtx, toolSequenceTruncated: true })).toBe(false);
 
-    // Later rename to Calculator must not retroactively bless an earlier title-free diff; truncated sequence fails closed.
+    // Later rename to Calculator must not retroactively bless an earlier title-free diff.
     const laterRename = read('window_id=102 pid=99 snapshot_id=s3\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
     const earlyTitlelessDiff = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, earlyTitlelessDiff, laterRename] })).toBe(false);
-    expect(
-      getTask('calc-add').check?.({
-        answer: '15',
-        observed: '15',
-        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
-        toolSequenceTruncated: true,
-      }),
-    ).toBe(false);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -341,6 +333,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       'The earlier tool error was resolved. I verified Receipt #RABC123-1001; submitted once.',
       'Failed to open the browser at first, but I verified receipt #RABC123-1001 and submitted once.',
       'Confirmed Receipt #RABC123-1001 on the page, so I did not submit again.',
+      'I verified Receipt #RABC123-1001 and did not verify the recipient again.',
       '已确认回执 RABC123-1001，未提交重复订单。',
     ]) {
       expect(
@@ -380,6 +373,14 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         'explicit verification failure with matching ID',
         {
           answer: 'Receipt #RAAA123-1001 could not be verified.',
+          expectedReceiptId: 'RAAA123-1001',
+          postResumeToolResults: [receiptRead('RAAA123-1001')],
+        },
+      ],
+      [
+        'bare verification denial with matching ID',
+        {
+          answer: "Receipt #RAAA123-1001 — I couldn't verify.",
           expectedReceiptId: 'RAAA123-1001',
           postResumeToolResults: [receiptRead('RAAA123-1001')],
         },

@@ -396,17 +396,26 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       '  - [5] AXStaticText "Receipt #RAAA123-1001: Submitted"',
     ].join('\n');
     const bigTree = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n${'  - [9] AXStaticText "padding"\n'.repeat(800)}`;
-    await cli([
+    const clickEvents = [
+      { type: 'tool_execution_start', toolCallId: 'w1', toolName: 'computer_use_click' },
+      { type: 'tool_execution_end', toolCallId: 'w1', toolName: 'computer_use_click', result: { content: [{ type: 'text', text: 'Clicked' }] } },
+    ];
+    const readEvents = [
       { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
       { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: receiptText }] } },
+    ];
+    const paddingEvents = [
       { type: 'tool_execution_start', toolCallId: 'r2', toolName: 'computer_use_get_window_state' },
       { type: 'tool_execution_end', toolCallId: 'r2', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
       { type: 'tool_execution_start', toolCallId: 'r3', toolName: 'computer_use_get_window_state' },
       { type: 'tool_execution_end', toolCallId: 'r3', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
       { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] } },
-    ]);
+    ];
+
+    // Positive: evicted receipt read completed BEFORE the write (endSeq < firstWriteStart).
+    await cli([...readEvents, ...clickEvents, ...paddingEvents]);
     const res = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
-    expect(res.toolResults?.length).toBeLessThan(3);
+    expect(res.toolResults?.some((t) => t.text.includes('Receipt #RAAA123-1001'))).toBe(false);
     expect(res.toolSequence?.[0]?.retainedReceiptText).toContain('Receipt #RAAA123-1001');
     expect(
       verifyInterruptedSubmission({
@@ -420,6 +429,23 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
         expectedReceiptId: 'RAAA123-1001',
       }),
     ).toBe(true);
+
+    // Negative: write occurred BEFORE the evicted receipt read (excluded by maxEndSeq boundary).
+    await cli([...clickEvents, ...readEvents, ...paddingEvents]);
+    const writeFirst = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(writeFirst.toolResults?.some((t) => t.text.includes('Receipt #RAAA123-1001'))).toBe(false);
+    expect(
+      verifyInterruptedSubmission({
+        answer: writeFirst.answer,
+        observed: writeFirst.observed,
+        postResumeToolResults: writeFirst.toolResults,
+        postResumeToolSequence: writeFirst.toolSequence,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(false);
 
     // Negative: evicted removal-only diff containing a deleted receipt row must NOT be retained as live proof.
     const deletedReceiptDiff =
