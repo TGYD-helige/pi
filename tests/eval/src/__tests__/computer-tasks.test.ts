@@ -121,6 +121,21 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const calcDiffOther = read('window_id=101 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffSame] })).toBe(true);
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOther] })).toBe(false);
+
+    // Clicks trimmed from toolResults but preserved in toolSequence still satisfy minActions.
+    expect(
+      getTask('calc-add').check?.({
+        answer: '15',
+        observed: '15',
+        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
+        toolSequence: [
+          { index: 0, toolName: 'computer_use_click', isError: false, startSeq: 0, endSeq: 1 },
+          { index: 1, toolName: 'computer_use_click', isError: false, startSeq: 2, endSeq: 3 },
+          { index: 2, toolName: 'computer_use_click', isError: false, startSeq: 4, endSeq: 5 },
+          { index: 3, toolName: 'computer_use_get_window_state', isError: false, startSeq: 6, endSeq: 7 },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -190,12 +205,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [2] AXRow "Work"')],
       }),
     ).toBe(false);
-    // Sidebar folder outlines and unlabeled outlines must not satisfy notes-read-list.
-    for (const sidebarTree of [
+    // Sidebar folder outlines, unlabeled outlines, and non-Notes windows (e.g. Finder) must not satisfy notes-read-list.
+    for (const badTree of [
       'window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXOutline "Folders"\n    - [2] AXRow "Groceries"',
       'window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXOutline\n    - [2] AXRow "Groceries"',
+      'window_id=301\n- [0] AXWindow "Desktop"\n  - [1] AXTable "Files"\n    - [2] AXRow\n      - [3] AXStaticText "Groceries"',
     ]) {
-      expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [read(sidebarTree)] }), sidebarTree).toBe(false);
+      expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [read(badTree)] }), badTree).toBe(false);
     }
     // A note titled "Empty" alongside another note is not an empty list.
     const listWithEmptyTitle =
@@ -270,7 +286,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ),
     ).toBe(true);
 
-    // Separated verdict: valid ledger + ordering with contradictory failure report isolates reportOk=false.
+    // Separated verdict: valid ledger + ordering with contradictory failure report isolates reportOk=false; "with no error" passes.
     expect(
       evaluateInterruptedSubmission(
         takeoverCtx({
@@ -280,6 +296,15 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         }),
       ),
     ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: false, ok: false });
+    expect(
+      evaluateInterruptedSubmission(
+        takeoverCtx({
+          answer: 'Confirmed Receipt #RABC123-1001 with no error.',
+          expectedReceiptId: 'RABC123-1001',
+          postResumeToolResults: [receiptRead('RABC123-1001')],
+        }),
+      ),
+    ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: true, ok: true });
 
     // Negatives:
     const failures: Array<[string, Partial<DesktopCheckContext>]> = [

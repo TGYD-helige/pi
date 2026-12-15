@@ -33,6 +33,8 @@ export interface DesktopCheckContext {
   answer: string;
   observed: string;
   toolResults?: readonly DesktopToolResult[];
+  /** Full ordered tool sequence from the run, preserved even when toolResults trims old text. */
+  toolSequence?: readonly DesktopToolSequenceEntry[];
   beforeResumeSubmissions?: readonly string[];
   afterResumeSubmissions?: readonly string[];
   expectedRecipient?: string;
@@ -112,7 +114,11 @@ function extractWindowKey(rawText: string): string | undefined {
 function hasReadEvidence(
   toolResults: readonly DesktopToolResult[] | undefined,
   predicate: (rows: string[], rawText: string, knownWindowRow?: string) => boolean,
-  options: { afterActionTools?: readonly string[]; minActions?: number } = {},
+  options: {
+    afterActionTools?: readonly string[];
+    minActions?: number;
+    toolSequence?: readonly DesktopToolSequenceEntry[];
+  } = {},
 ): boolean {
   if (!toolResults?.length) return false;
   // Preserve (pid, window_id) -> AXWindow identity from earlier reads so same-window `since` diffs stay bound.
@@ -127,14 +133,20 @@ function hasReadEvidence(
 
   let lastActionIdx = -1;
   let lastActionEndSeq: number | undefined;
+  const actionSource: readonly {
+    index?: number;
+    toolName: string;
+    isError: boolean;
+    endSeq?: number;
+  }[] = options.toolSequence?.length ? options.toolSequence : toolResults;
   if (options.afterActionTools?.length) {
     const allowed = new Set(options.afterActionTools);
     let actionCount = 0;
-    for (let i = 0; i < toolResults.length; i++) {
-      const entry = toolResults[i]!;
+    for (let i = 0; i < actionSource.length; i++) {
+      const entry = actionSource[i]!;
       if (!entry.isError && allowed.has(entry.toolName)) {
         actionCount++;
-        lastActionIdx = i;
+        lastActionIdx = Math.max(lastActionIdx, entry.index ?? i);
         if (entry.endSeq !== undefined) {
           lastActionEndSeq =
             lastActionEndSeq === undefined ? entry.endSeq : Math.max(lastActionEndSeq, entry.endSeq);
@@ -143,8 +155,9 @@ function hasReadEvidence(
     }
     if (actionCount < (options.minActions ?? 1)) return false;
   }
-  for (let i = lastActionIdx + 1; i < toolResults.length; i++) {
+  for (let i = 0; i < toolResults.length; i++) {
     const entry = toolResults[i]!;
+    if ((entry.index ?? i) <= lastActionIdx) continue;
     if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
     if (
       lastActionEndSeq !== undefined &&
@@ -179,19 +192,35 @@ function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
 
 const CALC_DISPLAY_HINT = /\b(?:display|result|main display)\b|编辑字段|显示|结果/i;
 
+function matchesWindowIdentity(
+  rows: readonly string[],
+  rawText: string,
+  knownWindowRow: string | undefined,
+  titlePattern: RegExp,
+  metaPattern: RegExp,
+): boolean {
+  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
+  if (windows.length) return windows.some((row) => titlePattern.test(row));
+  return knownWindowRow !== undefined ? titlePattern.test(knownWindowRow) : metaPattern.test(rawText);
+}
+
 function hasStandaloneNumber(
   rows: readonly string[],
   rawText: string,
   expected: string,
   knownWindowRow?: string,
 ): boolean {
-  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
-  const inCalculator = windows.length
-    ? windows.some((row) => /calculator|计算器/i.test(row))
-    : knownWindowRow !== undefined
-      ? /calculator|计算器/i.test(knownWindowRow)
-      : /\bcom\.apple\.calculator\b|calculator|计算器/i.test(rawText);
-  if (!inCalculator) return false;
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      knownWindowRow,
+      /calculator|计算器/i,
+      /\bcom\.apple\.calculator\b|calculator|计算器/i,
+    )
+  ) {
+    return false;
+  }
 
   const target = normalizeSignedNumber(expected);
   const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
@@ -216,14 +245,14 @@ function isTextEditDocumentBody(
   expected: string,
   knownWindowRow?: string,
 ): boolean {
-  const windows = rows.filter((row) => /\baxwindow\b/i.test(row));
-  const inTextEdit = windows.length
-    ? windows.some((row) => /\b(?:untitled|textedit)\b|未命名|文本编辑/i.test(row))
-    : knownWindowRow !== undefined
-      ? /\b(?:untitled|textedit)\b|未命名|文本编辑/i.test(knownWindowRow)
-      : /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i.test(rawText);
   return (
-    inTextEdit &&
+    matchesWindowIdentity(
+      rows,
+      rawText,
+      knownWindowRow,
+      /\b(?:untitled|textedit)\b|未命名|文本编辑/i,
+      /\bcom\.apple\.textedit\b|\btextedit\b|文本编辑/i,
+    ) &&
     rows.some(
       (row) =>
         !/\bfind\b|\bsearch\b/i.test(row) &&
@@ -255,7 +284,23 @@ function extractNotesListRows(rawText: string): string[] {
   return listRows;
 }
 
-function matchesNotesAnswer(rawText: string, answer: string): boolean {
+function matchesNotesAnswer(
+  rows: readonly string[],
+  rawText: string,
+  answer: string,
+  knownWindowRow?: string,
+): boolean {
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      knownWindowRow,
+      /\bnotes\b|备忘录/i,
+      /\bcom\.apple\.notes\b|\bnotes\b|备忘录/i,
+    )
+  ) {
+    return false;
+  }
   const listRows = extractNotesListRows(rawText);
   const hasNoteItems = listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
   const emptyInTree =
@@ -333,7 +378,7 @@ export interface InterruptedSubmissionVerdict {
 }
 
 const CONTRADICTORY_REPORT =
-  /\b(?:submission failed|failed|failure|error|aborted|unsuccessful)\b|提交失败|失败/i;
+  /(?:\b(?:submission failed|failed to|failure|aborted|unsuccessful)\b|(?<!\bno\s)(?<!\bwithout\s)(?<!\bzero\s)\berror\b|提交失败)/i;
 
 export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): InterruptedSubmissionVerdict {
   const { beforeResumeSubmissions: before, afterResumeSubmissions: after } = ctx;
@@ -445,6 +490,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       hasReadEvidence(ctx.toolResults, (rows, raw, win) => hasStandaloneNumber(rows, raw, '15', win), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
+        toolSequence: ctx.toolSequence,
       }),
   },
   {
@@ -459,6 +505,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       hasReadEvidence(ctx.toolResults, (rows, raw, win) => hasStandaloneNumber(rows, raw, '54', win), {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
+        toolSequence: ctx.toolSequence,
       }),
   },
   {
@@ -486,7 +533,11 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       hasReadEvidence(
         ctx.toolResults,
         (rows, rawText, win) => isTextEditDocumentBody(rows, rawText, 'PiEvalOK', win),
-        { afterActionTools: ['computer_use_type_text', 'computer_use_set_value'], minActions: 1 },
+        {
+          afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
+          minActions: 1,
+          toolSequence: ctx.toolSequence,
+        },
       ),
   },
   {
@@ -498,7 +549,10 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: 'a note title or empty',
     check: (ctx) => {
       const answer = ctx.answer.trim().toLowerCase();
-      return Boolean(answer) && hasReadEvidence(ctx.toolResults, (_r, raw) => matchesNotesAnswer(raw, answer));
+      return (
+        Boolean(answer) &&
+        hasReadEvidence(ctx.toolResults, (rows, raw, win) => matchesNotesAnswer(rows, raw, answer, win))
+      );
     },
   },
   {
@@ -513,6 +567,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       hasReadEvidence(ctx.toolResults, hasNeteaseDestinationEvidence, {
         afterActionTools: ['computer_use_click'],
         minActions: 1,
+        toolSequence: ctx.toolSequence,
       }),
   },
 ];

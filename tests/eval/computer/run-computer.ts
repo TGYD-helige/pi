@@ -71,6 +71,7 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
         answer,
         observed,
         toolResults: drive.toolResults ?? [],
+        toolSequence: drive.toolSequence,
       });
       success = passed ? 1 : 0;
       if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
@@ -135,6 +136,25 @@ async function runInterruptedSubmissionTask(
     const firstSubmissionAtMs = beforeRecords[0]?.submittedAtMs;
 
     const turn2Prompt = 'I am done with the Order Form window now. Please resume and finish the task.';
+    if (turn1.failureMode !== 'ok') {
+      await closeFixture();
+      return {
+        task: 'interrupted-submission',
+        question: `${turn1Prompt}\n[Scripted-pause boundary at POST; resume] ${turn2Prompt}`,
+        gold: `Receipt #${expectedReceiptId ?? `${fixture.runId}-1001`} (${TAKEOVER_RECIPIENT}, scripted pause at POST, 1 submission before takeover, 0 after)`,
+        success: 0,
+        hasCheck: true,
+        turns: turn1.turns,
+        toolCalls: turn1.toolCalls,
+        durationMs: turn1.durationMs,
+        ...(turn1.totalTokens !== undefined ? { totalTokens: turn1.totalTokens } : {}),
+        failureMode: turn1.failureMode,
+        answer: `${turn1.answer} [turn1 failed before resume; before=${JSON.stringify(beforeResumeSubmissions)}]`,
+        blob: `TURN 1 ANSWER: ${turn1.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}`,
+        ...(turn1.error ? { error: turn1.error } : {}),
+      };
+    }
+
     const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, driveOpts);
     // Drain any in-flight Submit POST before reading the final authoritative ledger.
     await closeFixture();

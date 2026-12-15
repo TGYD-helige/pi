@@ -549,6 +549,27 @@ function isSmallText(text: string): boolean {
   return byteLength(text) < ENRICHMENT_MAX_BYTES && text.split('\n').length < ENRICHMENT_MAX_LINES;
 }
 
+export function pickScreenshotProvenance(
+  sc: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const provenance: Record<string, unknown> = {};
+  if (!sc) return provenance;
+  if (typeof sc.capture_id === 'string' && sc.capture_id.length > 0) {
+    provenance.capture_id = sc.capture_id;
+  }
+  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
+    provenance.screenshot_width = sc.screenshot_width;
+    provenance.screenshot_height = sc.screenshot_height;
+  }
+  if (isPositiveFinite(sc.screenshot_scale)) provenance.screenshot_scale = sc.screenshot_scale;
+  if (isPositiveFinite(sc.frame_scale)) provenance.frame_scale = sc.frame_scale;
+  if (isPositiveId(sc.screenshot_original_width)) {
+    provenance.screenshot_original_width = sc.screenshot_original_width;
+  }
+  if (sc.screenshot_composited === true) provenance.screenshot_composited = true;
+  return provenance;
+}
+
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
@@ -791,8 +812,9 @@ function buildEnrichment(
   ) {
     if (
       typeof sc.capture_id === 'string' &&
+      sc.capture_id.length > 0 &&
       !new RegExp(
-        `(?:\\bcapture_id\\s*[=:]\\s*|"capture_id"\\s*:\\s*)${escapeRegex(sc.capture_id)}(?![A-Za-z0-9_-])`,
+        `(?:\\bcapture_id\\s*[=:]\\s*|"capture_id"\\s*:\\s*"?)${escapeRegex(sc.capture_id)}(?![A-Za-z0-9_-])`,
       ).test(visibleFieldText)
     ) {
       parts.push(

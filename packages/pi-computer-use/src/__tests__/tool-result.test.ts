@@ -1949,6 +1949,32 @@ describe('toPiToolResult', () => {
         .map((item) => item.text)
         .join('\n');
       expect(exactText).not.toContain('(source screenshot');
+
+      const jsonExact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: '{"capture_id":"capture-123"}' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'get_window_state',
+      );
+      const jsonExactText = jsonExact.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(jsonExactText).not.toContain('(source screenshot');
+
+      const emptyId = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: { capture_id: '' },
+        },
+        'analyze_screenshot',
+      );
+      const emptyIdText = emptyId.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(emptyIdText).not.toContain('capture_id=');
     });
   });
 });

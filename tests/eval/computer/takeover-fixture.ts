@@ -26,8 +26,22 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
   const server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/submit') {
       const chunks: Buffer[] = [];
-      req.on('data', (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      let tooLarge = false;
+      req.on('data', (c: Buffer) => {
+        bytes += c.length;
+        if (bytes > 4096) {
+          tooLarge = true;
+          return;
+        }
+        chunks.push(c);
+      });
       req.on('end', () => {
+        if (tooLarge) {
+          res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('Payload too large');
+          return;
+        }
         const recipient = (new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('recipient') ?? '').trim();
         const receiptId = `${runId}-${1001 + submissions.length}`;
         submissions.push({ recipient, receiptId, submittedAtMs: Date.now() });

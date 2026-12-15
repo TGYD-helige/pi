@@ -361,4 +361,27 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     const ordered = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
     expect(textEditTask.check?.({ answer: ordered.answer, observed: ordered.observed, toolResults: ordered.toolResults })).toBe(true);
   });
+
+  it('keeps --no-skills when skillPath is passed and forwards --session and --append-system-prompt', async () => {
+    const script = path.join(dir, 'pi');
+    await writeFile(
+      script,
+      `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify(process.argv.slice(2))}]}}));`,
+    );
+    await chmod(script, 0o755);
+    const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+      sessionFile: '/tmp/test-session.jsonl',
+      skillPath: '/tmp/SKILL.md',
+    });
+    const argv = JSON.parse(result.answer) as string[];
+    expect(argv).toContain('--no-skills');
+    expect(argv.slice(argv.indexOf('--session'), argv.indexOf('--session') + 2)).toEqual([
+      '--session',
+      '/tmp/test-session.jsonl',
+    ]);
+    expect(
+      argv.slice(argv.indexOf('--append-system-prompt'), argv.indexOf('--append-system-prompt') + 2),
+    ).toEqual(['--append-system-prompt', '/tmp/SKILL.md']);
+  });
 });

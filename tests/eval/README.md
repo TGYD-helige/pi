@@ -146,7 +146,7 @@ pnpm --filter @amaster.ai/pi-eval judge:llm -- \
   --input results/computer-tasks.json --llm-model deepseek-v4-pro --models "$MODELS"
 ```
 
-Provider, model, thinking, timeout and task-selection flags match the browser runner. Computer still runs one trial per task and does not support the new comparison report. Result file: `results/computer-tasks.json`, same summary shape.
+Provider, model, thinking, timeout and task-selection flags match the browser runner. Computer still runs one trial per task and does not support the new comparison report. Result file: `results/computer-tasks.json`, same summary shape. To run the two-turn scripted-takeover evaluation against the local HTTP form fixture (`computer/takeover-fixture.ts`), pass `--task interrupted-submission`.
 
 **macOS-only, and skips gracefully elsewhere.** On any non-macOS platform (e.g. a Linux CI runner) the runner writes a `{skipped: true}` result and exits 0 — it never fails a cross-platform pipeline. On macOS it requires:
 - The bundled `cua-driver` binary for your platform
