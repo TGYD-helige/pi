@@ -1,4 +1,8 @@
-import { loadPiSettings, type PiSettingsOptions } from '@amaster.ai/pi-shared/settings';
+import {
+  loadPiSettings,
+  loadPiSettingsAsync,
+  type PiSettingsOptions,
+} from '@amaster.ai/pi-shared/settings';
 
 export interface VisionModelConfig {
   provider: string;
@@ -45,4 +49,19 @@ export function loadConfigFromFile(options?: PiSettingsOptions): ComputerUseConf
   return loadPiSettings<ComputerUseConfig>('pi-computer-use', {
     ...options,
   });
+}
+
+export async function loadAuthorizationConfigAsync(
+  options?: PiSettingsOptions,
+): Promise<ComputerUseConfig> {
+  const raw = await loadPiSettingsAsync<Record<string, unknown>>('pi-computer-use', {
+    ...options,
+  });
+  for (const key of ['confirmAppLaunch', 'confirmDangerousActions'] as const) {
+    const value = raw[key];
+    if (value !== undefined && typeof value !== 'boolean') {
+      throw new Error(`Invalid pi-computer-use setting "${key}": expected boolean.`);
+    }
+  }
+  return resolveConfig(raw as ComputerUseConfig);
 }

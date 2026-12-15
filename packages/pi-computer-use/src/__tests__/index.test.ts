@@ -221,6 +221,27 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    open: async (file: string, flags?: string | number) => {
+      if (String(file).endsWith('settings.json')) {
+        if (mockConfigContent === null)
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        const data = Buffer.from(mockConfigContent, 'utf8');
+        let offset = 0;
+        return {
+          stat: async () => ({ isFile: () => true, size: data.length }),
+          read: async (buf: Buffer, bufOffset: number, length: number) => {
+            const remaining = data.length - offset;
+            if (remaining <= 0) return { bytesRead: 0, buffer: buf };
+            const count = Math.min(length, remaining);
+            data.copy(buf, bufOffset, offset, offset + count);
+            offset += count;
+            return { bytesRead: count, buffer: buf };
+          },
+          close: async () => {},
+        } as unknown as Awaited<ReturnType<typeof actual.open>>;
+      }
+      return actual.open(file, flags);
+    },
     readFile: async (file: string, options: { encoding: BufferEncoding; signal?: AbortSignal }) => {
       if (file.endsWith('tools.json')) {
         if (mockManifestJson === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -257,6 +278,8 @@ interface RegisteredTool {
   exposure?: string;
   name: string;
   description: string;
+  promptSnippet?: string;
+  promptGuidelines?: readonly string[];
   parameters?: { properties?: Record<string, unknown> };
   execute: (
     id: string,
@@ -2202,6 +2225,7 @@ describe('computerUseExtension', () => {
     expect(mockCtx.ui.confirm).toHaveBeenCalledWith(
       'Allow computer use?',
       expect.stringContaining('com.apple.TextEdit'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -2845,6 +2869,127 @@ describe('computerUseExtension', () => {
       expect(active).toContain('computer_use_click');
       expect(active).not.toContain('computer_use_browser_click');
     });
+  });
+
+  it('does not cache launch_app approval when the call is cancelled before the prompt resolves', async () => {
+    await start({ confirmAppLaunch: true });
+    let resolveConfirm!: (value: boolean) => void;
+    let markPromptShown!: () => void;
+    const promptShown = new Promise<void>((resolve) => {
+      markPromptShown = resolve;
+    });
+    mockCtx.ui.confirm = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+          markPromptShown();
+        }),
+    );
+
+    const ac = new AbortController();
+    const pendingLaunch = tools
+      .get('computer_use_launch_app')!
+      .execute('c1', { name: 'Notes' }, ac.signal, undefined, mockCtx);
+    await promptShown;
+    ac.abort(new Error('user cancelled'));
+    await expect(pendingLaunch).rejects.toThrow();
+
+    // A late Yes must not populate approvedLaunchApprovalKeys.
+    resolveConfirm(true);
+    await Promise.resolve();
+
+    mockCtx.ui.confirm = vi.fn().mockResolvedValue(false);
+    const second = (await tools
+      .get('computer_use_launch_app')!
+      .execute('c2', { name: 'Notes' }, undefined, undefined, mockCtx)) as { isError?: boolean };
+    expect(second.isError).toBe(true);
+    expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads authorization settings on confirmable tools and denies on malformed settings', async () => {
+    await start({ confirmDangerousActions: false });
+    const driverCalls: string[] = [];
+    mockCallTool = async (name) => {
+      driverCalls.push(name);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    };
+
+    // Enable confirmation mid-session without restarting Pi.
+    mockConfigContent = JSON.stringify({
+      'pi-computer-use': { confirmDangerousActions: true },
+    });
+    mockCtx.ui.confirm = vi.fn().mockResolvedValue(false);
+    const blocked = (await tools
+      .get('computer_use_kill_app')!
+      .execute('c1', { pid: 123 }, undefined, undefined, mockCtx)) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(blocked.isError).toBe(true);
+    expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(1);
+
+    // Malformed settings deny authorization instead of falling back to defaults.
+    mockConfigContent = '{ invalid json';
+    const malformed = (await tools
+      .get('computer_use_kill_app')!
+      .execute('c2', { pid: 123 }, undefined, undefined, mockCtx)) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(malformed.isError).toBe(true);
+    expect(malformed.content[0]!.text).toContain('configuration_error');
+    expect(driverCalls).toEqual([]);
+  });
+
+  it('rejects a stale kill_app confirmation across session replacement and forwards AbortSignal to ctx.ui.confirm', async () => {
+    await start({ confirmDangerousActions: true });
+    const driverCalls: string[] = [];
+    mockCallTool = async (name) => {
+      driverCalls.push(name);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    };
+
+    let resolveConfirm!: (value: boolean) => void;
+    let markPromptShown!: () => void;
+    let capturedOpts: { signal?: AbortSignal } | undefined;
+    const promptShown = new Promise<void>((resolve) => {
+      markPromptShown = resolve;
+    });
+    mockCtx.ui.confirm = vi.fn(
+      (_title: string, _msg: string, opts?: { signal?: AbortSignal }) =>
+        new Promise<boolean>((resolve) => {
+          capturedOpts = opts;
+          resolveConfirm = resolve;
+          markPromptShown();
+        }),
+    );
+
+    const caller = new AbortController();
+    const pendingKill = tools
+      .get('computer_use_kill_app')!
+      .execute('c1', { pid: 123 }, caller.signal, undefined, mockCtx) as Promise<{
+      isError?: boolean;
+    }>;
+    await promptShown;
+    expect(capturedOpts?.signal).toBeInstanceOf(AbortSignal);
+    expect(capturedOpts?.signal?.aborted).toBe(false);
+
+    // Replace the session while the confirmation dialog is still open and caller signal is live.
+    for (const handler of handlers.session_shutdown ?? []) await handler({}, mockCtx);
+    expect(capturedOpts?.signal?.aborted).toBe(true);
+    for (const handler of handlers.session_start ?? []) await handler({}, mockCtx);
+
+    resolveConfirm(true);
+    const result = await pendingKill;
+    expect(result.isError).toBe(true);
+    expect(driverCalls).toEqual([]);
+
+    // Core observation and input tools share the identical shared-desktop guideline so lazy single-tool selection sees it and Pi deduplicates it across core/full sets.
+    const getWindowStateGuidelines = tools.get('computer_use_get_window_state')?.promptGuidelines;
+    const clickGuidelines = tools.get('computer_use_click')?.promptGuidelines;
+    expect(getWindowStateGuidelines).toHaveLength(1);
+    expect(clickGuidelines).toEqual(getWindowStateGuidelines);
+    expect(clickGuidelines?.[0]).toContain('Prefer background actions');
   });
 });
 
