@@ -38,6 +38,8 @@ interface Row {
   hasCheck: boolean;
   turns: number;
   toolCalls: number;
+  durationMs: number;
+  totalTokens?: number;
   failureMode: FailureMode;
   answer: string;
   blob: string;
@@ -45,7 +47,7 @@ interface Row {
 }
 
 function buildPrompt(task: DesktopTask): string {
-  return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nLaunch the target app first (computer_use_launch_app), then use list_windows + get_window_state to inspect it, act, and reply with a final plain-text answer stating the requested value.`;
+  return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nCheck list_windows first; if the target app is not already running, launch it with computer_use_launch_app. Then use get_window_state to inspect it, act, re-read the target control with get_window_state to verify the result, and reply with a final plain-text answer stating the requested value.`;
 }
 
 function scoreTask(task: DesktopTask, drive: DriveResult): Row {
@@ -56,7 +58,11 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
 
   if (failureMode === 'ok') {
     if (task.check) {
-      const passed = task.check({ answer, observed });
+      const passed = task.check({
+        answer,
+        observed,
+        toolResults: drive.toolResults ?? [],
+      });
       success = passed ? 1 : 0;
       if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
     } else if (drive.sawToolError) {
@@ -72,6 +78,8 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
     hasCheck: Boolean(task.check),
     turns: drive.turns,
     toolCalls: drive.toolCalls,
+    durationMs: drive.durationMs,
+    ...(drive.totalTokens !== undefined ? { totalTokens: drive.totalTokens } : {}),
     failureMode,
     answer: drive.answer,
     blob: `FINAL ANSWER: ${drive.answer}\n\nOBSERVED:\n${drive.observed}`,
@@ -119,7 +127,7 @@ async function main() {
 
   const harness = await setupHarness(hcfg, {
     pkg: 'pi-computer-use',
-    settings: { 'pi-computer-use': { mode: 'bundled' } },
+    settings: { 'pi-computer-use': { mode: 'bundled', confirmAppLaunch: false } },
   });
 
   const rows: Row[] = [];

@@ -2598,6 +2598,44 @@ describe('computerUseExtension', () => {
     expect(result.content[0].text).toBe('vision analysis');
   });
 
+  it('preserves source capture ID, dimensions, and composited warning in analyze_screenshot', async () => {
+    await start({ visionModel: { provider: 'openai', model: 'gpt-4o' } });
+    mockCallTool = (name) => {
+      if (name === 'check_permissions') {
+        return {
+          structuredContent: { accessibility: true, screen_recording: true },
+        };
+      }
+      return {
+        content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }],
+        structuredContent: {
+          capture_id: 'cap-77',
+          screenshot_width: 1440,
+          screenshot_height: 900,
+          screenshot_scale: 2,
+          screenshot_composited: true,
+        },
+      };
+    };
+
+    const result = (await tools
+      .get('computer_use_analyze_screenshot')!
+      .execute('id', { pid: 12, window_id: 34 }, undefined, undefined, mockCtx)) as any;
+
+    const text = result.content.map((c: { text?: string }) => c.text ?? '').join('\n');
+    expect(text).toContain('vision analysis');
+    expect(text).toContain('capture_id=cap-77');
+    expect(text).toContain('screenshot_dimensions=1440x900 (scale=2x)');
+    expect(text).toContain('screenshot_composited=true');
+    expect(result.details).toEqual({
+      capture_id: 'cap-77',
+      screenshot_width: 1440,
+      screenshot_height: 900,
+      screenshot_scale: 2,
+      screenshot_composited: true,
+    });
+  });
+
   it('isolates daemon state and first connection across sessions', async () => {
     let connects = 0;
     mockConnect = async () => {

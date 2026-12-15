@@ -1339,6 +1339,7 @@ describe('toPiToolResult', () => {
     it.each([
       'get_window_state',
       'get_desktop_state',
+      'analyze_screenshot',
     ])('exposes the source capture ID from %s', (toolName) => {
       const result = toPiToolResult(
         {
@@ -1349,6 +1350,68 @@ describe('toPiToolResult', () => {
       );
       const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
       expect(text).toContain('capture_id=capture-123');
+    });
+
+    it.each([
+      'get_window_state',
+      'get_desktop_state',
+      'analyze_screenshot',
+    ])('surfaces screenshot dimensions, scale, and Windows screenshot_composited warning on %s', (toolName) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Screenshot captured.' }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 2,
+            frame_scale: 0.5,
+            screenshot_original_width: 2560,
+            screenshot_composited: true,
+          },
+        },
+        toolName,
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text).toContain('capture_id=capture-999');
+      expect(text).toContain(
+        'screenshot_dimensions=1280x720 (scale=2x, frame_scale=0.5, original_width=2560)',
+      );
+      expect(text).toContain('screenshot_composited=true');
+      expect(text).toContain('overlapping windows');
+    });
+
+    it('does not duplicate screenshot dimensions or screenshot_composited when already in text', () => {
+      const driverText =
+        'desktop screenshot 1280x720 px screenshot_composited=true capture_id=capture-999';
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: driverText }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_composited: true,
+          },
+        },
+        'get_desktop_state',
+      );
+      expect(result.content).toEqual([{ type: 'text', text: driverText }]);
+    });
+
+    it('ignores invalid screenshot dimensions and false screenshot_composited', () => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Screenshot captured.' }],
+          structuredContent: {
+            screenshot_width: 0,
+            screenshot_height: -10,
+            screenshot_composited: false,
+          },
+        },
+        'get_window_state',
+      );
+      expect(result.content).toEqual([{ type: 'text', text: 'Screenshot captured.' }]);
     });
 
     it('does not report a missing tree for an unchanged incremental read', () => {

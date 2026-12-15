@@ -411,7 +411,10 @@ export function toPiToolResult(
   }
 
   const shouldRecomputeEnrichment =
-    (toolName === 'get_window_state' || toolName === 'launch_app') &&
+    (toolName === 'get_window_state' ||
+      toolName === 'get_desktop_state' ||
+      toolName === 'analyze_screenshot' ||
+      toolName === 'launch_app') &&
     (anyTextTruncatedOrSkipped ||
       (Boolean(reservedEnrichment) && !isSmallText(joinTextContent(result.content ?? []))));
   const enrichment = shouldRecomputeEnrichment
@@ -544,6 +547,43 @@ function joinTextContent(items: readonly { type: string; text?: string }[]): str
 
 function isSmallText(text: string): boolean {
   return byteLength(text) < ENRICHMENT_MAX_BYTES && text.split('\n').length < ENRICHMENT_MAX_LINES;
+}
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: string): string[] {
+  const lines: string[] = [];
+  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
+    const dims = `${sc.screenshot_width}x${sc.screenshot_height}`;
+    const alreadyVisible =
+      visibleText.includes(dims) ||
+      (hasVisibleField(visibleText, 'screenshot_width', sc.screenshot_width) &&
+        hasVisibleField(visibleText, 'screenshot_height', sc.screenshot_height));
+    if (!alreadyVisible) {
+      const extras: string[] = [];
+      if (isPositiveFinite(sc.screenshot_scale)) extras.push(`scale=${sc.screenshot_scale}x`);
+      if (isPositiveFinite(sc.frame_scale)) extras.push(`frame_scale=${sc.frame_scale}`);
+      if (isPositiveId(sc.screenshot_original_width)) {
+        extras.push(`original_width=${sc.screenshot_original_width}`);
+      }
+      lines.push(
+        extras.length > 0
+          ? `screenshot_dimensions=${dims} (${extras.join(', ')})`
+          : `screenshot_dimensions=${dims}`,
+      );
+    }
+  }
+  if (
+    sc.screenshot_composited === true &&
+    !hasVisibleField(visibleText, 'screenshot_composited', true)
+  ) {
+    lines.push(
+      'screenshot_composited=true (warning: Windows composited desktop capture may include overlapping windows)',
+    );
+  }
+  return lines;
 }
 
 function hasVisibleField(text: string, key: string, value: number | boolean): boolean {
@@ -711,15 +751,20 @@ function buildEnrichment(
     }
   }
 
-  if (toolName === 'get_window_state' || toolName === 'get_desktop_state') {
+  if (
+    toolName === 'get_window_state' ||
+    toolName === 'get_desktop_state' ||
+    toolName === 'analyze_screenshot'
+  ) {
     if (
       typeof sc.capture_id === 'string' &&
-      !existingText.includes(`capture_id=${sc.capture_id}`)
+      !visibleFieldText.includes(`capture_id=${sc.capture_id}`)
     ) {
       parts.push(
         `capture_id=${sc.capture_id} (source screenshot for pixel actions and visual parsing)`,
       );
     }
+    parts.push(...screenshotProvenanceLines(sc, visibleFieldText));
   }
 
   if (toolName === 'get_window_state') {

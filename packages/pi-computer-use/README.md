@@ -98,7 +98,8 @@ The extension includes bounded structured results in model-visible text for thes
 
 | Tools | Model-visible data |
 | --- | --- |
-| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, and `degraded_reason` |
+| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, screenshot dimensions/scale, Windows `screenshot_composited` warning, and `degraded_reason` |
+| `get_desktop_state`, `analyze_screenshot` | Source `capture_id`, screenshot dimensions/scale, and Windows `screenshot_composited` warning when present |
 | `launch_app` | `self_activation_suppressed` when the focus-steal check ran |
 | `get_browser_state` | Bind IDs; snapshot action/content refs, semantic outline, snapshot continuation, frame limitations, and screenshot coordinate metadata |
 | `browser_prepare`, `browser_dialog` | Newly launched browser PID, attachment state, and isolated browser lifecycle; current dialog ID required for accept/dismiss |

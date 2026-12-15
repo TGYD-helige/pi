@@ -873,8 +873,54 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           );
         }
 
+        const sourceSc = screenshotResult.structuredContent;
+        const provenance: Record<string, unknown> = {};
+        if (sourceSc) {
+          if (typeof sourceSc.capture_id === 'string' && sourceSc.capture_id) {
+            provenance.capture_id = sourceSc.capture_id;
+          }
+          if (
+            typeof sourceSc.screenshot_width === 'number' &&
+            Number.isSafeInteger(sourceSc.screenshot_width) &&
+            sourceSc.screenshot_width > 0 &&
+            typeof sourceSc.screenshot_height === 'number' &&
+            Number.isSafeInteger(sourceSc.screenshot_height) &&
+            sourceSc.screenshot_height > 0
+          ) {
+            provenance.screenshot_width = sourceSc.screenshot_width;
+            provenance.screenshot_height = sourceSc.screenshot_height;
+          }
+          if (
+            typeof sourceSc.screenshot_scale === 'number' &&
+            Number.isFinite(sourceSc.screenshot_scale) &&
+            sourceSc.screenshot_scale > 0
+          ) {
+            provenance.screenshot_scale = sourceSc.screenshot_scale;
+          }
+          if (
+            typeof sourceSc.frame_scale === 'number' &&
+            Number.isFinite(sourceSc.frame_scale) &&
+            sourceSc.frame_scale > 0
+          ) {
+            provenance.frame_scale = sourceSc.frame_scale;
+          }
+          if (
+            typeof sourceSc.screenshot_original_width === 'number' &&
+            Number.isSafeInteger(sourceSc.screenshot_original_width) &&
+            sourceSc.screenshot_original_width > 0
+          ) {
+            provenance.screenshot_original_width = sourceSc.screenshot_original_width;
+          }
+          if (sourceSc.screenshot_composited === true) {
+            provenance.screenshot_composited = true;
+          }
+        }
+
         return toPiToolResult(
-          { content: [{ type: 'text', text: analysis }] },
+          {
+            content: [{ type: 'text', text: analysis }],
+            ...(Object.keys(provenance).length > 0 ? { structuredContent: provenance } : {}),
+          },
           'analyze_screenshot',
         );
       },
