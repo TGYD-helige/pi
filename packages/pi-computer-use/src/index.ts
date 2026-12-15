@@ -316,8 +316,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         'Allow computer use?',
         `Allow pi-computer-use to launch and control ${target} for this session?`,
       );
-      if (approved) approvedLaunchApprovalKeys.add(approvalKey);
-      return { allowed: approved };
+      if (approved && !signal?.aborted && isSameSession()) {
+        approvedLaunchApprovalKeys.add(approvalKey);
+        return { allowed: true };
+      }
+      return { allowed: false };
     }
 
     if (toolName === 'start_recording') {
