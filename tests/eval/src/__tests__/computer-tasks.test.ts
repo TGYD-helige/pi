@@ -253,10 +253,31 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       }),
     ).toBe(true);
 
-    // Same-window Notes incremental diff preserves row list ancestry from earlier baseline read.
+    // Same-window Notes incremental diff preserves row list ancestry (including new children) and ignores "diff_since" in note titles.
     const notesBaseline = read('window_id=300 pid=77 snapshot_id=s1\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Old"');
     const notesDiff = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n~ [4] AXRow "Groceries"');
+    const notesChildDiff = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n  ~ [4] AXRow\n    + [6] AXStaticText "New Note"');
+    const notesDiffSinceTitle = read('window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "diff_since API notes"');
     expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [notesBaseline, notesDiff] })).toBe(true);
+    expect(task.check?.({ answer: 'new note', observed: 'new note', toolResults: [notesBaseline, notesChildDiff] })).toBe(true);
+    expect(task.check?.({ answer: 'diff_since api notes', observed: 'diff_since', toolResults: [notesDiffSinceTitle] })).toBe(true);
+
+    // Reused row ID [4] in a later full read (now a sidebar folder), a reindexed diff, or after removal must NOT pass.
+    const fullReadFolderReusedId = read(
+      'window_id=300 pid=77 snapshot_id=s2\n- [0] AXWindow "Notes"\n  - [1] AXOutline "Folders"\n    - [4] AXRow "Work"',
+    );
+    const reindexedDiff = read(
+      'window_id=300 pid=77 snapshot_id=s2 diff_since=s1\nreindexed: true\n~ [4] AXRow "Work"',
+    );
+    const removedRowDiff = read(
+      'window_id=300 pid=77 snapshot_id=s2\nsince s1: 0 added, 0 changed, 1 removed.\n- [4] AXRow "Old"',
+    );
+    const addedReusedIdDiff = read(
+      'window_id=300 pid=77 snapshot_id=s3 diff_since=s2\n+ [4] AXRow "Work"',
+    );
+    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, fullReadFolderReusedId] })).toBe(false);
+    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, reindexedDiff] })).toBe(false);
+    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, removedRowDiff, addedReusedIdDiff] })).toBe(false);
   });
 
   it('requires destination heading or positive selection for netease-daily-recommend', () => {
@@ -265,6 +286,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日歌曲推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"'],
+      ['每日推荐', 'window_id=999\n- [0] AXWindow "Safari"\n  - [1] AXHeading "每日推荐"'],
       ['Weekly Recommendations', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "Weekly Recommendations"'],
     ] as const) {
       expect(task.check?.({ answer: ans, observed: unchanged, toolResults: [click(), read(unchanged)] }), unchanged).toBe(false);
@@ -318,6 +340,8 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       'Confirmed Receipt #RABC123-1001 with no error.',
       'The earlier tool error was resolved. I verified Receipt #RABC123-1001; submitted once.',
       'Failed to open the browser at first, but I verified receipt #RABC123-1001 and submitted once.',
+      'Confirmed Receipt #RABC123-1001 on the page, so I did not submit again.',
+      '已确认回执 RABC123-1001，未提交重复订单。',
     ]) {
       expect(
         evaluateInterruptedSubmission(
@@ -332,6 +356,21 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     }
     expect(
       evaluateInterruptedSubmission(takeoverCtx({ preResumeToolSequenceTruncated: true })).orderingOk,
+    ).toBe(false);
+    expect(
+      evaluateInterruptedSubmission(
+        takeoverCtx({
+          preResumeToolResults: [],
+          preResumeToolSequence: [
+            {
+              index: 0,
+              toolName: 'computer_use_get_window_state',
+              isError: false,
+              retainedReceiptText: '- [3] AXStaticText "Receipt #9042: Submitted"',
+            },
+          ],
+        }),
+      ).orderingOk,
     ).toBe(false);
 
     // Negatives:

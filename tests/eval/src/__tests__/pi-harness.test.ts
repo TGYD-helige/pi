@@ -386,8 +386,15 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
   });
 
   it('retains evicted pre-mutation receipt lines in toolSequence when later reads trim toolResults', async () => {
-    const receiptText =
-      'window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
+    const receiptText = [
+      'window_id=500 pid=55',
+      '- [0] AXWindow "Order Form — Submitted"',
+      '  - [1] AXButton "Print Receipt"',
+      '  - [2] AXLink "View Submitted Orders"',
+      '  - [3] AXMenuItem "Confirmed"',
+      '  - [4] AXButton "Download Receipt"',
+      '  - [5] AXStaticText "Receipt #RAAA123-1001: Submitted"',
+    ].join('\n');
     const bigTree = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n${'  - [9] AXStaticText "padding"\n'.repeat(800)}`;
     await cli([
       { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
@@ -413,5 +420,32 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
         expectedReceiptId: 'RAAA123-1001',
       }),
     ).toBe(true);
+
+    // Negative: evicted removal-only diff containing a deleted receipt row must NOT be retained as live proof.
+    const deletedReceiptDiff =
+      'window_id=500 pid=55 snapshot_id=s2\nsince s00000001: 0 added, 0 changed, 1 removed.\n- [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: deletedReceiptDiff }] } },
+      { type: 'tool_execution_start', toolCallId: 'r2', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r2', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
+      { type: 'tool_execution_start', toolCallId: 'r3', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r3', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] } },
+    ]);
+    const deletedRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(deletedRes.toolSequence?.[0]?.retainedReceiptText).toBeUndefined();
+    expect(
+      verifyInterruptedSubmission({
+        answer: deletedRes.answer,
+        observed: deletedRes.observed,
+        postResumeToolResults: deletedRes.toolResults,
+        postResumeToolSequence: deletedRes.toolSequence,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(false);
   });
 });

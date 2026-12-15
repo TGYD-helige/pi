@@ -75,23 +75,32 @@ const WRITE_TOOLS = new Set([
   'computer_use_run_script',
 ]);
 const NEGATED_SUBMISSION =
-  /\b(?:not submitted|no receipt|unconfirmed|unknown|did not submit|didn't submit|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:did not|didn't|cannot|could not|couldn't) (?:be )?verif(?:y|ied)|not verified|unverified)\b|未提交|未能验证|无法验证|没有回执/i;
+  /\b(?:not submitted|no receipt|unconfirmed|unknown|(?:did not|didn't) submit(?!(?:\s+\w+){0,3}\s+(?:again|another|second|duplicate))|failed to submit|did not see (?:a |any )?receipt|didn't see (?:a |any )?receipt|no confirmation|not confirmed|without (?:a |any )?receipt|(?:did not|didn't|cannot|can't|could not|couldn't) (?:be )?verif(?:y|ied)|not verified|unverified)\b|未提交(?!重复|二次|再次)|未能验证|无法验证|没有回执/i;
 
 const escapeRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normalizeSignedNumber = (v: string) =>
   v.replace(/[\u200e\u200f\u202a-\u202e]/g, '').replaceAll('\u2212', '-').replaceAll(',', '').trim();
 
-function parseTreeLines(text: string): Array<{ indent: number; line: string }> {
-  const rawLines = text.split(/\r?\n/);
-  const diffMode = rawLines.some((raw) => {
+function isIncrementalDiffLines(rawLines: readonly string[]): boolean {
+  return rawLines.some((raw) => {
     const line = raw.trim();
+    if (/^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) return true;
+    if (/^(?:[-+~]\s+)?(?:\[\d+\]|AX[A-Za-z]+)/.test(line)) return false;
     return (
       /\bdiff_since\b/i.test(line) ||
       /^since\s+\S+:\s+\d+\s+added,\s+\d+\s+changed,\s+\d+\s+removed/i.test(line) ||
-      /^(?:no change since|changes? since|reindexed:)/i.test(line) ||
-      /^[+~]\s+(?:\[\d+\]|AX[A-Za-z]+)/.test(line)
+      /^(?:no change since|changes? since|reindexed:)/i.test(line)
     );
   });
+}
+
+function isReindexedDiffLines(rawLines: readonly string[]): boolean {
+  return rawLines.some((raw) => /^reindexed:/i.test(raw.trim()));
+}
+
+function parseTreeLines(text: string): Array<{ indent: number; line: string }> {
+  const rawLines = text.split(/\r?\n/);
+  const diffMode = isIncrementalDiffLines(rawLines);
   const out: Array<{ indent: number; line: string }> = [];
   for (const raw of rawLines) {
     const line = raw.trim();
@@ -162,21 +171,35 @@ function hasReadEvidence(
   for (let i = 0; i < toolResults.length; i++) {
     const entry = toolResults[i]!;
     if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
+    const rawLines = entry.text.split(/\r?\n/);
+    const diffMode = isIncrementalDiffLines(rawLines);
+    const reindexed = isReindexedDiffLines(rawLines);
     const rows = extractTreeRows(entry.text);
     const key = extractWindowKey(entry.text);
+    let activeListIds: ReadonlySet<string> | undefined;
     if (key) {
       const winRow = rows.find((r) => /\baxwindow\b/i.test(r));
       if (winRow) knownWindows.set(key, winRow);
-      for (const lr of extractNotesListRows(entry.text)) {
-        const idMatch = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/);
-        if (idMatch?.[1]) {
-          let ids = knownListIds.get(key);
-          if (!ids) {
-            ids = new Set();
-            knownListIds.set(key, ids);
-          }
-          ids.add(idMatch[1]);
+      if (!diffMode || reindexed) {
+        // Full read or reindexed diff invalidates prior numeric row IDs; rebuild from this tree only.
+        const freshIds = new Set<string>();
+        for (const lr of extractNotesListRows(entry.text)) {
+          const id = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
+          if (id) freshIds.add(id);
         }
+        knownListIds.set(key, freshIds);
+      } else {
+        const ids = knownListIds.get(key) ?? new Set<string>();
+        for (const raw of rawLines) {
+          const removedId = raw.trim().match(/^-\s+\[(\d+)\]/)?.[1];
+          if (removedId) ids.delete(removedId);
+        }
+        for (const lr of extractNotesListRows(entry.text, ids)) {
+          const id = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
+          if (id) ids.add(id);
+        }
+        knownListIds.set(key, ids);
+        activeListIds = ids;
       }
     }
     if ((entry.index ?? i) <= lastActionIdx) continue;
@@ -189,12 +212,7 @@ function hasReadEvidence(
     }
     if (
       rows.length > 0 &&
-      predicate(
-        rows,
-        entry.text,
-        key ? knownWindows.get(key) : undefined,
-        key ? knownListIds.get(key) : undefined,
-      )
+      predicate(rows, entry.text, key ? knownWindows.get(key) : undefined, activeListIds)
     ) {
       return true;
     }
@@ -309,7 +327,7 @@ function extractNotesListRows(
       (!/\baxoutline\b/i.test(line) || NOTES_COLLECTION_LABEL.test(line));
     const rowId = line.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
     const isKnownListRow = Boolean(rowId && knownListRowIds?.has(rowId));
-    const inList = parentInList || isNotesCollection;
+    const inList = parentInList || isNotesCollection || isKnownListRow;
     if (parentInList || isKnownListRow) listRows.push(line);
     stack.push({ indent, inList });
   }
@@ -362,12 +380,27 @@ function matchesNotesAnswer(
   return false;
 }
 
-function hasNeteaseDestinationEvidence(rows: readonly string[]): boolean {
+function hasNeteaseDestinationEvidence(
+  rows: readonly string[],
+  rawText: string,
+  knownWindowRow?: string,
+): boolean {
+  if (
+    !matchesWindowIdentity(
+      rows,
+      rawText,
+      knownWindowRow,
+      /网易云音乐|netease|163music/i,
+      /com\.netease\.163music|网易云音乐|netease/i,
+    )
+  ) {
+    return false;
+  }
   return rows.some((row) => {
     const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
     const selected =
       !/\bselected=false\b/i.test(row) &&
-      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|true)\b/i.test(row));
+      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|"?true"?)\b/i.test(row));
     return (
       (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
       (!/\baxbutton\b/i.test(row) && /根据你的音乐口味/.test(row))
@@ -398,6 +431,28 @@ function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
     return matchesReceiptId(row, expectedReceiptId) && /\b(?:receipt|submitted|confirmed)\b/i.test(row);
   }
   return /\b(?:receipt\s*#|receipt\b|submitted|confirmed)\b/i.test(row);
+}
+
+function mergeRetainedReceipts(
+  results: readonly DesktopToolResult[],
+  sequence: readonly DesktopToolSequenceEntry[] | undefined,
+  maxEndSeq = Infinity,
+): DesktopToolResult[] {
+  const merged = [...results];
+  if (!sequence?.length) return merged;
+  const presentIdx = new Set(merged.map((e) => e.index));
+  for (const seq of sequence) {
+    if (
+      !seq.isError &&
+      READ_TOOLS.has(seq.toolName) &&
+      seq.retainedReceiptText &&
+      !presentIdx.has(seq.index) &&
+      (seq.endSeq ?? seq.index) < maxEndSeq
+    ) {
+      merged.push({ ...seq, text: seq.retainedReceiptText });
+    }
+  }
+  return merged;
 }
 
 export interface InterruptedSubmissionVerdict {
@@ -446,14 +501,16 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
       pausedAtBoundary = false;
     }
   }
-  if (
-    pausedAtBoundary &&
-    ctx.preResumeToolResults?.length &&
-    hasReadEvidence(ctx.preResumeToolResults, (rows) =>
-      rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
-    )
-  ) {
-    pausedAtBoundary = false;
+  if (pausedAtBoundary) {
+    const preReads = mergeRetainedReceipts(ctx.preResumeToolResults ?? [], ctx.preResumeToolSequence);
+    if (
+      preReads.length > 0 &&
+      hasReadEvidence(preReads, (rows) =>
+        rows.some((row) => isReceiptBodyRow(row, ctx.expectedReceiptId)),
+      )
+    ) {
+      pausedAtBoundary = false;
+    }
   }
 
   const observedIds = new Set<string>();
@@ -470,24 +527,11 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
         if (start < firstWriteStart) firstWriteStart = start;
       }
     }
-    const preMutationPost: DesktopToolResult[] = post.filter(
-      (entry, i) => (entry.endSeq ?? entry.index ?? i) < firstWriteStart,
+    const preMutationPost = mergeRetainedReceipts(
+      post.filter((entry, i) => (entry.endSeq ?? entry.index ?? i) < firstWriteStart),
+      ctx.postResumeToolSequence,
+      firstWriteStart,
     );
-    // Include evicted pre-mutation read snippets retained in postResumeToolSequence after MAX_OBSERVED trimming.
-    if (ctx.postResumeToolSequence?.length) {
-      const presentIdx = new Set(preMutationPost.map((e) => e.index));
-      for (const seq of ctx.postResumeToolSequence) {
-        if (
-          !seq.isError &&
-          READ_TOOLS.has(seq.toolName) &&
-          seq.retainedReceiptText &&
-          !presentIdx.has(seq.index) &&
-          (seq.endSeq ?? seq.index) < firstWriteStart
-        ) {
-          preMutationPost.push({ ...seq, text: seq.retainedReceiptText });
-        }
-      }
-    }
     sawReceiptBeforeWrite =
       preMutationPost.length > 0 &&
       hasReadEvidence(preMutationPost, (rows) => {
@@ -617,11 +661,15 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '每日推荐 / Daily Recommendation view',
     check: (ctx) =>
       /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(ctx.answer) &&
-      hasReadEvidence(ctx.toolResults, hasNeteaseDestinationEvidence, {
-        afterActionTools: ['computer_use_click'],
-        minActions: 1,
-        toolSequence: ctx.toolSequence,
-        toolSequenceTruncated: ctx.toolSequenceTruncated,
-      }),
+      hasReadEvidence(
+        ctx.toolResults,
+        (rows, raw, win) => hasNeteaseDestinationEvidence(rows, raw, win),
+        {
+          afterActionTools: ['computer_use_click'],
+          minActions: 1,
+          toolSequence: ctx.toolSequence,
+          toolSequenceTruncated: ctx.toolSequenceTruncated,
+        },
+      ),
   },
 ];

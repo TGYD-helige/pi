@@ -584,9 +584,9 @@ function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: str
   if (
     isPositiveFinite(sc.screenshot_scale) &&
     !hasVisibleField(visibleText, 'screenshot_scale', sc.screenshot_scale) &&
-    !new RegExp(`(?:@\\s*|\\bscale=)${escapeRegex(String(sc.screenshot_scale))}x\\b`).test(
-      visibleText,
-    )
+    !new RegExp(
+      `(?:(?:^|[\\s(])@\\s*|\\b(?:screenshot_)?scale=)${escapeRegex(String(sc.screenshot_scale))}x(?![\\d.])\\b`,
+    ).test(visibleText)
   ) {
     missingExtras.push(`scale=${sc.screenshot_scale}x`);
   }

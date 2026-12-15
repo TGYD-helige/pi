@@ -1975,6 +1975,23 @@ describe('toPiToolResult', () => {
         .map((item) => item.text)
         .join('\n');
       expect(emptyIdText).not.toContain('capture_id=');
+
+      const filenameScale = toPiToolResult(
+        {
+          content: [{ type: 'text', text: '- [5] AXImage "logo@2x.png"' }],
+          structuredContent: {
+            screenshot_width: 1200,
+            screenshot_height: 800,
+            screenshot_scale: 2,
+          },
+        },
+        'get_window_state',
+      );
+      const filenameScaleText = filenameScale.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(filenameScaleText).toContain('scale=2x');
     });
   });
 });
