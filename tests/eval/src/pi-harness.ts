@@ -38,6 +38,8 @@ export interface ToolSequenceEntry {
   endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
+  /** Bounded receipt lines retained if this read's full text was trimmed from toolResults. */
+  retainedReceiptText?: string;
 }
 
 export interface DriveResult {
@@ -521,6 +523,16 @@ export async function drivePrompt(
       while (traceSize > MAX_OBSERVED) {
         const removed = toolResults.shift()!;
         traceSize -= removed.text.length + removed.toolName.length + 200;
+        if (!removed.isError && removed.index !== undefined && toolSequence[removed.index]) {
+          const receiptLines = removed.text
+            .split(/\r?\n/)
+            .filter((l) => /\breceipt\b|\bsubmitted\b|\bconfirmed\b/i.test(l))
+            .slice(0, 4)
+            .join('\n');
+          if (receiptLines) {
+            toolSequence[removed.index]!.retainedReceiptText = receiptLines.slice(0, 500);
+          }
+        }
       }
       observedParts.push(`# ${ev.toolName ?? 'tool'}${ev.isError ? ' [error]' : ''}\n${text}`);
     } else if (ev.type === 'message_end' && ev.message?.role === 'assistant') {

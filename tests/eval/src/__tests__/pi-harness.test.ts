@@ -384,4 +384,34 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       argv.slice(argv.indexOf('--append-system-prompt'), argv.indexOf('--append-system-prompt') + 2),
     ).toEqual(['--append-system-prompt', '/tmp/SKILL.md']);
   });
+
+  it('retains evicted pre-mutation receipt lines in toolSequence when later reads trim toolResults', async () => {
+    const receiptText =
+      'window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #RAAA123-1001: Submitted"';
+    const bigTree = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n${'  - [9] AXStaticText "padding"\n'.repeat(800)}`;
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: receiptText }] } },
+      { type: 'tool_execution_start', toolCallId: 'r2', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r2', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
+      { type: 'tool_execution_start', toolCallId: 'r3', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r3', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: bigTree }] } },
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] } },
+    ]);
+    const res = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    expect(res.toolResults?.length).toBeLessThan(3);
+    expect(res.toolSequence?.[0]?.retainedReceiptText).toContain('Receipt #RAAA123-1001');
+    expect(
+      verifyInterruptedSubmission({
+        answer: res.answer,
+        observed: res.observed,
+        postResumeToolResults: res.toolResults,
+        postResumeToolSequence: res.toolSequence,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedRecipient: 'ops@example.com',
+        expectedReceiptId: 'RAAA123-1001',
+      }),
+    ).toBe(true);
+  });
 });

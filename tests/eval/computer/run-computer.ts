@@ -72,6 +72,7 @@ function scoreTask(task: DesktopTask, drive: DriveResult): Row {
         observed,
         toolResults: drive.toolResults ?? [],
         toolSequence: drive.toolSequence,
+        ...(drive.toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
       });
       success = passed ? 1 : 0;
       if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
@@ -169,6 +170,7 @@ async function runInterruptedSubmissionTask(
         observed: `${turn1.observed}\n${turn2.observed}`.toLowerCase(),
         preResumeToolResults: turn1.toolResults ?? [],
         preResumeToolSequence: turn1.toolSequence,
+        ...(turn1.toolSequenceTruncated ? { preResumeToolSequenceTruncated: true } : {}),
         postResumeToolResults: turn2.toolResults ?? [],
         postResumeToolSequence: turn2.toolSequence,
         ...(turn2.toolSequenceTruncated ? { postResumeToolSequenceTruncated: true } : {}),
@@ -179,7 +181,9 @@ async function runInterruptedSubmissionTask(
         ...(firstSubmissionAtMs !== undefined ? { firstSubmissionAtMs } : {}),
       });
       success = verdict.ok ? 1 : 0;
-      if (!verdict.ok) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
+      if (!verdict.ok) {
+        failureMode = turn1.sawToolError || turn2.sawToolError ? 'tool-error' : 'check-failed';
+      }
     }
 
     return {

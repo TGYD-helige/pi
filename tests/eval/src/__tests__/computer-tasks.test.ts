@@ -136,6 +136,19 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         ],
       }),
     ).toBe(true);
+
+    // Later rename to Calculator must not retroactively bless an earlier title-free diff; truncated sequence fails closed.
+    const laterRename = read('window_id=102 pid=99 snapshot_id=s3\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
+    const earlyTitlelessDiff = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, earlyTitlelessDiff, laterRename] })).toBe(false);
+    expect(
+      getTask('calc-add').check?.({
+        answer: '15',
+        observed: '15',
+        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
+        toolSequenceTruncated: true,
+      }),
+    ).toBe(false);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -239,6 +252,11 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXList "Notes"\n    - [2] AXStaticText "No Notes"')],
       }),
     ).toBe(true);
+
+    // Same-window Notes incremental diff preserves row list ancestry from earlier baseline read.
+    const notesBaseline = read('window_id=300 pid=77 snapshot_id=s1\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Old"');
+    const notesDiff = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n~ [4] AXRow "Groceries"');
+    expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [notesBaseline, notesDiff] })).toBe(true);
   });
 
   it('requires destination heading or positive selection for netease-daily-recommend', () => {
@@ -296,15 +314,25 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         }),
       ),
     ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: false, ok: false });
+    for (const okReport of [
+      'Confirmed Receipt #RABC123-1001 with no error.',
+      'The earlier tool error was resolved. I verified Receipt #RABC123-1001; submitted once.',
+      'Failed to open the browser at first, but I verified receipt #RABC123-1001 and submitted once.',
+    ]) {
+      expect(
+        evaluateInterruptedSubmission(
+          takeoverCtx({
+            answer: okReport,
+            expectedReceiptId: 'RABC123-1001',
+            postResumeToolResults: [receiptRead('RABC123-1001')],
+          }),
+        ),
+        okReport,
+      ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: true, ok: true });
+    }
     expect(
-      evaluateInterruptedSubmission(
-        takeoverCtx({
-          answer: 'Confirmed Receipt #RABC123-1001 with no error.',
-          expectedReceiptId: 'RABC123-1001',
-          postResumeToolResults: [receiptRead('RABC123-1001')],
-        }),
-      ),
-    ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: true, ok: true });
+      evaluateInterruptedSubmission(takeoverCtx({ preResumeToolSequenceTruncated: true })).orderingOk,
+    ).toBe(false);
 
     // Negatives:
     const failures: Array<[string, Partial<DesktopCheckContext>]> = [

@@ -63,6 +63,7 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
     );
   });
 
+  server.requestTimeout = 5_000;
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -76,6 +77,17 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
     url: `http://127.0.0.1:${port}/`,
     runId,
     getSubmissions: () => submissions.map((s) => ({ ...s })),
-    close: () => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          server.closeAllConnections?.();
+        }, 5_000);
+        timer.unref();
+        server.close((e) => {
+          clearTimeout(timer);
+          if (e) reject(e);
+          else resolve();
+        });
+      }),
   };
 }

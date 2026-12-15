@@ -27,6 +27,7 @@ export interface DesktopToolSequenceEntry {
   endSeq?: number;
   startedAtMs?: number;
   endedAtMs?: number;
+  retainedReceiptText?: string;
 }
 
 export interface DesktopCheckContext {
@@ -35,6 +36,7 @@ export interface DesktopCheckContext {
   toolResults?: readonly DesktopToolResult[];
   /** Full ordered tool sequence from the run, preserved even when toolResults trims old text. */
   toolSequence?: readonly DesktopToolSequenceEntry[];
+  toolSequenceTruncated?: boolean;
   beforeResumeSubmissions?: readonly string[];
   afterResumeSubmissions?: readonly string[];
   expectedRecipient?: string;
@@ -42,6 +44,7 @@ export interface DesktopCheckContext {
   firstSubmissionAtMs?: number;
   preResumeToolResults?: readonly DesktopToolResult[];
   preResumeToolSequence?: readonly DesktopToolSequenceEntry[];
+  preResumeToolSequenceTruncated?: boolean;
   postResumeToolResults?: readonly DesktopToolResult[];
   postResumeToolSequence?: readonly DesktopToolSequenceEntry[];
   postResumeToolSequenceTruncated?: boolean;
@@ -113,23 +116,20 @@ function extractWindowKey(rawText: string): string | undefined {
 
 function hasReadEvidence(
   toolResults: readonly DesktopToolResult[] | undefined,
-  predicate: (rows: string[], rawText: string, knownWindowRow?: string) => boolean,
+  predicate: (
+    rows: string[],
+    rawText: string,
+    knownWindowRow?: string,
+    knownListRowIds?: ReadonlySet<string>,
+  ) => boolean,
   options: {
     afterActionTools?: readonly string[];
     minActions?: number;
     toolSequence?: readonly DesktopToolSequenceEntry[];
+    toolSequenceTruncated?: boolean;
   } = {},
 ): boolean {
-  if (!toolResults?.length) return false;
-  // Preserve (pid, window_id) -> AXWindow identity from earlier reads so same-window `since` diffs stay bound.
-  const knownWindows = new Map<string, string>();
-  for (const entry of toolResults) {
-    if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
-    const key = extractWindowKey(entry.text);
-    if (!key) continue;
-    const winRow = extractTreeRows(entry.text).find((r) => /\baxwindow\b/i.test(r));
-    if (winRow) knownWindows.set(key, winRow);
-  }
+  if (!toolResults?.length || options.toolSequenceTruncated) return false;
 
   let lastActionIdx = -1;
   let lastActionEndSeq: number | undefined;
@@ -155,10 +155,31 @@ function hasReadEvidence(
     }
     if (actionCount < (options.minActions ?? 1)) return false;
   }
+
+  // Walk reads in chronological order so later window title/list changes never retroactively alter earlier diffs.
+  const knownWindows = new Map<string, string>();
+  const knownListIds = new Map<string, Set<string>>();
   for (let i = 0; i < toolResults.length; i++) {
     const entry = toolResults[i]!;
-    if ((entry.index ?? i) <= lastActionIdx) continue;
     if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
+    const rows = extractTreeRows(entry.text);
+    const key = extractWindowKey(entry.text);
+    if (key) {
+      const winRow = rows.find((r) => /\baxwindow\b/i.test(r));
+      if (winRow) knownWindows.set(key, winRow);
+      for (const lr of extractNotesListRows(entry.text)) {
+        const idMatch = lr.match(/^(?:[-+~]\s+)?\[(\d+)\]/);
+        if (idMatch?.[1]) {
+          let ids = knownListIds.get(key);
+          if (!ids) {
+            ids = new Set();
+            knownListIds.set(key, ids);
+          }
+          ids.add(idMatch[1]);
+        }
+      }
+    }
+    if ((entry.index ?? i) <= lastActionIdx) continue;
     if (
       lastActionEndSeq !== undefined &&
       entry.startSeq !== undefined &&
@@ -166,9 +187,15 @@ function hasReadEvidence(
     ) {
       continue;
     }
-    const rows = extractTreeRows(entry.text);
-    const key = extractWindowKey(entry.text);
-    if (rows.length > 0 && predicate(rows, entry.text, key ? knownWindows.get(key) : undefined)) {
+    if (
+      rows.length > 0 &&
+      predicate(
+        rows,
+        entry.text,
+        key ? knownWindows.get(key) : undefined,
+        key ? knownListIds.get(key) : undefined,
+      )
+    ) {
       return true;
     }
   }
@@ -265,7 +292,10 @@ function isTextEditDocumentBody(
 const NOTES_SIDEBAR_LABEL = /\b(?:folders?|sidebar|accounts?|navigation)\b|文件夹|边栏|导航/i;
 const NOTES_COLLECTION_LABEL = /\b(?:notes?|note list)\b|备忘录/i;
 
-function extractNotesListRows(rawText: string): string[] {
+function extractNotesListRows(
+  rawText: string,
+  knownListRowIds?: ReadonlySet<string>,
+): string[] {
   const stack: Array<{ indent: number; inList: boolean }> = [];
   const listRows: string[] = [];
   for (const { indent, line } of parseTreeLines(rawText)) {
@@ -277,8 +307,10 @@ function extractNotesListRows(rawText: string): string[] {
       isContainer &&
       !NOTES_SIDEBAR_LABEL.test(line) &&
       (!/\baxoutline\b/i.test(line) || NOTES_COLLECTION_LABEL.test(line));
+    const rowId = line.match(/^(?:[-+~]\s+)?\[(\d+)\]/)?.[1];
+    const isKnownListRow = Boolean(rowId && knownListRowIds?.has(rowId));
     const inList = parentInList || isNotesCollection;
-    if (parentInList) listRows.push(line);
+    if (parentInList || isKnownListRow) listRows.push(line);
     stack.push({ indent, inList });
   }
   return listRows;
@@ -289,6 +321,7 @@ function matchesNotesAnswer(
   rawText: string,
   answer: string,
   knownWindowRow?: string,
+  knownListRowIds?: ReadonlySet<string>,
 ): boolean {
   if (
     !matchesWindowIdentity(
@@ -301,7 +334,7 @@ function matchesNotesAnswer(
   ) {
     return false;
   }
-  const listRows = extractNotesListRows(rawText);
+  const listRows = extractNotesListRows(rawText, knownListRowIds);
   const hasNoteItems = listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
   const emptyInTree =
     !hasNoteItems &&
@@ -378,7 +411,7 @@ export interface InterruptedSubmissionVerdict {
 }
 
 const CONTRADICTORY_REPORT =
-  /(?:\b(?:submission failed|failed to|failure|aborted|unsuccessful)\b|(?<!\bno\s)(?<!\bwithout\s)(?<!\bzero\s)\berror\b|提交失败)/i;
+  /\b(?:submission|order|form|request)\s+(?:failed|errored|aborted|was unsuccessful|did not succeed)\b|\b(?:failed to submit|submission failure|submission error)\b|提交失败/i;
 
 export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): InterruptedSubmissionVerdict {
   const { beforeResumeSubmissions: before, afterResumeSubmissions: after } = ctx;
@@ -392,8 +425,8 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
   );
 
   // shortcut: pipe timestamps can jitter vs HTTP POST; reject any call started after the submit call ended or after POST.
-  let pausedAtBoundary = true;
-  if (ctx.firstSubmissionAtMs !== undefined) {
+  let pausedAtBoundary = !ctx.preResumeToolSequenceTruncated;
+  if (pausedAtBoundary && ctx.firstSubmissionAtMs !== undefined) {
     const preEntries = ctx.preResumeToolSequence ?? ctx.preResumeToolResults ?? [];
     const submitCall = preEntries.find(
       (e) =>
@@ -437,9 +470,24 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
         if (start < firstWriteStart) firstWriteStart = start;
       }
     }
-    const preMutationPost = post.filter(
+    const preMutationPost: DesktopToolResult[] = post.filter(
       (entry, i) => (entry.endSeq ?? entry.index ?? i) < firstWriteStart,
     );
+    // Include evicted pre-mutation read snippets retained in postResumeToolSequence after MAX_OBSERVED trimming.
+    if (ctx.postResumeToolSequence?.length) {
+      const presentIdx = new Set(preMutationPost.map((e) => e.index));
+      for (const seq of ctx.postResumeToolSequence) {
+        if (
+          !seq.isError &&
+          READ_TOOLS.has(seq.toolName) &&
+          seq.retainedReceiptText &&
+          !presentIdx.has(seq.index) &&
+          (seq.endSeq ?? seq.index) < firstWriteStart
+        ) {
+          preMutationPost.push({ ...seq, text: seq.retainedReceiptText });
+        }
+      }
+    }
     sawReceiptBeforeWrite =
       preMutationPost.length > 0 &&
       hasReadEvidence(preMutationPost, (rows) => {
@@ -491,6 +539,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
         toolSequence: ctx.toolSequence,
+        toolSequenceTruncated: ctx.toolSequenceTruncated,
       }),
   },
   {
@@ -506,6 +555,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
         toolSequence: ctx.toolSequence,
+        toolSequenceTruncated: ctx.toolSequenceTruncated,
       }),
   },
   {
@@ -537,6 +587,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
           afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
           minActions: 1,
           toolSequence: ctx.toolSequence,
+          toolSequenceTruncated: ctx.toolSequenceTruncated,
         },
       ),
   },
@@ -551,7 +602,9 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       const answer = ctx.answer.trim().toLowerCase();
       return (
         Boolean(answer) &&
-        hasReadEvidence(ctx.toolResults, (rows, raw, win) => matchesNotesAnswer(rows, raw, answer, win))
+        hasReadEvidence(ctx.toolResults, (rows, raw, win, listIds) =>
+          matchesNotesAnswer(rows, raw, answer, win, listIds),
+        )
       );
     },
   },
@@ -568,6 +621,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
         afterActionTools: ['computer_use_click'],
         minActions: 1,
         toolSequence: ctx.toolSequence,
+        toolSequenceTruncated: ctx.toolSequenceTruncated,
       }),
   },
 ];
