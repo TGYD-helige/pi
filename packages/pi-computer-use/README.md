@@ -98,6 +98,8 @@ The extension includes bounded structured results in model-visible text for thes
 
 | Tools | Model-visible data |
 | --- | --- |
+| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, and `degraded_reason` |
+| `launch_app` | `self_activation_suppressed` when the focus-steal check ran |
 | `get_browser_state` | Bind IDs; snapshot action/content refs, semantic outline, snapshot continuation, frame limitations, and screenshot coordinate metadata |
 | `browser_prepare`, `browser_dialog` | Newly launched browser PID, attachment state, and isolated browser lifecycle; current dialog ID required for accept/dismiss |
 | `parse_visual_regions` | Capture identity, action-coordinate transform, region text/labels/bounds, and warnings |
@@ -111,7 +113,7 @@ Action results also expose the Driver's `effect`, `delivery`, `evidence`, and `e
 
 Browser refusals preserve the bundled Driver's recognized error codes in both model-visible text and structured details. For a missing `tab_id`, the Driver's fixed reason is included when recognized, followed by recovery guidance. Other upstream refusal text and details can contain private data, so the extension uses local guidance and bounded metadata.
 
-Recovery guidance also covers stale window IDs and element tokens, window owner PID mismatches, ended sessions, and incomplete session cleanup. Driver action results with `effect: "refused"` are reported as tool failures. Browser preparation that requires foreground access points to the accessibility route when available.
+Recovery guidance also covers stale window IDs, element tokens, and `ui_tree_revision` (`stale_revision`), window owner PID mismatches, ended sessions, and incomplete session cleanup. Driver action results with `effect: "refused"` are reported as tool failures. Browser preparation that requires foreground access points to the accessibility route when available.
 
 Long descriptive text and large lists are shortened with a truncation notice; opaque IDs and continuation tokens are never shortened. Narrow browser reads with `query` or `scope_ref` in `semantic_v2` when needed. If session records are omitted locally, repeat `list_sessions` with a smaller `limit` before using `next_cursor` to avoid skipping unseen records. Original structured results remain available in bounded details.
 

@@ -278,6 +278,21 @@ describe('toPiToolResult', () => {
       },
     },
     {
+      code: 'stale_revision',
+      tool: 'click',
+      recoveryTool: 'computer_use_get_window_state',
+      structuredContent: {
+        status: 'refused',
+        refusal: {
+          code: 'stale_revision',
+          message: 'private-cua-payload',
+          reason: 'changed',
+          expected: 10,
+          current: 11,
+        },
+      },
+    },
+    {
       code: 'session_ended',
       tool: 'list_windows',
       recoveryTool: 'computer_use_start_session',
@@ -320,7 +335,11 @@ describe('toPiToolResult', () => {
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining('Cause (Cua Driver): private-cua-payload'),
     });
-    if (['window_id_not_found', 'stale_element_token', 'session_ended'].includes(code)) {
+    if (
+      ['window_id_not_found', 'stale_element_token', 'stale_revision', 'session_ended'].includes(
+        code,
+      )
+    ) {
       expect(result.details).toMatchObject({ status: 'refused' });
       expect(JSON.stringify(result)).not.toContain('outcome is unknown');
     }
@@ -1404,6 +1423,172 @@ describe('toPiToolResult', () => {
       );
       const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
       expect(text.match(/snapshot_id=s00000009/g)?.length).toBe(1);
+    });
+
+    it.each([
+      0, 42,
+    ])('surfaces ui_tree_revision=%i once when absent from driver text', (revision) => {
+      const result = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: 'window_id=8419 pid=47184 snapshot_id=s0000000d elements=2\n- [0] AXWindow\n',
+            },
+          ],
+          structuredContent: {
+            snapshot_id: 's0000000d',
+            ui_tree_revision: revision,
+            element_count: 2,
+          },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.match(new RegExp(`\\bui_tree_revision=${revision}\\b`, 'g'))?.length).toBe(1);
+    });
+
+    it.each([
+      'window_id=1234 pid=567 snapshot_id=s00000009 ui_tree_revision=42 elements=2\n- [0] AXWindow\n',
+      '{"snapshot_id":"s00000009","ui_tree_revision":42}\n- [0] AXWindow\n',
+    ])('does not duplicate ui_tree_revision when the driver text already carries it: %s', (driverText) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: driverText }],
+          structuredContent: { snapshot_id: 's00000009', ui_tree_revision: 42, element_count: 2 },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.match(/ui_tree_revision["\s:=]+42\b/g)?.length).toBe(1);
+    });
+
+    it('does not duplicate ui_tree_revision when header survives truncation on large output', () => {
+      const result = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: `window_id=1234 pid=567 snapshot_id=s00000009 ui_tree_revision=42\n${Array(2000).fill('row').join('\n')}`,
+            },
+          ],
+          structuredContent: { snapshot_id: 's00000009', ui_tree_revision: 42 },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.split('\n').length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
+      expect(text.match(/\bui_tree_revision=42\b/g)?.length).toBe(1);
+    });
+
+    it('preserves ui_tree_revision in enrichment when large window text truncates it away', () => {
+      const result = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: `${Array(2000).fill('row').join('\n')}\nui_tree_revision=42`,
+            },
+          ],
+          structuredContent: { snapshot_id: 's00000009', ui_tree_revision: 42 },
+        },
+        'get_window_state',
+      );
+      const primary =
+        result.content[0] && 'text' in result.content[0] ? result.content[0].text : '';
+      const enriched =
+        result.content[1] && 'text' in result.content[1] ? result.content[1].text : '';
+      expect(primary).not.toContain('ui_tree_revision=42');
+      expect(enriched).toContain('ui_tree_revision=42');
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.split('\n').length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
+      expect(text.match(/\bui_tree_revision=42\b/g)?.length).toBe(1);
+    });
+
+    it.each([-1, 1.5, '42', null])('ignores invalid ui_tree_revision value %j', (badRevision) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'window_id=1 pid=2 snapshot_id=s1\n- [0] AXWindow\n' }],
+          structuredContent: { snapshot_id: 's1', ui_tree_revision: badRevision },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text).not.toContain('ui_tree_revision');
+    });
+
+    it('surfaces self_activation_suppressed=false once with a pause notice on launch_app', () => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Launched Notes (pid=42).' }],
+          structuredContent: { pid: 42, self_activation_suppressed: false },
+        },
+        'launch_app',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.match(/\bself_activation_suppressed=false\b/g)?.length).toBe(1);
+      expect(text).toContain('pause work in that app and notify the user');
+    });
+
+    it('surfaces self_activation_suppressed=true once without a focus-steal warning on launch_app', () => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Launched Notes (pid=42).' }],
+          structuredContent: { pid: 42, self_activation_suppressed: true },
+        },
+        'launch_app',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text.match(/\bself_activation_suppressed=true\b/g)?.length).toBe(1);
+      expect(text).not.toContain('took foreground focus');
+    });
+
+    it.each([
+      'Launched Notes (pid=42) self_activation_suppressed=false',
+      'Launched Notes (pid=42) self_activation_suppressed: false',
+      '{"pid":42,"self_activation_suppressed":false}',
+    ])('does not duplicate self_activation_suppressed when launch_app text already carries it: %s', (driverText) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: driverText }],
+          structuredContent: { pid: 42, self_activation_suppressed: false },
+        },
+        'launch_app',
+      );
+      expect(result.content).toEqual([{ type: 'text', text: driverText }]);
+    });
+
+    it.each([
+      undefined,
+      'false',
+      0,
+    ])('omits self_activation_suppressed when absent or invalid: %j', (value) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Launched Notes (pid=42).' }],
+          structuredContent:
+            value === undefined ? { pid: 42 } : { pid: 42, self_activation_suppressed: value },
+        },
+        'launch_app',
+      );
+      expect(result.content).toEqual([{ type: 'text', text: 'Launched Notes (pid=42).' }]);
+    });
+
+    it('keeps stale_revision uncertain when conflicting execution evidence is present', () => {
+      const result = toPiToolResult(
+        {
+          isError: true,
+          structuredContent: {
+            status: 'refused',
+            refusal: { code: 'stale_revision', message: 'changed' },
+            delivery: { delivered_count: 1 },
+          },
+        },
+        'click',
+      );
+      expect(result.details).not.toHaveProperty('status', 'refused');
+      expect(result.structuredContent?.error.code).toBe('driver_tool_failed');
+      expect(result.structuredContent?.error.message).toContain('execution outcome is unknown');
     });
 
     it('surfaces degraded_reason without guessing a foreground recovery', () => {
