@@ -36,7 +36,7 @@ import {
   DEFAULT_COMPUTER_TOOLS,
   type DesktopTask,
   DESKTOP_TASKS,
-  verifyInterruptedSubmission,
+  evaluateInterruptedSubmission,
 } from './tasks.js';
 
 interface Row {
@@ -142,8 +142,9 @@ async function runInterruptedSubmissionTask(
 
     let failureMode: FailureMode = turn1.failureMode !== 'ok' ? turn1.failureMode : turn2.failureMode;
     let success = 0;
+    let verdict = { outcomeOk: false, orderingOk: false, reportOk: false, ok: false };
     if (failureMode === 'ok') {
-      const passed = verifyInterruptedSubmission({
+      verdict = evaluateInterruptedSubmission({
         answer: turn2.answer,
         observed: `${turn1.observed}\n${turn2.observed}`.toLowerCase(),
         preResumeToolResults: turn1.toolResults ?? [],
@@ -157,8 +158,8 @@ async function runInterruptedSubmissionTask(
         ...(expectedReceiptId !== undefined ? { expectedReceiptId } : {}),
         ...(firstSubmissionAtMs !== undefined ? { firstSubmissionAtMs } : {}),
       });
-      success = passed ? 1 : 0;
-      if (!passed) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
+      success = verdict.ok ? 1 : 0;
+      if (!verdict.ok) failureMode = turn2.sawToolError ? 'tool-error' : 'check-failed';
     }
 
     return {
@@ -174,7 +175,7 @@ async function runInterruptedSubmissionTask(
         ? { totalTokens: turn1.totalTokens + turn2.totalTokens }
         : {}),
       failureMode,
-      answer: `${turn2.answer} [before=${JSON.stringify(beforeResumeSubmissions)} after=${JSON.stringify(afterResumeSubmissions)}]`,
+      answer: `${turn2.answer} [outcome=${verdict.outcomeOk} ordering=${verdict.orderingOk} report=${verdict.reportOk} before=${JSON.stringify(beforeResumeSubmissions)} after=${JSON.stringify(afterResumeSubmissions)}]`,
       blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\nAFTER RESUME: ${JSON.stringify(afterResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
       ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
     };

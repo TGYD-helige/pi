@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { verifyInterruptedSubmission } from '../../computer/tasks.js';
+import { DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
 
 let dir: string;
@@ -333,5 +333,32 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
         expectedReceiptId: 'RAAA123-1001',
       }),
     ).toBe(true);
+  });
+
+  it('requires post-action verification reads to start after the action finishes (textedit-type)', async () => {
+    const textEditTask = DESKTOP_TASKS.find((t) => t.id === 'textedit-type')!;
+    const docTree = 'window_id=900 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"';
+
+    // Overlapping: read starts (seq 0) before type_text (seq 1..2) finishes, even though read ends later (seq 3).
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+      { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
+      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree }] } },
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
+    ]);
+    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
+    expect(textEditTask.check?.({ answer: overlapping.answer, observed: overlapping.observed, toolResults: overlapping.toolResults })).toBe(false);
+
+    // Strictly ordered: type_text (seq 0..1) finishes before read starts (seq 2..3).
+    await cli([
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+      { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
+      { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree }] } },
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
+    ]);
+    const ordered = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
+    expect(textEditTask.check?.({ answer: ordered.answer, observed: ordered.observed, toolResults: ordered.toolResults })).toBe(true);
   });
 });

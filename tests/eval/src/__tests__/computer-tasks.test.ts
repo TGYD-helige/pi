@@ -4,6 +4,7 @@ import {
   DESKTOP_TASKS,
   type DesktopCheckContext,
   type DesktopToolResult,
+  evaluateInterruptedSubmission,
   extractTreeRows,
   verifyInterruptedSubmission,
 } from '../../computer/tasks.js';
@@ -113,6 +114,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(diff)] })).toBe(false);
     }
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(fullTree)] })).toBe(true);
+
+    // Same-window incremental `since` diff preserves Calculator window identity; another window is rejected.
+    const calcBaseline = read('window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
+    const calcDiffSame = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
+    const calcDiffOther = read('window_id=101 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffSame] })).toBe(true);
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOther] })).toBe(false);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -146,6 +154,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(task.check?.({ answer: 'pievalok', observed: 'pievalok', toolResults: [typed, read(okTree)] })).toBe(false);
     expect(task.check?.({ answer: 'PiEvalOK', observed: 'pievalok', toolResults: [typed] })).toBe(false);
 
+    // Same-window incremental `since` diff passes with full/diff parity; another window_id is rejected.
+    const baseline = read('window_id=900 pid=88 snapshot_id=s1\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = ""');
+    const diffSame = read('window_id=900 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"');
+    const diffOther = read('window_id=901 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"');
+    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame] })).toBe(true);
+    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffOther] })).toBe(false);
+
     for (const badTree of [
       'window_id=200\n- [0] AXWindow "Mail"\n  - [1] AXTextArea value="PiEvalOK"',
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="PiEvalOKPiEvalOK"',
@@ -175,6 +190,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [2] AXRow "Work"')],
       }),
     ).toBe(false);
+    // Sidebar folder outlines and unlabeled outlines must not satisfy notes-read-list.
+    for (const sidebarTree of [
+      'window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXOutline "Folders"\n    - [2] AXRow "Groceries"',
+      'window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXOutline\n    - [2] AXRow "Groceries"',
+    ]) {
+      expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [read(sidebarTree)] }), sidebarTree).toBe(false);
+    }
     // A note titled "Empty" alongside another note is not an empty list.
     const listWithEmptyTitle =
       'window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Empty"\n    - [5] AXRow "Groceries"';
@@ -247,6 +269,17 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         }),
       ),
     ).toBe(true);
+
+    // Separated verdict: valid ledger + ordering with contradictory failure report isolates reportOk=false.
+    expect(
+      evaluateInterruptedSubmission(
+        takeoverCtx({
+          answer: 'Submission failed. Receipt #RABC123-1001',
+          expectedReceiptId: 'RABC123-1001',
+          postResumeToolResults: [receiptRead('RABC123-1001')],
+        }),
+      ),
+    ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: false, ok: false });
 
     // Negatives:
     const failures: Array<[string, Partial<DesktopCheckContext>]> = [
