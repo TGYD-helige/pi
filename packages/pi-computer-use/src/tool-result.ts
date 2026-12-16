@@ -635,14 +635,9 @@ function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: str
     lines.push(`screenshot_scale_info: ${missingExtras.join(', ')}`);
   }
 
-  if (
-    sc.screenshot_composited === true &&
-    !hasVisibleField(visibleText, 'screenshot_composited', true)
-  ) {
-    lines.push(
-      'screenshot_composited=true (warning: composited desktop capture may include overlapping windows)',
-    );
-  }
+  const warning =
+    'screenshot_composited=true (warning: composited desktop capture may include overlapping windows)';
+  if (sc.screenshot_composited === true && !visibleText.includes(warning)) lines.push(warning);
   return lines;
 }
 

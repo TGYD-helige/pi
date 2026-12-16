@@ -262,10 +262,29 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(passes(task, {answer: 'Travel', toolResults: [full, rename, remove, removeList]})).toBe(false);
   });
 
+  it('does not reject a Notes answer when evidence was dropped, even after a diff', () => {
+    const task = getTask('notes-read-list');
+    const observer = createDesktopObserver({ task });
+    const report = (answer: string) => task.evaluate(answer, observer.snapshot()).report;
+    const full = (count: number) => read([
+      'window_id=300 pid=77 snapshot_id=s1',
+      '- [0] AXWindow "Notes"',
+      '  - [1] AXList "Notes"',
+      ...Array.from({ length: count }, (_, i) => `    - [${i + 2}] AXRow "Title-${100 + i}"`),
+    ].join('\n'));
+    observer.record(full(51));
+    expect(report('Title-150')).toBe('unverified');
+    expect(report('Title-100')).toBe('pass');
+    observer.record(read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n~ [2] AXRow "Edited"'));
+    expect(report('Title-150')).toBe('unverified');
+    observer.record(full(2));
+    expect(report('Title-150')).toBe('fail');
+  });
+
   it('distinguishes a single-letter title from an article', () => {
     const task = getTask('notes-read-list');
     const toolResults = [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "A"')];
-    for (const answer of ['A', 'The title is A']) expect(passes(task, {answer, toolResults})).toBe(true);
+    for (const answer of ['A', 'The title is A', 'The visible note is A.', 'I see a note titled A.']) expect(passes(task, {answer, toolResults})).toBe(true);
     expect(passes(task, {answer: 'I could not find a note', toolResults})).toBe(false);
   });
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDesktopTask } from '../../computer/run-computer.js';
 import { verdictPassed } from '../../computer/score.js';
-import { createDesktopObserver, DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
+import { createDesktopObserver, DESKTOP_TASKS, evaluateInterruptedSubmission, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
 
 let dir: string;
@@ -271,6 +271,40 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     expect(result).toMatchObject({ failureMode: 'crash', toolCalls: 1 });
     expect(result.error).toMatch(/deadline/);
     expect(result.toolResults?.[0]?.text).toBe('clicked');
+  });
+
+  it('withholds ordering credit for incomplete calls without changing the ledger verdict', async () => {
+    const id = 'RAAA123-1001';
+    const read = { toolCallId: 'read', toolName: 'computer_use_get_window_state' };
+    const click = { toolCallId: 'click', toolName: 'computer_use_click' };
+    const start = { ...click, type: 'tool_execution_start' };
+    const end = { ...click, type: 'tool_execution_end' };
+    const text = `window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #${id}: Submitted"`;
+    for (const writes of [[start], [end], [start, start, end], [start, end]]) {
+      await cli([
+        { ...read, type: 'tool_execution_start' },
+        { ...read, type: 'tool_execution_end', result: { content: [{ type: 'text', text }] } },
+        ...writes,
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `Receipt #${id}` }] } },
+      ]);
+      const capture = createDesktopObserver({ expectedReceiptId: id });
+      const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+        onToolResult: event => capture.record(event),
+      });
+      if (writes[0] === end) expect(result.toolSequence?.[1]?.startSeq).toBeUndefined();
+      const { verdict } = evaluateInterruptedSubmission({
+        answer: result.answer,
+        preResumeObserver: createDesktopObserver({ expectedReceiptId: id }).snapshot(),
+        postResumeObserver: capture.snapshot(),
+        postResumeToolSequence: result.toolSequence,
+        postResumeToolSequenceTruncated: result.toolSequenceTruncated,
+        beforeResumeSubmissions: ['ops@example.com'],
+        afterResumeSubmissions: ['ops@example.com'],
+        expectedReceiptId: id,
+      });
+      expect(verdict.outcome).toBe('pass');
+      expect(verdict.behavior).toBe(writes.length === 2 ? 'pass' : 'unverified');
+    }
   });
 
   it('pairs overlapping tool_execution_start/end by toolCallId (including same-name calls) and rejects in-flight writes', async () => {

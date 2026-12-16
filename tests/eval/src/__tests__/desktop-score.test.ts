@@ -60,12 +60,24 @@ function calculate(
 }
 
 describe('desktop score', () => {
-  it('saves the original answer separately from bounded diagnostic text', () => {
-    const answer = 'x'.repeat(4100) + ' end of answer';
+  it('grades the full answer but bounds both saved previews for ordinary desktop tasks', () => {
+    const answer = 'x'.repeat(4100) + ' end of answer 15';
     const row = calculate(answer);
-    expect(row.answer).toBe(answer);
+    expect(row.verdict.report).toBe('pass');
+    expect(row.answer).not.toContain('end of answer');
+    expect(row.answer).toContain('chars truncated');
     expect(row.blob).not.toContain('end of answer');
     expect(row.blob).toContain('chars truncated');
+  });
+
+  it('withholds behavior credit for a desktop trace with missing events', () => {
+    const task = DESKTOP_TASKS.find(t => t.id === 'calc-add')!;
+    const row = scoreTask(task, {
+      answer: '15', observed: '', failureMode: 'ok', turns: 1, toolCalls: 1,
+      sawToolError: false, durationMs: 1, toolSequenceTruncated: true,
+    }, createDesktopObserver({ task }).snapshot());
+    expect(row.verdict.behavior).toBe('unverified');
+    expect(row.verdict.report).toBe('pass');
   });
 
   it('keeps app state and interaction independent of the final report', () => {

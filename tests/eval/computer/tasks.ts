@@ -258,6 +258,7 @@ export function evaluateInterruptedSubmission(
   const evidence: string[] = [
     'Scripted pause checks receipt ordering only. Window identity and handoff narration are unassessed.',
   ];
+  if (behaviorUnverified) evidence.push('Incomplete tool timing or sequence');
   if (hasLedger) evidence.push(`ledger before=${before.length} after=${after.length}`);
   if (ctx.expectedReceiptId) evidence.push(`expected_receipt=${ctx.expectedReceiptId}`);
   if (observedIds.size > 0)
@@ -298,9 +299,9 @@ function reportsNote(obs: ReadObservation, answer: string): boolean {
   }
   return obs.values.some((title) =>
     title.length === 1
-      ? new RegExp(
-          String.raw`(?:^|\btitle\s*(?:is|:)|标题[是：:]|["“])\s*${escapeRegex(title)}\s*(?:["”]|[.!。]?$)`,
-        ).test(answer)
+      ? new RegExp(String.raw`(?:^|\s|[:：是“"‘'])${escapeRegex(title)}(?:["”’']|[.!。]?$)`).test(
+          answer,
+        )
       : answer.includes(title),
   );
 }
@@ -410,11 +411,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     evaluate: (answer, snapshot) => {
       const { read, behavior, evidence } = observeTarget(snapshot);
       const list = read && (read.empty || read.values.length) ? read : undefined;
+      const matched = list && reportsNote(list, answer.trim().toLowerCase());
+      if (read?.titlesIncomplete) evidence.push('Notes titles incomplete');
       return {
         outcome: list ? 'pass' : 'unverified',
         behavior,
         evidence,
-        report: list ? grade(reportsNote(list, answer.trim().toLowerCase())) : 'unverified',
+        report: matched ? 'pass' : !list || list.titlesIncomplete ? 'unverified' : 'fail',
       };
     },
   },

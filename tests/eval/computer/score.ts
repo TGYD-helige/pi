@@ -28,6 +28,10 @@ export function scoreTask(
   observerState: DesktopObserverSnapshot,
 ): Row {
   const verdict = task.evaluate(drive.answer, observerState);
+  if (drive.toolSequenceTruncated) {
+    verdict.behavior = 'unverified';
+    verdict.evidence.push('Incomplete tool sequence');
+  }
   if (drive.failureMode !== 'ok') {
     verdict.report = 'unverified';
     verdict.evidence.push(`run=${drive.failureMode}`);
@@ -41,6 +45,7 @@ export function scoreTask(
         ? 'tool-error'
         : 'check-failed';
 
+  const answer = answerPreview(drive.answer);
   return {
     task: task.id,
     question: task.instruction,
@@ -53,8 +58,8 @@ export function scoreTask(
     durationMs: drive.durationMs,
     ...(drive.totalTokens !== undefined ? { totalTokens: drive.totalTokens } : {}),
     failureMode,
-    answer: drive.answer,
-    blob: `FINAL ANSWER: ${answerPreview(drive.answer)}\n\nOBSERVED:\n${drive.observed}`,
+    answer,
+    blob: `FINAL ANSWER: ${answer}\n\nOBSERVED:\n${drive.observed}`,
     ...(drive.error ? { error: drive.error } : {}),
   };
 }

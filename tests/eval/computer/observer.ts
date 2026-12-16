@@ -20,6 +20,7 @@ export interface ReadObservation {
   endSeq?: number;
   values: readonly string[];
   empty?: boolean;
+  titlesIncomplete?: boolean;
   invalidated: boolean;
 }
 
@@ -310,6 +311,7 @@ interface WindowState {
   ids: Set<string>;
   items: Set<string>;
   titles: Map<string, string[]>;
+  titlesIncomplete?: boolean;
   parents: Map<string, string>;
 }
 
@@ -347,6 +349,7 @@ function projectControl(
 
 function controlValues(control: DesktopTask['control'], rows: string[], state: WindowState) {
   if (control === 'list') {
+    const limit = 50;
     const transient: string[] = [];
     let empty = false;
     for (const row of rows) {
@@ -360,13 +363,21 @@ function controlValues(control: DesktopTask['control'], rows: string[], state: W
       )
         empty = true;
       for (const title of extractQuotedValues(row)) {
-        if (!title || title.length > 120 || /^(?:notes|备忘录|search|搜索)$/i.test(title)) continue;
-        if (titles.length < 50) titles.push(title.toLowerCase());
+        if (!title || /^(?:notes|备忘录|search|搜索)$/i.test(title)) continue;
+        if (title.length > 120 || titles.length >= limit) state.titlesIncomplete = true;
+        else titles.push(title.toLowerCase());
       }
-      if (id && titles.length && state.titles.size < 50) state.titles.set(id, titles);
+      if (id && titles.length) {
+        if (state.titles.size >= limit) state.titlesIncomplete = true;
+        else state.titles.set(id, titles);
+      }
     }
-    const values = [...transient, ...Array.from(state.titles.values()).flat()].slice(0, 50);
-    return { values, empty };
+    const values = [...transient, ...Array.from(state.titles.values()).flat()];
+    return {
+      values: values.slice(0, limit),
+      empty,
+      titlesIncomplete: state.titlesIncomplete || values.length > limit,
+    };
   }
   const values = rows
     .slice(0, 8)
@@ -487,6 +498,7 @@ export function createDesktopObserver(
         state.ids.clear();
         state.items.clear();
         state.titles.clear();
+        state.titlesIncomplete = false;
         state.parents.clear();
       } else if (diff) {
         const removed = new Set<string>();

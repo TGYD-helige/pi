@@ -1448,12 +1448,17 @@ describe('toPiToolResult', () => {
       );
     });
 
-    it('does not duplicate screenshot dimensions or screenshot_composited when already in text', () => {
-      const driverText =
-        'desktop screenshot 1280x720 px screenshot_composited=true capture_id=capture-999';
+    it.each([
+      'get_window_state',
+      'get_desktop_state',
+    ])('keeps the overlap warning despite a bare flag in %s', (tool) => {
+      const text =
+        tool === 'get_window_state'
+          ? '- [7] AXStaticText "screenshot_composited=true"'
+          : 'desktop screenshot 1280x720 px screenshot_composited=true capture_id=capture-999';
       const result = toPiToolResult(
         {
-          content: [{ type: 'text', text: driverText }],
+          content: [{ type: 'text', text }],
           structuredContent: {
             capture_id: 'capture-999',
             screenshot_width: 1280,
@@ -1461,9 +1466,17 @@ describe('toPiToolResult', () => {
             screenshot_composited: true,
           },
         },
-        'get_desktop_state',
+        tool,
       );
-      expect(result.content).toEqual([{ type: 'text', text: driverText }]);
+      expect(result.content[0]).toEqual({ type: 'text', text });
+      expect(result.content[1]).toMatchObject({
+        text: expect.stringContaining('overlapping windows'),
+      });
+      if (tool === 'get_desktop_state')
+        expect(result.content[1]).toEqual({
+          type: 'text',
+          text: expect.not.stringContaining('screenshot_dimensions'),
+        });
     });
 
     it('ignores invalid screenshot dimensions and false screenshot_composited', () => {
