@@ -144,6 +144,49 @@ console.log(JSON.stringify({type: 'message_end', message: {role:'assistant',cont
     expect(result.answer).toBe(answer);
   });
 
+  it('grades complete tool results beyond the aggregate diagnostic budget', async () => {
+    await writeFile(path.join(dir, 'pi'), `#!/usr/bin/env node
+const emit = event => console.log(JSON.stringify(event));
+const messages = [];
+for (let i = 0; i < 4; i++) {
+  const tool = { toolName: 'computer_use_get_window_state', toolCallId: String(i) };
+  const content = [{ type: 'image', data: 'x'.repeat(2400000) }, { type: 'text', text: 'state ' + i }];
+  emit({ ...tool, type: 'tool_execution_start', args: { window_id: 42 } });
+  emit({ ...tool, type: 'tool_execution_end', result: { content, details: { snapshot: i } } });
+  const message = { role: 'toolResult', content };
+  messages.push(message);
+  emit({ type: 'message_end', message });
+}
+emit({ type: 'agent_end', messages });
+emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'receipt' }] } });
+`, { mode: 0o700 });
+    const seen: unknown[] = [];
+    const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: ev => seen.push([
+        ev.args?.window_id, ev.result?.details, ev.text, ev.result?.content?.[0]?.data?.length,
+      ]),
+    });
+    expect(result).toMatchObject({ failureMode: 'ok', answer: 'receipt', toolCalls: 4 });
+    expect(seen).toEqual([0, 1, 2, 3].map(i => [42, { snapshot: i }, 'state ' + i, 2400000]));
+    expect(result.observed).toContain('state 3');
+    expect(JSON.stringify(result).length).toBeLessThan(4000);
+  });
+
+  it('bounds even image frames before parsing', async () => {
+    await writeFile(path.join(dir, 'pi'), `#!/usr/bin/env node
+const content = [{ type: 'image', data: 'x'.repeat(8 * 1024 * 1024) }];
+console.log(JSON.stringify({ type: 'tool_execution_end', result: { content } }));
+`, { mode: 0o700 });
+    const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
+    expect(result).toMatchObject({ failureMode: 'crash', error: 'Pi event exceeded evaluation limit' });
+  });
+
+  it('still rejects an oversized individual event', async () => {
+    await cli([{ type: 'tool_execution_end', result: { content: [{ type: 'text', text: 'x'.repeat(2000001) }] } }]);
+    const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
+    expect(result).toMatchObject({ failureMode: 'crash', error: 'Pi event exceeded evaluation limit' });
+  });
+
   it('scores only the last answer and collects usage across turns', async () => {
     await cli([
       { type: 'turn_start' },

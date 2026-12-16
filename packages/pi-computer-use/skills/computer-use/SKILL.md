@@ -9,7 +9,7 @@ Use `computer_use_*` tools (prefix omitted below). Prefer direct files, APIs, CL
 
 ## Choose a route
 
-Discover deferred tools in the default `core` profile with host tool search or, if unavailable, `computer_use_tools({group:"…"})`. Users can run `/computer-use-tools <group>`. Check the installed schema before use. Activation grants no permissions. For unfamiliar procedures discover `diagnostics` and call `get_guide({topic:"…"})`.
+Discover deferred tools in the default `core` profile with host tool search or, if unavailable, `computer_use_tools({group:"…"})`. Users can run `/computer-use-tools <group>`. Check the installed schema before use. Activation grants no permissions. Before any guide lookup, discover `diagnostics` to load `get_guide({topic:"…"})`.
 
 - Discover `window` for `list_windows` and `invoke_menu`. Consult the `menus` guide for unclear shortcuts or traversal.
 - Use `set_value` for supported whole-field replacement, `type_text` for insertion at the caret or selection, and `press_key` or `hotkey` for keys. Verify the application consumed the edit and any required commit, especially in Electron or web fields.
@@ -27,10 +27,10 @@ Discover deferred tools in the default `core` profile with host tool search or, 
    - Verify with `get_window_state({pid, window_id, include_screenshot:false, since:"latest"})`.
 
    Keep `query`, `max_depth` and `max_elements` identical, including omissions. The Driver already returns a full read on fallback (`since_status`). Omit `since` if a diff lacks the next target.
-3. After every snapshot, including diffs, use fresh `element_token` values or `<snapshot_id>:<row>` with the native row ID, never a filtered position. Pass the latest `ui_tree_revision` to supported actions. On stale tokens or `stale_revision`, refresh the exact window and reselect before acting.
+3. After every snapshot, including diffs, use fresh `element_token` values. For snapshot `s12` and native row 34, the token is `s12:34`. Never use a filtered position. Pass the latest `ui_tree_revision` to supported actions. On stale tokens or `stale_revision`, refresh the exact window and reselect before acting.
 4. Missing controls remain unknown even with `truncated=false`. Adjust query or depth for incomplete trees, or check visually. For virtual lists, scroll the actual container by token or verified coordinates in small steps. Refresh tokens each time. Stop searching once the target is identified, the viewport stalls, the list ends or the step/time budget expires and report unresolved targets. Match repeated actions to surrounding record labels. Inspect new menus, sheets, alerts and their owner, since save panels may have a separate PID.
 5. Inspect checked or selected state before toggling. Skip satisfied controls, clarify mixed or unreadable states, otherwise click once and verify. Read and click can race. Serialize writes, pause on conflicting edits, coordinate a handoff and recompute from fresh state.
-6. Batch only predictable targets using observed role/name selectors. Split at layout changes and inspect again. Batches are not atomic. Check `steps`, `executed`, `failed_step` and final state. A failed predicate can follow a successful action. Resume only unfinished authorized steps.
+6. For predictable edits, use `run_steps` with observed role/name selectors, `wait_for`, `expect` and `observe`. Split at layout changes and inspect again. Batches are not atomic. Check `steps`, `executed`, `failed_step` and final state. A failed predicate can follow a successful action. Resume only unfinished authorized steps.
 7. Verify the requested outcome. Reading an input value cannot prove save, persistence or submission. Check `effect`, `delivery`, `escalation`, `evidence`, `hint` and `next_call`. After timeout, interruption or lost response, inspect live state before retrying or changing routes. If applied, move on. If unknown, stop and report uncertainty. Only after confirming no effect, recheck target and authorization and act once.
 
 ## Share control safely
@@ -44,7 +44,7 @@ Assume the user is active. Treat their active windows, including chat, as read-o
 
 Pause that app and notify the user immediately on unexpected focus (including `self_activation_suppressed:false` on launch) or a blocking menu/dialog. For `screen_locked`, ask the user to unlock before foreground input.
 
-On takeover, minimization or interruption, pause that window immediately. Report completed, pending and uncertain steps. Continue only independent safe work. Resume only on explicit instruction, then call `get_window_state` first and resolve uncertain effects as above. Respect closures, reversals and refusals. Never issue Copy, Cut, Undo or Redo shortcuts or menu commands. Reverse only your own edits directly.
+On takeover, minimization or interruption, pause that window immediately. Report completed, pending and uncertain steps. Continue only independent safe work. Resume only on explicit instruction, then call `get_window_state` first. Verify submission against a receipt or saved record. A form staying open or disappearing proves neither success nor failure. If the action took effect, skip it. If still unknown, stop and report uncertainty. Only if confirmed unapplied, recheck target and permission and act once. Respect closures, reversals and refusals. Never issue Copy, Cut, Undo or Redo shortcuts or menu commands. Reverse only your own edits directly.
 
 ## Authorization and privacy
 

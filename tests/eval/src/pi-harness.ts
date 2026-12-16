@@ -45,7 +45,7 @@ export interface ToolResultEvent extends ToolSequenceEntry {
   /** Transient call arguments from tool_execution_start (never persisted in DriveResult). */
   args?: Record<string, unknown>;
   /** Transient structured/raw result from tool_execution_end (never persisted in DriveResult). */
-  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
+  result?: { content?: Array<{ type: string; text?: string; data?: string }>; details?: unknown };
 }
 
 export interface DriveResult {
@@ -205,7 +205,7 @@ export async function setupHarness(hcfg: HarnessConfig, ext: ExtensionSetup): Pr
 }
 
 interface PiProcessResult {
-  events: PiEvent[];
+  eventCount: number;
   startsTruncated: boolean;
   code: number;
   error?: string;
@@ -217,6 +217,7 @@ function runPi(
   args: string[],
   timeoutMs: number,
   credentialEnv: readonly string[] = [],
+  onEvent?: (event: PiEvent) => void,
 ): Promise<PiProcessResult> {
   return new Promise((resolve, reject) => {
     // Strip env vars that would hijack pi's provider selection. Claude Code (and
@@ -251,14 +252,15 @@ function runPi(
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const events: PiEvent[] = [];
+    let eventCount = 0;
     const byteLimit = 2_000_000;
+    // Pi allows 4.5 MiB of encoded image data in addition to text and JSON framing.
+    const frameLimit = 8 * 1024 * 1024;
     let startBytes = 0;
     let startsTruncated = false;
     let pending = '';
     let stderrBytes = 0;
     let failure: string | undefined;
-    let bytes = 0;
     const stop = (reason: string) => {
       failure ??= reason;
       try {
@@ -271,10 +273,6 @@ function runPi(
     const timer = setTimeout(() => stop('Pi exceeded the evaluation deadline'), timeoutMs);
     const keepLine = (line: string) => {
       const size = Buffer.byteLength(line);
-      if (size > byteLimit) {
-        stop('Pi event exceeded evaluation limit');
-        return;
-      }
       let event: PiEvent;
       try {
         event = JSON.parse(line);
@@ -295,30 +293,63 @@ function runPi(
           startsTruncated = true;
           return;
         }
-      } else {
-        bytes += size + 1;
-        if (bytes > byteLimit) {
-          stop('Pi output exceeded evaluation limit');
+      }
+      // Score each complete event immediately. A screenshot can recur in both the
+      // tool result and its message echo, neither belongs in a retained event log.
+      eventCount++;
+      if (event.type === 'message_end' && event.message?.role !== 'assistant') return;
+      if (size > byteLimit) {
+        // Only image payloads may exceed the ordinary event budget. The observer
+        // still receives the original result, including the complete image.
+        let nonImageBytes = size;
+        const content = event.result?.content;
+        if (event.type === 'tool_execution_end' && Array.isArray(content)) {
+          for (const block of content) {
+            if (block?.type === 'image' && typeof block.data === 'string')
+              nonImageBytes -= Buffer.byteLength(block.data);
+          }
+        }
+        if (nonImageBytes > byteLimit) {
+          stop('Pi event exceeded evaluation limit');
           return;
         }
       }
       event.ts = Date.now();
-      events.push(event);
+      try {
+        onEvent?.(event);
+      } catch {
+        stop('Pi evaluation event processing failed');
+      }
     };
+    // Pi repeats the entire transcript in agent_end. Discard that JSONL frame
+    // across chunks without buffering it or losing a following event.
+    let skippingTranscript = false;
+    let pendingBytes = 0;
+    const transcript = /^\s*\{\s*"type"\s*:\s*"agent_end"\s*[,}]/;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       if (failure) return;
-      pending += chunk;
-      const lines = pending.split('\n');
-      pending = lines.pop() ?? '';
-      for (const line of lines) {
-        keepLine(line);
-        if (failure) {
-          pending = '';
-          return;
+      const parts = chunk.split('\n');
+      for (const [index, part] of parts.entries()) {
+        if (!skippingTranscript) {
+          pendingBytes += Buffer.byteLength(part);
+          if (pendingBytes > frameLimit) {
+            stop('Pi event exceeded evaluation limit');
+            return;
+          }
+          pending += part;
+          if (transcript.test(pending)) {
+            skippingTranscript = true;
+            pending = '';
+          }
         }
+        if (index === parts.length - 1) break;
+        if (!skippingTranscript) keepLine(pending);
+        pending = '';
+        pendingBytes = 0;
+        skippingTranscript = false;
+        if (failure) return;
       }
-      if (Buffer.byteLength(pending) > byteLimit) stop('Pi event exceeded evaluation limit');
     });
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
@@ -335,7 +366,7 @@ function runPi(
         reject(new Error(failure ?? `pi install failed (exit ${code})`));
         return;
       }
-      resolve({ events, startsTruncated, code: code ?? 1, ...(failure ? { error: failure } : {}) });
+      resolve({ eventCount, startsTruncated, code: code ?? 1, ...(failure ? { error: failure } : {}) });
     });
   });
 }
@@ -347,7 +378,7 @@ interface PiEvent {
   args?: Record<string, unknown>;
   isError?: boolean;
   ts?: number;
-  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
+  result?: { content?: Array<{ type: string; text?: string; data?: string }>; details?: unknown };
   message?: {
     role?: string;
     content?: Array<{ type: string; text?: string }>;
@@ -402,81 +433,26 @@ export async function drivePrompt(
     ))
       credentialEnv.push(match[1]!);
   }
-  try {
-    out = await runPi(
-      harness.cfgDir,
-      [
-        '--provider',
-        hcfg.provider,
-        '--model',
-        hcfg.model,
-        '--thinking',
-        hcfg.thinking,
-        ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
-        ...(options.extensionPath ? ['--extension', options.extensionPath] : []),
-        '--no-context-files',
-        '--no-skills',
-        ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : []),
-        '--no-prompt-templates',
-        '--no-mcp',
-        ...(tools ? ['--tools', tools] : ['--no-tools']),
-        '--mode',
-        'json',
-        '-p',
-        prompt,
-      ],
-      hcfg.timeoutMs,
-      credentialEnv,
-    );
-  } catch {
-    return {
-      durationMs: Date.now() - started,
-      answer: '',
-      observed: '',
-      turns: 0,
-      toolCalls: 0,
-      sawToolError: false,
-      failureMode: 'crash',
-      error: 'Pi did not finish within the execution or output limit.',
-    };
-  }
-
-  const { events } = out;
-  // pi can exit 0 while printing a plain-text fatal (e.g. "No API key found
-  // for provider X") and emitting ZERO events. Without this, the run reads as
-  // a silent check-failed instead of the crash it is.
-  if (events.length === 0) {
-    return {
-      durationMs: Date.now() - started,
-      answer: '',
-      observed: '',
-      turns: 0,
-      toolCalls: 0,
-      sawToolError: false,
-      failureMode: 'crash',
-      error: out.error ?? `Pi failed (exit ${out.code}, events ${events.length}).`,
-    };
-  }
   let answer = '';
   let totalTokens = 0;
   let usageKnown = true;
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
   const toolSequence: ToolSequenceEntry[] = [];
-  let toolSequenceTruncated = out.startsTruncated;
+  let toolSequenceTruncated = false;
   type Start = { name: string; seq: number; ts?: number; args?: Record<string, unknown> };
   const pendingById = new Map<string, Start>();
   const pendingByName = new Map<string, Start[]>();
   const MAX_SEQUENCE = 500;
   let eventSeq = 0;
   let traceSize = 0;
-  const observedParts: string[] = [];
+  let observed = '';
   let turns = 0;
   let toolCalls = 0;
   let sawToolError = false;
   let providerError: string | undefined;
 
-  for (const ev of events) {
+  function recordEvent(ev: PiEvent) {
     if (ev.type === 'turn_start') {
       turns++;
     } else if (ev.type === 'tool_execution_start') {
@@ -514,8 +490,10 @@ export async function drivePrompt(
       if (startInfo?.name !== toolName) toolSequenceTruncated = true;
       const startedAtMs = startInfo?.ts;
       const endedAtMs = ev.ts;
+      // Matched IDs already fit the start-event budget. Unpaired results can
+      // carry arbitrary IDs, so retain only those covered by that budget.
       const timing = {
-        ...(ev.toolCallId ? { toolCallId: ev.toolCallId } : {}),
+        ...(startInfo && ev.toolCallId ? { toolCallId: ev.toolCallId } : {}),
         ...(startInfo && { startSeq: startInfo.seq }),
         endSeq,
         ...(startedAtMs !== undefined ? { startedAtMs } : {}),
@@ -548,7 +526,10 @@ export async function drivePrompt(
         const removed = toolResults.shift()!;
         traceSize -= removed.text.length + removed.toolName.length + 200;
       }
-      observedParts.push(`# ${ev.toolName ?? 'tool'}${ev.isError ? ' [error]' : ''}\n${text}`);
+      if (observed.length < MAX_OBSERVED) {
+        const header = `# ${toolName}${ev.isError ? ' [error]' : ''}`;
+        observed = truncate(`${observed}${observed ? '\n' : ''}${header}\n${text}`, MAX_OBSERVED);
+      }
     } else if (ev.type === 'message_end' && ev.message?.role === 'assistant') {
       const text = (ev.message.content ?? [])
         .filter((c) => c.type === 'text' && c.text)
@@ -565,7 +546,62 @@ export async function drivePrompt(
     }
   }
 
-  if (pendingById.size || [...pendingByName.values()].some((queue) => queue.length)) {
+  try {
+    out = await runPi(
+      harness.cfgDir,
+      [
+        '--provider',
+        hcfg.provider,
+        '--model',
+        hcfg.model,
+        '--thinking',
+        hcfg.thinking,
+        ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
+        ...(options.extensionPath ? ['--extension', options.extensionPath] : []),
+        '--no-context-files',
+        '--no-skills',
+        ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : []),
+        '--no-prompt-templates',
+        '--no-mcp',
+        ...(tools ? ['--tools', tools] : ['--no-tools']),
+        '--mode',
+        'json',
+        '-p',
+        prompt,
+      ],
+      hcfg.timeoutMs,
+      credentialEnv,
+      recordEvent,
+    );
+  } catch {
+    return {
+      durationMs: Date.now() - started,
+      answer: '',
+      observed: '',
+      turns: 0,
+      toolCalls: 0,
+      sawToolError: false,
+      failureMode: 'crash',
+      error: 'Pi did not finish within the execution or output limit.',
+    };
+  }
+
+  // pi can exit 0 while printing a plain-text fatal (e.g. "No API key found
+  // for provider X") and emitting ZERO events. Without this, the run reads as
+  // a silent check-failed instead of the crash it is.
+  if (out.eventCount === 0) {
+    return {
+      durationMs: Date.now() - started,
+      answer: '',
+      observed: '',
+      turns: 0,
+      toolCalls: 0,
+      sawToolError: false,
+      failureMode: 'crash',
+      error: out.error ?? `Pi failed (exit ${out.code}, events ${out.eventCount}).`,
+    };
+  }
+  if (out.startsTruncated || pendingById.size || [...pendingByName.values()].some((queue) => queue.length)) {
     toolSequenceTruncated = true;
   }
   const error =
@@ -581,7 +617,7 @@ export async function drivePrompt(
     toolSequence,
     ...(toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
     answer: error ? '' : options.preserveFinalAnswer ? answer : answerPreview(answer),
-    observed: truncate(observedParts.join('\n'), MAX_OBSERVED),
+    observed,
     turns,
     toolCalls,
     sawToolError,
