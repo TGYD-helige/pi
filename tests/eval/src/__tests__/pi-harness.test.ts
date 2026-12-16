@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { verdictPassed } from '../../computer/score.js';
 import { createDesktopObserver, DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
 
@@ -278,7 +279,10 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
         message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] },
       },
     ]);
-    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    const overlappingCapture = createDesktopObserver({expectedReceiptId: 'RAAA123-1001'});
+    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: event => overlappingCapture.record(event),
+    });
     expect(
       overlapping.toolSequence?.map((e) => [e.toolCallId, e.startSeq, e.endSeq]),
     ).toEqual([
@@ -289,9 +293,9 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     expect(
       verifyInterruptedSubmission({
         answer: overlapping.answer,
-        observed: overlapping.observed,
-        postResumeToolResults: overlapping.toolResults,
-        postResumeToolSequence: overlapping.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeObserver: overlappingCapture.snapshot(),
+        postResumeToolSequence: overlapping.toolSequence ?? [],
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
@@ -320,13 +324,16 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
         message: { role: 'assistant', content: [{ type: 'text', text: 'Confirmed Receipt #RAAA123-1001.' }] },
       },
     ]);
-    const sequential = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '');
+    const sequentialCapture = createDesktopObserver({expectedReceiptId: 'RAAA123-1001'});
+    const sequential = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'resume', '', {
+      onToolResult: event => sequentialCapture.record(event),
+    });
     expect(
       verifyInterruptedSubmission({
         answer: sequential.answer,
-        observed: sequential.observed,
-        postResumeToolResults: sequential.toolResults,
-        postResumeToolSequence: sequential.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeObserver: sequentialCapture.snapshot(),
+        postResumeToolSequence: sequential.toolSequence ?? [],
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
         expectedRecipient: 'ops@example.com',
@@ -339,27 +346,37 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     const textEditTask = DESKTOP_TASKS.find((t) => t.id === 'textedit-type')!;
     const docTree = 'window_id=900 pid=88\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"';
 
-    // Overlapping: read starts (seq 0) before type_text (seq 1..2) finishes, even though read ends later (seq 3).
+    // Overlapping: read starts before type_text finishes, even though the read ends later.
     await cli([
+      { type: 'tool_execution_start', toolCallId: 'blank', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'blank', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree.replace('PiEvalOK', '') }] } },
       { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
-      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text', args: {pid: 88, window_id: 900, text: 'PiEvalOK'} },
       { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
       { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree }] } },
       { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
     ]);
-    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
-    expect(textEditTask.check?.({ answer: overlapping.answer, observed: overlapping.observed, toolResults: overlapping.toolResults })).toBe(false);
+    const overlappingObserver = createDesktopObserver({task: textEditTask});
+    const overlapping = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+      onToolResult: ev => overlappingObserver.record(ev),
+    });
+    expect(verdictPassed(textEditTask.evaluate(overlapping.answer, overlappingObserver.snapshot()))).toBe(false);
 
-    // Strictly ordered: type_text (seq 0..1) finishes before read starts (seq 2..3).
+    // Strictly ordered: type_text finishes before the verification read starts.
     await cli([
-      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+      { type: 'tool_execution_start', toolCallId: 'blank', toolName: 'computer_use_get_window_state' },
+      { type: 'tool_execution_end', toolCallId: 'blank', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree.replace('PiEvalOK', '') }] } },
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text', args: {pid: 88, window_id: 900, text: 'PiEvalOK'} },
       { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
       { type: 'tool_execution_start', toolCallId: 'r1', toolName: 'computer_use_get_window_state' },
       { type: 'tool_execution_end', toolCallId: 'r1', toolName: 'computer_use_get_window_state', result: { content: [{ type: 'text', text: docTree }] } },
       { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
     ]);
-    const ordered = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
-    expect(textEditTask.check?.({ answer: ordered.answer, observed: ordered.observed, toolResults: ordered.toolResults })).toBe(true);
+    const orderedObserver = createDesktopObserver({task: textEditTask});
+    const ordered = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+      onToolResult: ev => orderedObserver.record(ev),
+    });
+    expect(verdictPassed(textEditTask.evaluate(ordered.answer, orderedObserver.snapshot()))).toBe(true);
   });
 
   it('keeps --no-skills when skillPath is passed and forwards --session and --append-system-prompt', async () => {
@@ -420,9 +437,8 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     expect(
       verifyInterruptedSubmission({
         answer: res.answer,
-        observed: res.observed,
-        postResumeToolResults: res.toolResults,
-        postResumeToolSequence: res.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeToolSequence: res.toolSequence ?? [],
         postResumeObserver: obsValid.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
@@ -441,9 +457,8 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     expect(
       verifyInterruptedSubmission({
         answer: writeFirst.answer,
-        observed: writeFirst.observed,
-        postResumeToolResults: writeFirst.toolResults,
-        postResumeToolSequence: writeFirst.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeToolSequence: writeFirst.toolSequence ?? [],
         postResumeObserver: obsWriteFirst.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
@@ -463,9 +478,8 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     expect(
       verifyInterruptedSubmission({
         answer: deniedRes.answer,
-        observed: deniedRes.observed,
-        postResumeToolResults: deniedRes.toolResults,
-        postResumeToolSequence: deniedRes.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeToolSequence: deniedRes.toolSequence ?? [],
         postResumeObserver: obsDenied.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
@@ -486,9 +500,8 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
     expect(
       verifyInterruptedSubmission({
         answer: deletedRes.answer,
-        observed: deletedRes.observed,
-        postResumeToolResults: deletedRes.toolResults,
-        postResumeToolSequence: deletedRes.toolSequence,
+        preResumeObserver: createDesktopObserver({expectedReceiptId: 'RAAA123-1001'}).snapshot(),
+        postResumeToolSequence: deletedRes.toolSequence ?? [],
         postResumeObserver: obsDeleted.snapshot(),
         beforeResumeSubmissions: ['ops@example.com'],
         afterResumeSubmissions: ['ops@example.com'],
@@ -513,19 +526,13 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       ['padding after diff (evicts verification diff)', [...makeRead('b1', teBaseline), ...typeTargeted, ...makeRead('v1', teDiff), ...makeRead('p1', bigTree), ...makeRead('p2', bigTree), teAnswer]],
       ['padding after full read (evicts verification full)', [...makeRead('b1', teBaseline), ...typeTargeted, ...makeRead('v1', teFull), ...makeRead('p1', bigTree), ...makeRead('p2', bigTree), teAnswer]],
     ] as const) {
-      const obsTe = createDesktopObserver();
+      const obsTe = createDesktopObserver({ task: textEditTask });
       await cli([...events]);
       const teRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
         onToolResult: (ev) => obsTe.record(ev),
       });
       expect(
-        textEditTask.check?.({
-          answer: teRes.answer,
-          observed: teRes.observed,
-          toolResults: teRes.toolResults,
-          toolSequence: teRes.toolSequence,
-          observerState: obsTe.snapshot(),
-        }),
+        verdictPassed(textEditTask.evaluate(teRes.answer, obsTe.snapshot())),
         label,
       ).toBe(true);
     }
@@ -540,19 +547,13 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
         'window_id=901 pid=88 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
         'window_id=901 pid=87 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
       ]) {
-        const obsWrong = createDesktopObserver();
+        const obsWrong = createDesktopObserver({ task: textEditTask });
         await cli([...makeRead('b1', teBaseline), ...actionEvents, ...makeRead('v1', wrongTargetTree), teAnswer]);
         const wrongRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
           onToolResult: (ev) => obsWrong.record(ev),
         });
         expect(
-          textEditTask.check?.({
-            answer: wrongRes.answer,
-            observed: wrongRes.observed,
-            toolResults: wrongRes.toolResults,
-            toolSequence: wrongRes.toolSequence,
-            observerState: obsWrong.snapshot(),
-          }),
+          verdictPassed(textEditTask.evaluate(wrongRes.answer, obsWrong.snapshot())),
           wrongTargetTree,
         ).toBe(false);
       }

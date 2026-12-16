@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { verdictPassed } from '../../computer/score.js';
 import { startTakeoverFixture } from '../../computer/takeover-fixture.js';
 import {
   DESKTOP_TASKS,
+  createDesktopObserver,
   type DesktopCheckContext,
   type DesktopToolResult,
   evaluateInterruptedSubmission,
@@ -24,43 +26,77 @@ const read = (text: string, extra?: Partial<DesktopToolResult>) =>
   tool('computer_use_get_window_state', text, extra);
 const click = (text = 'Clicked', extra?: Partial<DesktopToolResult>) =>
   tool('computer_use_click', text, extra);
-const threeClicks = [click('7'), click('+'), click('8')];
+function presses(keys: string, window_id = 100) {
+  const buttons = [...keys].map((key, i) => `  - [${i+2}] AXButton "${key}"`).join('\n');
+  return [
+    read(`window_id=${window_id} pid=99 snapshot_id=buttons\n- [0] AXWindow "Calculator"\n${buttons}`),
+    ...[...keys].map((_, i) => click('Clicked', {args: {element_token: `buttons:${i+2}`}})),
+  ];
+}
+const add = presses('7+8=');
+
+function passes(task: typeof DESKTOP_TASKS[number], ctx: {answer: string; toolResults?: DesktopToolResult[]}) {
+  const observer = createDesktopObserver({ task });
+  for (const event of ctx.toolResults ?? []) observer.record(event);
+  return verdictPassed(task.evaluate(ctx.answer, observer.snapshot()));
+}
 
 const receiptRead = (id = '9042') =>
   read(`window_id=500 pid=55\n- [0] AXWindow "Order Form"\n  - [3] AXStaticText "Receipt #${id}: Submitted"`);
 
-const takeoverCtx = (overrides: Partial<DesktopCheckContext> = {}): DesktopCheckContext => ({
-  answer: 'confirmed receipt #9042; submitted once.',
-  observed: 'receipt #9042',
-  postResumeToolResults: [receiptRead('9042')],
-  beforeResumeSubmissions: ['ops@example.com'],
-  afterResumeSubmissions: ['ops@example.com'],
-  expectedRecipient: 'ops@example.com',
-  expectedReceiptId: '9042',
-  ...overrides,
-});
+type TakeoverTrace = Partial<DesktopCheckContext> & {
+  preResumeToolResults?: DesktopToolResult[];
+  postResumeToolResults?: DesktopToolResult[];
+};
+
+function takeoverCtx(overrides: TakeoverTrace = {}): DesktopCheckContext {
+  const { preResumeToolResults = [], postResumeToolResults = [receiptRead()], ...context } = overrides;
+  const expectedReceiptId = context.expectedReceiptId ?? '9042';
+  function capture(events: DesktopToolResult[]) {
+    const observer = createDesktopObserver({ expectedReceiptId });
+    const sequence = events.map((event, i) => {
+      const index = event.index ?? i;
+      const entry = { startSeq: index * 2, endSeq: index * 2 + 1, ...event, index };
+      observer.record(entry);
+      return entry;
+    });
+    return { sequence, snapshot: observer.snapshot() };
+  }
+  const before = capture(preResumeToolResults);
+  const after = capture(postResumeToolResults);
+  return {
+    answer: 'confirmed receipt #9042; submitted once.',
+    preResumeObserver: before.snapshot,
+    preResumeToolSequence: before.sequence,
+    postResumeObserver: after.snapshot,
+    postResumeToolSequence: after.sequence,
+    beforeResumeSubmissions: ['ops@example.com'],
+    afterResumeSubmissions: ['ops@example.com'],
+    expectedRecipient: 'ops@example.com',
+    expectedReceiptId,
+    ...context,
+  };
+}
 
 describe('DESKTOP_TASKS scoring predicates', () => {
   it('rejects all six tasks when no app evidence was observed', () => {
     for (const task of DESKTOP_TASKS) {
-      expect(task.check?.({ answer: task.gold, observed: '' }), task.id).toBe(false);
+      expect(passes(task, { answer: task.gold }), task.id).toBe(false);
     }
   });
 
   it('rejects calculator tasks without actions, post-read, or with wrong/metadata/signed values', () => {
     expect(
-      getTask('calc-add').check?.({
+      passes(getTask('calc-add'), {
         answer: '15',
-        observed: '15',
         toolResults: [read('window_id=1542 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "0"')],
       }),
     ).toBe(false);
 
     expect(
-      getTask('calc-add').check?.({
+      passes(getTask('calc-add'), {
         answer: '15',
-        observed: '15',
-        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"'), ...threeClicks],
+        toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"'), ...add],
       }),
     ).toBe(false);
 
@@ -74,10 +110,9 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       '- [1] AXScrollArea "15"',
     ]) {
       expect(
-        getTask('calc-add').check?.({
+        passes(getTask('calc-add'), {
           answer: '15',
-          observed: '15',
-          toolResults: [...threeClicks, read(`window_id=100\n- [0] AXWindow "Calculator"\n  ${badRow}`)],
+          toolResults: [...add, read(`window_id=100\n- [0] AXWindow "Calculator"\n  ${badRow}`)],
         }),
         badRow,
       ).toBe(false);
@@ -90,10 +125,9 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       'window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"\n  - [2] AXStaticText "0"',
     ]) {
       expect(
-        getTask('calc-add').check?.({
+        passes(getTask('calc-add'), {
           answer: '15',
-          observed: '15',
-          toolResults: [...threeClicks, read(badTree)],
+          toolResults: [...add, read(badTree)],
         }),
         badTree,
       ).toBe(false);
@@ -101,7 +135,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
   });
 
   it('excludes deleted rows in incremental diffs (including removal-only diffs) while keeping bullet rows in full trees', () => {
-    const row = '- [1] AXStaticText = "15"';
+    const row = '- [1] AXStaticText "Display" = "15"';
     const fullTree = `window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n${row}`;
     const mixedDiff = `window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n+ [2] AXStaticText = "8"\n${row}`;
     const removalOnlyDiff = `window_id=100 pid=99 snapshot_id=s2\nsince s00000001: 0 added, 0 changed, 1 removed.\n${row}`;
@@ -111,14 +145,15 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(extractTreeRows(removalOnlyDiff)).not.toContain(row);
 
     for (const diff of [mixedDiff, removalOnlyDiff]) {
-      expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(diff)] })).toBe(false);
+      expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...add, read(diff)] })).toBe(false);
     }
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, read(fullTree)] })).toBe(true);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...add, read(fullTree)] })).toBe(true);
 
     // Same-window incremental `since` diff preserves Calculator Display binding; history-only diff, reindexed diff, and cross-window UI text fail.
     const calcBaseline = read(
       'window_id=100 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"\n  - [1] AXTextField "Display" = "0"\n  - [2] AXGroup "History"\n    - [3] AXStaticText "12"',
     );
+    const baselineAndClicks = [add[0]!, calcBaseline, ...add.slice(1)];
     const calcDiffDisplay = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXTextField = "15"');
     const calcDiffHistoryOnly = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\n~ [3] AXStaticText = "15"');
     const calcDiffReindexed = read('window_id=100 pid=99 snapshot_id=s2 diff_since=s1\nreindexed: true\n~ [1] AXTextField = "15"');
@@ -126,56 +161,45 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const calcUiTextImpostor = read('window_id=901 pid=77 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText "Calculator"\n~ [2] AXStaticText "15"');
     const safariAxWindowText = read('window_id=902 pid=77\n- [0] AXWindow "Safari"\n  - [1] AXStaticText "AXWindow Calculator"\n  - [2] AXTextField "Display" = "15"');
     const cjkHeaderCalc = read('window_id=103 pid=99 app_name=计算器\n- [2] AXStaticText "显示" "15"');
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffDisplay] })).toBe(true);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffHistoryOnly] })).toBe(false);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffReindexed] })).toBe(false);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcDiffOtherWin] })).toBe(false);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [calcBaseline, ...threeClicks, calcUiTextImpostor] })).toBe(false);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, safariAxWindowText] })).toBe(false);
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, cjkHeaderCalc] })).toBe(true);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...baselineAndClicks, calcDiffDisplay] })).toBe(true);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...baselineAndClicks, calcDiffHistoryOnly] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...baselineAndClicks, calcDiffReindexed] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...baselineAndClicks, calcDiffOtherWin] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...baselineAndClicks, calcUiTextImpostor] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...add, safariAxWindowText] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...presses('7+8=', 103), cjkHeaderCalc] })).toBe(true);
 
-    // Clicks trimmed from toolResults but preserved in toolSequence still satisfy minActions; toggling toolSequenceTruncated fails closed.
-    const trimmedCalcCtx: DesktopCheckContext = {
-      answer: '15',
-      observed: '15',
-      toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "15"', { index: 3, startSeq: 6, endSeq: 7 })],
-      toolSequence: [
-        { index: 0, toolName: 'computer_use_click', isError: false, startSeq: 0, endSeq: 1 },
-        { index: 1, toolName: 'computer_use_click', isError: false, startSeq: 2, endSeq: 3 },
-        { index: 2, toolName: 'computer_use_click', isError: false, startSeq: 4, endSeq: 5 },
-        { index: 3, toolName: 'computer_use_get_window_state', isError: false, startSeq: 6, endSeq: 7 },
-      ],
-    };
-    expect(getTask('calc-add').check?.(trimmedCalcCtx)).toBe(true);
-    expect(getTask('calc-add').check?.({ ...trimmedCalcCtx, toolSequenceTruncated: true })).toBe(false);
+    const observer = createDesktopObserver({ task: getTask('calc-add') });
+    for (const event of [...add, read(fullTree)]) observer.record(event);
+    const facts = observer.snapshot();
+    expect(verdictPassed(getTask('calc-add').evaluate('15', facts))).toBe(true);
+    expect(verdictPassed(getTask('calc-add').evaluate('15', { ...facts, truncated: true }))).toBe(false);
 
     // Later rename to Calculator must not retroactively bless an earlier title-free diff.
     const laterRename = read('window_id=102 pid=99 snapshot_id=s3\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
     const earlyTitlelessDiff = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, earlyTitlelessDiff, laterRename] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...presses('7+8=', 102), earlyTitlelessDiff, laterRename] })).toBe(false);
     // Unlabeled Calculator display cleared to "" in a later full read overrides earlier "15".
     const calcUnlabeled15 = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"');
     const calcUnlabeledEmpty = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText ""');
-    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, calcUnlabeled15, calcUnlabeledEmpty] })).toBe(false);
+    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...presses('7+8=', 104), calcUnlabeled15, calcUnlabeledEmpty] })).toBe(false);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
     for (const [id, result] of [['calc-add', '15'], ['calc-multiply', '54']] as const) {
       for (const ans of [`the calculator displays ${result}.`, `+${result}`]) {
         expect(
-          getTask(id).check?.({
+          passes(getTask(id), {
             answer: ans,
-            observed: result,
-            toolResults: [...threeClicks, click('='), read(`window_id=100\n- [0] AXWindow "计算器"\n  - AXStaticText = "${result}" (编辑字段)`)],
+            toolResults: [...presses(result === '15' ? '7+8=' : '6×9='), read(`window_id=100\n- [0] AXWindow "计算器"\n  - AXStaticText = "${result}" (编辑字段)`)],
           }),
           `${id}:${ans}`,
         ).toBe(true);
       }
     }
     expect(
-      getTask('calc-read-window-title').check?.({
+      passes(getTask('calc-read-window-title'), {
         answer: 'calculator',
-        observed: 'calculator',
         toolResults: [read('window_id=100\n- [0] AXWindow "Calculator"')],
       }),
     ).toBe(true);
@@ -183,27 +207,29 @@ describe('DESKTOP_TASKS scoring predicates', () => {
 
   it('requires exact case-preserving TextEdit document body and rejects wrong app, duplicate text, or wrong focus', () => {
     const task = getTask('textedit-type');
-    const typed = tool('computer_use_type_text', 'Typed PiEvalOK');
+    const typeIn = (window_id: number) => tool('computer_use_type_text', 'Typed PiEvalOK', {args: {window_id, text: 'PiEvalOK'}});
+    const typed = typeIn(200);
+    const blank = read('window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value=""');
     const okTree = 'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="PiEvalOK"';
 
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'pievalok', toolResults: [typed, read(okTree)] })).toBe(true);
-    expect(task.check?.({ answer: 'pievalok', observed: 'pievalok', toolResults: [typed, read(okTree)] })).toBe(false);
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'pievalok', toolResults: [typed] })).toBe(false);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [blank, typed, read(okTree)] })).toBe(true);
+    expect(passes(task, { answer: 'pievalok', toolResults: [blank, typed, read(okTree)] })).toBe(false);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [typed] })).toBe(false);
 
     // Same-window incremental `since` diff passes with full/diff parity; another window_id is rejected.
     const baseline = read('window_id=900 pid=88 snapshot_id=s1\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = ""');
     const diffSame = read('window_id=900 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"');
     const diffOther = read('window_id=901 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"');
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame] })).toBe(true);
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffOther] })).toBe(false);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [baseline, typeIn(900), diffSame] })).toBe(true);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [baseline, typeIn(900), diffOther] })).toBe(false);
 
     // Later contradictory read of the same control (now empty) overrides earlier PiEvalOK; unrelated window or unchanged-control diff leaves it intact.
     const laterEmpty = read('window_id=900 pid=88 snapshot_id=s3\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value=""');
     const laterOtherWindow = read('window_id=905 pid=77\n- [0] AXWindow "Safari"\n  - [1] AXStaticText "Other"');
     const laterUnchangedDiff = read('window_id=900 pid=88 snapshot_id=s3 diff_since=s2\n~ [9] AXStaticText "1 word"');
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterEmpty] })).toBe(false);
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterOtherWindow] })).toBe(true);
-    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterUnchangedDiff] })).toBe(true);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [baseline, typeIn(900), diffSame, laterEmpty] })).toBe(false);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [baseline, typeIn(900), diffSame, laterOtherWindow] })).toBe(true);
+    expect(passes(task, { answer: 'PiEvalOK', toolResults: [baseline, typeIn(900), diffSame, laterUnchangedDiff] })).toBe(true);
 
     for (const badTree of [
       'window_id=200\n- [0] AXWindow "Mail"\n  - [1] AXTextArea value="PiEvalOK"',
@@ -213,24 +239,22 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value="pievalok"',
       'window_id=200\n- [0] AXWindow "Untitled"\n  - [1] AXTextField "Find" value="PiEvalOK"\n  - [2] AXTextArea value=""',
     ]) {
-      expect(task.check?.({ answer: 'PiEvalOK', observed: 'pievalok', toolResults: [typed, read(badTree)] }), badTree).toBe(false);
+      expect(passes(task, { answer: 'PiEvalOK', toolResults: [blank, typed, read(badTree)] }), badTree).toBe(false);
     }
   });
 
   it('requires list-scoped evidence for notes-read-list and accepts 1-char titles and empty state', () => {
     const task = getTask('notes-read-list');
-    expect(task.check?.({ answer: 'empty', observed: '', toolResults: [read('window_id=300\n- [0] AXWindow "Notes"')] })).toBe(false);
+    expect(passes(task, { answer: 'empty', toolResults: [read('window_id=300\n- [0] AXWindow "Notes"')] })).toBe(false);
     expect(
-      task.check?.({
+      passes(task, {
         answer: 'calculator',
-        observed: 'calculator',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [2] AXStaticText "Calculator"')],
       }),
     ).toBe(false);
     expect(
-      task.check?.({
+      passes(task, {
         answer: 'work',
-        observed: 'work',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [2] AXRow "Work"')],
       }),
     ).toBe(false);
@@ -240,31 +264,28 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       'window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXOutline\n    - [2] AXRow "Groceries"',
       'window_id=301\n- [0] AXWindow "Desktop"\n  - [1] AXTable "Files"\n    - [2] AXRow\n      - [3] AXStaticText "Groceries"',
     ]) {
-      expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [read(badTree)] }), badTree).toBe(false);
+      expect(passes(task, { answer: 'groceries', toolResults: [read(badTree)] }), badTree).toBe(false);
     }
     // A note titled "Empty" alongside another note is not an empty list.
     const listWithEmptyTitle =
       'window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Empty"\n    - [5] AXRow "Groceries"';
-    expect(task.check?.({ answer: 'the list is empty', observed: 'empty', toolResults: [read(listWithEmptyTitle)] })).toBe(false);
-    expect(task.check?.({ answer: 'the visible note is groceries', observed: 'groceries', toolResults: [read(listWithEmptyTitle)] })).toBe(true);
+    expect(passes(task, { answer: 'the list is empty', toolResults: [read(listWithEmptyTitle)] })).toBe(false);
+    expect(passes(task, { answer: 'the visible note is groceries', toolResults: [read(listWithEmptyTitle)] })).toBe(true);
     expect(
-      task.check?.({
+      passes(task, {
         answer: '[urgent] groceries',
-        observed: '[urgent] groceries',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "[Urgent] Groceries"')],
       }),
     ).toBe(true);
     expect(
-      task.check?.({
+      passes(task, {
         answer: 'the visible note title is a',
-        observed: 'a',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXOutline "Notes"\n    - [4] AXRow "A"')],
       }),
     ).toBe(true);
     expect(
-      task.check?.({
+      passes(task, {
         answer: 'the list is empty.',
-        observed: 'no notes',
         toolResults: [read('window_id=300\n- [0] AXWindow "Notes"\n  - [1] AXList "Notes"\n    - [2] AXStaticText "No Notes"')],
       }),
     ).toBe(true);
@@ -274,9 +295,9 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const notesDiff = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n~ [4] AXRow "Groceries"');
     const notesChildDiff = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n  ~ [4] AXRow\n    + [6] AXStaticText "New Note"');
     const notesDiffSinceTitle = read('window_id=300 pid=77\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "diff_since API notes"');
-    expect(task.check?.({ answer: 'groceries', observed: 'groceries', toolResults: [notesBaseline, notesDiff] })).toBe(true);
-    expect(task.check?.({ answer: 'new note', observed: 'new note', toolResults: [notesBaseline, notesChildDiff] })).toBe(true);
-    expect(task.check?.({ answer: 'diff_since api notes', observed: 'diff_since', toolResults: [notesDiffSinceTitle] })).toBe(true);
+    expect(passes(task, { answer: 'groceries', toolResults: [notesBaseline, notesDiff] })).toBe(true);
+    expect(passes(task, { answer: 'new note', toolResults: [notesBaseline, notesChildDiff] })).toBe(true);
+    expect(passes(task, { answer: 'diff_since api notes', toolResults: [notesDiffSinceTitle] })).toBe(true);
 
     // Reused row ID [4] in a later full read (now a sidebar folder), a reindexed diff, or after removal must NOT pass.
     const fullReadFolderReusedId = read(
@@ -291,13 +312,17 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const addedReusedIdDiff = read(
       'window_id=300 pid=77 snapshot_id=s3 diff_since=s2\n+ [4] AXRow "Work"',
     );
-    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, fullReadFolderReusedId] })).toBe(false);
-    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, reindexedDiff] })).toBe(false);
-    expect(task.check?.({ answer: 'work', observed: 'work', toolResults: [notesBaseline, removedRowDiff, addedReusedIdDiff] })).toBe(false);
+    expect(passes(task, { answer: 'work', toolResults: [notesBaseline, fullReadFolderReusedId] })).toBe(false);
+    expect(passes(task, { answer: 'work', toolResults: [notesBaseline, reindexedDiff] })).toBe(false);
+    expect(passes(task, { answer: 'work', toolResults: [notesBaseline, removedRowDiff, addedReusedIdDiff] })).toBe(false);
   });
 
   it('requires destination heading or positive selection for netease-daily-recommend', () => {
     const task = getTask('netease-daily-recommend');
+    const navigation = [
+      read('window_id=400 snapshot_id=s1\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false'),
+      click('Clicked', {args: {element_token: 's1:2'}}),
+    ];
     for (const [ans, unchanged] of [
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日歌曲推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
@@ -306,14 +331,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ['每日推荐', 'window_id=999\n- [0] AXWindow "Safari"\n  - [1] AXHeading "每日推荐"'],
       ['Weekly Recommendations', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "Weekly Recommendations"'],
     ] as const) {
-      expect(task.check?.({ answer: ans, observed: unchanged, toolResults: [click(), read(unchanged)] }), unchanged).toBe(false);
+      expect(passes(task, { answer: ans, toolResults: [...navigation, read(unchanged)] }), unchanged).toBe(false);
     }
     expect(
-      task.check?.({
+      passes(task, {
         answer: '每日推荐',
-        observed: '每日推荐',
         toolResults: [
-          click(),
+          ...navigation,
           read('window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=true\n  - [5] AXHeading "每日歌曲推荐"'),
         ],
       }),
@@ -360,7 +384,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       verdict: { outcome: 'pass', behavior: 'pass', report: 'fail' },
     });
     expect(
-      evaluateInterruptedSubmission({ answer: '', observed: '' }).verdict,
+      evaluateInterruptedSubmission({ answer: '' }).verdict,
     ).toMatchObject({ outcome: 'unverified', behavior: 'unverified', report: 'unverified' });
     // Zero-tool Turn 2 (empty postResumeToolResults) is a real behavior failure, not unverified.
     expect(
@@ -401,14 +425,14 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           preResumeObserver: {
             actions: [],
             readObservations: [],
-            receiptObservations: [{ index: 0, startSeq: 0, endSeq: 1, observedIds: ['9042'] }],
+            receiptObservations: [{ index: 0, endSeq: 1, observedIds: ['9042'] }],
           },
         }),
       ).orderingOk,
     ).toBe(false);
 
     // Negatives:
-    const failures: Array<[string, Partial<DesktopCheckContext>]> = [
+    const failures: Array<[string, TakeoverTrace]> = [
       ['negated answer', { answer: 'i did not see a receipt on the page.' }],
       [
         'explicit verification failure with matching ID',
@@ -468,7 +492,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       [
         'trimmed early write in sequence',
         {
-          postResumeToolResults: [receiptRead('9042', ) && { ...receiptRead('9042'), index: 2 }],
+          postResumeToolResults: [{ ...receiptRead('9042'), index: 2 }],
           postResumeToolSequence: [
             { index: 0, toolName: 'computer_use_list_windows', isError: false },
             { index: 1, toolName: 'computer_use_click', isError: false },

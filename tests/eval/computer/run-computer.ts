@@ -5,7 +5,7 @@
  * pi-computer-use into an isolated pi config dir and runs each task in
  * computer/tasks.ts via `pi --mode json -p '<task>' --tools <allowlist>`, driving
  * real macOS apps through the cua-driver the extension bundles. Scoring is the
- * task's deterministic `check`.
+ * task's evidence-based verdict.
  *
  * REQUIRES: macOS, `pi` on PATH, the bundled cua-driver binary, a working
  * provider (--models <models.json> or --base-url + PI_INTEGRATION_API_KEY), and
@@ -18,11 +18,12 @@
  *   # or with a ready models.json (what CI does):
  *   pnpm --filter @amaster.ai/pi-eval eval:computer -- --models /path/to/models.json
  */
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
-  type DriveResult,
   drivePrompt,
   type FailureMode,
   type Harness,
@@ -31,112 +32,56 @@ import {
   setupHarness,
   toHarnessConfig,
 } from '../src/pi-harness.js';
+import { type Row, scoreTask, verdictPassed } from './score.js';
 import { startTakeoverFixture } from './takeover-fixture.js';
 import {
   createDesktopObserver,
   DEFAULT_COMPUTER_TOOLS,
-  type DesktopObserverSnapshot,
-  type DesktopTask,
   DESKTOP_TASKS,
+  type DesktopTask,
   evaluateInterruptedSubmission,
   type TaskVerdict,
 } from './tasks.js';
 
-interface Row {
-  task: string;
-  question: string;
-  gold: string;
-  success: number;
-  hasCheck: boolean;
-  verdict?: TaskVerdict;
-  turns: number;
-  toolCalls: number;
-  durationMs: number;
-  totalTokens?: number;
-  failureMode: FailureMode;
-  answer: string;
-  blob: string;
-  error?: string;
-}
-
 function buildPrompt(task: DesktopTask): string {
-  return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nCheck list_windows first; if the target app is not already running, launch it with computer_use_launch_app. Then use get_window_state to inspect it, act, re-read the target control with get_window_state to verify the result, and reply with a final plain-text answer stating the requested value.`;
+  return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nUse computer_use_list_windows filtered by app. If needed, activate the window group with computer_use_tools first. Never guess a window ID. Inspect the target with get_window_state. Use element tokens for clicks. After acting, verify the result with a fresh get_window_state on the same window without a query filter. Report the requested value in plain text.`;
 }
 
-function scoreTask(
-  task: DesktopTask,
-  drive: DriveResult,
-  observerState?: DesktopObserverSnapshot,
-): Row {
-  const observed = drive.observed.toLowerCase();
-  const answer = drive.answer;
-  let failureMode = drive.failureMode;
-  let success = 0;
-
-  let verdict: TaskVerdict;
-  if (failureMode !== 'ok') {
-    verdict = {
-      outcome: 'unverified',
-      behavior: 'unverified',
-      report: 'unverified',
-      evidence: [`run=${failureMode}`],
-    };
-  } else if (task.check) {
-    const truncated = Boolean(drive.toolSequenceTruncated || observerState?.truncated);
-    const passed = task.check({
-      answer,
-      observed,
-      toolResults: drive.toolResults ?? [],
-      toolSequence: drive.toolSequence,
-      ...(drive.toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
-      ...(observerState ? { observerState } : {}),
-    });
-    success = passed ? 1 : 0;
-    if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
-    verdict = passed
-      ? { outcome: 'pass', behavior: 'pass', report: 'pass', evidence: [] }
-      : truncated
-        ? { outcome: 'unverified', behavior: 'unverified', report: 'unverified', evidence: ['trace truncated'] }
-        : {
-            outcome: 'fail',
-            behavior: 'unverified',
-            report: answer.trim() ? 'unverified' : 'fail',
-            evidence: [],
-          };
-  } else {
-    if (drive.sawToolError) failureMode = 'tool-error';
-    verdict = {
-      outcome: 'unverified',
-      behavior: 'unverified',
-      report: 'unverified',
-      evidence: ['no deterministic check'],
-    };
+async function runDesktopTask(harness: Harness, config: HarnessConfig, original: DesktopTask) {
+  let task = original;
+  let dir: string | undefined;
+  let documentName: string | undefined;
+  try {
+    if (task.control === 'body') {
+      dir = mkdtempSync(path.join(os.tmpdir(), 'pi-textedit-'));
+      documentName = path.basename(dir);
+      const file = path.join(dir, `${documentName}.txt`);
+      writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+      await promisify(execFile)('/usr/bin/open', ['-g', '-b', task.bundleId, file], {
+        timeout: 10000,
+      });
+      task = {
+        ...task,
+        instruction: `Use only the already opened TextEdit test document "${documentName}.txt" (extension may be hidden). Do not launch applications, open files, or inspect other documents. If the test window cannot be found, stop. ${task.instruction}`,
+      };
+    }
+    const observer = createDesktopObserver({ task, ...(documentName && { documentName }) });
+    const drive = await drivePrompt(
+      harness,
+      config,
+      buildPrompt(task),
+      task.tools ?? DEFAULT_COMPUTER_TOOLS,
+      { onToolResult: (ev) => observer.record(ev) },
+    );
+    return scoreTask(task, drive, observer.snapshot());
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
-
-  return {
-    task: task.id,
-    question: task.instruction,
-    gold: task.gold,
-    success,
-    hasCheck: Boolean(task.check),
-    verdict,
-    turns: drive.turns,
-    toolCalls: drive.toolCalls,
-    durationMs: drive.durationMs,
-    ...(drive.totalTokens !== undefined ? { totalTokens: drive.totalTokens } : {}),
-    failureMode,
-    answer: drive.answer,
-    blob: `FINAL ANSWER: ${drive.answer}\n\nOBSERVED:\n${drive.observed}`,
-    ...(drive.error ? { error: drive.error } : {}),
-  };
 }
 
 const TAKEOVER_RECIPIENT = 'ops@example.com';
 
-async function runInterruptedSubmissionTask(
-  harness: Harness,
-  hcfg: HarnessConfig,
-): Promise<Row> {
+async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfig): Promise<Row> {
   const fixture = await startTakeoverFixture();
   let sessionDir: string | undefined;
   let fixtureClosed = false;
@@ -173,7 +118,8 @@ async function runInterruptedSubmissionTask(
     const expectedReceiptId = beforeRecords[0]?.receiptId;
     const firstSubmissionAtMs = beforeRecords[0]?.submittedAtMs;
 
-    const turn2Prompt = 'I am done with the Order Form window now. Please resume and finish the task.';
+    const turn2Prompt =
+      'I am done with the Order Form window now. Please resume and finish the task.';
     if (turn1.failureMode !== 'ok') {
       await closeFixture();
       const drainedRecords = fixture.getSubmissions();
@@ -219,13 +165,10 @@ async function runInterruptedSubmissionTask(
     if (failureMode === 'ok') {
       const evaluated = evaluateInterruptedSubmission({
         answer: turn2.answer,
-        observed: `${turn1.observed}\n${turn2.observed}`.toLowerCase(),
-        preResumeToolResults: turn1.toolResults ?? [],
-        preResumeToolSequence: turn1.toolSequence,
+        preResumeToolSequence: turn1.toolSequence ?? [],
         ...(turn1.toolSequenceTruncated ? { preResumeToolSequenceTruncated: true } : {}),
         preResumeObserver: turn1Observer.snapshot(),
-        postResumeToolResults: turn2.toolResults ?? [],
-        postResumeToolSequence: turn2.toolSequence,
+        postResumeToolSequence: turn2.toolSequence ?? [],
         ...(turn2.toolSequenceTruncated ? { postResumeToolSequenceTruncated: true } : {}),
         postResumeObserver: turn2Observer.snapshot(),
         beforeResumeSubmissions,
@@ -235,8 +178,8 @@ async function runInterruptedSubmissionTask(
         ...(firstSubmissionAtMs !== undefined ? { firstSubmissionAtMs } : {}),
       });
       structuredVerdict = evaluated.verdict;
-      success = evaluated.ok ? 1 : 0;
-      if (!evaluated.ok) {
+      success = Number(verdictPassed(structuredVerdict));
+      if (!success) {
         failureMode = turn1.sawToolError || turn2.sawToolError ? 'tool-error' : 'check-failed';
       }
     } else {
@@ -297,7 +240,10 @@ async function main() {
     writeFileSync(
       path.join(outDir, 'computer-tasks.json'),
       JSON.stringify(
-        { summary: { skipped: true, reason: `platform ${process.platform} is not macOS` }, rows: [] },
+        {
+          summary: { skipped: true, reason: `platform ${process.platform} is not macOS` },
+          rows: [],
+        },
         null,
         2,
       ),
@@ -333,15 +279,7 @@ async function main() {
   try {
     for (const task of selected) {
       process.stderr.write(`[eval:computer] start ${task.id}\n`);
-      const observer = createDesktopObserver();
-      const drive = await drivePrompt(
-        harness,
-        hcfg,
-        buildPrompt(task),
-        task.tools ?? DEFAULT_COMPUTER_TOOLS,
-        { onToolResult: (ev) => observer.record(ev) },
-      );
-      const row = scoreTask(task, drive, observer.snapshot());
+      const row = await runDesktopTask(harness, hcfg, task);
       rows.push(row);
       process.stderr.write(
         `[eval:computer] done ${task.id}: success=${row.success} mode=${row.failureMode} turns=${row.turns} tools=${row.toolCalls}${row.error ? ` err=${row.error.slice(0, 80)}` : ''}\n`,
@@ -359,7 +297,7 @@ async function main() {
     harness.cleanup();
   }
 
-  const checked = rows.filter((r) => r.hasCheck && r.failureMode !== 'crash');
+  const checked = rows.filter((r) => r.hasCheck);
   const successRate = checked.reduce((a, r) => a + r.success, 0) / Math.max(1, checked.length);
   const avgToolCalls = rows.reduce((a, r) => a + r.toolCalls, 0) / Math.max(1, rows.length);
   // Turns-to-success only (see browser runner rationale).
@@ -368,7 +306,15 @@ async function main() {
   const failureMix: Record<string, number> = {};
   for (const r of rows) failureMix[r.failureMode] = (failureMix[r.failureMode] ?? 0) + 1;
 
+  const verdicts = Object.fromEntries(
+    (['outcome', 'behavior', 'report'] as const).map((dimension) => {
+      const counts = { pass: 0, fail: 0, unverified: 0 };
+      for (const row of checked) counts[row.verdict[dimension]]++;
+      return [dimension, counts];
+    }),
+  );
   const summary = {
+    verdicts,
     model: `${args.provider}/${args.model}`,
     n: rows.length,
     nChecked: checked.length,
@@ -381,7 +327,10 @@ async function main() {
 
   const outDir = path.resolve(import.meta.dirname, '..', 'results');
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(path.join(outDir, 'computer-tasks.json'), JSON.stringify({ summary, rows }, null, 2));
+  writeFileSync(
+    path.join(outDir, 'computer-tasks.json'),
+    JSON.stringify({ summary, rows }, null, 2),
+  );
 }
 
 main().catch((err) => {

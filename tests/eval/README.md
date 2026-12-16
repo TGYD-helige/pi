@@ -133,7 +133,11 @@ Run the manual **Effect Eval Comparison** workflow with `target`, `base_ref`, `t
 
 ## Computer (pi-computer-use L3 — desktop task-completion rate)
 
-Same shape and same `pi`-CLI harness as the browser eval, one level lower: a real tool-calling LLM drives **real macOS desktop apps** via `computer_use_*` tools. The extension (with its own `formatToolError` / bundled `cua-driver`) runs as shipped. Most seed apps are built-in system apps (Calculator, TextEdit, Notes) so results are deterministic and offline. One task (`netease-daily-recommend`) drives a real third-party app (NetEase Cloud Music) to its 每日推荐 entry — a genuine agentic-interaction case; its `check` only verifies the agent reached the recommendation view (content is login-gated and changes daily), and it is skipped implicitly if the app isn't installed (the launch tool errors → `tool-error`).
+A real model uses the local Pi CLI, `pi-computer-use` and Cua Driver to operate macOS apps. The default run includes Calculator, TextEdit, Notes and NetEase Cloud Music. Use `--tasks 4` to run the three Calculator tasks and TextEdit only. Use a dedicated macOS test account for Notes and NetEase because the model can see app contents and the diagnostic results include tool output.
+
+Each task evaluates the application state (`outcome`), the interaction (`behavior`) and the final answer (`report`) independently. The runner keeps the answer separate from evidence. A successful run requires all three dimensions to pass. Missing or ambiguous observations stay `unverified`. The summary counts each verdict by dimension and includes crashed runs in the success-rate denominator.
+
+The observer consumes complete tool events before diagnostic truncation. Calculator checks the requested buttons through their snapshot tokens and reads the display after the final click. TextEdit opens a uniquely named empty temporary file, checks its initial state, and verifies one insertion and the exact final body in the same window. The runner removes the temporary directory afterward. TextEdit can leave an edited window open. Notes checks the visible list and NetEase checks the clicked navigation entry and resulting page. The interrupted-submission task checks the local HTTP ledger and whether the agent read the receipt before further changes.
 
 ```bash
 export PI_INTEGRATION_BASE_URL="https://your-gateway/v1"
