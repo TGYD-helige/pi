@@ -101,6 +101,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
   it.each([
     'kling-3.0',
     'kling-4.0',
+    'kling-4.5-preview',
   ])('sends both frame roles with the correct %s shape', async (model) => {
     let body: Record<string, unknown> | undefined;
     const fetchImpl = mockFetch((url, init) => {
@@ -117,6 +118,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
         firstFramePath: join(suiteDir, 'frame.png'),
         lastFramePath: join(suiteDir, 'frame.png'),
         aspectRatio: '9:16',
+        generateAudio: model === 'kling-4.5-preview' ? true : undefined,
       },
       fetchImpl,
     );
@@ -127,10 +129,56 @@ describe('klingAdapter.submit (API 2.0)', () => {
     expect(contents[1]!.type).toBe('first_frame');
     expect(contents[1]!.url!.startsWith('data:image/png;base64,')).toBe(true);
     expect(contents[2]!.type).toBe('last_frame');
-    expect(contents[1]?.id).toBe(model === 'kling-4.0' ? 'first_frame' : undefined);
-    expect(contents[2]?.id).toBe(model === 'kling-4.0' ? 'last_frame' : undefined);
+    const expectsFrameIds = model.startsWith('kling-4.');
+    expect(contents[1]?.id).toBe(expectsFrameIds ? 'first_frame' : undefined);
+    expect(contents[2]?.id).toBe(expectsFrameIds ? 'last_frame' : undefined);
     const settings = (body?.settings ?? {}) as Record<string, unknown>;
     expect(settings.aspect_ratio).toBeUndefined(); // follows the frame
+    expect(settings.audio).toBeUndefined(); // Kling 4.x has always-on native audio without settings.audio
+  });
+
+  it('kling-4.5-preview t2v supports 480p/1080p, 45s, adaptive ratio and omits settings.audio', async () => {
+    let seen: { url: string; body: Record<string, unknown> } | undefined;
+    const fetchImpl = mockFetch((url, init) => {
+      seen = { url, body: JSON.parse(String(init?.body)) };
+      return jsonResponse(200, { code: 0, data: { id: 'kt-45' } });
+    });
+
+    const handle = await klingAdapter.submit(
+      provider,
+      'kling-4.5-preview',
+      {
+        prompt: 'storm over ocean',
+        durationSec: 45,
+        aspectRatio: 'adaptive',
+        resolution: '480p',
+        generateAudio: true,
+      },
+      fetchImpl,
+    );
+
+    expect(handle.taskId).toBe('kt-45');
+    expect(seen?.url).toBe('https://api-singapore.klingai.com/text-to-video/kling-4.5-preview');
+    expect(seen?.body.prompt).toBe('storm over ocean');
+    expect(seen?.body.settings).toEqual({
+      resolution: '480p',
+      duration: 45,
+      aspect_ratio: 'adaptive',
+    });
+  });
+
+  it('rejects lastFramePath without firstFramePath before submitting', async () => {
+    const fetchImpl = mockFetch(() => {
+      throw new Error('must not submit');
+    });
+    await expect(
+      klingAdapter.submit(
+        provider,
+        'kling-4.5-preview',
+        { prompt: 'waves', lastFramePath: join(suiteDir, 'frame.png') },
+        fetchImpl,
+      ),
+    ).rejects.toThrow(/requires a first frame/);
   });
 
   it('adopts an existing task after ambiguous failure via external_task_id lookup', async () => {

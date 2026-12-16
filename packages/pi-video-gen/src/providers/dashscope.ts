@@ -21,19 +21,20 @@ import { requestFingerprint } from './request.js';
 import { downloadFile } from './task.js';
 
 /**
- * Alibaba DashScope video generation (HappyHorse and Wan 3.0).
+ * Alibaba DashScope video generation (HappyHorse, Wan 3.0, and HappyWan).
  *
  *   POST {baseUrl}/api/v1/services/aigc/video-generation/video-synthesis
  *        (headers: X-DashScope-Async: enable)   → output.task_id
  *   GET  {baseUrl}/api/v1/tasks/{taskId}       → output.task_status / video_url
  *   POST {baseUrl}/api/v1/tasks/{taskId}/cancel (generic DashScope task API)
  *
- * HappyHorse family routing (Wan 3.0 keeps its model id unchanged):
+ * HappyHorse family routing (Wan 3.0 and HappyWan keep their model id unchanged):
  *   no images            → {family}-t2v
  *   firstFramePath       → {family}-i2v   (exactly ONE first frame, ratio follows image)
  *   referenceImagePaths  → {family}-r2v   (1-9 reference images, prompt uses [Image N])
  * firstFrame + references together are NOT supported (i2v and r2v are distinct
- * modes); only Wan 3.0 supports last-frame interpolation and parameters.audio.
+ * modes); Wan 3.0 and HappyWan support last-frame interpolation and parameters.audio.
+ * HappyWan reference-image requests also set parameters.reference_task_type = 'reference'.
  *
  * Workspace note: the default baseUrl is the classic dashscope.aliyuncs.com,
  * which needs NO workspace id. New Bailian workspaces use a per-workspace
@@ -87,10 +88,11 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     if (!provider.apiKey) {
       throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
     }
-    const isWan3 = /^wan3\.0-video(?:-prime)?$/i.test(
-      findBuiltInModel(remoteModelId)?.id ?? remoteModelId,
-    );
-    if (params.lastFramePath && !isWan3) {
+    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    const isWan3 = /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
+    const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
+    const isUnifiedModel = isWan3 || isHappyWan;
+    if (params.lastFramePath && !isUnifiedModel) {
       throw new VideoGenError(
         'HappyHorse does not support last-frame interpolation. Remove lastFramePath.',
         'dashscope: last frame unsupported',
@@ -115,24 +117,27 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     const media: Record<string, unknown>[] = [];
     let model: string;
     if (params.referenceImagePaths?.length) {
-      model = isWan3 ? remoteModelId : `${family}-r2v`;
+      model = isUnifiedModel ? remoteModelId : `${family}-r2v`;
       for (const path of params.referenceImagePaths) {
         media.push({ type: 'reference_image', url: await imageFileToDataUri(path) });
       }
     } else if (params.firstFramePath) {
-      model = isWan3 ? remoteModelId : `${family}-i2v`;
+      model = isUnifiedModel ? remoteModelId : `${family}-i2v`;
       media.push({ type: 'first_frame', url: await imageFileToDataUri(params.firstFramePath) });
       if (params.lastFramePath)
         media.push({ type: 'last_frame', url: await imageFileToDataUri(params.lastFramePath) });
     } else {
-      model = isWan3 ? remoteModelId : `${family}-t2v`;
+      model = isUnifiedModel ? remoteModelId : `${family}-t2v`;
     }
 
     const parameters: Record<string, unknown> = { watermark: false };
-    if (isWan3 && params.generateAudio != null) parameters.audio = params.generateAudio;
+    if (isHappyWan && params.referenceImagePaths?.length) {
+      parameters.reference_task_type = 'reference';
+    }
+    if (isUnifiedModel && params.generateAudio != null) parameters.audio = params.generateAudio;
     if (params.resolution) parameters.resolution = params.resolution;
     // i2v follows the frame's aspect ratio — ratio is rejected there.
-    if (params.aspectRatio && (isWan3 || model !== `${family}-i2v`))
+    if (params.aspectRatio && (isUnifiedModel || model !== `${family}-i2v`))
       parameters.ratio = params.aspectRatio;
     if (params.durationSec != null) parameters.duration = params.durationSec;
 
