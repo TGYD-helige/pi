@@ -8,6 +8,7 @@ Cross-platform computer-use tools for Pi desktop automation. The extension expos
 
 - One Rust 0.65.0 driver line across macOS, Linux, and Windows
 - Platform-specific, version-pinned upstream tools, including sessions, element tokens, accessibility + screenshot state, native input, browser tools, diagnostics, recording, and permission policy support
+- Native pointer, keyboard, focus and value changes use Pi's sequential execution mode so calls in the same model turn run in order. Read-only calls keep the host default.
 - Deferred tool activation: only the core toolset is active by default; extra groups are activated on demand via `computer_use_tools` or `/computer-use-tools`
 - Full MCP text, image, and `structuredContent` forwarding
 - Owned daemon + MCP proxy lifecycle with session-owned reconnect and per-call cancellation

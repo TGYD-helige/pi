@@ -50,8 +50,9 @@ const TOOL_PREFIX = 'computer_use_';
 const SHARED_DESKTOP_GUIDELINE =
   'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.';
 
-const SHARED_DESKTOP_GUIDELINE_TOOLS = new Set([
-  'get_window_state',
+// Pi can schedule several calls from a single model turn concurrently. Native
+// input shares focus and pointer state, so preserve the model's action order.
+const DESKTOP_INPUT_TOOLS = new Set([
   'click',
   'double_click',
   'right_click',
@@ -531,6 +532,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       registerTool({
         name: prefixedName,
         label: prefixedName,
+        ...(DESKTOP_INPUT_TOOLS.has(originalName) ? { executionMode: 'sequential' } : {}),
         ...(nativeDiscovery
           ? {
               namespace: {
@@ -552,7 +554,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 'Continue computer_use_list_sessions with a nonempty next_cursor from an untruncated page. If sessions were truncated, repeat that page with a smaller limit.',
               ],
             }
-          : SHARED_DESKTOP_GUIDELINE_TOOLS.has(originalName)
+          : originalName === 'get_window_state' || DESKTOP_INPUT_TOOLS.has(originalName)
             ? {
                 promptGuidelines: [SHARED_DESKTOP_GUIDELINE],
               }

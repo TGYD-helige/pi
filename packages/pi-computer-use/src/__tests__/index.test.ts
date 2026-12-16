@@ -379,6 +379,20 @@ describe('computerUseExtension', () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
   });
 
+  it('orders desktop input without serializing independent window reads', async () => {
+    await start();
+    for (const name of ['click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
+      expect(tools.get(`computer_use_${name}`), name).toMatchObject({
+        executionMode: 'sequential',
+      });
+    }
+    for (const name of ['get_window_state', 'list_windows']) {
+      const tool = tools.get(`computer_use_${name}`);
+      expect(tool).toBeDefined();
+      expect(tool).not.toHaveProperty('executionMode');
+    }
+  });
+
   it('registers the pinned Rust tool manifest on macOS', async () => {
     await start();
 
