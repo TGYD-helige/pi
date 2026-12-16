@@ -123,10 +123,8 @@ export const arkAdapter: VideoProviderAdapter = {
       );
     }
     const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
-    if (
-      /^dreamina-seedance-2-6-/i.test(canonicalId) &&
-      URL.parse(provider.baseUrl)?.hostname?.toLowerCase().endsWith('.volces.com')
-    ) {
+    const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
+    if (/^dreamina-seedance-2-6-/i.test(canonicalId) && host?.endsWith('.volces.com')) {
       throw new VideoGenError(
         `${canonicalId} is a BytePlus ModelArk model and cannot be submitted to a Volcengine China (.volces.com) endpoint. Configure providers.ark.baseUrl to https://ark.ap-southeast.bytepluses.com/api/v3 or route it through a dedicated customProviders entry.`,
         'ark: dreamina-seedance-2-6 requires BytePlus endpoint',

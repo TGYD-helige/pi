@@ -101,13 +101,20 @@ describe('dashscopeAdapter.submit', () => {
     baseUrl: 'https://ws-123.cn-beijing.maas.aliyuncs.com',
   };
 
-  it('rejects HappyWan on the classic dashscope.aliyuncs.com host before submitting', async () => {
+  it('rejects HappyWan on the classic dashscope.aliyuncs.com host (including trailing dot) before submitting', async () => {
     const fetchImpl = mockFetch(() => {
       throw new Error('must not submit');
     });
-    await expect(
-      dashscopeAdapter.submit(provider, 'happywan', { prompt: 'waves' }, fetchImpl),
-    ).rejects.toThrow(/dashscope\.aliyuncs\.com/);
+    for (const baseUrl of ['https://dashscope.aliyuncs.com', 'https://dashscope.aliyuncs.com.']) {
+      await expect(
+        dashscopeAdapter.submit(
+          { ...provider, baseUrl },
+          'happywan',
+          { prompt: 'waves' },
+          fetchImpl,
+        ),
+      ).rejects.toThrow(/dashscope\.aliyuncs\.com/);
+    }
   });
 
   it.each([

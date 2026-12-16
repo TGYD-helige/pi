@@ -94,17 +94,22 @@ describe('arkAdapter.submit', () => {
     'dreamina-seedance-2-6-261215',
     'dreamina-seedance-2-6-flash-261215',
   ])('rejects %s on Volcengine China .volces.com endpoints before sending credentials', async (model) => {
-    const cnProvider: ResolvedProvider = {
-      style: 'ark',
-      apiKey: 'cn-key',
-      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    };
     const fetchImpl = mockFetch(() => {
       throw new Error('must not submit');
     });
-    await expect(
-      arkAdapter.submit(cnProvider, model, { prompt: 'waves' }, fetchImpl),
-    ).rejects.toThrow(/BytePlus ModelArk/);
+    for (const baseUrl of [
+      'https://ark.cn-beijing.volces.com/api/v3',
+      'https://ark.cn-beijing.volces.com./api/v3',
+    ]) {
+      const cnProvider: ResolvedProvider = {
+        style: 'ark',
+        apiKey: 'cn-key',
+        baseUrl,
+      };
+      await expect(
+        arkAdapter.submit(cnProvider, model, { prompt: 'waves' }, fetchImpl),
+      ).rejects.toThrow(/BytePlus ModelArk/);
+    }
 
     const bpProvider: ResolvedProvider = {
       style: 'ark',

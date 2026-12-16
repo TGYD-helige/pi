@@ -90,10 +90,8 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
     const isUnifiedModel = isHappyWan || /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
-    if (
-      isHappyWan &&
-      URL.parse(provider.baseUrl)?.hostname?.toLowerCase() === 'dashscope.aliyuncs.com'
-    ) {
+    const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
+    if (isHappyWan && host === 'dashscope.aliyuncs.com') {
       throw new VideoGenError(
         'HappyWan does not support the classic dashscope.aliyuncs.com endpoint. Configure a Bailian workspace baseUrl (e.g. https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com) in providers.dashscope.baseUrl or a dedicated customProviders entry.',
         'dashscope: happywan requires workspace baseUrl',

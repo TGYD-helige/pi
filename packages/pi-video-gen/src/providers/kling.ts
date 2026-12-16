@@ -174,7 +174,10 @@ export const klingAdapter: VideoProviderAdapter = {
 
     const taskType = params.firstFramePath ? 'image-to-video' : 'text-to-video';
     const fp = requestFingerprint(remoteModelId, params);
-    const isV4 = /^kling-4\./i.test(remoteModelId);
+    const isV4 =
+      remoteModelId === 'kling-4.0' ||
+      remoteModelId === 'kling-4.0-flash' ||
+      remoteModelId === 'kling-4.5-preview';
 
     const settings: Record<string, unknown> = {};
     if (params.resolution) settings.resolution = params.resolution;
