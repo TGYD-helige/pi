@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import activateTaskTools from '../../computer/activate-task-tools.js';
 import { runDesktopTask, runInterruptedSubmissionTask, setupComputerHarness } from '../../computer/run-computer.js';
 import { verdictPassed } from '../../computer/score.js';
 import { createDesktopObserver, DESKTOP_TASKS, evaluateInterruptedSubmission, verifyInterruptedSubmission } from '../../computer/tasks.js';
@@ -47,19 +48,25 @@ describe('Pi evaluation harness', () => {
     }
   });
 
-  it('prepares only the selected bundle and asks Pi to inspect its existing window', async () => {
+  it.each([false, true])('keeps task tools fixed with useDefaultPi=%s', async (useDefaultPi) => {
     const script = path.join(dir, 'pi');
     await writeFile(script, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 console.log(JSON.stringify({type: 'message_end', message: {role:'assistant',content:[{type:'text',text:JSON.stringify(args)}]}}));
 `, { mode: 0o700 });
-    for (const task of DESKTOP_TASKS.filter(t => t.control !== 'body')) {
+    for (const task of DESKTOP_TASKS) {
       const open = vi.fn(async () => {});
-      const row = await runDesktopTask({ cfgDir: dir, cleanup() {} }, config, task, open);
-      expect(open).toHaveBeenCalledExactlyOnceWith('-b', task.bundleId);
+      const row = await runDesktopTask({ cfgDir: dir, cleanup() {} }, { ...config, useDefaultPi }, task, open);
+      if (task.control === 'body') expect(open).toHaveBeenCalledExactlyOnceWith('-b', task.bundleId, expect.stringMatching(/\.txt$/));
+      else expect(open).toHaveBeenCalledExactlyOnceWith('-b', task.bundleId);
       const args: string[] = JSON.parse(row.answer);
+      expect(args.includes('--extension')).toBe(useDefaultPi);
+      if (useDefaultPi) {
+        expect(path.basename(args[args.indexOf('--extension') + 1]!)).toBe('activate-task-tools.ts');
+      }
       const prompt = args[args.indexOf('-p') + 1]!;
       const tools = args[args.indexOf('--tools') + 1]!.split(',');
+      expect(tools).toEqual(task.tools.split(','));
       expect(tools).not.toContain('computer_use_launch_app');
       expect(tools).not.toContain('computer_use_tools');
       expect(tools).toContain('computer_use_list_windows');
@@ -74,6 +81,28 @@ console.log(JSON.stringify({type: 'message_end', message: {role:'assistant',cont
       if (task.control === 'display') expect(prompt).toContain('first on-screen Calculator window');
       else expect(prompt).not.toContain('first on-screen Calculator window');
     }
+  });
+
+  it('activates deferred inspection tools without a model-controlled group selector', () => {
+    const previous = process.argv;
+    const setActiveTools = vi.fn();
+    let start: (() => void) | undefined;
+    try {
+      process.argv = ['node', 'pi', '--tools', 'computer_use_list_windows,computer_use_get_window_state'];
+      activateTaskTools({
+        on(event, handler) {
+          expect(event).toBe('before_agent_start');
+          start = handler;
+        },
+        setActiveTools,
+      });
+    } finally {
+      process.argv = previous;
+    }
+    start!();
+    expect(setActiveTools).toHaveBeenCalledExactlyOnceWith([
+      'computer_use_list_windows', 'computer_use_get_window_state',
+    ]);
   });
 
   it('opens only the loopback order form and records a setup failure without running Pi', async () => {

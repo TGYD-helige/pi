@@ -370,6 +370,8 @@ export function answerPreview(answer: string): string {
 }
 
 export interface DrivePromptOptions {
+  /** Local evaluation extension loaded for this invocation only. */
+  extensionPath?: string;
   /** Grade the full final message within the existing event size limit. */
   preserveFinalAnswer?: boolean;
   /** Reuse a persisted Pi session file across turns instead of passing `--no-session`. */
@@ -411,6 +413,7 @@ export async function drivePrompt(
         '--thinking',
         hcfg.thinking,
         ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
+        ...(options.extensionPath ? ['--extension', options.extensionPath] : []),
         '--no-context-files',
         '--no-skills',
         ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : []),

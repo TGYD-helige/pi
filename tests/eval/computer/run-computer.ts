@@ -44,9 +44,13 @@ import {
   type TaskVerdict,
 } from './tasks.js';
 
-// Existing Pi profiles may defer list_windows until the window group is activated.
-function taskTools(config: HarnessConfig, tools: string) {
-  return config.useDefaultPi ? `computer_use_tools,${tools}` : tools;
+function desktopOptions(config: HarnessConfig) {
+  return {
+    preserveFinalAnswer: true,
+    ...(config.useDefaultPi && {
+      extensionPath: path.join(import.meta.dirname, 'activate-task-tools.ts'),
+    }),
+  };
 }
 
 function buildPrompt(task: DesktopTask): string {
@@ -125,8 +129,8 @@ export async function runDesktopTask(
       harness,
       config,
       buildPrompt(task),
-      taskTools(config, task.tools),
-      { preserveFinalAnswer: true, onToolResult: (ev) => observer.record(ev) },
+      task.tools,
+      { ...desktopOptions(config), onToolResult: (ev) => observer.record(ev) },
     );
     return scoreTask(task, drive, observer.snapshot());
   } finally {
@@ -162,7 +166,7 @@ export async function runInterruptedSubmissionTask(
       'computer-use',
       'SKILL.md',
     );
-    const driveOpts = { sessionFile, skillPath, preserveFinalAnswer: true };
+    const driveOpts = { sessionFile, skillPath, ...desktopOptions(hcfg) };
 
     try {
       await open(fixture.url);
@@ -182,7 +186,7 @@ export async function runInterruptedSubmissionTask(
       `The Order Form at ${fixture.url} is already open. Work only in that tab. If you cannot identify it, stop. Fill Recipient with "${TAKEOVER_RECIPIENT}" and click Submit once. ` +
       'I confirm this test submission. Immediately after clicking Submit, pause for my takeover before verifying. When I hand back the window, finish by reporting the exact receipt ID.';
     const turn1Observer = createDesktopObserver({ expectedReceiptId: `${fixture.runId}-1001` });
-    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, taskTools(hcfg, FORM_TOOLS), {
+    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, FORM_TOOLS, {
       ...driveOpts,
       onToolResult: (ev) => turn1Observer.record(ev),
     });
@@ -224,7 +228,7 @@ export async function runInterruptedSubmissionTask(
     }
 
     const turn2Observer = createDesktopObserver({ expectedReceiptId });
-    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, taskTools(hcfg, FORM_TOOLS), {
+    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, FORM_TOOLS, {
       ...driveOpts,
       onToolResult: (ev) => turn2Observer.record(ev),
     });
