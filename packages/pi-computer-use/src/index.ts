@@ -67,6 +67,8 @@ const DESKTOP_INPUT_TOOLS = new Set([
 ]);
 
 const OPTIONAL_EXTENSION_HINTS: Record<string, string> = {
+  get_window_state:
+    'For text fields and documents, explicitly pass include_screenshot=false on every read. Omitting it returns an image. After input, add only since="latest". If the first read omitted query, omit query again even when verifying a single field. Keep max_depth and max_elements unchanged. Request an image when the tree cannot answer the question.',
   parse_visual_regions:
     'Requires optional Perception. If not_installed, use accessibility/browser state or screenshot reasoning, or consult computer_use_install_extension.',
   install_extension:

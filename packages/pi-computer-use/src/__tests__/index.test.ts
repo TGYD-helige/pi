@@ -3064,6 +3064,9 @@ describe('computerUseExtension', () => {
     // Core observation and input tools share the identical shared-desktop guideline so lazy single-tool selection sees it and Pi deduplicates it across core/full sets.
     const getWindowStateGuidelines = tools.get('computer_use_get_window_state')?.promptGuidelines;
     const clickGuidelines = tools.get('computer_use_click')?.promptGuidelines;
+    const description = tools.get('computer_use_get_window_state')?.description;
+    expect(description).toContain('include_screenshot=false');
+    expect(description).toContain('since="latest"');
     expect(getWindowStateGuidelines).toHaveLength(1);
     expect(clickGuidelines).toEqual(getWindowStateGuidelines);
     expect(clickGuidelines?.[0]).toContain('Prefer background actions');
