@@ -34,6 +34,11 @@ const bundledTools: LiveTool[] = [
   'browser_type',
   'check_permissions',
   'click',
+  'move_cursor',
+  'invoke_menu',
+  'bring_to_front',
+  'escalate_session',
+  'replay_trajectory',
   'clipboard_read',
   'clipboard_write',
   'get_accessibility_tree',
@@ -307,6 +312,8 @@ const mockCtx = {
   modelRegistry: { find: vi.fn(), getApiKeyAndHeaders: vi.fn() },
 };
 const mockPi = {
+  getFlag: vi.fn(),
+  registerFlag: vi.fn(),
   registerMcpServer: vi.fn(),
   registerTool: vi.fn((tool: RegisteredTool) => {
     tools.set(tool.name, tool);
@@ -353,6 +360,7 @@ async function start(config?: Record<string, unknown>, platform = 'darwin') {
 describe('computerUseExtension', () => {
   beforeEach(() => {
     piVersion.value = '1.2.0';
+    mockPi.getFlag.mockReset();
     mockConnect = async () => {};
     mockClose = async () => {};
     mockCallTool = (name) =>
@@ -1831,7 +1839,7 @@ describe('computerUseExtension', () => {
       tools.get(`computer_use_${name}`)!.execute(name, args, undefined, undefined, mockCtx);
     const script = execute('run_script', {});
     await running.started;
-    const click = execute('click', { pid: 1, x: 2, y: 3 });
+    const click = execute('click', { pid: 1, element_token: 's1:2' });
     let shutdown: Promise<unknown> | undefined;
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1923,7 +1931,7 @@ describe('computerUseExtension', () => {
     await start();
     await tools
       .get('computer_use_click')!
-      .execute('id', { pid: 1, x: 2, y: 3 }, undefined, undefined, mockCtx);
+      .execute('id', { pid: 1, element_token: 's1:2' }, undefined, undefined, mockCtx);
     const originalArgs = lastTransportOptions?.args;
     lastTransport?.onclose?.();
     if (stderr) {
@@ -1944,7 +1952,7 @@ describe('computerUseExtension', () => {
 
     await tools
       .get('computer_use_click')!
-      .execute('id', { pid: 1, x: 2, y: 3 }, undefined, undefined, mockCtx);
+      .execute('id', { pid: 1, element_token: 's1:2' }, undefined, undefined, mockCtx);
 
     expect(connects).toBe(2);
     if (stopped) expect(lastTransportOptions?.args).not.toEqual(originalArgs);
@@ -2191,7 +2199,7 @@ describe('computerUseExtension', () => {
     await expect(
       tools
         .get('computer_use_click')!
-        .execute('id', { pid: 1, x: 2, y: 3 }, controller.signal, undefined, mockCtx),
+        .execute('id', { pid: 1, element_token: 's1:2' }, controller.signal, undefined, mockCtx),
     ).rejects.toThrow('[cancelled] The tool call was cancelled.');
   });
 
@@ -2486,6 +2494,145 @@ describe('computerUseExtension', () => {
 
     expect(mockCtx.ui.confirm).toHaveBeenCalledOnce();
     expect(invoked).toBe(false);
+  });
+
+  it.each([
+    ['click', { delivery_mode: 'foreground', pid: 7, window_id: 8 }],
+    ['drag', { scope: 'desktop' }],
+    ['move_cursor', { target: { kind: 'desktop', display_id: 'primary' } }],
+    ['type_text', { delivery_mode: 'foreground', text: 'private' }],
+    ['invoke_menu', { delivery_mode: 'foreground' }],
+    ['bring_to_front', { pid: 7 }],
+    ['escalate_session', {}],
+    ['run_steps', { foreground_fallback: true, steps: [] }],
+    ['run_steps', { steps: [{ click: { scope: 'desktop' } }] }],
+    ['run_steps', { steps: [{ tool: 'click', args: { delivery_mode: 'foreground' } }] }],
+    ['run_script', { script: 'await cua.click({})' }],
+    ['replay_trajectory', { dir: '/tmp/test' }],
+  ] as const)('refuses unattended physical input through %s before connecting', async (name, args) => {
+    await start({ toolProfile: 'full', confirmDangerousActions: false, confirmAppLaunch: false });
+    const dispatch = vi.fn(() => ({ content: [] }));
+    mockCallTool = dispatch;
+    const result = await tools
+      .get(`computer_use_${name}`)!
+      .execute('id', args, undefined, undefined, { ...mockCtx, hasUI: false });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain('handover_required');
+    expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
+  });
+
+  it('refuses background pixel input without matching live window evidence', async () => {
+    await start();
+    const target = { pid: 7, window_id: 8 };
+    const writes: unknown[] = [];
+    let title = 'Editor';
+    mockCallTool = (name, params) => {
+      if (name === 'get_window_state')
+        return { structuredContent: { ...target, window_title: 'Editor' } };
+      if (name === 'list_windows')
+        return { structuredContent: { windows: [{ ...target, title }] } };
+      if (name === 'click') writes.push(params);
+      return { content: [] };
+    };
+    const run = (name: string, args: Record<string, unknown>) =>
+      tools.get(`computer_use_${name}`)!.execute('id', args, undefined, undefined, mockCtx);
+    const pixel = { ...target, x: 20, y: 30 };
+    expect(await run('click', pixel)).toMatchObject({ isError: true });
+    await run('get_window_state', target);
+    title = 'Other';
+    expect(await run('click', pixel)).toMatchObject({ isError: true });
+    expect(writes).toEqual([]);
+    title = 'Editor';
+    await run('get_window_state', target);
+    await run('click', pixel);
+    expect(writes).toEqual([pixel]);
+    expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
+  });
+
+  it('requires fresh handover for each click and rejects window drift during approval', async () => {
+    await start({ confirmDangerousActions: false });
+    let title = 'Order Form';
+    const calls: string[] = [];
+    mockCallTool = (name) => {
+      calls.push(name);
+      if (name === 'get_window_state')
+        return { structuredContent: { pid: 7, window_id: 8, window_title: title } };
+      if (name === 'list_windows')
+        return {
+          structuredContent: {
+            windows: [
+              { pid: 7, window_id: 9, title: 'Order Form' },
+              { pid: 7, window_id: 8, title },
+            ],
+          },
+        };
+      return { content: [] };
+    };
+    const execute = (name: string, args: Record<string, unknown>) =>
+      tools.get(`computer_use_${name}`)!.execute('id', args, undefined, undefined, mockCtx);
+    const target = { pid: 7, window_id: 8 };
+    const click = (args = {}) =>
+      execute('click', { ...target, x: 40, y: 60, delivery_mode: 'foreground', ...args });
+    expect(await click()).toMatchObject({ isError: true });
+    await execute('get_window_state', target);
+    expect(await click({ window_id: 9 })).toMatchObject({ isError: true });
+    expect(await click({ session: 'other' })).toMatchObject({ isError: true });
+    expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
+    await click();
+    expect(calls.filter((n) => n === 'click')).toHaveLength(1);
+    await execute('get_window_state', target);
+    mockCtx.ui.confirm.mockImplementationOnce(async () => {
+      title = 'Different tab';
+      return true;
+    });
+    expect(await click()).toMatchObject({ isError: true });
+    expect(calls.filter((n) => n === 'click')).toHaveLength(1);
+    expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(2);
+    expect(mockCtx.ui.confirm.mock.calls[0]?.[1]).toContain('Order Form');
+  });
+
+  it('pins unattended form input to the operator-selected process and unique live window', async () => {
+    mockPi.getFlag.mockReturnValue('7:Order Form');
+    await start({ toolProfile: 'full', confirmDangerousActions: false });
+    const windows = [
+      { pid: 7, window_id: 8, title: 'Order Form' },
+      { pid: 7, window_id: 9, title: 'Other' },
+    ];
+    const writes: unknown[] = [];
+    mockCallTool = (name, args) => {
+      if (name === 'list_windows') return { structuredContent: { windows } };
+      if (name === 'get_window_state')
+        return { structuredContent: { ...args, window_title: 'Order Form' } };
+      if (name !== 'check_permissions') writes.push(args);
+      return { content: [] };
+    };
+    const execute = (name: string, args: Record<string, unknown>) =>
+      tools
+        .get(`computer_use_${name}`)!
+        .execute('id', args, undefined, undefined, { ...mockCtx, hasUI: false });
+    const target = { pid: 7, window_id: 8 };
+    expect(await execute('click', target)).toMatchObject({ isError: true });
+    await execute('get_window_state', target);
+    expect(await execute('click', { pid: 7, window_id: 9 })).toMatchObject({ isError: true });
+    expect(
+      await execute('type_text', { ...target, target: { kind: 'window', pid: 7, window_id: 9 } }),
+    ).toMatchObject({ isError: true });
+    expect(await execute('get_window_state', { pid: 9, window_id: 8 })).toMatchObject({
+      isError: true,
+    });
+    expect(writes).toEqual([]);
+    await execute('get_window_state', target);
+    await execute('click', target);
+    expect(writes).toEqual([target]);
+    await execute('get_window_state', target);
+    windows[1]!.title = 'Order Form';
+    expect(await execute('click', target)).toMatchObject({ isError: true });
+    windows[0]!.title = 'Other';
+    expect(await execute('get_window_state', { pid: 7, window_id: 9 })).toMatchObject({
+      isError: true,
+    });
+    expect(writes).toEqual([target]);
   });
 
   it('requires script approval when app launch confirmation is enabled', async () => {

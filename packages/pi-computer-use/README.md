@@ -62,13 +62,21 @@ Project settings are loaded only after project trust is accepted. `${ENV_VAR}` i
 | `extraArgs` | `string[]` | — | Additional arguments appended to `cua-driver mcp` |
 | `sessionIdleTimeoutSeconds` | positive integer | `300` | Default Driver session idle timeout in seconds |
 | `confirmAppLaunch` | `boolean` | `true` | Ask once per app target before `launch_app` |
-| `confirmDangerousActions` | `boolean` | `true` | Confirm high-risk tools such as `kill_app`, `replay_trajectory`, and `install_extension` with `confirm:true`; recording always requires confirmation |
+| `confirmDangerousActions` | `boolean` | `true` | Confirm high-risk tools such as `kill_app` and `install_extension` with `confirm:true`. Recording and control handover always require confirmation. |
 | `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 62 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
 | `visionModel` | `{ provider, model }` | — | Register `computer_use_analyze_screenshot` |
 
 A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.65.0, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
 
-In non-interactive modes, confirmation-required tools return an error unless the corresponding confirmation setting is explicitly disabled.
+### Control handover and window selection
+
+Foreground delivery, desktop input, bringing an app forward, session escalation, scripts, batches and trajectory replay each need a separate interactive confirmation. Launch approval and `confirmDangerousActions: false` cannot grant this handover. In unattended runs these calls fail before dispatch with `handover_required`. This also applies to `run_steps` because individual steps and fallback routes can take control. For unattended work, use individual background operations.
+
+Read the intended window with `computer_use_get_window_state` before window pixel input or foreground delivery. Supply the same PID, window ID and session. Pi checks the live title and window identity after confirmation. If the target is missing or has changed, stop and identify the intended window again.
+
+To constrain native input further, pass `--computer-use-window '1234:Exact title'` to Pi. Use the application's actual PID and full window title. This mode requires one visible match, pins its window ID for the Pi session and checks again before each input. Use the implicit Driver session and top-level `pid` and `window_id`, omit `session` and `target`, and read fresh state before each action. It allows native window inspection and individual background inputs only through the Driver wrappers. A mismatch returns `target_window_mismatch`. Restart with a new selection if the intended title changes.
+
+The check and Driver dispatch are separate operations. A window title cannot distinguish same-title tabs within one browser window. Use an isolated browser profile for desktop tests. The flag does not constrain shell commands or other extensions.
 
 ### Tool groups
 

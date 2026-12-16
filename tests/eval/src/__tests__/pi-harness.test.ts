@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -118,6 +119,30 @@ console.log(JSON.stringify({type: 'message_end', message: {role:'assistant',cont
     });
     expect(JSON.stringify(row)).not.toContain('private launch diagnostic');
     await expect(fetch(url)).rejects.toThrow();
+  });
+
+  it('binds both submission turns to the isolated process and stable fixture title', async () => {
+    const file = path.join(dir, 'targets');
+    await writeFile(path.join(dir, 'pi'), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(${JSON.stringify(file)}, args[args.indexOf('--computer-use-window') + 1] + '\\n');
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'stopped'}]}}));
+`, { mode: 0o700 });
+    let expected = '';
+    let browser: ReturnType<typeof spawn> | undefined;
+    await runInterruptedSubmissionTask({ cfgDir: dir, cleanup() {} }, config, async url => {
+      const title = async (r: Response) => (await r.text()).match(/<title>([^<]+)<\/title>/)?.[1];
+      const before = await title(await fetch(url));
+      expect(before).toMatch(/^Order Form [a-f0-9]+$/);
+      expect(await title(await fetch(new URL('/submit', url), {
+        method: 'POST', body: 'recipient=ops%40example.com',
+      }))).toEqual(before);
+      browser = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+      expected = `${browser.pid}:${before}`;
+      return browser;
+    });
+    expect((await readFile(file, 'utf8')).trim().split('\n')).toEqual([expected, expected]);
+    expect(browser?.signalCode).toBe('SIGTERM');
   });
 
   it('records a failed TextEdit setup and cleans the fixture without aborting the suite', async () => {

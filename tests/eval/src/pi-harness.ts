@@ -401,6 +401,8 @@ export function answerPreview(answer: string): string {
 }
 
 export interface DrivePromptOptions {
+  /** Host-selected target for the desktop fixture, never derived from model output. */
+  computerWindow?: { pid: number; title: string };
   /** Local evaluation extension loaded for this invocation only. */
   extensionPath?: string;
   /** Grade the full final message within the existing event size limit. */
@@ -558,6 +560,9 @@ export async function drivePrompt(
         hcfg.thinking,
         ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
         ...(options.extensionPath ? ['--extension', options.extensionPath] : []),
+        ...(options.computerWindow
+          ? ['--computer-use-window', `${options.computerWindow.pid}:${options.computerWindow.title}`]
+          : []),
         '--no-context-files',
         '--no-skills',
         ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : []),

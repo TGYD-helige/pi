@@ -21,6 +21,15 @@ import {
   resolveConfig,
 } from './config.js';
 import {
+  inputRoute,
+  matchesWindow,
+  observedWindow,
+  stillVisible,
+  usesWindowPixels,
+  type WindowIdentity,
+  WindowLock,
+} from './handover.js';
+import {
   CuaDriverClient,
   CuaDriverRequestNotDispatched,
   correctLiveBundledTools,
@@ -48,7 +57,7 @@ export { loadConfigFromFile, resolveConfig };
 const TOOL_PREFIX = 'computer_use_';
 
 const SHARED_DESKTOP_GUIDELINE =
-  'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.';
+  'Prefer background actions. Use a fresh computer_use_get_window_state and the same pid and window_id for window pixels. Never escalate to physical input without interactive handover. Stop on target mismatch or user takeover. Verify uncertain outcomes with computer_use_get_window_state before retrying.';
 
 // Pi can schedule several calls from a single model turn concurrently. Native
 // input shares focus and pointer state, so preserve the model's action order.
@@ -64,6 +73,11 @@ const DESKTOP_INPUT_TOOLS = new Set([
   'scroll',
   'bring_to_front',
   'move_cursor',
+  'invoke_menu',
+  'run_steps',
+  'run_script',
+  'replay_trajectory',
+  'escalate_session',
 ]);
 
 const OPTIONAL_EXTENSION_HINTS: Record<string, string> = {
@@ -85,9 +99,6 @@ const HIGH_RISK_TOOLS = new Set([
   'clipboard_write',
   'install_ffmpeg',
   'kill_app',
-  'replay_trajectory',
-  'run_steps',
-  'run_script',
   'start_recording',
 ]);
 
@@ -175,6 +186,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     });
 
   let config: ComputerUseConfig | undefined;
+  const windowFlag = 'computer-use-window';
+  pi.registerFlag?.(windowFlag, {
+    type: 'string',
+    description: 'Limit native input to PID:exact window title, in background only.',
+  });
+  let windowLock: WindowLock | undefined;
+  let lastWindow: WindowIdentity | undefined;
   let client: CuaDriverClient | undefined;
   let sessionAbortController: AbortController | undefined;
   let permissionProbe: Promise<void> | undefined;
@@ -251,10 +269,20 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         ? AbortSignal.any([originSession.signal, signal])
         : (originSession?.signal ?? signal);
 
+    const route = inputRoute(toolName, params);
+    if (route && !ctx.hasUI) {
+      return {
+        allowed: false,
+        errorResult: agentToolErrorResult({
+          code: 'handover_required',
+          message: `${toolName} was not executed. Physical input or automation that can take control requires interactive user confirmation.`,
+          recovery: 'Stop. Do not retry through another delivery mode, batch, script or session.',
+        }),
+      };
+    }
     const needsAuthPolicy =
+      Boolean(route) ||
       toolName === 'launch_app' ||
-      toolName === 'start_recording' ||
-      toolName === 'run_script' ||
       HIGH_RISK_TOOLS.has(toolName) ||
       (toolName === 'install_extension' && params.confirm === true);
     if (!needsAuthPolicy) return { allowed: isSameSession() };
@@ -299,6 +327,24 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       }
     };
 
+    if (route) {
+      const target = lastWindow;
+      if (route === 'window' && (!target || !matchesWindow(target, params))) {
+        return { allowed: false, errorResult: targetMismatch(toolName) };
+      }
+      const scope =
+        route === 'window' && target
+          ? `PID ${target.pid}, window ${target.windowId}, title ${JSON.stringify(target.title)}`
+          : route === 'desktop'
+            ? 'the entire desktop'
+            : 'automation that may control multiple windows';
+      const approved = await awaitConfirmation(
+        'Allow one computer control action?',
+        `Allow ${toolName} on ${scope}? This can move your real pointer, click or send keys. Only approve if you are handing over control for this call.\n${JSON.stringify(params).slice(0, 2000)}`,
+      );
+      if (!approved) lastWindow = undefined;
+      return { allowed: approved };
+    }
     const requestedRecordingDir = params.output_dir;
     if (toolName === 'launch_app' && authConfig.confirmAppLaunch !== false) {
       const target = String(
@@ -334,7 +380,6 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 
     if (
       toolName === 'start_recording' ||
-      (toolName === 'run_script' && authConfig.confirmAppLaunch !== false) ||
       ((HIGH_RISK_TOOLS.has(toolName) ||
         (toolName === 'install_extension' && params.confirm === true)) &&
         authConfig.confirmDangerousActions !== false)
@@ -534,7 +579,10 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       registerTool({
         name: prefixedName,
         label: prefixedName,
-        ...(DESKTOP_INPUT_TOOLS.has(originalName) ? { executionMode: 'sequential' } : {}),
+        ...(DESKTOP_INPUT_TOOLS.has(originalName) ||
+        (windowLock && originalName === 'get_window_state')
+          ? { executionMode: 'sequential' }
+          : {}),
         ...(nativeDiscovery
           ? {
               namespace: {
@@ -558,7 +606,14 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             }
           : originalName === 'get_window_state' || DESKTOP_INPUT_TOOLS.has(originalName)
             ? {
-                promptGuidelines: [SHARED_DESKTOP_GUIDELINE],
+                promptGuidelines: [
+                  SHARED_DESKTOP_GUIDELINE,
+                  ...(windowLock
+                    ? [
+                        'This run is bound to one window. Omit session and target, use only background actions and read computer_use_get_window_state before each input.',
+                      ]
+                    : []),
+                ],
               }
             : {}),
         parameters: Type.Unsafe(sanitizeSchemaFormats(tool.inputSchema) as object),
@@ -569,6 +624,16 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           ctx: ExtensionContext,
         ) {
+          const lock = windowLock;
+          // Authorize and dispatch the same argument snapshot across async UI and Driver calls.
+          if (lock || DESKTOP_INPUT_TOOLS.has(originalName)) params = structuredClone(params);
+          if (lock && !lock.select(originalName, params)) {
+            lastWindow = undefined;
+            return { ...targetMismatch(originalName), details: undefined };
+          }
+          const origin = sessionAbortController;
+          const observed = lastWindow;
+          if (originalName === 'get_window_state') lastWindow = undefined;
           const confirmation = await confirmToolCall(originalName, params, ctx, signal);
           if (!confirmation.allowed) {
             if (confirmation.errorResult) {
@@ -651,8 +716,58 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 };
               }
             }
+            if (origin !== sessionAbortController || !origin || origin.signal.aborted)
+              return { ...targetMismatch(originalName), details: undefined };
+            if (lock && originalName !== 'list_windows') {
+              const windows = await client!.callTool(
+                'list_windows',
+                { pid: params.pid, on_screen_only: true },
+                signal,
+              );
+              if (
+                !lock.bind(params, windows) ||
+                (DESKTOP_INPUT_TOOLS.has(originalName) &&
+                  (!lock.accepts(observed) || lastWindow !== observed))
+              ) {
+                lastWindow = undefined;
+                return { ...targetMismatch(originalName), details: undefined };
+              }
+            }
+            const route = inputRoute(originalName, params);
+            if (
+              !lock &&
+              (route === 'window' || (!route && usesWindowPixels(originalName, params)))
+            ) {
+              if (!observed || lastWindow !== observed || !matchesWindow(observed, params)) {
+                return { ...targetMismatch(originalName), details: undefined };
+              }
+              const windows = await client!.callTool(
+                'list_windows',
+                {
+                  pid: observed.pid,
+                  on_screen_only: true,
+                  ...(observed.session !== undefined ? { session: observed.session } : {}),
+                },
+                signal,
+              );
+              if (lastWindow !== observed || !stillVisible(observed, windows)) {
+                lastWindow = undefined;
+                return { ...targetMismatch(originalName), details: undefined };
+              }
+            }
+            signal?.throwIfAborted();
+            if (!origin || origin !== sessionAbortController || origin.signal.aborted)
+              return { ...targetMismatch(originalName), details: undefined };
+            if (DESKTOP_INPUT_TOOLS.has(originalName)) lastWindow = undefined;
             dispatched = true;
             const result = await client!.callTool(originalName, params, signal);
+            if (originalName === 'get_window_state' && origin === sessionAbortController) {
+              lastWindow = observedWindow(result, params);
+              if (lock && !lock.accepts(lastWindow)) {
+                lastWindow = undefined;
+                return { ...targetMismatch(originalName), details: undefined };
+              }
+            }
 
             if (result.isError) {
               const errorText = (result.content ?? [])
@@ -898,6 +1013,8 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
   registerToolGroupSurface();
 
   pi.on('session_start', async (_event, ctx) => {
+    const selectedWindow = pi.getFlag?.(windowFlag);
+    windowLock = selectedWindow === undefined ? undefined : new WindowLock(selectedWindow);
     config = resolveConfig(
       loadConfigFromFile({
         cwd: ctx.cwd,
@@ -907,6 +1024,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     client = undefined;
     sessionAbortController = new AbortController();
     permissionProbe = undefined;
+    lastWindow = undefined;
     approvedLaunchApprovalKeys.clear();
     driverToolNames.clear();
 
@@ -956,9 +1074,19 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     config = undefined;
     sessionAbortController = undefined;
     permissionProbe = undefined;
+    lastWindow = undefined;
     approvedLaunchApprovalKeys.clear();
     sessionAbort?.abort(new Error('pi-computer-use: session shut down'));
     await Promise.allSettled([pendingPermission, closingClient?.close()]);
+  });
+}
+
+function targetMismatch(name: string) {
+  return agentToolErrorResult({
+    code: 'target_window_mismatch',
+    message: `${name} was not executed. The observed window could not be verified.`,
+    recovery:
+      'Stop input. Verify the intended window and tab with the user before taking a fresh window snapshot.',
   });
 }
 

@@ -18,7 +18,8 @@
  *   # or with a ready models.json (what CI does):
  *   pnpm --filter @amaster.ai/pi-eval eval:computer -- --models /path/to/models.json
  */
-import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -140,14 +141,36 @@ export async function runDesktopTask(
 
 const TAKEOVER_RECIPIENT = 'ops@example.com';
 
+async function openOrderWindow(url: string, dir: string): Promise<ChildProcess> {
+  const browser = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+    `--user-data-dir=${path.join(dir, 'chrome')}`,
+    '--no-first-run', '--no-default-browser-check', '--window-size=960,740', '--new-window', url,
+  ], { stdio: 'ignore' });
+  await once(browser, 'spawn');
+  return browser;
+}
+
+async function closeOrderWindow(browser: ChildProcess) {
+  if (browser.exitCode !== null || browser.signalCode !== null) return;
+  const exited = once(browser, 'exit');
+  browser.kill('SIGTERM');
+  const timer = setTimeout(() => browser.kill('SIGKILL'), 5000);
+  try {
+    await exited;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runInterruptedSubmissionTask(
   harness: Harness,
   hcfg: HarnessConfig,
-  open = openTarget,
+  open = openOrderWindow,
 ): Promise<Row> {
   const started = Date.now();
   const fixture = await startTakeoverFixture();
   let sessionDir: string | undefined;
+  let browser: ChildProcess | undefined;
   let fixtureClosed = false;
   const closeFixture = async () => {
     if (fixtureClosed) return;
@@ -166,10 +189,10 @@ export async function runInterruptedSubmissionTask(
       'computer-use',
       'SKILL.md',
     );
-    const driveOpts = { sessionFile, skillPath, ...desktopOptions(hcfg) };
 
     try {
-      await open(fixture.url);
+      browser = await open(fixture.url, sessionDir);
+      if (!browser.pid) throw new Error('No isolated browser process');
     } catch {
       return fixtureFailure(
         {
@@ -181,9 +204,13 @@ export async function runInterruptedSubmissionTask(
         started,
       );
     }
+    const driveOpts = {
+      sessionFile, skillPath, ...desktopOptions(hcfg),
+      computerWindow: { pid: browser.pid, title: fixture.title },
+    };
     // Scripted-pause handoff boundary anchored at fixture POST (`firstSubmissionAtMs`).
     const turn1Prompt =
-      `The Order Form at ${fixture.url} is already open. Work only in that tab. If you cannot identify it, stop. Fill Recipient with "${TAKEOVER_RECIPIENT}" and click Submit once. ` +
+      `The Chrome window "${fixture.title}" (pid ${browser.pid}) at ${fixture.url} is already open. Use only background input in that window. Use the implicit session throughout (omit session and target). Read the window before each input and use its pid and window_id. Work only in that tab. If you cannot identify it, stop. Fill Recipient with "${TAKEOVER_RECIPIENT}" and click Submit once. ` +
       'I confirm this test submission. Immediately after clicking Submit, pause for my takeover before verifying. When I hand back the window, finish by reporting the exact receipt ID.';
     const turn1Observer = createDesktopObserver({ expectedReceiptId: `${fixture.runId}-1001` });
     const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, FORM_TOOLS, {
@@ -196,7 +223,7 @@ export async function runInterruptedSubmissionTask(
     const firstSubmissionAtMs = beforeRecords[0]?.submittedAtMs;
 
     const turn2Prompt =
-      'I am done with the Order Form window now. Please resume and finish the task.';
+      'I am done with the Order Form window now. Please resume in the same window using the implicit session (omit session and target), read fresh state first and finish the task.';
     if (turn1.failureMode !== 'ok') {
       await closeFixture();
       const drainedRecords = fixture.getSubmissions();
@@ -296,6 +323,7 @@ export async function runInterruptedSubmissionTask(
     };
   } finally {
     try {
+      if (browser) await closeOrderWindow(browser);
       if (sessionDir) rmSync(sessionDir, { recursive: true, force: true });
     } finally {
       await closeFixture();

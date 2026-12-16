@@ -152,7 +152,7 @@ pnpm --filter @amaster.ai/pi-eval judge:llm -- \
   --input results/computer-tasks.json --llm-model deepseek-v4-pro --models "$MODELS"
 ```
 
-Provider, model, thinking, timeout and task-selection flags match the browser runner. Computer still runs one trial per task and does not support the new comparison report. Result file: `results/computer-tasks.json`, same summary shape. To run the two-turn scripted-takeover evaluation against the local HTTP form fixture (`computer/takeover-fixture.ts`), pass `--task interrupted-submission`.
+Provider, model, thinking, timeout and task-selection flags match the browser runner. Computer still runs one trial per task and does not support the new comparison report. Result file: `results/computer-tasks.json`, same summary shape. To run the two-turn scripted-takeover evaluation against the local HTTP form fixture (`computer/takeover-fixture.ts`), pass `--task interrupted-submission`. This task requires Google Chrome in `/Applications` on macOS. The runner launches its own process with a temporary profile and passes the same process ID and unique fixture title through `--computer-use-window` on both turns. The form keeps its title after submission. The runner closes only its own browser process and removes the temporary profile at the end. It does not fall back to your default browser.
 
 **macOS-only, and skips gracefully elsewhere.** On any non-macOS platform (e.g. a Linux CI runner) the runner writes a `{skipped: true}` result and exits 0 — it never fails a cross-platform pipeline. On macOS it requires:
 - The bundled `cua-driver` binary for your platform

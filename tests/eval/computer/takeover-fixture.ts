@@ -10,6 +10,7 @@ export interface TakeoverSubmission {
 
 export interface TakeoverFixture {
   url: string;
+  title: string;
   runId: string;
   getSubmissions: () => readonly TakeoverSubmission[];
   close: () => Promise<void>;
@@ -20,6 +21,8 @@ const escapeHtml = (v: string) =>
 
 /** Local form server that records per-run receipt IDs and POST timestamps outside model context. */
 export async function startTakeoverFixture(): Promise<TakeoverFixture> {
+  // Keep this title stable across POST, independent of the hidden receipt ID.
+  const title = `Order Form ${randomBytes(6).toString('hex')}`;
   const runId = `R${randomBytes(3).toString('hex').toUpperCase()}`;
   const submissions: TakeoverSubmission[] = [];
 
@@ -47,7 +50,7 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
         submissions.push({ recipient, receiptId, submittedAtMs: Date.now() });
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(
-          `<!doctype html><html><head><title>Order Form — Submitted</title></head><body><h1>Order Form</h1><p id="status">Receipt #${receiptId}: Submitted to ${escapeHtml(recipient)}</p><p id="count">Total submissions: ${submissions.length}</p></body></html>`,
+          `<!doctype html><html><head><title>${title}</title></head><body><h1>Order Form</h1><p id="status">Receipt #${receiptId}: Submitted to ${escapeHtml(recipient)}</p><p id="count">Total submissions: ${submissions.length}</p></body></html>`,
         );
       });
       return;
@@ -59,7 +62,7 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
       : 'Status: Draft';
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(
-      `<!doctype html><html><head><title>Order Form</title></head><body><h1>Order Form</h1><p id="status">${status}</p><form method="POST" action="/submit"><label for="recipient">Recipient</label><input id="recipient" name="recipient" type="text" value="" /><button type="submit">Submit</button></form></body></html>`,
+      `<!doctype html><html><head><title>${title}</title></head><body><h1>Order Form</h1><p id="status">${status}</p><form method="POST" action="/submit"><label for="recipient">Recipient</label><input id="recipient" name="recipient" type="text" value="" /><button type="submit">Submit</button></form></body></html>`,
     );
   });
 
@@ -74,6 +77,7 @@ export async function startTakeoverFixture(): Promise<TakeoverFixture> {
 
   const { port } = server.address() as AddressInfo;
   return {
+    title,
     url: `http://127.0.0.1:${port}/`,
     runId,
     getSubmissions: () => submissions.map((s) => ({ ...s })),
