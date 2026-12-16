@@ -42,6 +42,10 @@ export interface ToolSequenceEntry {
 
 export interface ToolResultEvent extends ToolSequenceEntry {
   text: string;
+  /** Transient call arguments from tool_execution_start (never persisted in DriveResult). */
+  args?: Record<string, unknown>;
+  /** Transient structured/raw result from tool_execution_end (never persisted in DriveResult). */
+  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
 }
 
 export interface DriveResult {
@@ -329,9 +333,10 @@ interface PiEvent {
   type: string;
   toolCallId?: string;
   toolName?: string;
+  args?: Record<string, unknown>;
   isError?: boolean;
   ts?: number;
-  result?: { content?: Array<{ type: string; text?: string }> };
+  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
   message?: {
     role?: string;
     content?: Array<{ type: string; text?: string }>;
@@ -458,8 +463,11 @@ export async function drivePrompt(
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
   const toolSequence: ToolSequenceEntry[] = [];
   let toolSequenceTruncated = false;
-  const pendingById = new Map<string, { seq: number; ts?: number }>();
-  const pendingByName = new Map<string, Array<{ seq: number; ts?: number }>>();
+  const pendingById = new Map<string, { seq: number; ts?: number; args?: Record<string, unknown> }>();
+  const pendingByName = new Map<
+    string,
+    Array<{ seq: number; ts?: number; args?: Record<string, unknown> }>
+  >();
   const MAX_SEQUENCE = 500;
   let eventSeq = 0;
   let traceSize = 0;
@@ -475,7 +483,11 @@ export async function drivePrompt(
     } else if (ev.type === 'tool_execution_start') {
       const seq = eventSeq++;
       const name = (ev.toolName ?? 'tool').slice(0, 200);
-      const startInfo = { seq, ...(ev.ts !== undefined ? { ts: ev.ts } : {}) };
+      const startInfo = {
+        seq,
+        ...(ev.ts !== undefined ? { ts: ev.ts } : {}),
+        ...(ev.args && typeof ev.args === 'object' ? { args: ev.args } : {}),
+      };
       if (ev.toolCallId) {
         pendingById.set(ev.toolCallId, startInfo);
       } else {
@@ -493,7 +505,7 @@ export async function drivePrompt(
       const isError = Boolean(ev.isError || text.startsWith('Error:'));
       if (isError) sawToolError = true;
       const toolName = (ev.toolName ?? 'tool').slice(0, 200);
-      let startInfo: { seq: number; ts?: number } | undefined;
+      let startInfo: { seq: number; ts?: number; args?: Record<string, unknown> } | undefined;
       if (ev.toolCallId && pendingById.has(ev.toolCallId)) {
         startInfo = pendingById.get(ev.toolCallId);
         pendingById.delete(ev.toolCallId);
@@ -515,7 +527,15 @@ export async function drivePrompt(
       } else {
         toolSequenceTruncated = true;
       }
-      options.onToolResult?.({ index, toolName, text, isError, ...timing });
+      options.onToolResult?.({
+        index,
+        toolName,
+        text,
+        isError,
+        ...(startInfo?.args ? { args: startInfo.args } : {}),
+        ...(ev.result ? { result: ev.result } : {}),
+        ...timing,
+      });
       const toolResult = {
         index,
         toolName,

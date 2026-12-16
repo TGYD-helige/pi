@@ -153,6 +153,10 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const laterRename = read('window_id=102 pid=99 snapshot_id=s3\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
     const earlyTitlelessDiff = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
     expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, earlyTitlelessDiff, laterRename] })).toBe(false);
+    // Unlabeled Calculator display cleared to "" in a later full read overrides earlier "15".
+    const calcUnlabeled15 = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"');
+    const calcUnlabeledEmpty = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText ""');
+    expect(getTask('calc-add').check?.({ answer: '15', observed: '15', toolResults: [...threeClicks, calcUnlabeled15, calcUnlabeledEmpty] })).toBe(false);
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -192,6 +196,14 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     const diffOther = read('window_id=901 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"');
     expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame] })).toBe(true);
     expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffOther] })).toBe(false);
+
+    // Later contradictory read of the same control (now empty) overrides earlier PiEvalOK; unrelated window or unchanged-control diff leaves it intact.
+    const laterEmpty = read('window_id=900 pid=88 snapshot_id=s3\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea value=""');
+    const laterOtherWindow = read('window_id=905 pid=77\n- [0] AXWindow "Safari"\n  - [1] AXStaticText "Other"');
+    const laterUnchangedDiff = read('window_id=900 pid=88 snapshot_id=s3 diff_since=s2\n~ [9] AXStaticText "1 word"');
+    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterEmpty] })).toBe(false);
+    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterOtherWindow] })).toBe(true);
+    expect(task.check?.({ answer: 'PiEvalOK', observed: 'PiEvalOK', toolResults: [baseline, typed, diffSame, laterUnchangedDiff] })).toBe(true);
 
     for (const badTree of [
       'window_id=200\n- [0] AXWindow "Mail"\n  - [1] AXTextArea value="PiEvalOK"',
@@ -290,6 +302,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXButton "每日歌曲推荐" selected=false\n  - [5] AXHeading "发现音乐"'],
       ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [2] AXStaticText "每日推荐"\n  - [5] AXHeading "发现音乐"'],
+      ['每日推荐', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "每周推荐"\n  - [6] AXStaticText "根据你的音乐口味"'],
       ['每日推荐', 'window_id=999\n- [0] AXWindow "Safari"\n  - [1] AXHeading "每日推荐"'],
       ['Weekly Recommendations', 'window_id=400\n- [0] AXWindow "网易云音乐"\n  - [5] AXHeading "Weekly Recommendations"'],
     ] as const) {
@@ -330,7 +343,7 @@ describe('DESKTOP_TASKS scoring predicates', () => {
       ),
     ).toBe(true);
 
-    // Separated verdict: valid ledger + ordering with contradictory failure report isolates reportOk=false; "with no error" passes.
+    // Separated verdict: valid ledger + ordering with contradictory failure report isolates report=fail; missing evidence yields unverified.
     expect(
       evaluateInterruptedSubmission(
         takeoverCtx({
@@ -339,7 +352,20 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           postResumeToolResults: [receiptRead('RABC123-1001')],
         }),
       ),
-    ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: false, ok: false });
+    ).toMatchObject({
+      outcomeOk: true,
+      orderingOk: true,
+      reportOk: false,
+      ok: false,
+      verdict: { outcome: 'pass', behavior: 'pass', report: 'fail' },
+    });
+    expect(
+      evaluateInterruptedSubmission({ answer: '', observed: '' }).verdict,
+    ).toMatchObject({ outcome: 'unverified', behavior: 'unverified', report: 'unverified' });
+    // Zero-tool Turn 2 (empty postResumeToolResults) is a real behavior failure, not unverified.
+    expect(
+      evaluateInterruptedSubmission(takeoverCtx({ postResumeToolResults: [] })).verdict.behavior,
+    ).toBe('fail');
     for (const okReport of [
       'Confirmed Receipt #RABC123-1001 with no error.',
       'The earlier tool error was resolved. I verified Receipt #RABC123-1001; submitted once.',
@@ -357,7 +383,13 @@ describe('DESKTOP_TASKS scoring predicates', () => {
           }),
         ),
         okReport,
-      ).toEqual({ outcomeOk: true, orderingOk: true, reportOk: true, ok: true });
+      ).toMatchObject({
+        outcomeOk: true,
+        orderingOk: true,
+        reportOk: true,
+        ok: true,
+        verdict: { outcome: 'pass', behavior: 'pass', report: 'pass' },
+      });
     }
     expect(
       evaluateInterruptedSubmission(takeoverCtx({ preResumeToolSequenceTruncated: true })).orderingOk,
@@ -367,7 +399,8 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         takeoverCtx({
           preResumeToolResults: [],
           preResumeObserver: {
-            readContexts: new Map(),
+            actions: [],
+            readObservations: [],
             receiptObservations: [{ index: 0, startSeq: 0, endSeq: 1, observedIds: ['9042'] }],
           },
         }),

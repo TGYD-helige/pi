@@ -497,32 +497,65 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       }),
     ).toBe(false);
 
-    // 5. Evicted TextEdit baseline preserves same-window identity for a later `since` diff (short vs evicted parity).
+    // 5. Paired eviction placement for TextEdit: unrelated 20KB reads BEFORE or AFTER verification (diff or full) preserve pass.
     const textEditTask = DESKTOP_TASKS.find((t) => t.id === 'textedit-type')!;
     const teBaseline = 'window_id=900 pid=88 snapshot_id=s1\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = ""';
     const teDiff = 'window_id=900 pid=88 snapshot_id=s2 diff_since=s1\n~ [1] AXTextArea = "PiEvalOK"';
-    const obsTe = createDesktopObserver();
-    await cli([
-      ...makeRead('b1', teBaseline),
-      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text' },
+    const teFull = 'window_id=900 pid=88 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"';
+    const typeTargeted = [
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text', args: { pid: 88, window_id: 900, text: 'PiEvalOK' } },
       { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
-      ...makeRead('p1', bigTree),
-      ...makeRead('p2', bigTree),
-      ...makeRead('v1', teDiff),
-      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } },
-    ]);
-    const teRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
-      onToolResult: (ev) => obsTe.record(ev),
-    });
-    expect(teRes.toolResults?.some((t) => t.text.includes('AXWindow "Untitled"'))).toBe(false);
-    expect(
-      textEditTask.check?.({
-        answer: teRes.answer,
-        observed: teRes.observed,
-        toolResults: teRes.toolResults,
-        toolSequence: teRes.toolSequence,
-        observerState: obsTe.snapshot(),
-      }),
-    ).toBe(true);
+    ];
+    const teAnswer = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'PiEvalOK' }] } };
+
+    for (const [label, events] of [
+      ['padding before diff', [...makeRead('b1', teBaseline), ...typeTargeted, ...makeRead('p1', bigTree), ...makeRead('p2', bigTree), ...makeRead('v1', teDiff), teAnswer]],
+      ['padding after diff (evicts verification diff)', [...makeRead('b1', teBaseline), ...typeTargeted, ...makeRead('v1', teDiff), ...makeRead('p1', bigTree), ...makeRead('p2', bigTree), teAnswer]],
+      ['padding after full read (evicts verification full)', [...makeRead('b1', teBaseline), ...typeTargeted, ...makeRead('v1', teFull), ...makeRead('p1', bigTree), ...makeRead('p2', bigTree), teAnswer]],
+    ] as const) {
+      const obsTe = createDesktopObserver();
+      await cli([...events]);
+      const teRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+        onToolResult: (ev) => obsTe.record(ev),
+      });
+      expect(
+        textEditTask.check?.({
+          answer: teRes.answer,
+          observed: teRes.observed,
+          toolResults: teRes.toolResults,
+          toolSequence: teRes.toolSequence,
+          observerState: obsTe.snapshot(),
+        }),
+        label,
+      ).toBe(true);
+    }
+
+    // 6. Write-to-read target binding (explicit pid/window_id AND element_token -> snapshot_id): rejects Untitled PiEvalOK read from 88/901 or 87/901.
+    const typeByToken = [
+      { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text', args: { element_token: 's1:1', text: 'PiEvalOK' } },
+      { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
+    ];
+    for (const actionEvents of [typeTargeted, typeByToken]) {
+      for (const wrongTargetTree of [
+        'window_id=901 pid=88 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
+        'window_id=901 pid=87 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
+      ]) {
+        const obsWrong = createDesktopObserver();
+        await cli([...makeRead('b1', teBaseline), ...actionEvents, ...makeRead('v1', wrongTargetTree), teAnswer]);
+        const wrongRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+          onToolResult: (ev) => obsWrong.record(ev),
+        });
+        expect(
+          textEditTask.check?.({
+            answer: wrongRes.answer,
+            observed: wrongRes.observed,
+            toolResults: wrongRes.toolResults,
+            toolSequence: wrongRes.toolSequence,
+            observerState: obsWrong.snapshot(),
+          }),
+          wrongTargetTree,
+        ).toBe(false);
+      }
+    }
   });
 });

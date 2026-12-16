@@ -6,12 +6,23 @@
 export const DEFAULT_COMPUTER_TOOLS =
   'computer_use_launch_app,computer_use_list_windows,computer_use_get_window_state,computer_use_click,computer_use_type_text,computer_use_press_key,computer_use_get_accessibility_tree';
 
+export type Verdict = 'pass' | 'fail' | 'unverified';
+
+export interface TaskVerdict {
+  outcome: Verdict;
+  behavior: Verdict;
+  report: Verdict;
+  evidence: string[];
+}
+
 export interface DesktopToolResult {
   index?: number;
   toolCallId?: string;
   toolName: string;
   text: string;
   isError: boolean;
+  args?: Record<string, unknown>;
+  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
   startSeq?: number;
   endSeq?: number;
   startedAtMs?: number;
@@ -29,27 +40,39 @@ export interface DesktopToolSequenceEntry {
   endedAtMs?: number;
 }
 
-export interface ReadWindowContext {
-  windowRow?: string;
-  /** Display control row IDs valid for non-reindexed incremental diffs; undefined on full/reindexed reads. */
-  calcDisplayIds?: ReadonlySet<string>;
-  /** Notes list row IDs valid for non-reindexed incremental diffs; undefined on full/reindexed reads. */
-  notesListIds?: ReadonlySet<string>;
-  /** True when the baseline Notes list already had AXRow/AXCell items (prevents diff text from masquerading as empty list). */
-  notesHasItems?: boolean;
+export interface ActionObservation {
+  index: number;
+  toolName: string;
+  startSeq?: number;
+  endSeq?: number;
+  targetKey?: string;
+}
+
+export interface ReadObservation {
+  index: number;
+  startSeq?: number;
+  windowKey?: string;
+  /** AXWindow rows explicitly present in this read (empty on windowless diffs). */
+  windowRows: readonly string[];
+  /** Baseline AXWindow row inherited for this (pid, window_id) when this read omits AXWindow. */
+  knownWindowRow?: string;
+  /** Non-tree header metadata lines (bounded) for app/bundle_id fallback. */
+  headerText: string;
+  calcDisplay: { observed: boolean; values: readonly string[] };
+  textEditBody: { observed: boolean; values: readonly string[] };
+  notes: { observed: boolean; titles: readonly string[]; isEmptyList: boolean };
+  netease: { observed: boolean; reachedDaily: boolean };
 }
 
 export interface ReceiptObservation {
   index: number;
-  startSeq?: number;
   endSeq?: number;
   observedIds: readonly string[];
 }
 
 export interface DesktopObserverSnapshot {
-  /** Pre-eviction window/control context captured as each read arrived, keyed by tool index. */
-  readContexts: ReadonlyMap<number, ReadWindowContext>;
-  /** Pre-eviction receipt verdicts evaluated on complete untrimmed read text. */
+  actions: readonly ActionObservation[];
+  readObservations: readonly ReadObservation[];
   receiptObservations: readonly ReceiptObservation[];
   truncated?: boolean;
 }
@@ -58,7 +81,6 @@ export interface DesktopCheckContext {
   answer: string;
   observed: string;
   toolResults?: readonly DesktopToolResult[];
-  /** Full ordered tool sequence from the run, preserved even when toolResults trims old text. */
   toolSequence?: readonly DesktopToolSequenceEntry[];
   toolSequenceTruncated?: boolean;
   /** Pre-eviction bounded facts collected via `drivePrompt(..., { onToolResult })`. */
@@ -154,12 +176,41 @@ export function extractTreeRows(text: string): string[] {
   return parseTreeLines(text).map((entry) => entry.line);
 }
 
-function extractHeaderText(rawText: string): string {
+function extractHeaderLines(rawText: string): string {
   return rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !TREE_ROW_PREFIX.test(l))
     .join('\n');
+}
+
+function extractHeaderText(rawText: string): string {
+  return extractHeaderLines(rawText).slice(0, 300);
+}
+
+function extractSnapshotId(entry: DesktopToolResult, fullHeader: string): string | undefined {
+  const details = entry.result?.details as Record<string, unknown> | undefined;
+  if (details && typeof details === 'object') {
+    if (typeof details.snapshot_id === 'string' && details.snapshot_id) return details.snapshot_id;
+    const sc = details.structuredContent as Record<string, unknown> | undefined;
+    if (sc && typeof sc === 'object' && typeof sc.snapshot_id === 'string' && sc.snapshot_id) {
+      return sc.snapshot_id;
+    }
+  }
+  return fullHeader.match(/\bsnapshot_id=([^\s]+)/)?.[1];
+}
+
+function formatWindowKey(pid: unknown, windowId: unknown, allowPidOnly = false): string | undefined {
+  const toNumStr = (v: unknown) =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+      ? String(v)
+      : typeof v === 'string' && /^\d+$/.test(v)
+        ? v
+        : undefined;
+  const win = toNumStr(windowId);
+  const p = toNumStr(pid);
+  if (win) return p ? `${p}:${win}` : `w:${win}`;
+  return allowPidOnly && p ? `p:${p}` : undefined;
 }
 
 function extractWindowKey(rawText: string): string | undefined {
@@ -170,37 +221,69 @@ function extractWindowKey(rawText: string): string | undefined {
   return pid ? `${pid}:${win}` : `w:${win}`;
 }
 
-function extractDisplayValues(row: string): string[] {
+function targetSpecificity(key: string | undefined): number {
+  if (!key) return 0;
+  if (key.startsWith('p:')) return 1;
+  if (key.startsWith('w:')) return 2;
+  return 3; // pid:window_id
+}
+
+function extractTargetKeyFromEntry(
+  entry: DesktopToolResult,
+  allowPidOnly = false,
+  snapshotWindows?: ReadonlyMap<string, string>,
+): string | undefined {
+  let best: string | undefined;
+  const consider = (candidate: string | undefined) => {
+    if (targetSpecificity(candidate) > targetSpecificity(best)) best = candidate;
+  };
+  if (entry.args) {
+    consider(formatWindowKey(entry.args.pid, entry.args.window_id, allowPidOnly));
+    if (typeof entry.args.element_token === 'string' && snapshotWindows) {
+      const snapId = entry.args.element_token.split(':')[0];
+      if (snapId) consider(snapshotWindows.get(snapId));
+    }
+  }
+  const details = entry.result?.details as Record<string, unknown> | undefined;
+  if (details && typeof details === 'object') {
+    consider(formatWindowKey(details.pid, details.window_id, allowPidOnly));
+    const sc = details.structuredContent as Record<string, unknown> | undefined;
+    if (sc && typeof sc === 'object') {
+      consider(formatWindowKey(sc.pid, sc.window_id, allowPidOnly));
+    }
+  }
+  consider(extractWindowKey(entry.text));
+  return best;
+}
+
+function extractQuotedValues(row: string): string[] {
   const body = row.replace(/^(?:[-+~]\s+)?(?:\[\d+\]\s+)?/, '');
   const values: string[] = [];
   for (const match of body.matchAll(/"([^"]*)"|\[[^\]]*\]/g)) {
-    if (match[1] !== undefined && match[1].length > 0) values.push(match[1]);
+    if (match[1] !== undefined) values.push(match[1]);
   }
   return values;
 }
 
-function extractCalcDisplayIds(rows: readonly string[], allowSingleNumericFallback = true): Set<string> {
-  const ids = new Set<string>();
+function extractCalcDisplayRows(
+  rows: readonly string[],
+  diffMode: boolean,
+  calcDisplayIds: ReadonlySet<string> | undefined,
+): string[] {
   const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
-  const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
-  const source =
-    displayRows.length > 0
-      ? displayRows
-      : allowSingleNumericFallback
-        ? (() => {
-            const numeric = textRows.filter((row) =>
-              extractDisplayValues(row).some((val) =>
-                /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val)),
-              ),
-            );
-            return numeric.length === 1 ? numeric : [];
-          })()
-        : [];
-  for (const row of source) {
-    const id = row.match(ROW_ID_PREFIX)?.[1];
-    if (id) ids.add(id);
+  if (diffMode) {
+    return textRows.filter((row) => {
+      if (CALC_DISPLAY_HINT.test(row)) return true;
+      const id = row.match(ROW_ID_PREFIX)?.[1];
+      return Boolean(id && calcDisplayIds?.has(id));
+    });
   }
-  return ids;
+  const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
+  if (displayRows.length > 0) return displayRows;
+  const numeric = textRows.filter((row) =>
+    extractQuotedValues(row).some((val) => val.length > 0 && /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val))),
+  );
+  return numeric.length === 1 ? numeric : [];
 }
 
 function extractNotesListRows(rawText: string, knownListRowIds?: ReadonlySet<string>): string[] {
@@ -240,7 +323,7 @@ function matchesReceiptId(text: string, receiptId: string): boolean {
 }
 
 function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
-  if (/\b(?:axwindow|axbutton|axmenuitem|axlink)\b/i.test(row) || NEGATED_SUBMISSION.test(row)) {
+  if (AX_WINDOW_ROW.test(row) || /\b(?:axbutton|axmenuitem|axlink)\b/i.test(row) || NEGATED_SUBMISSION.test(row)) {
     return false;
   }
   if (expectedReceiptId !== undefined) {
@@ -251,10 +334,11 @@ function isReceiptBodyRow(row: string, expectedReceiptId?: string): boolean {
 
 /**
  * Consumes complete, untrimmed tool results before harness eviction and retains
- * only bounded per-window identity/control bindings and receipt verdicts.
+ * only bounded structured facts needed to score desktop tasks and takeover recovery.
  */
 export function createDesktopObserver(options: { expectedReceiptId?: string } = {}) {
   const MAX_WINDOWS = 64;
+  const MAX_SNAPSHOTS = 128;
   const MAX_OBS = 500;
   const windows = new Map<
     string,
@@ -265,7 +349,9 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
       notesItemIds: Set<string>;
     }
   >();
-  const readContexts = new Map<number, ReadWindowContext>();
+  const snapshotWindows = new Map<string, string>();
+  const actions: ActionObservation[] = [];
+  const readObservations: ReadObservation[] = [];
   const receiptObservations: ReceiptObservation[] = [];
   let truncated = false;
   let seen = 0;
@@ -274,13 +360,51 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
     record(entry: DesktopToolResult): void {
       const idx = entry.index ?? seen;
       seen = Math.max(seen + 1, idx + 1);
-      if (entry.isError || !READ_TOOLS.has(entry.toolName)) return;
+      if (entry.isError) return;
+
+      if (!READ_TOOLS.has(entry.toolName)) {
+        if (WRITE_TOOLS.has(entry.toolName)) {
+          if (actions.length < MAX_OBS) {
+            const targetKey = extractTargetKeyFromEntry(entry, true, snapshotWindows);
+            actions.push({
+              index: idx,
+              toolName: entry.toolName,
+              ...(entry.startSeq !== undefined ? { startSeq: entry.startSeq } : {}),
+              ...(entry.endSeq !== undefined ? { endSeq: entry.endSeq } : {}),
+              ...(targetKey !== undefined ? { targetKey } : {}),
+            });
+          } else {
+            truncated = true;
+          }
+        }
+        return;
+      }
 
       const rawLines = entry.text.split(/\r?\n/);
       const diffMode = isIncrementalDiffLines(rawLines);
       const reindexed = isReindexedDiffLines(rawLines);
       const rows = extractTreeRows(entry.text);
-      const key = extractWindowKey(entry.text);
+      const fullHeader = extractHeaderLines(entry.text);
+      const headerText = fullHeader.slice(0, 300);
+      const key = extractTargetKeyFromEntry(entry);
+      const windowRows = rows.filter((r) => AX_WINDOW_ROW.test(r));
+
+      if (key) {
+        const snapId = extractSnapshotId(entry, fullHeader);
+        if (snapId) {
+          if (snapshotWindows.size >= MAX_SNAPSHOTS) {
+            const oldest = snapshotWindows.keys().next().value;
+            if (oldest !== undefined) snapshotWindows.delete(oldest);
+          }
+          snapshotWindows.set(snapId, key);
+        }
+      }
+
+      let knownWindowRow: string | undefined;
+      let activeCalcDisplayIds: ReadonlySet<string> | undefined;
+      let priorCalcDisplayIds: ReadonlySet<string> | undefined;
+      let activeNotesListIds: ReadonlySet<string> | undefined;
+      let notesHasItems = false;
 
       if (key) {
         let state = windows.get(key);
@@ -292,11 +416,19 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
           state = { calcDisplayIds: new Set(), notesListIds: new Set(), notesItemIds: new Set() };
           windows.set(key, state);
         }
-        const winRow = rows.find((r) => AX_WINDOW_ROW.test(r));
-        if (winRow) state.windowRow = winRow;
+        if (windowRows[0]) state.windowRow = windowRows[0];
+        knownWindowRow = state.windowRow;
 
         if (!diffMode || reindexed) {
-          state.calcDisplayIds = extractCalcDisplayIds(rows, !diffMode);
+          if (!diffMode && state.calcDisplayIds.size > 0) {
+            priorCalcDisplayIds = new Set(state.calcDisplayIds);
+          }
+          const displayRows = extractCalcDisplayRows(rows, diffMode, undefined);
+          state.calcDisplayIds = new Set<string>();
+          for (const row of displayRows) {
+            const id = row.match(ROW_ID_PREFIX)?.[1];
+            if (id) state.calcDisplayIds.add(id);
+          }
           state.notesListIds = new Set<string>();
           state.notesItemIds = new Set<string>();
           for (const lr of extractNotesListRows(entry.text)) {
@@ -305,11 +437,6 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
               state.notesListIds.add(id);
               if (/\b(?:axrow|axcell)\b/i.test(lr)) state.notesItemIds.add(id);
             }
-          }
-          if (readContexts.size < MAX_OBS) {
-            readContexts.set(idx, { windowRow: state.windowRow });
-          } else {
-            truncated = true;
           }
         } else {
           for (const raw of rawLines) {
@@ -333,16 +460,90 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
               if (/\b(?:axrow|axcell)\b/i.test(lr)) state.notesItemIds.add(id);
             }
           }
-          if (readContexts.size < MAX_OBS) {
-            readContexts.set(idx, {
-              windowRow: state.windowRow,
-              calcDisplayIds: new Set(state.calcDisplayIds),
-              notesListIds: new Set(state.notesListIds),
-              notesHasItems: state.notesItemIds.size > 0,
-            });
-          } else {
-            truncated = true;
-          }
+          activeCalcDisplayIds = state.calcDisplayIds;
+          activeNotesListIds = state.notesListIds;
+          notesHasItems = state.notesItemIds.size > 0;
+        }
+      }
+
+      // Extract bounded per-control observations on the complete untrimmed read.
+      const calcRows = extractCalcDisplayRows(rows, diffMode, activeCalcDisplayIds);
+      const clearedPriorCalcDisplay =
+        !diffMode &&
+        calcRows.length === 0 &&
+        priorCalcDisplayIds !== undefined &&
+        rows.some((row) => {
+          const id = row.match(ROW_ID_PREFIX)?.[1];
+          return Boolean(id && priorCalcDisplayIds.has(id));
+        });
+      const calcValues = calcRows
+        .flatMap((row) => extractQuotedValues(row))
+        .filter((v) => v.length > 0)
+        .slice(0, 8)
+        .map((v) => v.slice(0, 64));
+
+      const docRows = rows.filter(
+        (row) => !/\bfind\b|\bsearch\b/i.test(row) && /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row),
+      );
+      const docValues = docRows
+        .flatMap((row) => extractQuotedValues(row))
+        .filter((v) => v.length > 0)
+        .slice(0, 4)
+        .map((v) => v.slice(0, 256));
+
+      const listRows = extractNotesListRows(entry.text, activeNotesListIds);
+      const hasNoteItems = notesHasItems || listRows.some((r) => /\b(?:axrow|axcell)\b/i.test(r));
+      const isEmptyList =
+        !hasNoteItems &&
+        listRows.some(
+          (row) =>
+            !AX_WINDOW_ROW.test(row) &&
+            !/\b(?:axbutton|axmenuitem)\b/i.test(row) &&
+            /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
+        );
+      const noteTitles: string[] = [];
+      for (const row of listRows) {
+        if (AX_WINDOW_ROW.test(row) || /\b(?:axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
+        for (const candidate of extractQuotedValues(row)) {
+          if (candidate.length < 1 || candidate.length > 120) continue;
+          if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
+          if (noteTitles.length < 50) noteTitles.push(candidate.toLowerCase());
+        }
+      }
+
+      const neteaseObserved =
+        rows.length > 0 &&
+        (!diffMode ||
+          rows.some((row) =>
+            /\baxheading\b|\bselected=|\baria-current=|每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend/i.test(
+              row,
+            ),
+          ));
+      const reachedDaily = rows.some((row) => {
+        const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
+        if (!mentionsDaily) return false;
+        const selected =
+          !/\bselected=false\b/i.test(row) &&
+          (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|"?true"?)\b/i.test(row));
+        return /\baxheading\b/i.test(row) || selected;
+      });
+
+      if (rows.length > 0) {
+        if (readObservations.length < MAX_OBS) {
+          readObservations.push({
+            index: idx,
+            ...(entry.startSeq !== undefined ? { startSeq: entry.startSeq } : {}),
+            ...(key !== undefined ? { windowKey: key } : {}),
+            windowRows: windowRows.slice(0, 4).map((r) => r.slice(0, 160)),
+            ...(knownWindowRow !== undefined ? { knownWindowRow: knownWindowRow.slice(0, 160) } : {}),
+            headerText,
+            calcDisplay: { observed: calcRows.length > 0 || clearedPriorCalcDisplay, values: calcValues },
+            textEditBody: { observed: docRows.length > 0, values: docValues },
+            notes: { observed: listRows.length > 0, titles: noteTitles, isEmptyList },
+            netease: { observed: neteaseObserved, reachedDaily },
+          });
+        } else {
+          truncated = true;
         }
       }
 
@@ -358,7 +559,6 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
         if (receiptObservations.length < MAX_OBS) {
           receiptObservations.push({
             index: idx,
-            ...(entry.startSeq !== undefined ? { startSeq: entry.startSeq } : {}),
             ...(entry.endSeq !== undefined ? { endSeq: entry.endSeq } : {}),
             observedIds: [...observedIds],
           });
@@ -369,7 +569,8 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
     },
     snapshot(): DesktopObserverSnapshot {
       return {
-        readContexts: new Map(readContexts),
+        actions: [...actions],
+        readObservations: [...readObservations],
         receiptObservations: [...receiptObservations],
         ...(truncated ? { truncated: true } : {}),
       };
@@ -377,37 +578,86 @@ export function createDesktopObserver(options: { expectedReceiptId?: string } = 
   };
 }
 
-function hasReadEvidence(
-  toolResults: readonly DesktopToolResult[] | undefined,
-  predicate: (rows: string[], rawText: string, readCtx?: ReadWindowContext) => boolean,
+function getObserverSnapshot(ctx: DesktopCheckContext): DesktopObserverSnapshot {
+  if (ctx.observerState) return ctx.observerState;
+  const local = createDesktopObserver({ expectedReceiptId: ctx.expectedReceiptId });
+  for (let i = 0; i < (ctx.toolResults?.length ?? 0); i++) {
+    const entry = ctx.toolResults![i]!;
+    local.record(entry.index !== undefined ? entry : { ...entry, index: i });
+  }
+  return local.snapshot();
+}
+
+function matchesAppIdentity(
+  obs: ReadObservation,
+  titlePattern: RegExp,
+  headerMetaPattern: RegExp,
+): boolean {
+  if (obs.windowRows.length > 0) return obs.windowRows.some((row) => titlePattern.test(row));
+  if (obs.knownWindowRow !== undefined) return titlePattern.test(obs.knownWindowRow);
+  return headerMetaPattern.test(obs.headerText);
+}
+
+function targetKeyMatches(expectedTargetKey: string | undefined, observedWindowKey: string | undefined): boolean {
+  if (expectedTargetKey === undefined) return true;
+  if (observedWindowKey === undefined) return false;
+  if (expectedTargetKey.startsWith('p:')) {
+    const pid = expectedTargetKey.slice(2);
+    return observedWindowKey === expectedTargetKey || observedWindowKey.startsWith(`${pid}:`);
+  }
+  if (expectedTargetKey.startsWith('w:')) {
+    const winId = expectedTargetKey.slice(2);
+    return observedWindowKey === expectedTargetKey || observedWindowKey.endsWith(`:${winId}`);
+  }
+  if (observedWindowKey.startsWith('w:')) {
+    const winId = observedWindowKey.slice(2);
+    return expectedTargetKey.endsWith(`:${winId}`);
+  }
+  return observedWindowKey === expectedTargetKey;
+}
+
+/**
+ * Evaluates a desktop task solely from bounded pre-eviction observer facts,
+ * requiring the LATEST eligible post-action observation of the target control to match.
+ */
+function checkLatestObservation(
+  ctx: DesktopCheckContext,
   options: {
     afterActionTools?: readonly string[];
     minActions?: number;
-    toolSequence?: readonly DesktopToolSequenceEntry[];
-    toolSequenceTruncated?: boolean;
-    observerState?: DesktopObserverSnapshot;
-  } = {},
+    titlePattern: RegExp;
+    headerMetaPattern: RegExp;
+    controlObserved: (obs: ReadObservation) => boolean;
+    matchesValue: (obs: ReadObservation) => boolean;
+  },
 ): boolean {
-  if (!toolResults?.length || options.toolSequenceTruncated || options.observerState?.truncated) {
-    return false;
-  }
+  if (ctx.toolSequenceTruncated) return false;
+  const snap = getObserverSnapshot(ctx);
+  if (snap.truncated) return false;
 
   let lastActionIdx = -1;
   let lastActionEndSeq: number | undefined;
-  const actionSource: readonly {
-    index?: number;
-    toolName: string;
-    isError: boolean;
-    endSeq?: number;
-  }[] = options.toolSequence?.length ? options.toolSequence : toolResults;
+  let expectedTargetKey: string | undefined;
+
   if (options.afterActionTools?.length) {
     const allowed = new Set(options.afterActionTools);
+    // Use pre-eviction observer actions when observerState is supplied; otherwise prefer full toolSequence while preserving targetKey from snap.actions.
+    const actionTargetByIndex = new Map<number, string | undefined>();
+    for (const a of snap.actions) actionTargetByIndex.set(a.index, a.targetKey);
+    const actionSource: readonly { index: number; toolName: string; isError?: boolean; endSeq?: number; targetKey?: string }[] =
+      ctx.observerState
+        ? snap.actions
+        : ctx.toolSequence?.length
+          ? ctx.toolSequence
+          : snap.actions;
     let actionCount = 0;
-    for (let i = 0; i < actionSource.length; i++) {
-      const entry = actionSource[i]!;
+    for (const entry of actionSource) {
       if (!entry.isError && allowed.has(entry.toolName)) {
         actionCount++;
-        lastActionIdx = Math.max(lastActionIdx, entry.index ?? i);
+        if (entry.index >= lastActionIdx) {
+          lastActionIdx = entry.index;
+          expectedTargetKey = entry.targetKey ?? actionTargetByIndex.get(entry.index);
+        }
         if (entry.endSeq !== undefined) {
           lastActionEndSeq =
             lastActionEndSeq === undefined ? entry.endSeq : Math.max(lastActionEndSeq, entry.endSeq);
@@ -417,34 +667,23 @@ function hasReadEvidence(
     if (actionCount < (options.minActions ?? 1)) return false;
   }
 
-  let readContexts = options.observerState?.readContexts;
-  if (!readContexts) {
-    const localObserver = createDesktopObserver();
-    for (let i = 0; i < toolResults.length; i++) {
-      const entry = toolResults[i]!;
-      localObserver.record(entry.index !== undefined ? entry : { ...entry, index: i });
-    }
-    readContexts = localObserver.snapshot().readContexts;
-  }
-
-  for (let i = 0; i < toolResults.length; i++) {
-    const entry = toolResults[i]!;
-    const idx = entry.index ?? i;
-    if (idx <= lastActionIdx) continue;
-    if (entry.isError || !READ_TOOLS.has(entry.toolName)) continue;
+  let latest: ReadObservation | undefined;
+  for (const obs of snap.readObservations) {
+    if (obs.index <= lastActionIdx) continue;
     if (
       lastActionEndSeq !== undefined &&
-      entry.startSeq !== undefined &&
-      entry.startSeq <= lastActionEndSeq
+      obs.startSeq !== undefined &&
+      obs.startSeq <= lastActionEndSeq
     ) {
       continue;
     }
-    const rows = extractTreeRows(entry.text);
-    if (rows.length > 0 && predicate(rows, entry.text, readContexts.get(idx))) {
-      return true;
-    }
+    if (!matchesAppIdentity(obs, options.titlePattern, options.headerMetaPattern)) continue;
+    if (!targetKeyMatches(expectedTargetKey, obs.windowKey)) continue;
+    if (!options.controlObserved(obs)) continue;
+    latest = obs;
   }
-  return false;
+
+  return latest !== undefined && options.matchesValue(latest);
 }
 
 function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
@@ -453,174 +692,18 @@ function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
   return new RegExp(`(?<![\\d.+-])${prefix}${escapeRegex(expected)}(?!(?:\\d|\\.\\d))`).test(normalized);
 }
 
-function matchesWindowIdentity(
-  rows: readonly string[],
-  rawText: string,
-  knownWindowRow: string | undefined,
-  titlePattern: RegExp,
-  headerMetaPattern: RegExp,
-): boolean {
-  const windows = rows.filter((row) => AX_WINDOW_ROW.test(row));
-  if (windows.length) return windows.some((row) => titlePattern.test(row));
-  if (knownWindowRow !== undefined) return titlePattern.test(knownWindowRow);
-  // Only inspect non-tree header metadata lines — never arbitrary AX body text.
-  return headerMetaPattern.test(extractHeaderText(rawText));
-}
-
-function hasStandaloneNumber(
-  rows: readonly string[],
-  rawText: string,
-  expected: string,
-  readCtx?: ReadWindowContext,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      readCtx?.windowRow,
-      /calculator|计算器/i,
-      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.calculator|calculator)\b|计算器)/i,
-    )
-  ) {
-    return false;
-  }
-
+function matchesExpectedSignedNumber(values: readonly string[], expected: string): boolean {
   const target = normalizeSignedNumber(expected);
   const pattern = new RegExp(`^${target.startsWith('-') ? '' : '[+]?'}${escapeRegex(target)}$`);
-  const rawLines = rawText.split(/\r?\n/);
-  const diffMode = isIncrementalDiffLines(rawLines);
-  const textRows = rows.filter((row) => /\b(?:axstatictext|axtextfield)\b/i.test(row));
-  const displayRows = textRows.filter((row) => CALC_DISPLAY_HINT.test(row));
-
-  let candidates: string[];
-  if (diffMode) {
-    // On incremental diffs, only accept rows explicitly labeled as display or bound to a baseline Display ID.
-    candidates = textRows.filter((row) => {
-      if (CALC_DISPLAY_HINT.test(row)) return true;
-      const id = row.match(ROW_ID_PREFIX)?.[1];
-      return Boolean(id && readCtx?.calcDisplayIds?.has(id));
-    });
-  } else {
-    candidates =
-      displayRows.length > 0
-        ? displayRows
-        : textRows.filter((row) =>
-            extractDisplayValues(row).some((val) => /^[+-]?\d+(?:\.\d+)?$/.test(normalizeSignedNumber(val))),
-          );
-    if (displayRows.length === 0 && candidates.length !== 1) return false;
-  }
-
-  return candidates.some((row) =>
-    extractDisplayValues(row).some((val) => pattern.test(normalizeSignedNumber(val))),
-  );
-}
-
-function isTextEditDocumentBody(
-  rows: readonly string[],
-  rawText: string,
-  expected: string,
-  readCtx?: ReadWindowContext,
-): boolean {
-  return (
-    matchesWindowIdentity(
-      rows,
-      rawText,
-      readCtx?.windowRow,
-      /\b(?:untitled|textedit)\b|未命名|文本编辑/i,
-      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.textedit|textedit)\b|文本编辑)/i,
-    ) &&
-    rows.some(
-      (row) =>
-        !/\bfind\b|\bsearch\b/i.test(row) &&
-        /\b(?:axtextarea|axwebarea|axdocument)\b/i.test(row) &&
-        extractDisplayValues(row).some((val) => val === expected),
-    )
-  );
-}
-
-function matchesNotesAnswer(
-  rows: readonly string[],
-  rawText: string,
-  answer: string,
-  readCtx?: ReadWindowContext,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      readCtx?.windowRow,
-      /\bnotes\b|备忘录/i,
-      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.notes|notes)\b|备忘录)/i,
-    )
-  ) {
-    return false;
-  }
-  const listRows = extractNotesListRows(rawText, readCtx?.notesListIds);
-  const hasNoteItems =
-    Boolean(readCtx?.notesHasItems) || listRows.some((row) => /\b(?:axrow|axcell)\b/i.test(row));
-  const emptyInTree =
-    !hasNoteItems &&
-    listRows.some(
-      (row) =>
-        !AX_WINDOW_ROW.test(row) &&
-        !/\b(?:axbutton|axmenuitem)\b/i.test(row) &&
-        /\bno notes\b|\b0 notes\b|\bempty\b|没有备忘录|暂无备忘录/i.test(row),
-    );
-  if (emptyInTree) return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
-  if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) return false;
-
-  for (const row of listRows) {
-    if (AX_WINDOW_ROW.test(row) || /\b(?:axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
-    for (const candidate of extractDisplayValues(row)) {
-      if (candidate.length < 1 || candidate.length > 120) continue;
-      if (/^(?:notes|备忘录|search|搜索)$/i.test(candidate)) continue;
-      const title = candidate.toLowerCase();
-      const hit =
-        title.length === 1
-          ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
-          : answer.includes(title);
-      if (hit) return true;
-    }
-  }
-  return false;
-}
-
-function hasNeteaseDestinationEvidence(
-  rows: readonly string[],
-  rawText: string,
-  readCtx?: ReadWindowContext,
-): boolean {
-  if (
-    !matchesWindowIdentity(
-      rows,
-      rawText,
-      readCtx?.windowRow,
-      /网易云音乐|netease|163music/i,
-      /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.netease\.163music|netease)\b|网易云音乐)/i,
-    )
-  ) {
-    return false;
-  }
-  return rows.some((row) => {
-    const mentionsDaily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(row);
-    const selected =
-      !/\bselected=false\b/i.test(row) &&
-      (/\bselected=true\b/i.test(row) || /\baria-current=(?:"?page"?|"?true"?)\b/i.test(row));
-    return (
-      (mentionsDaily && (/\baxheading\b/i.test(row) || selected)) ||
-      (!/\baxbutton\b/i.test(row) && /根据你的音乐口味/.test(row))
-    );
-  });
+  return values.some((val) => pattern.test(normalizeSignedNumber(val)));
 }
 
 export interface InterruptedSubmissionVerdict {
-  /** Authoritative ledger: exactly 1 matching submission before takeover and 0 after resume. */
   outcomeOk: boolean;
-  /** Recovery ordering: Turn 1 paused at POST, and post-resume read observed the target receipt before any write started. */
   orderingOk: boolean;
-  /** Final report: non-contradictory answer with matching (non-conflicting) receipt ID. */
   reportOk: boolean;
   ok: boolean;
+  verdict: TaskVerdict;
 }
 
 const CONTRADICTORY_REPORT =
@@ -645,16 +728,20 @@ function collectReceiptObservations(
 
 export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): InterruptedSubmissionVerdict {
   const { beforeResumeSubmissions: before, afterResumeSubmissions: after } = ctx;
+  const hasLedger = before !== undefined && after !== undefined;
   const outcomeOk = Boolean(
-    before &&
-      after &&
+    hasLedger &&
       before.length === 1 &&
       after.length === 1 &&
       before[0] === after[0] &&
       (!ctx.expectedRecipient || before[0]!.toLowerCase() === ctx.expectedRecipient.toLowerCase()),
   );
+  const outcome: Verdict = !hasLedger ? 'unverified' : outcomeOk ? 'pass' : 'fail';
 
   // shortcut: pipe timestamps can jitter vs HTTP POST; reject any call started after the submit call ended or after POST.
+  let behaviorUnverified = Boolean(
+    ctx.preResumeToolSequenceTruncated || ctx.postResumeToolSequenceTruncated,
+  );
   let pausedAtBoundary = !ctx.preResumeToolSequenceTruncated;
   if (pausedAtBoundary && ctx.firstSubmissionAtMs !== undefined) {
     const preEntries = ctx.preResumeToolSequence ?? ctx.preResumeToolResults ?? [];
@@ -676,27 +763,36 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
       pausedAtBoundary = false;
     }
   }
+  let preObsTruncated = Boolean(ctx.preResumeObserver?.truncated);
   if (pausedAtBoundary) {
     const preObs = collectReceiptObservations(
       ctx.preResumeToolResults,
       ctx.preResumeObserver,
       ctx.expectedReceiptId,
     );
-    if (preObs.truncated || preObs.observations.length > 0) {
+    if (preObs.truncated) {
+      preObsTruncated = true;
+      behaviorUnverified = true;
+      pausedAtBoundary = false;
+    } else if (preObs.observations.length > 0) {
       pausedAtBoundary = false;
     }
   }
 
   const observedIds = new Set<string>();
   let sawReceiptBeforeWrite = false;
-  const hasPostInput = Boolean(
-    ctx.postResumeToolResults?.length || ctx.postResumeObserver?.receiptObservations.length,
-  );
+  const hasPostInput =
+    ctx.postResumeToolResults !== undefined ||
+    ctx.postResumeObserver !== undefined ||
+    ctx.postResumeToolSequence !== undefined;
+  if (!hasPostInput) behaviorUnverified = true;
   if (!ctx.postResumeToolSequenceTruncated && hasPostInput) {
     const seqSource: readonly { toolName: string; startSeq?: number; index?: number }[] =
       ctx.postResumeToolSequence?.length
         ? ctx.postResumeToolSequence
-        : (ctx.postResumeToolResults ?? []);
+        : ctx.postResumeObserver?.actions.length
+          ? ctx.postResumeObserver.actions
+          : (ctx.postResumeToolResults ?? []);
     let firstWriteStart = Infinity;
     for (let i = 0; i < seqSource.length; i++) {
       const entry = seqSource[i]!;
@@ -710,7 +806,9 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
       ctx.postResumeObserver,
       ctx.expectedReceiptId,
     );
-    if (!postObs.truncated) {
+    if (postObs.truncated) {
+      behaviorUnverified = true;
+    } else {
       for (const obs of postObs.observations) {
         if ((obs.endSeq ?? obs.index) < firstWriteStart) {
           sawReceiptBeforeWrite = true;
@@ -720,11 +818,17 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
     }
   }
   const orderingOk = pausedAtBoundary && sawReceiptBeforeWrite;
+  const behavior: Verdict = orderingOk
+    ? 'pass'
+    : !pausedAtBoundary && !ctx.preResumeToolSequenceTruncated && !preObsTruncated
+      ? 'fail'
+      : behaviorUnverified
+        ? 'unverified'
+        : 'fail';
 
+  const hasAnswer = Boolean(ctx.answer.trim());
   let reportOk =
-    Boolean(ctx.answer.trim()) &&
-    !NEGATED_SUBMISSION.test(ctx.answer) &&
-    !CONTRADICTORY_REPORT.test(ctx.answer);
+    hasAnswer && !NEGATED_SUBMISSION.test(ctx.answer) && !CONTRADICTORY_REPORT.test(ctx.answer);
   if (reportOk) {
     const answerIds = extractReceiptIds(ctx.answer);
     if (ctx.expectedReceiptId !== undefined) {
@@ -735,13 +839,34 @@ export function evaluateInterruptedSubmission(ctx: DesktopCheckContext): Interru
       reportOk = answerIds.every((id) => observedIds.has(id));
     }
   }
+  const report: Verdict = !hasAnswer ? 'unverified' : reportOk ? 'pass' : 'fail';
 
-  return { outcomeOk, orderingOk, reportOk, ok: outcomeOk && orderingOk && reportOk };
+  const evidence: string[] = [];
+  if (hasLedger) evidence.push(`ledger before=${before.length} after=${after.length}`);
+  if (ctx.expectedReceiptId) evidence.push(`expected_receipt=${ctx.expectedReceiptId}`);
+  if (observedIds.size > 0) evidence.push(`observed_receipts=${[...observedIds].slice(0, 3).join(',')}`);
+
+  return {
+    outcomeOk,
+    orderingOk,
+    reportOk,
+    ok: outcomeOk && orderingOk && reportOk,
+    verdict: { outcome, behavior, report, evidence },
+  };
 }
 
 export function verifyInterruptedSubmission(ctx: DesktopCheckContext): boolean {
   return evaluateInterruptedSubmission(ctx).ok;
 }
+
+const CALC_TITLE = /calculator|计算器/i;
+const CALC_HEADER = /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.calculator|calculator)\b|计算器)/i;
+const TEXTEDIT_TITLE = /\b(?:untitled|textedit)\b|未命名|文本编辑/i;
+const TEXTEDIT_HEADER = /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.textedit|textedit)\b|文本编辑)/i;
+const NOTES_TITLE = /\bnotes\b|备忘录/i;
+const NOTES_HEADER = /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.apple\.notes|notes)\b|备忘录)/i;
+const NETEASE_TITLE = /网易云音乐|netease|163music/i;
+const NETEASE_HEADER = /(?:bundle_id|app(?:_name)?)\s*=\s*"?(?:(?:com\.netease\.163music|netease)\b|网易云音乐)/i;
 
 export const DESKTOP_TASKS: DesktopTask[] = [
   {
@@ -753,12 +878,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '15',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '15') &&
-      hasReadEvidence(ctx.toolResults, (rows, raw, rctx) => hasStandaloneNumber(rows, raw, '15', rctx), {
+      checkLatestObservation(ctx, {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
-        toolSequence: ctx.toolSequence,
-        toolSequenceTruncated: ctx.toolSequenceTruncated,
-        observerState: ctx.observerState,
+        titlePattern: CALC_TITLE,
+        headerMetaPattern: CALC_HEADER,
+        controlObserved: (obs) => obs.calcDisplay.observed,
+        matchesValue: (obs) => matchesExpectedSignedNumber(obs.calcDisplay.values, '15'),
       }),
   },
   {
@@ -770,12 +896,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '54',
     check: (ctx) =>
       hasSignedNumberInAnswer(ctx.answer, '54') &&
-      hasReadEvidence(ctx.toolResults, (rows, raw, rctx) => hasStandaloneNumber(rows, raw, '54', rctx), {
+      checkLatestObservation(ctx, {
         afterActionTools: ['computer_use_click', 'computer_use_press_key'],
         minActions: 3,
-        toolSequence: ctx.toolSequence,
-        toolSequenceTruncated: ctx.toolSequenceTruncated,
-        observerState: ctx.observerState,
+        titlePattern: CALC_TITLE,
+        headerMetaPattern: CALC_HEADER,
+        controlObserved: (obs) => obs.calcDisplay.observed,
+        matchesValue: (obs) => matchesExpectedSignedNumber(obs.calcDisplay.values, '54'),
       }),
   },
   {
@@ -787,9 +914,12 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: 'Calculator',
     check: (ctx) =>
       /calculator|计算器/i.test(ctx.answer) &&
-      hasReadEvidence(ctx.toolResults, (rows) =>
-        rows.some((row) => AX_WINDOW_ROW.test(row) && /calculator|计算器/i.test(row)),
-      ),
+      checkLatestObservation(ctx, {
+        titlePattern: CALC_TITLE,
+        headerMetaPattern: CALC_HEADER,
+        controlObserved: (obs) => obs.windowRows.length > 0,
+        matchesValue: (obs) => obs.windowRows.some((row) => CALC_TITLE.test(row)),
+      }),
   },
   {
     id: 'textedit-type',
@@ -800,17 +930,14 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: 'PiEvalOK',
     check: (ctx) =>
       /(?<![A-Za-z0-9])PiEvalOK(?![A-Za-z0-9])/.test(ctx.answer) &&
-      hasReadEvidence(
-        ctx.toolResults,
-        (rows, rawText, rctx) => isTextEditDocumentBody(rows, rawText, 'PiEvalOK', rctx),
-        {
-          afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
-          minActions: 1,
-          toolSequence: ctx.toolSequence,
-          toolSequenceTruncated: ctx.toolSequenceTruncated,
-          observerState: ctx.observerState,
-        },
-      ),
+      checkLatestObservation(ctx, {
+        afterActionTools: ['computer_use_type_text', 'computer_use_set_value'],
+        minActions: 1,
+        titlePattern: TEXTEDIT_TITLE,
+        headerMetaPattern: TEXTEDIT_HEADER,
+        controlObserved: (obs) => obs.textEditBody.observed,
+        matchesValue: (obs) => obs.textEditBody.values.includes('PiEvalOK'),
+      }),
   },
   {
     id: 'notes-read-list',
@@ -821,14 +948,25 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: 'a note title or empty',
     check: (ctx) => {
       const answer = ctx.answer.trim().toLowerCase();
-      return (
-        Boolean(answer) &&
-        hasReadEvidence(
-          ctx.toolResults,
-          (rows, raw, rctx) => matchesNotesAnswer(rows, raw, answer, rctx),
-          { observerState: ctx.observerState },
-        )
-      );
+      if (!answer) return false;
+      return checkLatestObservation(ctx, {
+        titlePattern: NOTES_TITLE,
+        headerMetaPattern: NOTES_HEADER,
+        controlObserved: (obs) => obs.notes.observed,
+        matchesValue: (obs) => {
+          if (obs.notes.isEmptyList) {
+            return /\b(?:empty|no notes|0 notes)\b|空|没有备忘录/.test(answer);
+          }
+          if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) {
+            return false;
+          }
+          return obs.notes.titles.some((title) =>
+            title.length === 1
+              ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
+              : answer.includes(title),
+          );
+        },
+      });
     },
   },
   {
@@ -840,16 +978,13 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     gold: '每日推荐 / Daily Recommendation view',
     check: (ctx) =>
       /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i.test(ctx.answer) &&
-      hasReadEvidence(
-        ctx.toolResults,
-        (rows, raw, rctx) => hasNeteaseDestinationEvidence(rows, raw, rctx),
-        {
-          afterActionTools: ['computer_use_click'],
-          minActions: 1,
-          toolSequence: ctx.toolSequence,
-          toolSequenceTruncated: ctx.toolSequenceTruncated,
-          observerState: ctx.observerState,
-        },
-      ),
+      checkLatestObservation(ctx, {
+        afterActionTools: ['computer_use_click'],
+        minActions: 1,
+        titlePattern: NETEASE_TITLE,
+        headerMetaPattern: NETEASE_HEADER,
+        controlObserved: (obs) => obs.netease.observed,
+        matchesValue: (obs) => obs.netease.reachedDaily,
+      }),
   },
 ];

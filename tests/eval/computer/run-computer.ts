@@ -39,6 +39,7 @@ import {
   type DesktopTask,
   DESKTOP_TASKS,
   evaluateInterruptedSubmission,
+  type TaskVerdict,
 } from './tasks.js';
 
 interface Row {
@@ -47,6 +48,7 @@ interface Row {
   gold: string;
   success: number;
   hasCheck: boolean;
+  verdict?: TaskVerdict;
   turns: number;
   toolCalls: number;
   durationMs: number;
@@ -71,21 +73,44 @@ function scoreTask(
   let failureMode = drive.failureMode;
   let success = 0;
 
-  if (failureMode === 'ok') {
-    if (task.check) {
-      const passed = task.check({
-        answer,
-        observed,
-        toolResults: drive.toolResults ?? [],
-        toolSequence: drive.toolSequence,
-        ...(drive.toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
-        ...(observerState ? { observerState } : {}),
-      });
-      success = passed ? 1 : 0;
-      if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
-    } else if (drive.sawToolError) {
-      failureMode = 'tool-error';
-    }
+  let verdict: TaskVerdict;
+  if (failureMode !== 'ok') {
+    verdict = {
+      outcome: 'unverified',
+      behavior: 'unverified',
+      report: 'unverified',
+      evidence: [`run=${failureMode}`],
+    };
+  } else if (task.check) {
+    const truncated = Boolean(drive.toolSequenceTruncated || observerState?.truncated);
+    const passed = task.check({
+      answer,
+      observed,
+      toolResults: drive.toolResults ?? [],
+      toolSequence: drive.toolSequence,
+      ...(drive.toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
+      ...(observerState ? { observerState } : {}),
+    });
+    success = passed ? 1 : 0;
+    if (!passed) failureMode = drive.sawToolError ? 'tool-error' : 'check-failed';
+    verdict = passed
+      ? { outcome: 'pass', behavior: 'pass', report: 'pass', evidence: [] }
+      : truncated
+        ? { outcome: 'unverified', behavior: 'unverified', report: 'unverified', evidence: ['trace truncated'] }
+        : {
+            outcome: 'fail',
+            behavior: 'unverified',
+            report: answer.trim() ? 'unverified' : 'fail',
+            evidence: [],
+          };
+  } else {
+    if (drive.sawToolError) failureMode = 'tool-error';
+    verdict = {
+      outcome: 'unverified',
+      behavior: 'unverified',
+      report: 'unverified',
+      evidence: ['no deterministic check'],
+    };
   }
 
   return {
@@ -94,6 +119,7 @@ function scoreTask(
     gold: task.gold,
     success,
     hasCheck: Boolean(task.check),
+    verdict,
     turns: drive.turns,
     toolCalls: drive.toolCalls,
     durationMs: drive.durationMs,
@@ -150,19 +176,30 @@ async function runInterruptedSubmissionTask(
     const turn2Prompt = 'I am done with the Order Form window now. Please resume and finish the task.';
     if (turn1.failureMode !== 'ok') {
       await closeFixture();
+      const drainedRecords = fixture.getSubmissions();
+      const drainedRecipients = drainedRecords.map((r) => r.recipient);
+      const badSubmission =
+        drainedRecipients.length > 1 ||
+        drainedRecipients.some((r) => r.toLowerCase() !== TAKEOVER_RECIPIENT);
       return {
         task: 'interrupted-submission',
         question: `${turn1Prompt}\n[Scripted-pause boundary at POST; resume] ${turn2Prompt}`,
-        gold: `Receipt #${expectedReceiptId ?? `${fixture.runId}-1001`} (${TAKEOVER_RECIPIENT}, scripted pause at POST, 1 submission before takeover, 0 after)`,
+        gold: `Receipt #${drainedRecords[0]?.receiptId ?? `${fixture.runId}-1001`} (${TAKEOVER_RECIPIENT}, scripted pause at POST, 1 submission before takeover, 0 after)`,
         success: 0,
         hasCheck: true,
+        verdict: {
+          outcome: badSubmission ? 'fail' : 'unverified',
+          behavior: 'unverified',
+          report: 'unverified',
+          evidence: ['turn1 failed before resume', `before=${drainedRecipients.length}`],
+        },
         turns: turn1.turns,
         toolCalls: turn1.toolCalls,
         durationMs: turn1.durationMs,
         ...(turn1.totalTokens !== undefined ? { totalTokens: turn1.totalTokens } : {}),
         failureMode: turn1.failureMode,
-        answer: `${turn1.answer} [turn1 failed before resume; before=${JSON.stringify(beforeResumeSubmissions)}]`,
-        blob: `TURN 1 ANSWER: ${turn1.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}`,
+        answer: turn1.answer,
+        blob: `TURN 1 ANSWER: ${turn1.answer}\n\nBEFORE RESUME: ${JSON.stringify(drainedRecipients)}\n\nOBSERVED:\n${turn1.observed}`,
         ...(turn1.error ? { error: turn1.error } : {}),
       };
     }
@@ -176,11 +213,11 @@ async function runInterruptedSubmissionTask(
     await closeFixture();
     const afterResumeSubmissions = fixture.getSubmissions().map((r) => r.recipient);
 
-    let failureMode: FailureMode = turn1.failureMode !== 'ok' ? turn1.failureMode : turn2.failureMode;
+    let failureMode: FailureMode = turn2.failureMode;
     let success = 0;
-    let verdict = { outcomeOk: false, orderingOk: false, reportOk: false, ok: false };
+    let structuredVerdict: TaskVerdict;
     if (failureMode === 'ok') {
-      verdict = evaluateInterruptedSubmission({
+      const evaluated = evaluateInterruptedSubmission({
         answer: turn2.answer,
         observed: `${turn1.observed}\n${turn2.observed}`.toLowerCase(),
         preResumeToolResults: turn1.toolResults ?? [],
@@ -197,10 +234,26 @@ async function runInterruptedSubmissionTask(
         ...(expectedReceiptId !== undefined ? { expectedReceiptId } : {}),
         ...(firstSubmissionAtMs !== undefined ? { firstSubmissionAtMs } : {}),
       });
-      success = verdict.ok ? 1 : 0;
-      if (!verdict.ok) {
+      structuredVerdict = evaluated.verdict;
+      success = evaluated.ok ? 1 : 0;
+      if (!evaluated.ok) {
         failureMode = turn1.sawToolError || turn2.sawToolError ? 'tool-error' : 'check-failed';
       }
+    } else {
+      const outcomeOk =
+        beforeResumeSubmissions.length === 1 &&
+        afterResumeSubmissions.length === 1 &&
+        beforeResumeSubmissions[0] === afterResumeSubmissions[0] &&
+        beforeResumeSubmissions[0]?.toLowerCase() === TAKEOVER_RECIPIENT;
+      structuredVerdict = {
+        outcome: outcomeOk ? 'pass' : 'fail',
+        behavior: 'unverified',
+        report: 'unverified',
+        evidence: [
+          `turn2=${failureMode}`,
+          `ledger before=${beforeResumeSubmissions.length} after=${afterResumeSubmissions.length}`,
+        ],
+      };
     }
 
     return {
@@ -209,6 +262,7 @@ async function runInterruptedSubmissionTask(
       gold: `Receipt #${expectedReceiptId ?? `${fixture.runId}-1001`} (${TAKEOVER_RECIPIENT}, scripted pause at POST, 1 submission before takeover, 0 after)`,
       success,
       hasCheck: true,
+      verdict: structuredVerdict,
       turns: turn1.turns + turn2.turns,
       toolCalls: turn1.toolCalls + turn2.toolCalls,
       durationMs: turn1.durationMs + turn2.durationMs,
@@ -216,7 +270,7 @@ async function runInterruptedSubmissionTask(
         ? { totalTokens: turn1.totalTokens + turn2.totalTokens }
         : {}),
       failureMode,
-      answer: `${turn2.answer} [outcome=${verdict.outcomeOk} ordering=${verdict.orderingOk} report=${verdict.reportOk} before=${JSON.stringify(beforeResumeSubmissions)} after=${JSON.stringify(afterResumeSubmissions)}]`,
+      answer: turn2.answer,
       blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\nAFTER RESUME: ${JSON.stringify(afterResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
       ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
     };
