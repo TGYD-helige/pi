@@ -205,8 +205,8 @@ export async function setupHarness(hcfg: HarnessConfig, ext: ExtensionSetup): Pr
 }
 
 interface PiProcessResult {
-  stdout: string;
-  eventTimestamps: number[];
+  events: PiEvent[];
+  startsTruncated: boolean;
   code: number;
   error?: string;
 }
@@ -251,8 +251,10 @@ function runPi(
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    const eventTimestamps: number[] = [];
+    const events: PiEvent[] = [];
+    const byteLimit = 2_000_000;
+    let startBytes = 0;
+    let startsTruncated = false;
     let pending = '';
     let stderrBytes = 0;
     let failure: string | undefined;
@@ -268,11 +270,12 @@ function runPi(
     };
     const timer = setTimeout(() => stop('Pi exceeded the evaluation deadline'), timeoutMs);
     const keepLine = (line: string) => {
-      if (Buffer.byteLength(line) > 2_000_000) {
+      const size = Buffer.byteLength(line);
+      if (size > byteLimit) {
         stop('Pi event exceeded evaluation limit');
         return;
       }
-      let event: { type?: string };
+      let event: PiEvent;
       try {
         event = JSON.parse(line);
       } catch {
@@ -285,14 +288,22 @@ function runPi(
         )
       )
         return;
-      // Bound retained events, not repeated message_update snapshots (as in Skill Eval).
-      bytes += Buffer.byteLength(line) + 1;
-      if (bytes > 2_000_000) {
-        stop('Pi output exceeded evaluation limit');
-        return;
+      // Ordering evidence must never displace the final answer or terminate Pi.
+      if (event.type === 'tool_execution_start') {
+        startBytes += size + 1;
+        if (startBytes > byteLimit) {
+          startsTruncated = true;
+          return;
+        }
+      } else {
+        bytes += size + 1;
+        if (bytes > byteLimit) {
+          stop('Pi output exceeded evaluation limit');
+          return;
+        }
       }
-      stdout += `${line}\n`;
-      eventTimestamps.push(Date.now());
+      event.ts = Date.now();
+      events.push(event);
     };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -307,11 +318,11 @@ function runPi(
           return;
         }
       }
-      if (Buffer.byteLength(pending) > 2_000_000) stop('Pi event exceeded evaluation limit');
+      if (Buffer.byteLength(pending) > byteLimit) stop('Pi event exceeded evaluation limit');
     });
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
-      if (stderrBytes > 2_000_000) stop('Pi diagnostics exceeded evaluation limit');
+      if (stderrBytes > byteLimit) stop('Pi diagnostics exceeded evaluation limit');
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -324,7 +335,7 @@ function runPi(
         reject(new Error(failure ?? `pi install failed (exit ${code})`));
         return;
       }
-      resolve({ stdout, eventTimestamps, code: code ?? 1, ...(failure ? { error: failure } : {}) });
+      resolve({ events, startsTruncated, code: code ?? 1, ...(failure ? { error: failure } : {}) });
     });
   });
 }
@@ -345,25 +356,6 @@ interface PiEvent {
     usage?: { totalTokens?: number };
   };
   errorMessage?: string;
-}
-
-function parseEvents(stream: string, timestamps: readonly number[] = []): PiEvent[] {
-  const events: PiEvent[] = [];
-  let lineIndex = 0;
-  for (const line of stream.split('\n')) {
-    const trimmed = line.trim();
-    const ts = timestamps[lineIndex];
-    lineIndex++;
-    if (!trimmed.startsWith('{')) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as PiEvent;
-      if (ts !== undefined) parsed.ts = ts;
-      events.push(parsed);
-    } catch {
-      // Non-JSON diagnostic line — skip.
-    }
-  }
-  return events;
 }
 
 const MAX_OBSERVED = 40_000;
@@ -446,7 +438,7 @@ export async function drivePrompt(
     };
   }
 
-  const events = parseEvents(out.stdout, out.eventTimestamps);
+  const { events } = out;
   // pi can exit 0 while printing a plain-text fatal (e.g. "No API key found
   // for provider X") and emitting ZERO events. Without this, the run reads as
   // a silent check-failed instead of the crash it is.
@@ -468,7 +460,7 @@ export async function drivePrompt(
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
   const toolSequence: ToolSequenceEntry[] = [];
-  let toolSequenceTruncated = false;
+  let toolSequenceTruncated = out.startsTruncated;
   type Start = { name: string; seq: number; ts?: number; args?: Record<string, unknown> };
   const pendingById = new Map<string, Start>();
   const pendingByName = new Map<string, Start[]>();

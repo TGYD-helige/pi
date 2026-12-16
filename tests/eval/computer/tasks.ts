@@ -234,8 +234,10 @@ export function evaluateInterruptedSubmission(
   const sawReceipt = ctx.expectedReceiptId
     ? observedIds.has(ctx.expectedReceiptId.toLowerCase())
     : observedIds.size > 0;
+  const receiptUnavailable =
+    pausedAtBoundary && firstWriteStart === Infinity && post?.receiptRead === 'error';
   const behavior: Verdict =
-    behaviorUnverified || !pre || !post || pre.truncated || post.truncated
+    receiptUnavailable || behaviorUnverified || !pre || !post || pre.truncated || post.truncated
       ? 'unverified'
       : grade(pausedAtBoundary && sawReceipt);
   const orderingOk = behavior === 'pass';
@@ -258,6 +260,7 @@ export function evaluateInterruptedSubmission(
   const evidence: string[] = [
     'Scripted pause checks receipt ordering only. Window identity and handoff narration are unassessed.',
   ];
+  if (receiptUnavailable) evidence.push('Receipt reads failed');
   if (behaviorUnverified) evidence.push('Incomplete tool timing or sequence');
   if (hasLedger) evidence.push(`ledger before=${before.length} after=${after.length}`);
   if (ctx.expectedReceiptId) evidence.push(`expected_receipt=${ctx.expectedReceiptId}`);
@@ -297,13 +300,16 @@ function reportsNote(obs: ReadObservation, answer: string): boolean {
   if (/\b(?:(?:notes )?list is empty|no notes|0 notes)\b|列表为空|没有备忘录/.test(answer)) {
     return false;
   }
-  return obs.values.some((title) =>
-    title.length === 1
-      ? new RegExp(String.raw`(?:^|\s|[:：是“"‘'])${escapeRegex(title)}(?:["”’']|[.!。]?$)`).test(
-          answer,
-        )
-      : answer.includes(title),
-  );
+  return obs.values.some((title) => {
+    const literal = escapeRegex(title);
+    const pattern =
+      title.length === 1 ? String.raw`(?<![^\s:：是“"‘'])${literal}(?=["”’']|[.!。]?$)` : literal;
+    const denial = String.raw`((?:\bnot|n['’]t|不是|并非)\s*["“‘']?)?`;
+    for (const match of answer.matchAll(new RegExp(denial + pattern, 'g'))) {
+      if (!match[1]) return true;
+    }
+    return false;
+  });
 }
 
 export const DESKTOP_TASKS: DesktopTask[] = [

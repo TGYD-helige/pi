@@ -273,6 +273,26 @@ process.stdout.write(JSON.stringify({type:'tool_execution_end',toolName:'browser
     expect(result.toolResults?.[0]?.text).toBe('clicked');
   });
 
+  it('bounds ordering evidence independently of the final answer and tool results', async () => {
+    for (const count of [1, 2]) {
+      const events = [];
+      for (let i = 0; i < count; i++) {
+        const tool = { toolCallId: String(i), toolName: 'computer_use_click' };
+        events.push({ ...tool, type: 'tool_execution_start', args: { padding: 'x'.repeat(1100000) } });
+        events.push({ ...tool, type: 'tool_execution_end', result: {
+          content: [{ type: 'text', text: i === 0 ? 'y'.repeat(1000000) : 'done' }],
+        } });
+      }
+      events.push({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Completed' }] } });
+      await cli(events);
+      const result = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '');
+      expect(result.failureMode).toBe('ok');
+      expect(result.answer).toBe('Completed');
+      expect(result.toolCalls).toBe(count);
+      expect(Boolean(result.toolSequenceTruncated)).toBe(count === 2);
+    }
+  });
+
   it('withholds ordering credit for incomplete calls without changing the ledger verdict', async () => {
     const id = 'RAAA123-1001';
     const read = { toolCallId: 'read', toolName: 'computer_use_get_window_state' };

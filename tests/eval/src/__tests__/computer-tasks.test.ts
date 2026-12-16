@@ -288,6 +288,20 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(passes(task, {answer: 'I could not find a note', toolResults})).toBe(false);
   });
 
+  it('requires a Notes title to be affirmed, including quoted titles', () => {
+    const task = getTask('notes-read-list');
+    for (const [title, denial, confirmation] of [
+      ['A', 'The title is not A.', 'The visible note is A.'],
+      ['家', '这不是家。', '标题是家。'],
+      ['A', 'The title is not "A".', 'The title is "A".'],
+      ['Travel', 'The title is not Travel.', 'The title is Travel.'],
+    ]) {
+      const toolResults = [read(`window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "${title}"`)];
+      expect(passes(task, { answer: denial, toolResults }), denial).toBe(false);
+      expect(passes(task, { answer: confirmation, toolResults }), confirmation).toBe(true);
+    }
+  });
+
   it('requires verification after later inputs on the same window', () => {
     const task = getTask('calc-add');
     const display = read('window_id=100 pid=99\n- [0] AXWindow "Calculator"\n- [1] AXTextField "Display" = "15"');
@@ -397,6 +411,21 @@ describe('DESKTOP_TASKS scoring predicates', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('distinguishes unavailable receipt evidence from skipped or late verification', () => {
+    const failed = read('Receipt #9042', { isError: true });
+    const verdict = (...postResumeToolResults: DesktopToolResult[]) =>
+      evaluateInterruptedSubmission(takeoverCtx({ postResumeToolResults })).verdict;
+    expect(verdict(failed)).toMatchObject({ outcome: 'pass', behavior: 'unverified' });
+    const snapshotOnly = takeoverCtx({ postResumeToolResults: [failed] });
+    delete snapshotOnly.postResumeToolSequence;
+    expect(evaluateInterruptedSubmission(snapshotOnly).verdict.behavior).toBe('unverified');
+    expect(verdict(failed, receiptRead()).behavior).toBe('pass');
+    expect(verdict(receiptRead(), failed).behavior).toBe('pass');
+    expect(verdict().behavior).toBe('fail');
+    expect(verdict(click(), failed).behavior).toBe('fail');
+    expect(verdict(failed, read('No receipt')).behavior).toBe('fail');
   });
 
   it('enforces takeover boundary, pre-mutation read, receipt binding, and ledger checks', () => {

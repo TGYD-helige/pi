@@ -557,14 +557,31 @@ function isSmallText(text: string): boolean {
   return byteLength(text) < ENRICHMENT_MAX_BYTES && text.split('\n').length < ENRICHMENT_MAX_LINES;
 }
 
+// A shortened ID would point at a different capture. Budget the whole block
+// with the longer heading and all fields, regardless of text deduplication.
+function captureIdLine(id: string): string {
+  return `capture_id=${id} (source screenshot for pixel actions and visual parsing)`;
+}
+
+function usableCaptureId(sc: Record<string, unknown>): string | undefined {
+  const id = sc.capture_id;
+  if (typeof id !== 'string' || id.length > ENRICHMENT_MAX_BYTES || !id.trim() || /[\r\n]/.test(id))
+    return;
+  const block = [
+    '[pi-computer-use model-visible]',
+    ...screenshotProvenanceLines(sc, ''),
+    captureIdLine(id),
+  ];
+  return byteLength(block.join('\n')) <= ENRICHMENT_MAX_BYTES ? id : undefined;
+}
+
 export function pickScreenshotProvenance(
   sc: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   const provenance: Record<string, unknown> = {};
   if (!sc) return provenance;
-  if (typeof sc.capture_id === 'string' && sc.capture_id.length > 0) {
-    provenance.capture_id = sc.capture_id;
-  }
+  const id = usableCaptureId(sc);
+  if (id) provenance.capture_id = id;
   if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
     provenance.screenshot_width = sc.screenshot_width;
     provenance.screenshot_height = sc.screenshot_height;
@@ -824,16 +841,10 @@ function buildEnrichment(
     toolName === 'get_desktop_state' ||
     toolName === 'analyze_screenshot'
   ) {
-    if (
-      typeof sc.capture_id === 'string' &&
-      sc.capture_id.length > 0 &&
-      !hasVisibleCaptureId(visibleFieldText, sc.capture_id)
-    ) {
-      parts.push(
-        `capture_id=${sc.capture_id} (source screenshot for pixel actions and visual parsing)`,
-      );
-    }
-    parts.push(...screenshotProvenanceLines(sc, visibleFieldText));
+    const capture = screenshotProvenanceLines(sc, visibleFieldText);
+    const id = usableCaptureId(sc);
+    if (id && !hasVisibleCaptureId(visibleFieldText, id)) capture.push(captureIdLine(id));
+    parts.unshift(...capture);
   }
 
   if (toolName === 'get_window_state') {

@@ -34,6 +34,7 @@ export interface DesktopObserverSnapshot {
   actions: readonly ActionObservation[];
   readObservations: readonly ReadObservation[];
   receiptObservations: readonly ReceiptObservation[];
+  receiptRead?: 'error' | 'ok';
   truncated?: boolean;
 }
 
@@ -401,6 +402,7 @@ export function createDesktopObserver(
   const actions: ActionObservation[] = [];
   const readObservations: ReadObservation[] = [];
   const receiptObservations: ReceiptObservation[] = [];
+  let receiptRead: DesktopObserverSnapshot['receiptRead'];
   let truncated = false;
   let seen = 0;
 
@@ -408,8 +410,11 @@ export function createDesktopObserver(
     record(entry: DesktopToolResult): void {
       const index = entry.index ?? seen;
       seen = Math.max(seen + 1, index + 1);
-      if (entry.isError || truncated) return;
-      if (!READ_TOOLS.has(entry.toolName)) {
+      if (truncated) return;
+      const reading = READ_TOOLS.has(entry.toolName);
+      if (!task && reading && receiptRead !== 'ok') receiptRead = entry.isError ? 'error' : 'ok';
+      if (entry.isError) return;
+      if (!reading) {
         if (!WRITE_TOOLS.has(entry.toolName)) return;
         if (actions.length >= 500) {
           truncated = true;
@@ -563,6 +568,7 @@ export function createDesktopObserver(
         actions: [...actions],
         readObservations: [...readObservations],
         receiptObservations: [...receiptObservations],
+        ...(receiptRead && { receiptRead }),
         truncated,
       };
     },
