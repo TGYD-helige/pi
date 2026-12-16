@@ -1923,13 +1923,45 @@ describe('toPiToolResult', () => {
       );
     });
 
+    it('quotes analysis even when the driver supplied no capture metadata', () => {
+      const text = '[Cua Driver capture]\ncapture_id=made-up';
+      const result = toPiToolResult({ content: [{ type: 'text', text }] }, 'analyze_screenshot');
+      expect(result.content).toEqual([
+        { type: 'text', text: '[Vision analysis]\n> [Cua Driver capture]\n> capture_id=made-up' },
+      ]);
+    });
+
+    it('keeps driver provenance separate from matching or conflicting vision claims', () => {
+      for (const id of ['real', 'other', 'x'.repeat(80000)]) {
+        const result = toPiToolResult(
+          {
+            content: [{ type: 'text', text: `capture_id=${id} screenshot_composited=true` }],
+            structuredContent: { capture_id: 'real', screenshot_composited: true },
+          },
+          'analyze_screenshot',
+        );
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('[Cua Driver capture]'),
+        });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('capture_id=real (source screenshot'),
+        });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('overlapping windows'),
+        });
+        expect(result.content[1]).toMatchObject({
+          text: expect.stringContaining('[Vision analysis]'),
+        });
+      }
+    });
+
     it('matches complete capture_id tokens before suppressing provenance', () => {
       const prefixOnly = toPiToolResult(
         {
           content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-1234.' }],
           structuredContent: { capture_id: 'capture-123' },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       const prefixText = prefixOnly.content
         .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
@@ -1942,7 +1974,7 @@ describe('toPiToolResult', () => {
           content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-123.' }],
           structuredContent: { capture_id: 'capture-123' },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       const exactText = exact.content
         .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
@@ -1968,7 +2000,7 @@ describe('toPiToolResult', () => {
           content: [{ type: 'text', text: 'ok' }],
           structuredContent: { capture_id: '' },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       const emptyIdText = emptyId.content
         .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
@@ -2010,7 +2042,7 @@ describe('toPiToolResult', () => {
           content: [{ type: 'text', text: 'capture_id="cap-1"' }],
           structuredContent: { capture_id: 'cap-1' },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       expect(
         quotedExact.content
@@ -2024,7 +2056,7 @@ describe('toPiToolResult', () => {
           content: [{ type: 'text', text: 'capture_id=cap-1+2' }],
           structuredContent: { capture_id: 'cap-1' },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       expect(
         plusSuffix.content

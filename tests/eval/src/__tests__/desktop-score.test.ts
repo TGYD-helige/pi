@@ -60,6 +60,14 @@ function calculate(
 }
 
 describe('desktop score', () => {
+  it('saves the original answer separately from bounded diagnostic text', () => {
+    const answer = 'x'.repeat(4100) + ' end of answer';
+    const row = calculate(answer);
+    expect(row.answer).toBe(answer);
+    expect(row.blob).not.toContain('end of answer');
+    expect(row.blob).toContain('chars truncated');
+  });
+
   it('keeps app state and interaction independent of the final report', () => {
     expect(calculate('15').success).toBe(1);
     expect(calculate('16')).toMatchObject({
@@ -202,6 +210,14 @@ describe('desktop evidence', () => {
         fixture ? 'pass' : 'unverified',
       );
     }
+  });
+
+  it('distinguishes missing body evidence from a verified empty body', () => {
+    const run = observe('textedit-type');
+    run.read('snapshot_id=s1\n- [0] AXWindow "Untitled"\n- [1] AXTextArea');
+    expect(run.verdict('PiEvalOK').outcome).toBe('unverified');
+    run.read('snapshot_id=s2\n- [0] AXWindow "Untitled"\n- [1] AXTextArea = ""');
+    expect(run.verdict('PiEvalOK').outcome).toBe('fail');
   });
 
   it('requires a blank document before the write', () => {

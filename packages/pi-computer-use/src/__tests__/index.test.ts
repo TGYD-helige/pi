@@ -2619,7 +2619,7 @@ describe('computerUseExtension', () => {
         include_accessibility_tree: false,
       },
     });
-    expect(result.content[0].text).toBe('vision analysis');
+    expect(result.content[0].text).toBe('[Vision analysis]\n> vision analysis');
   });
 
   it('preserves source capture ID, dimensions, and composited warning in analyze_screenshot', async () => {

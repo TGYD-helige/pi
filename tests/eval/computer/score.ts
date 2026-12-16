@@ -1,4 +1,4 @@
-import type { DriveResult, FailureMode } from '../src/pi-harness.js';
+import { answerPreview, type DriveResult, type FailureMode } from '../src/pi-harness.js';
 import type { DesktopObserverSnapshot, DesktopTask, TaskVerdict } from './tasks.js';
 
 export interface Row {
@@ -54,7 +54,7 @@ export function scoreTask(
     ...(drive.totalTokens !== undefined ? { totalTokens: drive.totalTokens } : {}),
     failureMode,
     answer: drive.answer,
-    blob: `FINAL ANSWER: ${drive.answer}\n\nOBSERVED:\n${drive.observed}`,
+    blob: `FINAL ANSWER: ${answerPreview(drive.answer)}\n\nOBSERVED:\n${drive.observed}`,
     ...(drive.error ? { error: drive.error } : {}),
   };
 }

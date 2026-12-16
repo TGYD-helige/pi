@@ -50,6 +50,7 @@ export const WRITE_TOOLS = new Set([
   'computer_use_press_key',
   'computer_use_hotkey',
   'computer_use_drag',
+  'computer_use_scroll',
   'computer_use_run_steps',
   'computer_use_run_script',
 ]);
@@ -213,9 +214,9 @@ function extractCalcDisplayRows(
 
 function extractNotesListRows(
   tree: ReturnType<typeof parseTreeLines>,
-  knownListRowIds?: ReadonlySet<string>,
+  state: WindowState,
 ): string[] {
-  const stack: Array<{ indent: number; inList: boolean }> = [];
+  const stack: Array<{ indent: number; inList: boolean; id?: string }> = [];
   const listRows: string[] = [];
   for (const { indent, line } of tree) {
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
@@ -227,10 +228,12 @@ function extractNotesListRows(
       !NOTES_SIDEBAR_LABEL.test(line) &&
       (!/\baxoutline\b/i.test(line) || NOTES_COLLECTION_LABEL.test(line));
     const rowId = line.match(ROW_ID_PREFIX)?.[1];
-    const isKnownListRow = Boolean(rowId && knownListRowIds?.has(rowId));
+    const isKnownListRow = Boolean(rowId && state.ids.has(rowId));
     const inList = parentInList || isNotesCollection || isKnownListRow;
     if (parentInList || isKnownListRow) listRows.push(line);
-    stack.push({ indent, inList });
+    const parentId = stack.at(-1)?.id;
+    if (inList && rowId && parentId && parentInList) state.parents.set(rowId, parentId);
+    stack.push({ indent, inList, id: rowId });
   }
   return listRows;
 }
@@ -306,6 +309,8 @@ interface WindowState {
   snapshot?: string;
   ids: Set<string>;
   items: Set<string>;
+  titles: Map<string, string[]>;
+  parents: Map<string, string>;
 }
 
 export const daily = /每日推荐|每日歌曲推荐|今日歌曲推荐|daily recommend(?:ation|ed)?/i;
@@ -328,7 +333,7 @@ function projectControl(
           /\b(?:AXTextArea|AXWebArea|AXDocument)\b/i.test(row) && !/\b(?:find|search)\b/i.test(row),
       );
     case 'list':
-      return extractNotesListRows(tree, state.ids);
+      return extractNotesListRows(tree, state);
     case 'page':
       return rows.filter(
         (row) =>
@@ -342,9 +347,12 @@ function projectControl(
 
 function controlValues(control: DesktopTask['control'], rows: string[], state: WindowState) {
   if (control === 'list') {
-    const titles: string[] = [];
+    const transient: string[] = [];
     let empty = false;
     for (const row of rows) {
+      const id = row.match(ROW_ID_PREFIX)?.[1];
+      if (id) state.titles.delete(id);
+      const titles = id ? [] : transient;
       if (/\b(?:axbutton|axmenubar|axmenuitem|axtoolbar)\b/i.test(row)) continue;
       if (
         !state.items.size &&
@@ -355,8 +363,10 @@ function controlValues(control: DesktopTask['control'], rows: string[], state: W
         if (!title || title.length > 120 || /^(?:notes|备忘录|search|搜索)$/i.test(title)) continue;
         if (titles.length < 50) titles.push(title.toLowerCase());
       }
+      if (id && titles.length && state.titles.size < 50) state.titles.set(id, titles);
     }
-    return { values: titles, empty };
+    const values = [...transient, ...Array.from(state.titles.values()).flat()].slice(0, 50);
+    return { values, empty };
   }
   const values = rows
     .slice(0, 8)
@@ -441,6 +451,8 @@ export function createDesktopObserver(
         matches: false,
         ids: new Set(),
         items: new Set(),
+        titles: new Map(),
+        parents: new Map(),
       };
       if (key && !windows.has(key)) {
         if (windows.size >= 64) {
@@ -474,13 +486,23 @@ export function createDesktopObserver(
       if (reset) {
         state.ids.clear();
         state.items.clear();
+        state.titles.clear();
+        state.parents.clear();
       } else if (diff) {
+        const removed = new Set<string>();
         for (const line of lines) {
           const id = line.trim().match(/^-\s+\[(\d+)\]/)?.[1];
-          if (id && state.ids.delete(id)) {
-            state.items.delete(id);
-            invalidated = true;
-          }
+          if (id) removed.add(id);
+        }
+        // A deleted list or row also removes any nested title labels.
+        for (const [id, parent] of state.parents) {
+          if (removed.has(parent)) removed.add(id);
+        }
+        for (const id of removed) {
+          state.parents.delete(id);
+          state.items.delete(id);
+          state.titles.delete(id);
+          if (state.ids.delete(id)) invalidated = true;
         }
       }
       const controls =
@@ -521,7 +543,7 @@ export function createDesktopObserver(
         ...(key && { windowKey: key }),
         ...(entry.endSeq !== undefined && { endSeq: entry.endSeq }),
         ...facts,
-        invalidated: !controls.length,
+        invalidated: !controls.length && !facts.values.length,
       });
     },
     snapshot(): DesktopObserverSnapshot {

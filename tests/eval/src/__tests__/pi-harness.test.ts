@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runDesktopTask } from '../../computer/run-computer.js';
 import { verdictPassed } from '../../computer/score.js';
 import { createDesktopObserver, DESKTOP_TASKS, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
@@ -33,6 +34,30 @@ describe('Pi evaluation harness', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it('records a failed TextEdit setup and cleans the fixture without aborting the suite', async () => {
+    const task = DESKTOP_TASKS.find(t => t.id === 'textedit-type')!;
+    let file = '';
+    const result = await runDesktopTask({ cfgDir: dir, cleanup() {} }, config, task, async path => {
+      file = path;
+      throw new Error('private path');
+    });
+    expect(result).toMatchObject({
+      success: 0, failureMode: 'crash', toolCalls: 0, error: 'TextEdit fixture setup failed.',
+      verdict: { outcome: 'unverified', behavior: 'unverified', report: 'unverified' },
+    });
+    expect(file).toContain('pi-textedit-');
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('preserves the final receipt beyond the default diagnostic limit for desktop grading', async () => {
+    const answer = 'x'.repeat(4100) + ' Receipt #RAAA123-1001';
+    await cli([{type:'message_end', message:{role:'assistant', content:[{type:'text',text:answer}]}}]);
+    const harness = {cfgDir:dir, cleanup() {}};
+    expect((await drivePrompt(harness, config, 'resume', '')).answer).not.toContain('RAAA123');
+    const result = await drivePrompt(harness, config, 'resume', '', {preserveFinalAnswer:true});
+    expect(result.answer).toBe(answer);
   });
 
   it('scores only the last answer and collects usage across turns', async () => {
@@ -531,6 +556,9 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       const teRes = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
         onToolResult: (ev) => obsTe.record(ev),
       });
+      if (label.startsWith('padding after')) {
+        expect(teRes.toolResults?.some(t => t.text.includes('PiEvalOK'))).toBe(false);
+      }
       expect(
         verdictPassed(textEditTask.evaluate(teRes.answer, obsTe.snapshot())),
         label,
@@ -542,9 +570,16 @@ process.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant
       { type: 'tool_execution_start', toolCallId: 't1', toolName: 'computer_use_type_text', args: { element_token: 's1:1', text: 'PiEvalOK' } },
       { type: 'tool_execution_end', toolCallId: 't1', toolName: 'computer_use_type_text', result: { content: [{ type: 'text', text: 'Typed PiEvalOK' }] } },
     ];
+    const byToken = createDesktopObserver({ task: textEditTask });
+    await cli([...makeRead('b1', teBaseline), ...typeByToken, ...makeRead('v1', teFull), teAnswer]);
+    const tokenResult = await drivePrompt({ cfgDir: dir, cleanup() {} }, config, 'task', '', {
+      onToolResult: ev => byToken.record(ev),
+    });
+    expect(verdictPassed(textEditTask.evaluate(tokenResult.answer, byToken.snapshot()))).toBe(true);
     for (const actionEvents of [typeTargeted, typeByToken]) {
       for (const wrongTargetTree of [
         'window_id=901 pid=88 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
+        teFull.replace('pid=88', 'pid=87'),
         'window_id=901 pid=87 snapshot_id=s2\n- [0] AXWindow "Untitled"\n  - [1] AXTextArea = "PiEvalOK"',
       ]) {
         const obsWrong = createDesktopObserver({ task: textEditTask });

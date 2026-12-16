@@ -378,7 +378,11 @@ export function toPiToolResult(
     }
     remainingBytes -= textBlockOverhead;
 
-    const sourceText = item.text.replace(
+    const rawText =
+      toolName === 'analyze_screenshot'
+        ? `[Vision analysis]\n> ${item.text.replace(/\r\n?|\n/g, '\n> ')}`
+        : item.text;
+    const sourceText = rawText.replace(
       /^([ \t]*- \[(\d+)\])(.*)$/gm,
       (row, prefix, index, rest) => {
         const token = elementTokens.get(Number(index));
@@ -424,7 +428,11 @@ export function toPiToolResult(
         Math.max(0, Math.min(ENRICHMENT_MAX_LINES, remainingLines + enrichmentLines)),
       )
     : reservedEnrichment;
-  if (enrichment) content.push({ type: 'text', text: enrichment });
+  if (enrichment) {
+    const block = { type: 'text' as const, text: enrichment };
+    if (toolName === 'analyze_screenshot') content.unshift(block);
+    else content.push(block);
+  }
 
   if (content.length === 0) content.push({ type: 'text', text: 'Action executed.' });
 
@@ -666,7 +674,8 @@ function buildEnrichment(
   const existingText = isSmallText(originalText) ? originalText : '';
   // Post-truncation deduplication for ui_tree_revision and self_activation_suppressed
   // checks what actually survived in content without changing existing tool behavior.
-  const visibleFieldText = retainedText ?? existingText;
+  // Generated analysis is never evidence that a Driver field was delivered.
+  const visibleFieldText = toolName === 'analyze_screenshot' ? '' : (retainedText ?? existingText);
   const parts = structuredFieldLines(
     {
       effect: sc.effect,
@@ -888,7 +897,9 @@ function buildEnrichment(
     }
   }
 
-  return parts.length > 0 ? `[pi-computer-use model-visible]\n${parts.join('\n')}` : undefined;
+  const heading =
+    toolName === 'analyze_screenshot' ? 'Cua Driver capture' : 'pi-computer-use model-visible';
+  return parts.length > 0 ? `[${heading}]\n${parts.join('\n')}` : undefined;
 }
 
 function extractFailureMetadata(value: Record<string, unknown> = {}): Record<string, unknown> {

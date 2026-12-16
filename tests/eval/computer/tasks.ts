@@ -99,12 +99,13 @@ function observeTarget(snapshot: DesktopObserverSnapshot, tools: string[] = []) 
   const actions = candidates.filter((a) => a.targetKey && a.targetKey === last?.targetKey);
   const latest = snapshot.readObservations.findLast(
     (r) =>
-      !last ||
-      (targetKeyMatches(last.targetKey, r.windowKey) &&
-        r.index > last.index &&
-        actions.every(
-          (a) => a.endSeq === undefined || (r.startSeq !== undefined && r.startSeq > a.endSeq),
-        )),
+      (!last || targetKeyMatches(last.targetKey, r.windowKey)) &&
+      snapshot.actions.every(
+        (a) =>
+          !targetKeyMatches(a.targetKey, r.windowKey) ||
+          (r.index > a.index &&
+            (a.endSeq === undefined || (r.startSeq !== undefined && r.startSeq > a.endSeq))),
+      ),
   );
   const read = snapshot.truncated || latest?.invalidated ? undefined : latest;
   const evidence = [
@@ -254,7 +255,9 @@ export function evaluateInterruptedSubmission(
   }
   const report: Verdict = !hasAnswer ? 'unverified' : reportOk ? 'pass' : 'fail';
 
-  const evidence: string[] = [];
+  const evidence: string[] = [
+    'Scripted pause checks receipt ordering only. Window identity and handoff narration are unassessed.',
+  ];
   if (hasLedger) evidence.push(`ledger before=${before.length} after=${after.length}`);
   if (ctx.expectedReceiptId) evidence.push(`expected_receipt=${ctx.expectedReceiptId}`);
   if (observedIds.size > 0)
@@ -295,7 +298,9 @@ function reportsNote(obs: ReadObservation, answer: string): boolean {
   }
   return obs.values.some((title) =>
     title.length === 1
-      ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(title)}(?:[^a-z0-9]|$)`).test(answer)
+      ? new RegExp(
+          String.raw`(?:^|\btitle\s*(?:is|:)|标题[是：:]|["“])\s*${escapeRegex(title)}\s*(?:["”]|[.!。]?$)`,
+        ).test(answer)
       : answer.includes(title),
   );
 }
@@ -381,9 +386,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
         else edit = grade(before.values[0] === '' && first?.enteredExpectedText === true);
       }
       return {
-        outcome: read
-          ? grade(read.values.length === 1 && read.values[0] === 'PiEvalOK')
-          : 'unverified',
+        outcome: read?.values.length === 1 ? grade(read.values[0] === 'PiEvalOK') : 'unverified',
         behavior: edit,
         evidence: [
           ...evidence,

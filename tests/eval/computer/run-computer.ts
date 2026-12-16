@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
+  answerPreview,
   drivePrompt,
   type FailureMode,
   type Harness,
@@ -47,19 +48,44 @@ function buildPrompt(task: DesktopTask): string {
   return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nUse computer_use_list_windows filtered by app. If needed, activate the window group with computer_use_tools first. Never guess a window ID. Inspect the target with get_window_state. Use element tokens for clicks. After acting, verify the result with a fresh get_window_state on the same window without a query filter. Report the requested value in plain text.`;
 }
 
-async function runDesktopTask(harness: Harness, config: HarnessConfig, original: DesktopTask) {
+async function openDocument(file: string, bundleId: string) {
+  await promisify(execFile)('/usr/bin/open', ['-g', '-b', bundleId, file], { timeout: 10000 });
+}
+
+export async function runDesktopTask(
+  harness: Harness,
+  config: HarnessConfig,
+  original: DesktopTask,
+  open = openDocument,
+) {
+  const started = Date.now();
   let task = original;
   let dir: string | undefined;
   let documentName: string | undefined;
   try {
     if (task.control === 'body') {
-      dir = mkdtempSync(path.join(os.tmpdir(), 'pi-textedit-'));
-      documentName = path.basename(dir);
-      const file = path.join(dir, `${documentName}.txt`);
-      writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
-      await promisify(execFile)('/usr/bin/open', ['-g', '-b', task.bundleId, file], {
-        timeout: 10000,
-      });
+      try {
+        dir = mkdtempSync(path.join(os.tmpdir(), 'pi-textedit-'));
+        documentName = path.basename(dir);
+        const file = path.join(dir, `${documentName}.txt`);
+        writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+        await open(file, task.bundleId);
+      } catch {
+        return scoreTask(
+          task,
+          {
+            answer: '',
+            observed: '',
+            turns: 0,
+            toolCalls: 0,
+            durationMs: Date.now() - started,
+            sawToolError: false,
+            failureMode: 'crash',
+            error: 'TextEdit fixture setup failed.',
+          },
+          createDesktopObserver({ task }).snapshot(),
+        );
+      }
       task = {
         ...task,
         instruction: `Use only the already opened TextEdit test document "${documentName}.txt" (extension may be hidden). Do not launch applications, open files, or inspect other documents. If the test window cannot be found, stop. ${task.instruction}`,
@@ -71,7 +97,7 @@ async function runDesktopTask(harness: Harness, config: HarnessConfig, original:
       config,
       buildPrompt(task),
       task.tools ?? DEFAULT_COMPUTER_TOOLS,
-      { onToolResult: (ev) => observer.record(ev) },
+      { preserveFinalAnswer: true, onToolResult: (ev) => observer.record(ev) },
     );
     return scoreTask(task, drive, observer.snapshot());
   } finally {
@@ -102,7 +128,7 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
       'computer-use',
       'SKILL.md',
     );
-    const driveOpts = { sessionFile, skillPath };
+    const driveOpts = { sessionFile, skillPath, preserveFinalAnswer: true };
 
     // Scripted-pause handoff boundary anchored at fixture POST (`firstSubmissionAtMs`).
     const turn1Prompt =
@@ -145,7 +171,7 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
         ...(turn1.totalTokens !== undefined ? { totalTokens: turn1.totalTokens } : {}),
         failureMode: turn1.failureMode,
         answer: turn1.answer,
-        blob: `TURN 1 ANSWER: ${turn1.answer}\n\nBEFORE RESUME: ${JSON.stringify(drainedRecipients)}\n\nOBSERVED:\n${turn1.observed}`,
+        blob: `TURN 1 ANSWER: ${answerPreview(turn1.answer)}\n\nBEFORE RESUME: ${JSON.stringify(drainedRecipients)}\n\nOBSERVED:\n${turn1.observed}`,
         ...(turn1.error ? { error: turn1.error } : {}),
       };
     }
@@ -214,7 +240,7 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
         : {}),
       failureMode,
       answer: turn2.answer,
-      blob: `TURN 1 ANSWER: ${turn1.answer}\n\nTURN 2 ANSWER: ${turn2.answer}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\nAFTER RESUME: ${JSON.stringify(afterResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
+      blob: `TURN 1 ANSWER: ${answerPreview(turn1.answer)}\n\nTURN 2 ANSWER: ${answerPreview(turn2.answer)}\n\nBEFORE RESUME: ${JSON.stringify(beforeResumeSubmissions)}\nAFTER RESUME: ${JSON.stringify(afterResumeSubmissions)}\n\nOBSERVED:\n${turn1.observed}\n${turn2.observed}`,
       ...(turn2.error || turn1.error ? { error: turn2.error ?? turn1.error } : {}),
     };
   } finally {
@@ -333,7 +359,8 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  process.stderr.write(`[eval:computer] error: ${err.stack ?? err.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename)
+  main().catch((err) => {
+    process.stderr.write(`[eval:computer] error: ${err.stack ?? err.message}\n`);
+    process.exit(1);
+  });

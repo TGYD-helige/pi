@@ -175,14 +175,20 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     expect(verdictPassed(getTask('calc-add').evaluate('15', facts))).toBe(true);
     expect(verdictPassed(getTask('calc-add').evaluate('15', { ...facts, truncated: true }))).toBe(false);
 
-    // Later rename to Calculator must not retroactively bless an earlier title-free diff.
-    const laterRename = read('window_id=102 pid=99 snapshot_id=s3\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText = "0"');
-    const earlyTitlelessDiff = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXStaticText = "15"');
-    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...presses('7+8=', 102), earlyTitlelessDiff, laterRename] })).toBe(false);
-    // Unlabeled Calculator display cleared to "" in a later full read overrides earlier "15".
-    const calcUnlabeled15 = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText "15"');
-    const calcUnlabeledEmpty = read('window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXStaticText ""');
-    expect(passes(getTask('calc-add'), { answer: '15', toolResults: [...presses('7+8=', 104), calcUnlabeled15, calcUnlabeledEmpty] })).toBe(false);
+    const task = getTask('calc-add');
+    const outcome = (...events: DesktopToolResult[]) => {
+      const observer = createDesktopObserver({ task });
+      for (const event of events) observer.record(event);
+      return task.evaluate('15', observer.snapshot()).outcome;
+    };
+    const known = read('window_id=102 pid=99 snapshot_id=s1\n- [0] AXWindow "Calculator"');
+    const early = read('window_id=102 pid=99 snapshot_id=s2 diff_since=s1\n~ [1] AXTextField "Display" = "15"');
+    const rename = read('window_id=102 pid=99 snapshot_id=s3 diff_since=s2\n~ [0] AXWindow "Calculator"');
+    expect(outcome(known, early)).toBe('pass');
+    expect(outcome(early, rename)).toBe('unverified');
+    const display = (value: string) => read(`window_id=104 pid=99\n- [0] AXWindow "Calculator"\n  - [1] AXTextField "Display" = "${value}"`);
+    expect(outcome(display('15'))).toBe('pass');
+    expect(outcome(display('15'), display(''))).not.toBe('pass');
   });
 
   it('passes calc-add, calc-multiply (including + sign), and calc-read-window-title on valid readback', () => {
@@ -241,6 +247,36 @@ describe('DESKTOP_TASKS scoring predicates', () => {
     ]) {
       expect(passes(task, { answer: 'PiEvalOK', toolResults: [blank, typed, read(badTree)] }), badTree).toBe(false);
     }
+  });
+
+  it('merges partial Notes changes and discards deleted or replaced titles', () => {
+    const task = getTask('notes-read-list');
+    const full = read('window_id=300 pid=77 snapshot_id=s1\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "Work"\n    - [5] AXRow "Travel"');
+    const rename = read('window_id=300 pid=77 snapshot_id=s2 diff_since=s1\n~ [4] AXRow "Groceries"');
+    const remove = read('window_id=300 pid=77 snapshot_id=s3 diff_since=s2\n- [4] AXRow "Groceries"');
+    expect(passes(task, {answer: 'Travel', toolResults: [full, rename]})).toBe(true);
+    expect(passes(task, {answer: 'Work', toolResults: [full, rename]})).toBe(false);
+    expect(passes(task, {answer: 'Travel', toolResults: [full, rename, remove]})).toBe(true);
+    expect(passes(task, {answer: 'Groceries', toolResults: [full, rename, remove]})).toBe(false);
+    const removeList = read('window_id=300 pid=77 snapshot_id=s4 diff_since=s3\n- [3] AXList "Notes"');
+    expect(passes(task, {answer: 'Travel', toolResults: [full, rename, remove, removeList]})).toBe(false);
+  });
+
+  it('distinguishes a single-letter title from an article', () => {
+    const task = getTask('notes-read-list');
+    const toolResults = [read('window_id=300\n- [0] AXWindow "Notes"\n  - [3] AXList "Notes"\n    - [4] AXRow "A"')];
+    for (const answer of ['A', 'The title is A']) expect(passes(task, {answer, toolResults})).toBe(true);
+    expect(passes(task, {answer: 'I could not find a note', toolResults})).toBe(false);
+  });
+
+  it('requires verification after later inputs on the same window', () => {
+    const task = getTask('calc-add');
+    const display = read('window_id=100 pid=99\n- [0] AXWindow "Calculator"\n- [1] AXTextField "Display" = "15"');
+    const clear = (window_id: number) => tool('computer_use_press_key', 'Escape', {args: {pid: 99, window_id}});
+    const trace = [...add, display];
+    expect(passes(task, {answer: '15', toolResults: [...trace, clear(100)]})).toBe(false);
+    expect(passes(task, {answer: '15', toolResults: [...trace, clear(101)]})).toBe(true);
+    expect(passes(task, {answer: '15', toolResults: [...trace, clear(100), display]})).toBe(true);
   });
 
   it('requires list-scoped evidence for notes-read-list and accepts 1-char titles and empty state', () => {

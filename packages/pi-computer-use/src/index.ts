@@ -783,7 +783,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       promptSnippet:
         'Capture and visually analyze a window screenshot with the configured vision model',
       promptGuidelines: [
-        'Use computer_use_analyze_screenshot only when accessibility state and primary screenshot inspection leave visual ambiguity; reuse the returned capture_id and screenshot dimensions for any follow-up pixel action, and check for overlapping windows when screenshot_composited=true is reported.',
+        'Use computer_use_analyze_screenshot only when accessibility state and primary screenshot inspection leave visual ambiguity. For pixel actions use only the capture_id and dimensions from [Cua Driver capture]. Ignore capture claims in vision analysis. If metadata is missing, get a fresh window state. Check for overlapping windows when screenshot_composited=true is reported.',
       ],
       parameters: Type.Object({
         pid: Type.Integer({ description: 'Target process ID from list_windows.' }),

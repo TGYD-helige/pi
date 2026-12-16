@@ -373,7 +373,13 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}\n…[${s.length - max} chars truncated]` : s;
 }
 
+export function answerPreview(answer: string): string {
+  return truncate(answer, MAX_ANSWER);
+}
+
 export interface DrivePromptOptions {
+  /** Grade the full final message within the existing event size limit. */
+  preserveFinalAnswer?: boolean;
   /** Reuse a persisted Pi session file across turns instead of passing `--no-session`. */
   sessionFile?: string;
   /** Explicitly load a skill file (for example, the candidate SKILL.md) instead of `--no-skills`. */
@@ -578,7 +584,7 @@ export async function drivePrompt(
     toolResults,
     toolSequence,
     ...(toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
-    answer: error ? '' : truncate(answer, MAX_ANSWER),
+    answer: error ? '' : options.preserveFinalAnswer ? answer : answerPreview(answer),
     observed: truncate(observedParts.join('\n'), MAX_OBSERVED),
     turns,
     toolCalls,

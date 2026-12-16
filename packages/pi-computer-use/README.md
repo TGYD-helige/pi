@@ -179,7 +179,7 @@ For maintainers, the platform integration job downloads pinned upstream artifact
 }
 ```
 
-`computer_use_analyze_screenshot` requires both `pid` and `window_id`. It calls `get_window_state`, reuses the returned image, and invokes the configured model. Use it only when the primary model cannot resolve visual ambiguity.
+`computer_use_analyze_screenshot` requires both `pid` and `window_id`. It calls `get_window_state`, reuses the returned image, and invokes the configured model. Use it only when the primary model cannot resolve visual ambiguity. For pixel actions, use only the ID and dimensions in `[Cua Driver capture]`. If either is missing, request a fresh window state. The quoted `[Vision analysis]` text comes from the model.
 
 ## Runtime and permissions
 
