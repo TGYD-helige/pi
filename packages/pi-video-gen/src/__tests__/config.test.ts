@@ -430,7 +430,13 @@ describe('resolveModel', () => {
           api: 'ark' as const,
           baseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
           apiKey: 'bp-key',
-          models: [{ id: 'dreamina-seedance-2-6-261215', alias: 'seedance-2.6' }],
+          models: ['dreamina-seedance-2-6-261215', 'dreamina-seedance-2-6-flash-261215'],
+        },
+        byteplusOverride: {
+          api: 'ark' as const,
+          baseUrl: 'https://custom-alias.example/api/v3',
+          apiKey: 'alias-key',
+          models: [{ id: 'custom-26-id', alias: 'seedance-2.6' }],
         },
         bailian: {
           api: 'dashscope' as const,
@@ -446,10 +452,25 @@ describe('resolveModel', () => {
         },
       },
     };
-    const seedance26 = resolveModel(settings, 'seedance-2.6');
-    expect(seedance26?.provider.baseUrl).toBe('https://ark.ap-southeast.bytepluses.com/api/v3');
-    expect(seedance26?.provider.apiKey).toBe('bp-key');
-    expect(seedance26?.entry.capabilities.resolutions).toEqual(['720p', '1080p', '4k']);
+    // Explicit custom alias wins over canonical-id fallback.
+    const seedance26Alias = resolveModel(settings, 'seedance-2.6');
+    expect(seedance26Alias?.provider.baseUrl).toBe('https://custom-alias.example/api/v3');
+    expect(seedance26Alias?.remoteId).toBe('custom-26-id');
+
+    // Built-in alias resolves to string-form custom model by canonical ID.
+    const seedance26Flash = resolveModel(settings, 'seedance-2.6-flash');
+    expect(seedance26Flash?.provider.baseUrl).toBe(
+      'https://ark.ap-southeast.bytepluses.com/api/v3',
+    );
+    expect(seedance26Flash?.provider.apiKey).toBe('bp-key');
+    expect(seedance26Flash?.entry.capabilities.resolutions).toEqual(['720p', '1080p']);
+
+    const seedance26ById = resolveModel(
+      { ...settings, customProviders: { byteplus: settings.customProviders.byteplus } },
+      'seedance-2.6',
+    );
+    expect(seedance26ById?.provider.baseUrl).toBe('https://ark.ap-southeast.bytepluses.com/api/v3');
+    expect(seedance26ById?.entry.capabilities.resolutions).toEqual(['720p', '1080p', '4k']);
 
     const happywan = resolveModel(settings, 'happywan');
     expect(happywan?.provider.baseUrl).toBe('https://ws-123.cn-beijing.maas.aliyuncs.com');

@@ -148,27 +148,19 @@ describe('dashscopeAdapter.submit', () => {
     });
   });
 
-  it.each([
-    false,
-    true,
-  ])('HappyWan text/reference mode keeps model ID and sets reference_task_type for references (reference=%s)', async (references) => {
+  it('HappyWan text-only mode keeps model ID and forwards audio', async () => {
     let body: Record<string, any> = {};
     await dashscopeAdapter.submit(
       happyWanProvider,
       'happywan-prime',
-      {
-        prompt: 'waves',
-        referenceImagePaths: references ? [join(suiteDir, 'frame.png')] : [],
-        generateAudio: false,
-      },
+      { prompt: 'waves', generateAudio: false },
       mockFetch((_url, init) => {
         body = JSON.parse(String(init?.body));
-        return jsonResponse(200, { output: { task_id: 'hw-ref' } });
+        return jsonResponse(200, { output: { task_id: 'hw-t2v' } });
       }),
     );
     expect(body.model).toBe('happywan-prime');
-    expect(body.input.media?.[0]?.type).toBe(references ? 'reference_image' : undefined);
-    expect(body.parameters.reference_task_type).toBe(references ? 'reference' : undefined);
+    expect(body.input.media).toBeUndefined();
     expect(body.parameters.audio).toBe(false);
   });
 

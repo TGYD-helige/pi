@@ -44,7 +44,7 @@ describe('model registry', () => {
     expect(findBuiltInModel('kling-4.5-preview')?.capabilities.aspectRatios).toContain('adaptive');
     for (const id of ['happywan', 'happywan-prime', 'happywan-prime-us']) {
       expect(findBuiltInModel(id)?.capabilities).toMatchObject({
-        maxReferenceImages: 50,
+        maxReferenceImages: 2,
         durations: [2, 45],
         resolutions: ['480P', '720P', '1080P'],
         nativeAudio: true,

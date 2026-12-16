@@ -34,7 +34,6 @@ import { downloadFile } from './task.js';
  *   referenceImagePaths  → {family}-r2v   (1-9 reference images, prompt uses [Image N])
  * firstFrame + references together are NOT supported (i2v and r2v are distinct
  * modes); Wan 3.0 and HappyWan support last-frame interpolation and parameters.audio.
- * HappyWan reference-image requests also set parameters.reference_task_type = 'reference'.
  *
  * Workspace note: the default baseUrl is the classic dashscope.aliyuncs.com,
  * which needs NO workspace id. New Bailian workspaces use a per-workspace
@@ -89,9 +88,8 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
     }
     const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
-    const isWan3 = /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
-    const isUnifiedModel = isWan3 || isHappyWan;
+    const isUnifiedModel = isHappyWan || /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
     if (
       isHappyWan &&
       URL.parse(provider.baseUrl)?.hostname?.toLowerCase() === 'dashscope.aliyuncs.com'
@@ -140,9 +138,6 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     }
 
     const parameters: Record<string, unknown> = { watermark: false };
-    if (isHappyWan && params.referenceImagePaths?.length) {
-      parameters.reference_task_type = 'reference';
-    }
     if (isUnifiedModel && params.generateAudio != null) parameters.audio = params.generateAudio;
     if (params.resolution) parameters.resolution = params.resolution;
     // i2v follows the frame's aspect ratio — ratio is rejected there.

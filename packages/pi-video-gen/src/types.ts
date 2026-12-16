@@ -56,6 +56,8 @@ export type BuiltInVideoModel = {
   provider: VideoApiStyle;
   /** Remote model id sent to the provider (defaults to id). */
   remoteId?: string;
+  /** Prefer a matching customProviders entry over the built-in provider route. */
+  preferCustomProvider?: boolean;
   capabilities: VideoModelCapabilities;
   defaultResolution: string;
   defaultAspectRatio: string;

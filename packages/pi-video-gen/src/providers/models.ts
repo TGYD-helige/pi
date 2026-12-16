@@ -1,4 +1,13 @@
-import type { BuiltInVideoModel } from '../types.js';
+import type { BuiltInVideoModel, VideoModelCapabilities } from '../types.js';
+
+const HAPPYWAN_CAPABILITIES: VideoModelCapabilities = {
+  maxReferenceImages: 2,
+  durations: [2, 45],
+  resolutions: ['480P', '720P', '1080P'],
+  aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  nativeAudio: true,
+  supportsFirstLastFrame: true,
+};
 
 /**
  * Built-in video model registry. Only models with a published request contract
@@ -43,6 +52,7 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
     id: 'dreamina-seedance-2-6-261215',
     aliases: ['seedance-2.6'],
     provider: 'ark',
+    preferCustomProvider: true,
     capabilities: {
       maxReferenceImages: 30,
       maxReferenceVideos: 10,
@@ -62,6 +72,7 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
     id: 'dreamina-seedance-2-6-flash-261215',
     aliases: ['seedance-2.6-flash'],
     provider: 'ark',
+    preferCustomProvider: true,
     capabilities: {
       maxReferenceImages: 10,
       maxReferenceVideos: 5,
@@ -191,6 +202,7 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
     id: 'kling-4.5-preview',
     aliases: [],
     provider: 'kling',
+    preferCustomProvider: true,
     capabilities: {
       maxReferenceImages: 2,
       durations: [3, 45],
@@ -530,55 +542,19 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
     defaultAspectRatio: '16:9',
     defaultDurationSec: 5,
   },
-  {
-    // Verified against help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference (2026-12).
-    id: 'happywan',
-    aliases: [],
-    provider: 'dashscope',
-    capabilities: {
-      maxReferenceImages: 50,
-      durations: [2, 45],
-      resolutions: ['480P', '720P', '1080P'],
-      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
-      nativeAudio: true,
-      supportsFirstLastFrame: true,
-    },
-    defaultResolution: '1080P',
-    defaultAspectRatio: '16:9',
-    defaultDurationSec: 5,
-  },
-  {
-    id: 'happywan-prime',
-    aliases: [],
-    provider: 'dashscope',
-    capabilities: {
-      maxReferenceImages: 50,
-      durations: [2, 45],
-      resolutions: ['480P', '720P', '1080P'],
-      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
-      nativeAudio: true,
-      supportsFirstLastFrame: true,
-    },
-    defaultResolution: '1080P',
-    defaultAspectRatio: '16:9',
-    defaultDurationSec: 5,
-  },
-  {
-    id: 'happywan-prime-us',
-    aliases: [],
-    provider: 'dashscope',
-    capabilities: {
-      maxReferenceImages: 50,
-      durations: [2, 45],
-      resolutions: ['480P', '720P', '1080P'],
-      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
-      nativeAudio: true,
-      supportsFirstLastFrame: true,
-    },
-    defaultResolution: '1080P',
-    defaultAspectRatio: '16:9',
-    defaultDurationSec: 5,
-  },
+  // Verified against help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference (2026-12).
+  ...(['happywan', 'happywan-prime', 'happywan-prime-us'] as const).map(
+    (id): BuiltInVideoModel => ({
+      id,
+      aliases: [],
+      provider: 'dashscope',
+      preferCustomProvider: true,
+      capabilities: HAPPYWAN_CAPABILITIES,
+      defaultResolution: '1080P',
+      defaultAspectRatio: '16:9',
+      defaultDurationSec: 5,
+    }),
+  ),
 ];
 
 /** Resolve a model id or alias against the built-in registry. */
