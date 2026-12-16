@@ -122,6 +122,16 @@ export const arkAdapter: VideoProviderAdapter = {
         provider.apiKeyPath,
       );
     }
+    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    if (
+      /^dreamina-seedance-2-6-/i.test(canonicalId) &&
+      URL.parse(provider.baseUrl)?.hostname?.toLowerCase().endsWith('.volces.com')
+    ) {
+      throw new VideoGenError(
+        `${canonicalId} is a BytePlus ModelArk model and cannot be submitted to a Volcengine China (.volces.com) endpoint. Configure providers.ark.baseUrl to https://ark.ap-southeast.bytepluses.com/api/v3 or route it through a dedicated customProviders entry.`,
+        'ark: dreamina-seedance-2-6 requires BytePlus endpoint',
+      );
+    }
 
     const content: Record<string, unknown>[] = [{ type: 'text', text: params.prompt }];
     if (params.firstFramePath) {
@@ -173,10 +183,7 @@ export const arkAdapter: VideoProviderAdapter = {
       ...(style === 'ark' ? { watermark: false } : {}),
     };
     if (params.resolution) body.resolution = params.resolution;
-    if (
-      /^doubao-seedance-2-5-/.test(findBuiltInModel(remoteModelId)?.id ?? remoteModelId) &&
-      params.firstFramePath
-    ) {
+    if (/^doubao-seedance-2-5-/.test(canonicalId) && params.firstFramePath) {
       body.ratio = 'adaptive';
     } else if (params.aspectRatio) body.ratio = params.aspectRatio;
     if (params.durationSec != null) body.duration = params.durationSec;

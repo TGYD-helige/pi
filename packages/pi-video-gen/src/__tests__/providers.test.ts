@@ -91,6 +91,41 @@ describe('arkAdapter.submit', () => {
   });
 
   it.each([
+    'dreamina-seedance-2-6-261215',
+    'dreamina-seedance-2-6-flash-261215',
+  ])('rejects %s on Volcengine China .volces.com endpoints before sending credentials', async (model) => {
+    const cnProvider: ResolvedProvider = {
+      style: 'ark',
+      apiKey: 'cn-key',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    };
+    const fetchImpl = mockFetch(() => {
+      throw new Error('must not submit');
+    });
+    await expect(
+      arkAdapter.submit(cnProvider, model, { prompt: 'waves' }, fetchImpl),
+    ).rejects.toThrow(/BytePlus ModelArk/);
+
+    const bpProvider: ResolvedProvider = {
+      style: 'ark',
+      apiKey: 'bp-key',
+      baseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
+    };
+    const handle = await arkAdapter.submit(
+      bpProvider,
+      model,
+      { prompt: 'waves', resolution: '1080p', durationSec: 5 },
+      mockFetch((url) => {
+        expect(url).toBe(
+          'https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks',
+        );
+        return jsonResponse(200, { id: 'bp-1' });
+      }),
+    );
+    expect(handle.taskId).toBe('bp-1');
+  });
+
+  it.each([
     'doubao-seedance-2-5-260628',
     'seedance-2.5-flash',
     'SeEdAnCe-2.5',

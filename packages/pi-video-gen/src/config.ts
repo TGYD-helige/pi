@@ -456,16 +456,32 @@ function resolveCustomModel(settings: VideoGenSettings, wanted: string): Resolve
   return null;
 }
 
+const CUSTOM_PRECEDENCE_BUILT_IN_IDS = new Set([
+  'dreamina-seedance-2-6-261215',
+  'dreamina-seedance-2-6-flash-261215',
+  'kling-4.5-preview',
+  'happywan',
+  'happywan-prime',
+  'happywan-prime-us',
+]);
+
 /**
  * Resolve a model id/alias (defaulting to settings.defaultModel, then
- * DEFAULT_VIDEO_MODEL_ID). Built-in registry wins over custom provider
- * models on conflict. An unconfigured built-in Sand route preserves an existing MAGI-2 relay.
+ * DEFAULT_VIDEO_MODEL_ID). Existing built-in entries win over custom provider
+ * models on conflict, except for:
+ * - an unconfigured built-in Sand route (preserves an existing MAGI-2 relay);
+ * - newly added endpoint-specific / preview models in CUSTOM_PRECEDENCE_BUILT_IN_IDS,
+ *   so existing custom provider routes are preserved and operators can isolate
+ *   BytePlus or Bailian workspace endpoints from the default provider host.
  */
 export function resolveModel(settings: VideoGenSettings, modelId?: string): ResolvedModel | null {
   const wanted = modelId ?? settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID;
   const entry = findBuiltInModel(wanted);
   if (entry) {
-    if (entry.provider === 'sand' && !settings.providers?.sand?.apiKey) {
+    if (
+      CUSTOM_PRECEDENCE_BUILT_IN_IDS.has(entry.id) ||
+      (entry.provider === 'sand' && !settings.providers?.sand?.apiKey)
+    ) {
       const custom = resolveCustomModel(settings, wanted);
       if (custom) return custom;
     }

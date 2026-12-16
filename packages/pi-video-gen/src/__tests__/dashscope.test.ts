@@ -95,6 +95,21 @@ describe('dashscopeAdapter.submit', () => {
     expect(body.parameters.audio).toBe(true);
   });
 
+  const happyWanProvider: ResolvedProvider = {
+    style: 'dashscope',
+    apiKey: 'test-key',
+    baseUrl: 'https://ws-123.cn-beijing.maas.aliyuncs.com',
+  };
+
+  it('rejects HappyWan on the classic dashscope.aliyuncs.com host before submitting', async () => {
+    const fetchImpl = mockFetch(() => {
+      throw new Error('must not submit');
+    });
+    await expect(
+      dashscopeAdapter.submit(provider, 'happywan', { prompt: 'waves' }, fetchImpl),
+    ).rejects.toThrow(/dashscope\.aliyuncs\.com/);
+  });
+
   it.each([
     'happywan',
     'happywan-prime',
@@ -102,7 +117,7 @@ describe('dashscopeAdapter.submit', () => {
   ])('submits %s with unchanged ID, first/last media, 45s duration and audio control', async (model) => {
     let body: Record<string, any> = {};
     const handle = await dashscopeAdapter.submit(
-      provider,
+      happyWanProvider,
       model,
       {
         prompt: 'waves',
@@ -139,7 +154,7 @@ describe('dashscopeAdapter.submit', () => {
   ])('HappyWan text/reference mode keeps model ID and sets reference_task_type for references (reference=%s)', async (references) => {
     let body: Record<string, any> = {};
     await dashscopeAdapter.submit(
-      provider,
+      happyWanProvider,
       'happywan-prime',
       {
         prompt: 'waves',
@@ -163,7 +178,7 @@ describe('dashscopeAdapter.submit', () => {
     });
     await expect(
       dashscopeAdapter.submit(
-        provider,
+        happyWanProvider,
         'happywan',
         { prompt: 'waves', lastFramePath: 'last.png' },
         fetchImpl,
@@ -171,7 +186,7 @@ describe('dashscopeAdapter.submit', () => {
     ).rejects.toThrow(/requires a first frame/);
     await expect(
       dashscopeAdapter.submit(
-        provider,
+        happyWanProvider,
         'happywan',
         { prompt: 'waves', firstFramePath: 'first.png', referenceImagePaths: ['ref.png'] },
         fetchImpl,

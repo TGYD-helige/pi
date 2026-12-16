@@ -92,6 +92,15 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     const isWan3 = /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
     const isUnifiedModel = isWan3 || isHappyWan;
+    if (
+      isHappyWan &&
+      URL.parse(provider.baseUrl)?.hostname?.toLowerCase() === 'dashscope.aliyuncs.com'
+    ) {
+      throw new VideoGenError(
+        'HappyWan does not support the classic dashscope.aliyuncs.com endpoint. Configure a Bailian workspace baseUrl (e.g. https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com) in providers.dashscope.baseUrl or a dedicated customProviders entry.',
+        'dashscope: happywan requires workspace baseUrl',
+      );
+    }
     if (params.lastFramePath && !isUnifiedModel) {
       throw new VideoGenError(
         'HappyHorse does not support last-frame interpolation. Remove lastFramePath.',
