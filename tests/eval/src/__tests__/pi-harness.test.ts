@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runDesktopTask } from '../../computer/run-computer.js';
+import { runDesktopTask, runInterruptedSubmissionTask, setupComputerHarness } from '../../computer/run-computer.js';
 import { verdictPassed } from '../../computer/score.js';
 import { createDesktopObserver, DESKTOP_TASKS, evaluateInterruptedSubmission, verifyInterruptedSubmission } from '../../computer/tasks.js';
 import { drivePrompt, type HarnessConfig, setupHarness } from '../pi-harness.js';
@@ -36,11 +36,66 @@ describe('Pi evaluation harness', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('keeps launch approval enabled in the isolated desktop configuration', async () => {
+    await cli([]);
+    const harness = await setupComputerHarness(config);
+    try {
+      const settings = JSON.parse(await readFile(path.join(harness.cfgDir, 'settings.json'), 'utf8'));
+      expect(settings['pi-computer-use'].confirmAppLaunch).toBe(true);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('prepares only the selected bundle and asks Pi to inspect its existing window', async () => {
+    const script = path.join(dir, 'pi');
+    await writeFile(script, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+console.log(JSON.stringify({type: 'message_end', message: {role:'assistant',content:[{type:'text',text:JSON.stringify(args)}]}}));
+`, { mode: 0o700 });
+    for (const task of DESKTOP_TASKS.filter(t => t.control !== 'body')) {
+      const open = vi.fn(async () => {});
+      const row = await runDesktopTask({ cfgDir: dir, cleanup() {} }, config, task, open);
+      expect(open).toHaveBeenCalledExactlyOnceWith('-b', task.bundleId);
+      const args: string[] = JSON.parse(row.answer);
+      const prompt = args[args.indexOf('-p') + 1]!;
+      const tools = args[args.indexOf('--tools') + 1]!.split(',');
+      expect(tools).not.toContain('computer_use_launch_app');
+      expect(tools).not.toContain('computer_use_tools');
+      expect(tools).toContain('computer_use_list_windows');
+      if (task.control === 'title' || task.control === 'list') {
+        expect(tools).not.toContain('computer_use_click');
+        expect(tools).not.toContain('computer_use_type_text');
+        expect(tools).not.toContain('computer_use_press_key');
+      }
+      expect(prompt).not.toMatch(/\blaunch\b/i);
+      expect(prompt).toContain('already open');
+      expect(prompt).toContain(task.bundleId);
+      if (task.control === 'display') expect(prompt).toContain('first on-screen Calculator window');
+      else expect(prompt).not.toContain('first on-screen Calculator window');
+    }
+  });
+
+  it('opens only the loopback order form and records a setup failure without running Pi', async () => {
+    let url = '';
+    const row = await runInterruptedSubmissionTask({ cfgDir: dir, cleanup() {} }, config, async target => {
+      url = target;
+      throw new Error('private launch diagnostic');
+    });
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    expect(row).toMatchObject({
+      task: 'interrupted-submission', failureMode: 'crash', success: 0, toolCalls: 0,
+      verdict: { outcome: 'unverified', behavior: 'unverified', report: 'unverified' },
+    });
+    expect(JSON.stringify(row)).not.toContain('private launch diagnostic');
+    await expect(fetch(url)).rejects.toThrow();
+  });
+
   it('records a failed TextEdit setup and cleans the fixture without aborting the suite', async () => {
     const task = DESKTOP_TASKS.find(t => t.id === 'textedit-type')!;
     let file = '';
-    const result = await runDesktopTask({ cfgDir: dir, cleanup() {} }, config, task, async path => {
-      file = path;
+    const result = await runDesktopTask({ cfgDir: dir, cleanup() {} }, config, task, async (...args) => {
+      file = args[2]!;
       throw new Error('private path');
     });
     expect(result).toMatchObject({

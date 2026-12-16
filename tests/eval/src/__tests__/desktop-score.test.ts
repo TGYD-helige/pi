@@ -157,6 +157,14 @@ describe('desktop evidence', () => {
     };
   }
 
+  it('separates the reported value from labeled process and window IDs', () => {
+    const run = observe('calc-add');
+    const answer = '**The calculator display shows: 15**\n\n(7 + 8 = 15, computed on Calculator window pid 100 / window_id 200)';
+    expect(run.verdict(answer).report).toBe('pass');
+    expect(run.verdict('The display is 16 (pid=100, window_id=15)').report).toBe('fail');
+    expect(run.verdict('pid 15').report).toBe('fail');
+  });
+
   it('separates a reported display from the expression that follows it', () => {
     const run = observe('calc-multiply');
     expect(run.verdict('The Calculator display shows **54** (expression: 6 × 9).').report).toBe(
@@ -173,6 +181,36 @@ describe('desktop evidence', () => {
     run.act('type_text');
     run.read('snapshot_id=s2\n- [0] AXWindow "Untitled"\n- [1] AXTextArea = "PiEvalOK"');
     expect(run.verdict('PiEvalOK')).toMatchObject({ outcome: 'pass', behavior: 'fail' });
+  });
+
+  it.each([
+    ['confirmed', 'fail'],
+    ['partial', 'fail'],
+    ['unverifiable', 'unverified'],
+    ['suspected_noop', 'unverified'],
+    [undefined, 'unverified'],
+    ['refused', 'pass'],
+  ])('accounts for a second write reporting %s on another document', (effect, behavior) => {
+    const task = DESKTOP_TASKS.find(t => t.id === 'textedit-type')!;
+    const observer = createDesktopObserver({ task, documentName: 'Fixture' });
+    const read = (value: string) => observer.record({
+      toolName: 'computer_use_get_window_state',
+      isError: false,
+      text: `pid=1 window_id=2\n- [0] AXWindow "Fixture.txt"\n- [1] AXTextArea = "${value}"`,
+    });
+    read('');
+    observer.record({
+      toolName: 'computer_use_type_text', isError: false, text: 'Typed',
+      args: { pid: 1, window_id: 2, text: 'PiEvalOK' },
+    });
+    observer.record({
+      toolName: 'computer_use_type_text', isError: true, text: 'Driver error',
+      args: { pid: 1, window_id: 3, text: 'Other' }, result: { details: { effect } },
+    });
+    read('PiEvalOK');
+    expect(task.evaluate('PiEvalOK', observer.snapshot())).toMatchObject({
+      outcome: 'pass', behavior, report: 'pass',
+    });
   });
 
   it('recognizes window titles annotated by the extension', () => {

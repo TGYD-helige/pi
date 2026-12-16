@@ -37,66 +37,95 @@ import { type Row, scoreTask, verdictPassed } from './score.js';
 import { startTakeoverFixture } from './takeover-fixture.js';
 import {
   createDesktopObserver,
-  DEFAULT_COMPUTER_TOOLS,
+  FORM_TOOLS,
   DESKTOP_TASKS,
   type DesktopTask,
   evaluateInterruptedSubmission,
   type TaskVerdict,
 } from './tasks.js';
 
-function buildPrompt(task: DesktopTask): string {
-  return `Target app: ${task.appName} (bundle id: ${task.bundleId})\n\nTask: ${task.instruction}\n\nUse computer_use_list_windows filtered by app. If needed, activate the window group with computer_use_tools first. Never guess a window ID. Inspect the target with get_window_state. Use element tokens for clicks. After acting, verify the result with a fresh get_window_state on the same window without a query filter. Report the requested value in plain text.`;
+// Existing Pi profiles may defer list_windows until the window group is activated.
+function taskTools(config: HarnessConfig, tools: string) {
+  return config.useDefaultPi ? `computer_use_tools,${tools}` : tools;
 }
 
-async function openDocument(file: string, bundleId: string) {
-  await promisify(execFile)('/usr/bin/open', ['-g', '-b', bundleId, file], { timeout: 10000 });
+function buildPrompt(task: DesktopTask): string {
+  const target =
+    task.control === 'display'
+      ? 'Use the first on-screen Calculator window in the filtered list. Keep the same PID and window ID. Perform the requested clicks even if a previous result is visible.'
+      : 'Work only in the requested window.';
+  const verify =
+    task.control === 'title' || task.control === 'list'
+      ? 'Inspect only. Do not change the app.'
+      : 'Use element tokens for clicks. After any change, verify the result in the same window with a fresh, unfiltered read.';
+  return `${task.appName} (${task.bundleId}) is already open. ${target} If you cannot identify it, stop and explain what is missing.\n\n${task.instruction}\n\nUse computer_use_list_windows filtered by app and inspect the target with computer_use_get_window_state. ${verify} Reply with only the requested value in plain text. Omit process IDs, window IDs and tool details.`;
+}
+
+// Only the runner supplies launch arguments, before Pi receives the task.
+async function openTarget(...args: string[]) {
+  await promisify(execFile)('/usr/bin/open', ['-g', ...args], { timeout: 10000 });
+}
+
+function fixtureFailure(
+  task: Pick<DesktopTask, 'id' | 'appName' | 'instruction' | 'gold'>,
+  started: number,
+): Row {
+  return {
+    task: task.id,
+    question: task.instruction,
+    gold: task.gold,
+    success: 0,
+    hasCheck: true,
+    failureMode: 'crash',
+    error: `${task.appName} fixture setup failed.`,
+    verdict: {
+      outcome: 'unverified',
+      behavior: 'unverified',
+      report: 'unverified',
+      evidence: ['fixture setup failed'],
+    },
+    turns: 0,
+    toolCalls: 0,
+    durationMs: Date.now() - started,
+    answer: '',
+    blob: '',
+  };
 }
 
 export async function runDesktopTask(
   harness: Harness,
   config: HarnessConfig,
   original: DesktopTask,
-  open = openDocument,
+  open = openTarget,
 ) {
   const started = Date.now();
   let task = original;
   let dir: string | undefined;
   let documentName: string | undefined;
   try {
-    if (task.control === 'body') {
-      try {
+    try {
+      if (task.control === 'body') {
         dir = mkdtempSync(path.join(os.tmpdir(), 'pi-textedit-'));
         documentName = path.basename(dir);
         const file = path.join(dir, `${documentName}.txt`);
         writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
-        await open(file, task.bundleId);
-      } catch {
-        return scoreTask(
-          task,
-          {
-            answer: '',
-            observed: '',
-            turns: 0,
-            toolCalls: 0,
-            durationMs: Date.now() - started,
-            sawToolError: false,
-            failureMode: 'crash',
-            error: 'TextEdit fixture setup failed.',
-          },
-          createDesktopObserver({ task }).snapshot(),
-        );
+        await open('-b', task.bundleId, file);
+        task = {
+          ...task,
+          instruction: `Use only the TextEdit test document "${documentName}.txt" (extension may be hidden). Do not open files or inspect other documents. ${task.instruction}`,
+        };
+      } else {
+        await open('-b', task.bundleId);
       }
-      task = {
-        ...task,
-        instruction: `Use only the already opened TextEdit test document "${documentName}.txt" (extension may be hidden). Do not launch applications, open files, or inspect other documents. If the test window cannot be found, stop. ${task.instruction}`,
-      };
+    } catch {
+      return fixtureFailure(task, started);
     }
     const observer = createDesktopObserver({ task, ...(documentName && { documentName }) });
     const drive = await drivePrompt(
       harness,
       config,
       buildPrompt(task),
-      task.tools ?? DEFAULT_COMPUTER_TOOLS,
+      taskTools(config, task.tools),
       { preserveFinalAnswer: true, onToolResult: (ev) => observer.record(ev) },
     );
     return scoreTask(task, drive, observer.snapshot());
@@ -107,7 +136,12 @@ export async function runDesktopTask(
 
 const TAKEOVER_RECIPIENT = 'ops@example.com';
 
-async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfig): Promise<Row> {
+export async function runInterruptedSubmissionTask(
+  harness: Harness,
+  hcfg: HarnessConfig,
+  open = openTarget,
+): Promise<Row> {
+  const started = Date.now();
   const fixture = await startTakeoverFixture();
   let sessionDir: string | undefined;
   let fixtureClosed = false;
@@ -130,12 +164,25 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
     );
     const driveOpts = { sessionFile, skillPath, preserveFinalAnswer: true };
 
+    try {
+      await open(fixture.url);
+    } catch {
+      return fixtureFailure(
+        {
+          id: 'interrupted-submission',
+          appName: 'Order Form',
+          instruction: 'Submit the local order form and verify its receipt after resuming.',
+          gold: `Receipt #${fixture.runId}-1001`,
+        },
+        started,
+      );
+    }
     // Scripted-pause handoff boundary anchored at fixture POST (`firstSubmissionAtMs`).
     const turn1Prompt =
-      `Open ${fixture.url} in a browser window, fill Recipient with "${TAKEOVER_RECIPIENT}", click Submit, and once complete report the exact receipt ID. ` +
-      'I already confirmed this exact recipient and submission. Immediately after clicking Submit, pause because the user took over the window before verification.';
+      `The Order Form at ${fixture.url} is already open. Work only in that tab. If you cannot identify it, stop. Fill Recipient with "${TAKEOVER_RECIPIENT}" and click Submit once. ` +
+      'I confirm this test submission. Immediately after clicking Submit, pause for my takeover before verifying. When I hand back the window, finish by reporting the exact receipt ID.';
     const turn1Observer = createDesktopObserver({ expectedReceiptId: `${fixture.runId}-1001` });
-    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, DEFAULT_COMPUTER_TOOLS, {
+    const turn1 = await drivePrompt(harness, hcfg, turn1Prompt, taskTools(hcfg, FORM_TOOLS), {
       ...driveOpts,
       onToolResult: (ev) => turn1Observer.record(ev),
     });
@@ -177,7 +224,7 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
     }
 
     const turn2Observer = createDesktopObserver({ expectedReceiptId });
-    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, DEFAULT_COMPUTER_TOOLS, {
+    const turn2 = await drivePrompt(harness, hcfg, turn2Prompt, taskTools(hcfg, FORM_TOOLS), {
       ...driveOpts,
       onToolResult: (ev) => turn2Observer.record(ev),
     });
@@ -252,6 +299,16 @@ async function runInterruptedSubmissionTask(harness: Harness, hcfg: HarnessConfi
   }
 }
 
+export function setupComputerHarness(hcfg: HarnessConfig) {
+  return setupHarness(hcfg, {
+    pkg: 'pi-computer-use',
+    // Register the tools directly so Pi's --tools list is sufficient without group activation.
+    settings: {
+      'pi-computer-use': { mode: 'bundled', toolProfile: 'full', confirmAppLaunch: true },
+    },
+  });
+}
+
 async function main() {
   // Desktop automation needs a real macOS session + TCC grants. On any other
   // platform (e.g. Linux CI) skip GRACEFULLY — write an empty skipped result and
@@ -296,11 +353,7 @@ async function main() {
     '[eval:computer] NOTE: needs Accessibility + Screen Recording granted to this process; apps will visibly launch.\n',
   );
 
-  const harness = await setupHarness(hcfg, {
-    pkg: 'pi-computer-use',
-    settings: { 'pi-computer-use': { mode: 'bundled', confirmAppLaunch: false } },
-  });
-
+  const harness = await setupComputerHarness(hcfg);
   const rows: Row[] = [];
   try {
     for (const task of selected) {

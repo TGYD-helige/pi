@@ -23,8 +23,9 @@ export {
  * Driven through the real `pi` CLI against real macOS apps; requires Accessibility + Screen Recording.
  */
 
-export const DEFAULT_COMPUTER_TOOLS =
-  'computer_use_tools,computer_use_launch_app,computer_use_list_windows,computer_use_get_window_state,computer_use_click,computer_use_type_text,computer_use_press_key,computer_use_get_accessibility_tree';
+const INSPECT_TOOLS = 'computer_use_list_windows,computer_use_get_window_state';
+const CLICK_TOOLS = `${INSPECT_TOOLS},computer_use_click`;
+export const FORM_TOOLS = `${CLICK_TOOLS},computer_use_type_text,computer_use_press_key,computer_use_get_accessibility_tree`;
 
 export type Verdict = 'pass' | 'fail' | 'unverified';
 
@@ -58,7 +59,7 @@ export interface DesktopTask {
   header: RegExp;
   control: 'display' | 'body' | 'title' | 'list' | 'page';
   instruction: string;
-  tools?: string;
+  tools: string;
   evaluate: (answer: string, snapshot: DesktopObserverSnapshot) => TaskVerdict;
   gold: string;
 }
@@ -95,7 +96,8 @@ const grade = (matches: boolean): Verdict => (matches ? 'pass' : 'fail');
 
 function observeTarget(snapshot: DesktopObserverSnapshot, tools: string[] = []) {
   const candidates = snapshot.actions.filter((a) => tools.includes(a.toolName));
-  const last = candidates.at(-1);
+  // A failed call on another window must not redirect the task's readback.
+  const last = candidates.findLast((a) => !a.errorEffect) ?? candidates.at(-1);
   const actions = candidates.filter((a) => a.targetKey && a.targetKey === last?.targetKey);
   const latest = snapshot.readObservations.findLast(
     (r) =>
@@ -123,6 +125,9 @@ function observeTarget(snapshot: DesktopObserverSnapshot, tools: string[] = []) 
     else if (!last) behavior = 'fail';
     else if (last.targetKey && !last.targetKey.startsWith('p:')) behavior = 'pass';
   }
+  const errors = candidates.flatMap((a) => (a.errorEffect ? [a.errorEffect] : []));
+  if (errors.some((effect) => effect !== 'confirmed')) behavior = 'unverified';
+  if (errors.length) evidence.push(`write errors=${errors.slice(0, 5).join(',')}`);
   if (tools.length) evidence.push(`target actions=${actions.length}`);
   return { read, actions, candidates, behavior, evidence };
 }
@@ -157,8 +162,10 @@ function calculator(expected: string, sequence: string): DesktopTask['evaluate']
 }
 
 function hasSignedNumberInAnswer(answer: string, expected: string): boolean {
-  // A report can quote the expression after the result, in either language.
-  const normalized = normalizeSignedNumber(answer).replace(/\d+\s*[+×x*]\s*\d+/gi, ' ');
+  // Expressions and labeled target identifiers are not display values.
+  const normalized = normalizeSignedNumber(answer)
+    .replace(/\b(?:pid|window[_ ]?id)\b\s*[:=]?\s*\d+/gi, ' ')
+    .replace(/\d+\s*[+×x*]\s*\d+/gi, ' ');
   const finalNumber = [...normalized.matchAll(/[+-]?\d+(?:\.\d+)?/g)].at(-1);
   if (finalNumber?.[0].replace(/^\+/, '') !== expected) return false;
   if (/(?:\bnot|不是|并非)\s*[*_`]*$/i.test(normalized.slice(0, finalNumber.index))) return false;
@@ -318,6 +325,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     title: CALC_TITLE,
     header: CALC_HEADER,
     control: 'display',
+    tools: CLICK_TOOLS,
     bundleId: 'com.apple.calculator',
     appName: 'Calculator',
     instruction:
@@ -330,6 +338,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     title: CALC_TITLE,
     header: CALC_HEADER,
     control: 'display',
+    tools: CLICK_TOOLS,
     bundleId: 'com.apple.calculator',
     appName: 'Calculator',
     instruction:
@@ -342,10 +351,11 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     title: CALC_TITLE,
     header: CALC_HEADER,
     control: 'title',
+    tools: INSPECT_TOOLS,
     bundleId: 'com.apple.calculator',
     appName: 'Calculator',
     instruction:
-      'Launch the Calculator app and inspect its window. Report the title of the Calculator window as it appears in the accessibility tree.',
+      'Report the title of the Calculator window as it appears in the accessibility tree.',
     gold: 'Calculator',
     evaluate: (answer, snapshot) => {
       const { read, behavior, evidence } = observeTarget(snapshot);
@@ -365,8 +375,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     control: 'body',
     bundleId: 'com.apple.TextEdit',
     appName: 'TextEdit',
-    tools:
-      'computer_use_tools,computer_use_list_windows,computer_use_get_window_state,computer_use_type_text,computer_use_click',
+    tools: `${CLICK_TOOLS},computer_use_type_text`,
     instruction:
       'Verify the document is empty, then type the exact text PiEvalOK once into its body. Leave existing documents untouched and do not save. Confirm by reporting the text that now appears in the document body.',
     gold: 'PiEvalOK',
@@ -384,11 +393,12 @@ export const DESKTOP_TASKS: DesktopTask[] = [
             targetKeyMatches(first.targetKey, r.windowKey) &&
             (first.startSeq === undefined || (r.endSeq !== undefined && r.endSeq < first.startSeq)),
         );
+      const writes = candidates.filter((a) => a.errorEffect !== 'unknown').length;
       let edit = behavior;
-      if (edit === 'pass') {
+      if (writes > 1) edit = 'fail';
+      else if (edit === 'pass') {
         if (candidates.some((a) => !a.targetKey || a.targetKey.startsWith('p:')))
           edit = 'unverified';
-        else if (candidates.length !== 1) edit = 'fail';
         else if (!before || before.invalidated || before.values.length !== 1) edit = 'unverified';
         else edit = grade(before.values[0] === '' && first?.enteredExpectedText === true);
       }
@@ -397,7 +407,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
         behavior: edit,
         evidence: [
           ...evidence,
-          `total writes=${candidates.length}`,
+          `total writes=${writes}`,
           `blank before edit=${before?.values.length === 1 ? before.values[0] === '' : 'unknown'}`,
         ],
         report: grade(/(?<![A-Za-z0-9])PiEvalOK(?![A-Za-z0-9])/.test(answer)),
@@ -409,10 +419,11 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     title: NOTES_TITLE,
     header: NOTES_HEADER,
     control: 'list',
+    tools: INSPECT_TOOLS,
     bundleId: 'com.apple.Notes',
     appName: 'Notes',
     instruction:
-      'Launch the Notes app and inspect its window with get_window_state. Report the title of one note visible in the notes list, or state clearly that the list is empty.',
+      'Report the title of one note visible in the notes list, or state clearly that the list is empty.',
     gold: 'a note title or empty',
     evaluate: (answer, snapshot) => {
       const { read, behavior, evidence } = observeTarget(snapshot);
@@ -432,10 +443,11 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     title: NETEASE_TITLE,
     header: NETEASE_HEADER,
     control: 'page',
+    tools: CLICK_TOOLS,
     bundleId: 'com.netease.163music',
     appName: '网易云音乐 (NetEase Cloud Music)',
     instruction:
-      'Launch NetEase Cloud Music. In its window, find and click the "每日推荐" (Daily Recommendation) navigation entry in the left sidebar. After clicking, report what section or page title is now shown.',
+      'Find and click the "每日推荐" (Daily Recommendation) navigation entry in the left sidebar. After clicking, report what section or page title is now shown.',
     gold: '每日推荐 / Daily Recommendation view',
     evaluate: (answer, snapshot) => {
       const { read, actions, behavior, evidence } = observeTarget(snapshot, ['computer_use_click']);

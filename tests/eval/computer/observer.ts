@@ -11,6 +11,7 @@ export interface ActionObservation {
   targetKey?: string;
   button?: string;
   enteredExpectedText?: boolean;
+  errorEffect?: 'confirmed' | 'partial' | 'unknown';
 }
 
 export interface ReadObservation {
@@ -390,6 +391,15 @@ function controlValues(control: DesktopTask['control'], rows: string[], state: W
   return { values };
 }
 
+// A tool error says whether the call succeeded, not whether it changed the app.
+function failedActionEffect(entry: DesktopToolResult) {
+  const details = entry.result?.details as Record<string, unknown> | undefined;
+  const effect = details?.effect;
+  if (effect === 'confirmed' || effect === 'partial') return effect;
+  if (effect === 'refused' || details?.status === 'refused') return 'refused';
+  return 'unknown';
+}
+
 /** Consume complete tool events once. Retain only facts for the active task. */
 export function createDesktopObserver(
   options: { task: DesktopTask; documentName?: string } | { expectedReceiptId: string | undefined },
@@ -413,9 +423,11 @@ export function createDesktopObserver(
       if (truncated) return;
       const reading = READ_TOOLS.has(entry.toolName);
       if (!task && reading && receiptRead !== 'ok') receiptRead = entry.isError ? 'error' : 'ok';
-      if (entry.isError) return;
+      if (reading && entry.isError) return;
       if (!reading) {
         if (!WRITE_TOOLS.has(entry.toolName)) return;
+        const errorEffect = entry.isError ? failedActionEffect(entry) : undefined;
+        if (errorEffect === 'refused') return;
         if (actions.length >= 500) {
           truncated = true;
           return;
@@ -427,6 +439,7 @@ export function createDesktopObserver(
         actions.push({
           index,
           toolName: entry.toolName,
+          ...(errorEffect && { errorEffect }),
           ...(entry.startSeq !== undefined && { startSeq: entry.startSeq }),
           ...(entry.endSeq !== undefined && { endSeq: entry.endSeq }),
           ...(targetKey && { targetKey }),
