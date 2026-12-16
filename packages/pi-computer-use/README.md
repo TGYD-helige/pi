@@ -8,6 +8,7 @@ Cross-platform computer-use tools for Pi desktop automation. The extension expos
 
 - One Rust 0.65.0 driver line across macOS, Linux, and Windows
 - Platform-specific, version-pinned upstream tools, including sessions, element tokens, accessibility + screenshot state, native input, browser tools, diagnostics, recording, and permission policy support
+- Native pointer, keyboard, focus and value changes use Pi's sequential execution mode so calls in the same model turn run in order. Read-only calls keep the host default.
 - Deferred tool activation: only the core toolset is active by default; extra groups are activated on demand via `computer_use_tools` or `/computer-use-tools`
 - Full MCP text, image, and `structuredContent` forwarding
 - Owned daemon + MCP proxy lifecycle with session-owned reconnect and per-call cancellation
@@ -98,7 +99,8 @@ The extension includes bounded structured results in model-visible text for thes
 
 | Tools | Model-visible data |
 | --- | --- |
-| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, and `degraded_reason` |
+| `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, screenshot dimensions/scale, `screenshot_composited` overlap warning, and `degraded_reason` |
+| `get_desktop_state`, `analyze_screenshot` | Source `capture_id`, screenshot dimensions/scale, and `screenshot_composited` overlap warning when present |
 | `launch_app` | `self_activation_suppressed` when the focus-steal check ran |
 | `get_browser_state` | Bind IDs; snapshot action/content refs, semantic outline, snapshot continuation, frame limitations, and screenshot coordinate metadata |
 | `browser_prepare`, `browser_dialog` | Newly launched browser PID, attachment state, and isolated browser lifecycle; current dialog ID required for accept/dismiss |
@@ -177,7 +179,7 @@ For maintainers, the platform integration job downloads pinned upstream artifact
 }
 ```
 
-`computer_use_analyze_screenshot` requires both `pid` and `window_id`. It calls `get_window_state`, reuses the returned image, and invokes the configured model. Use it only when the primary model cannot resolve visual ambiguity.
+`computer_use_analyze_screenshot` requires both `pid` and `window_id`. It calls `get_window_state`, reuses the returned image, and invokes the configured model. Use it only when the primary model cannot resolve visual ambiguity. For pixel actions, use only the ID and dimensions in `[Cua Driver capture]`. If either is missing, request a fresh window state. The quoted `[Vision analysis]` text comes from the model.
 
 ## Runtime and permissions
 

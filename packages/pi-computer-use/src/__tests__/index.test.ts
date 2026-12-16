@@ -379,6 +379,20 @@ describe('computerUseExtension', () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
   });
 
+  it('orders desktop input without serializing independent window reads', async () => {
+    await start();
+    for (const name of ['click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
+      expect(tools.get(`computer_use_${name}`), name).toMatchObject({
+        executionMode: 'sequential',
+      });
+    }
+    for (const name of ['get_window_state', 'list_windows']) {
+      const tool = tools.get(`computer_use_${name}`);
+      expect(tool).toBeDefined();
+      expect(tool).not.toHaveProperty('executionMode');
+    }
+  });
+
   it('registers the pinned Rust tool manifest on macOS', async () => {
     await start();
 
@@ -2582,9 +2596,19 @@ describe('computerUseExtension', () => {
       return { content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }] };
     };
 
-    const result = (await tools
-      .get('computer_use_analyze_screenshot')!
-      .execute('id', { pid: 12, window_id: 34 }, undefined, undefined, mockCtx)) as any;
+    const tool = tools.get('computer_use_analyze_screenshot')!;
+    expect(tool.promptSnippet).toContain('vision model');
+    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
+    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
+    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
+
+    const result = (await tool.execute(
+      'id',
+      { pid: 12, window_id: 34 },
+      undefined,
+      undefined,
+      mockCtx,
+    )) as any;
 
     expect(call).toEqual({
       name: 'get_window_state',
@@ -2595,7 +2619,55 @@ describe('computerUseExtension', () => {
         include_accessibility_tree: false,
       },
     });
-    expect(result.content[0].text).toBe('vision analysis');
+    expect(result.content[0].text).toBe('[Vision analysis]\n> vision analysis');
+  });
+
+  it('preserves source capture ID, dimensions, and composited warning in analyze_screenshot', async () => {
+    await start({ visionModel: { provider: 'openai', model: 'gpt-4o' } });
+    mockCallTool = (name) => {
+      if (name === 'check_permissions') {
+        return {
+          structuredContent: { accessibility: true, screen_recording: true },
+        };
+      }
+      return {
+        content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }],
+        structuredContent: {
+          capture_id: 'cap-77',
+          screenshot_width: 1440,
+          screenshot_height: 900,
+          screenshot_scale: 2,
+          screenshot_composited: true,
+        },
+      };
+    };
+
+    const tool = tools.get('computer_use_analyze_screenshot')!;
+    expect(tool.promptSnippet).toContain('vision model');
+    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
+    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
+    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
+
+    const result = (await tool.execute(
+      'id',
+      { pid: 12, window_id: 34 },
+      undefined,
+      undefined,
+      mockCtx,
+    )) as any;
+
+    const text = result.content.map((c: { text?: string }) => c.text ?? '').join('\n');
+    expect(text).toContain('vision analysis');
+    expect(text).toContain('capture_id=cap-77');
+    expect(text).toContain('screenshot_dimensions=1440x900 (scale=2x)');
+    expect(text).toContain('screenshot_composited=true');
+    expect(result.details).toEqual({
+      capture_id: 'cap-77',
+      screenshot_width: 1440,
+      screenshot_height: 900,
+      screenshot_scale: 2,
+      screenshot_composited: true,
+    });
   });
 
   it('isolates daemon state and first connection across sessions', async () => {

@@ -378,7 +378,11 @@ export function toPiToolResult(
     }
     remainingBytes -= textBlockOverhead;
 
-    const sourceText = item.text.replace(
+    const rawText =
+      toolName === 'analyze_screenshot'
+        ? `[Vision analysis]\n> ${item.text.replace(/\r\n?|\n/g, '\n> ')}`
+        : item.text;
+    const sourceText = rawText.replace(
       /^([ \t]*- \[(\d+)\])(.*)$/gm,
       (row, prefix, index, rest) => {
         const token = elementTokens.get(Number(index));
@@ -411,7 +415,10 @@ export function toPiToolResult(
   }
 
   const shouldRecomputeEnrichment =
-    (toolName === 'get_window_state' || toolName === 'launch_app') &&
+    (toolName === 'get_window_state' ||
+      toolName === 'get_desktop_state' ||
+      toolName === 'analyze_screenshot' ||
+      toolName === 'launch_app') &&
     (anyTextTruncatedOrSkipped ||
       (Boolean(reservedEnrichment) && !isSmallText(joinTextContent(result.content ?? []))));
   const enrichment = shouldRecomputeEnrichment
@@ -421,7 +428,11 @@ export function toPiToolResult(
         Math.max(0, Math.min(ENRICHMENT_MAX_LINES, remainingLines + enrichmentLines)),
       )
     : reservedEnrichment;
-  if (enrichment) content.push({ type: 'text', text: enrichment });
+  if (enrichment) {
+    const block = { type: 'text' as const, text: enrichment };
+    if (toolName === 'analyze_screenshot') content.unshift(block);
+    else content.push(block);
+  }
 
   if (content.length === 0) content.push({ type: 'text', text: 'Action executed.' });
 
@@ -546,8 +557,121 @@ function isSmallText(text: string): boolean {
   return byteLength(text) < ENRICHMENT_MAX_BYTES && text.split('\n').length < ENRICHMENT_MAX_LINES;
 }
 
+// A shortened ID would point at a different capture. Budget the whole block
+// with the longer heading and all fields, regardless of text deduplication.
+function captureIdLine(id: string): string {
+  return `capture_id=${id} (source screenshot for pixel actions and visual parsing)`;
+}
+
+function usableCaptureId(sc: Record<string, unknown>): string | undefined {
+  const id = sc.capture_id;
+  if (typeof id !== 'string' || id.length > ENRICHMENT_MAX_BYTES || !id.trim() || /[\r\n]/.test(id))
+    return;
+  const block = [
+    '[pi-computer-use model-visible]',
+    ...screenshotProvenanceLines(sc, ''),
+    captureIdLine(id),
+  ];
+  return byteLength(block.join('\n')) <= ENRICHMENT_MAX_BYTES ? id : undefined;
+}
+
+export function pickScreenshotProvenance(
+  sc: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const provenance: Record<string, unknown> = {};
+  if (!sc) return provenance;
+  const id = usableCaptureId(sc);
+  if (id) provenance.capture_id = id;
+  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
+    provenance.screenshot_width = sc.screenshot_width;
+    provenance.screenshot_height = sc.screenshot_height;
+  }
+  if (isPositiveFinite(sc.screenshot_scale)) provenance.screenshot_scale = sc.screenshot_scale;
+  if (isPositiveFinite(sc.frame_scale)) provenance.frame_scale = sc.frame_scale;
+  if (isPositiveId(sc.screenshot_original_width)) {
+    provenance.screenshot_original_width = sc.screenshot_original_width;
+  }
+  if (sc.screenshot_composited === true) provenance.screenshot_composited = true;
+  return provenance;
+}
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function screenshotProvenanceLines(sc: Record<string, unknown>, visibleText: string): string[] {
+  const lines: string[] = [];
+  const missingExtras: string[] = [];
+  if (
+    isPositiveFinite(sc.screenshot_scale) &&
+    !hasVisibleField(visibleText, 'screenshot_scale', sc.screenshot_scale) &&
+    !new RegExp(
+      `(?:(?:^|[\\s(])@\\s*|\\b(?:screenshot_)?scale=)${escapeRegex(String(sc.screenshot_scale))}x(?![\\d.])\\b`,
+    ).test(visibleText)
+  ) {
+    missingExtras.push(`scale=${sc.screenshot_scale}x`);
+  }
+  if (
+    isPositiveFinite(sc.frame_scale) &&
+    !hasVisibleField(visibleText, 'frame_scale', sc.frame_scale)
+  ) {
+    missingExtras.push(`frame_scale=${sc.frame_scale}`);
+  }
+  if (
+    isPositiveId(sc.screenshot_original_width) &&
+    !hasVisibleField(visibleText, 'screenshot_original_width', sc.screenshot_original_width) &&
+    !hasVisibleField(visibleText, 'original_width', sc.screenshot_original_width)
+  ) {
+    missingExtras.push(`original_width=${sc.screenshot_original_width}`);
+  }
+
+  let dimsMissing = false;
+  let dims = '';
+  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
+    dims = `${sc.screenshot_width}x${sc.screenshot_height}`;
+    const dimsPattern = new RegExp(`(?<!\\d)${sc.screenshot_width}x${sc.screenshot_height}(?!\\d)`);
+    dimsMissing =
+      !dimsPattern.test(visibleText) &&
+      !(
+        hasVisibleField(visibleText, 'screenshot_width', sc.screenshot_width) &&
+        hasVisibleField(visibleText, 'screenshot_height', sc.screenshot_height)
+      );
+  }
+
+  if (dimsMissing) {
+    lines.push(
+      missingExtras.length > 0
+        ? `screenshot_dimensions=${dims} (${missingExtras.join(', ')})`
+        : `screenshot_dimensions=${dims}`,
+    );
+  } else if (missingExtras.length > 0) {
+    lines.push(`screenshot_scale_info: ${missingExtras.join(', ')}`);
+  }
+
+  const warning =
+    'screenshot_composited=true (warning: composited desktop capture may include overlapping windows)';
+  if (sc.screenshot_composited === true && !visibleText.includes(warning)) lines.push(warning);
+  return lines;
+}
+
+function hasVisibleCaptureId(text: string, captureId: string): boolean {
+  for (const match of text.matchAll(
+    /(?:\bcapture_id\s*[=:]\s*|"capture_id"\s*:\s*)(?:"([^"\r\n]+)"|([^\s"',;)}\]]+))/g,
+  )) {
+    const token = match[1] ?? match[2]?.replace(/\.+$/, '');
+    if (token === captureId) return true;
+  }
+  return false;
+}
+
 function hasVisibleField(text: string, key: string, value: number | boolean): boolean {
-  return new RegExp(`(?:\\b${key}\\s*[=:]\\s*|"${key}"\\s*:\\s*)${value}\\b`).test(text);
+  const literal = escapeRegex(String(value));
+  const tail = typeof value === 'number' ? '(?![\\d.])\\b' : '\\b';
+  return new RegExp(`(?:\\b${key}\\s*[=:]\\s*|"${key}"\\s*:\\s*)${literal}${tail}`).test(text);
 }
 
 function buildEnrichment(
@@ -562,7 +686,8 @@ function buildEnrichment(
   const existingText = isSmallText(originalText) ? originalText : '';
   // Post-truncation deduplication for ui_tree_revision and self_activation_suppressed
   // checks what actually survived in content without changing existing tool behavior.
-  const visibleFieldText = retainedText ?? existingText;
+  // Generated analysis is never evidence that a Driver field was delivered.
+  const visibleFieldText = toolName === 'analyze_screenshot' ? '' : (retainedText ?? existingText);
   const parts = structuredFieldLines(
     {
       effect: sc.effect,
@@ -711,15 +836,15 @@ function buildEnrichment(
     }
   }
 
-  if (toolName === 'get_window_state' || toolName === 'get_desktop_state') {
-    if (
-      typeof sc.capture_id === 'string' &&
-      !existingText.includes(`capture_id=${sc.capture_id}`)
-    ) {
-      parts.push(
-        `capture_id=${sc.capture_id} (source screenshot for pixel actions and visual parsing)`,
-      );
-    }
+  if (
+    toolName === 'get_window_state' ||
+    toolName === 'get_desktop_state' ||
+    toolName === 'analyze_screenshot'
+  ) {
+    const capture = screenshotProvenanceLines(sc, visibleFieldText);
+    const id = usableCaptureId(sc);
+    if (id && !hasVisibleCaptureId(visibleFieldText, id)) capture.push(captureIdLine(id));
+    parts.unshift(...capture);
   }
 
   if (toolName === 'get_window_state') {
@@ -778,7 +903,9 @@ function buildEnrichment(
     }
   }
 
-  return parts.length > 0 ? `[pi-computer-use model-visible]\n${parts.join('\n')}` : undefined;
+  const heading =
+    toolName === 'analyze_screenshot' ? 'Cua Driver capture' : 'pi-computer-use model-visible';
+  return parts.length > 0 ? `[${heading}]\n${parts.join('\n')}` : undefined;
 }
 
 function extractFailureMetadata(value: Record<string, unknown> = {}): Record<string, unknown> {

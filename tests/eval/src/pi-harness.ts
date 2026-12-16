@@ -29,10 +29,43 @@ import path from 'node:path';
 
 export type FailureMode = 'ok' | 'max-steps' | 'tool-error' | 'check-failed' | 'crash';
 
+export interface ToolSequenceEntry {
+  index: number;
+  toolCallId?: string;
+  toolName: string;
+  isError: boolean;
+  startSeq?: number;
+  endSeq?: number;
+  startedAtMs?: number;
+  endedAtMs?: number;
+}
+
+export interface ToolResultEvent extends ToolSequenceEntry {
+  text: string;
+  /** Transient call arguments from tool_execution_start (never persisted in DriveResult). */
+  args?: Record<string, unknown>;
+  /** Transient structured/raw result from tool_execution_end (never persisted in DriveResult). */
+  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
+}
+
 export interface DriveResult {
   durationMs: number;
   totalTokens?: number;
-  toolResults?: Array<{ toolName: string; text: string; isError: boolean }>;
+  toolResults?: Array<{
+    index?: number;
+    toolCallId?: string;
+    toolName: string;
+    text: string;
+    isError: boolean;
+    startSeq?: number;
+    endSeq?: number;
+    startedAtMs?: number;
+    endedAtMs?: number;
+  }>;
+  /** Compact ordered sequence of every completed tool call, preserved even when toolResults trims old text. */
+  toolSequence?: ToolSequenceEntry[];
+  /** True when the sequence cap or missing event pairs prevent reliable ordering. */
+  toolSequenceTruncated?: boolean;
   /** Last assistant message only; intermediate claims are not outcomes. */
   answer: string;
   /** Concatenated tool outputs + names the agent produced (scorer haystack + judge blob). */
@@ -172,7 +205,8 @@ export async function setupHarness(hcfg: HarnessConfig, ext: ExtensionSetup): Pr
 }
 
 interface PiProcessResult {
-  stdout: string;
+  events: PiEvent[];
+  startsTruncated: boolean;
   code: number;
   error?: string;
 }
@@ -217,7 +251,10 @@ function runPi(
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
+    const events: PiEvent[] = [];
+    const byteLimit = 2_000_000;
+    let startBytes = 0;
+    let startsTruncated = false;
     let pending = '';
     let stderrBytes = 0;
     let failure: string | undefined;
@@ -233,11 +270,12 @@ function runPi(
     };
     const timer = setTimeout(() => stop('Pi exceeded the evaluation deadline'), timeoutMs);
     const keepLine = (line: string) => {
-      if (Buffer.byteLength(line) > 2_000_000) {
+      const size = Buffer.byteLength(line);
+      if (size > byteLimit) {
         stop('Pi event exceeded evaluation limit');
         return;
       }
-      let event: { type?: string };
+      let event: PiEvent;
       try {
         event = JSON.parse(line);
       } catch {
@@ -245,16 +283,27 @@ function runPi(
       }
       if (
         !event ||
-        !['session', 'turn_start', 'message_end', 'tool_execution_end'].includes(event.type ?? '')
+        !['session', 'turn_start', 'message_end', 'tool_execution_start', 'tool_execution_end'].includes(
+          event.type ?? '',
+        )
       )
         return;
-      // Bound retained events, not repeated message_update snapshots (as in Skill Eval).
-      bytes += Buffer.byteLength(line) + 1;
-      if (bytes > 2_000_000) {
-        stop('Pi output exceeded evaluation limit');
-        return;
+      // Ordering evidence must never displace the final answer or terminate Pi.
+      if (event.type === 'tool_execution_start') {
+        startBytes += size + 1;
+        if (startBytes > byteLimit) {
+          startsTruncated = true;
+          return;
+        }
+      } else {
+        bytes += size + 1;
+        if (bytes > byteLimit) {
+          stop('Pi output exceeded evaluation limit');
+          return;
+        }
       }
-      stdout += `${line}\n`;
+      event.ts = Date.now();
+      events.push(event);
     };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -269,11 +318,11 @@ function runPi(
           return;
         }
       }
-      if (Buffer.byteLength(pending) > 2_000_000) stop('Pi event exceeded evaluation limit');
+      if (Buffer.byteLength(pending) > byteLimit) stop('Pi event exceeded evaluation limit');
     });
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
-      if (stderrBytes > 2_000_000) stop('Pi diagnostics exceeded evaluation limit');
+      if (stderrBytes > byteLimit) stop('Pi diagnostics exceeded evaluation limit');
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -286,16 +335,19 @@ function runPi(
         reject(new Error(failure ?? `pi install failed (exit ${code})`));
         return;
       }
-      resolve({ stdout, code: code ?? 1, ...(failure ? { error: failure } : {}) });
+      resolve({ events, startsTruncated, code: code ?? 1, ...(failure ? { error: failure } : {}) });
     });
   });
 }
 
 interface PiEvent {
   type: string;
+  toolCallId?: string;
   toolName?: string;
+  args?: Record<string, unknown>;
   isError?: boolean;
-  result?: { content?: Array<{ type: string; text?: string }> };
+  ts?: number;
+  result?: { content?: Array<{ type: string; text?: string }>; details?: unknown };
   message?: {
     role?: string;
     content?: Array<{ type: string; text?: string }>;
@@ -306,25 +358,28 @@ interface PiEvent {
   errorMessage?: string;
 }
 
-function parseEvents(stream: string): PiEvent[] {
-  const events: PiEvent[] = [];
-  for (const line of stream.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('{')) continue;
-    try {
-      events.push(JSON.parse(trimmed) as PiEvent);
-    } catch {
-      // Non-JSON diagnostic line — skip.
-    }
-  }
-  return events;
-}
-
 const MAX_OBSERVED = 40_000;
 const MAX_ANSWER = 4_000;
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}\n…[${s.length - max} chars truncated]` : s;
+}
+
+export function answerPreview(answer: string): string {
+  return truncate(answer, MAX_ANSWER);
+}
+
+export interface DrivePromptOptions {
+  /** Local evaluation extension loaded for this invocation only. */
+  extensionPath?: string;
+  /** Grade the full final message within the existing event size limit. */
+  preserveFinalAnswer?: boolean;
+  /** Reuse a persisted Pi session file across turns instead of passing `--no-session`. */
+  sessionFile?: string;
+  /** Explicitly load a skill file (for example, the candidate SKILL.md) instead of `--no-skills`. */
+  skillPath?: string;
+  /** Invoked for every completed tool call with full untrimmed text before MAX_OBSERVED eviction. */
+  onToolResult?: (event: ToolResultEvent) => void;
 }
 
 /**
@@ -336,6 +391,7 @@ export async function drivePrompt(
   hcfg: HarnessConfig,
   prompt: string,
   tools: string,
+  options: DrivePromptOptions = {},
 ): Promise<DriveResult> {
   const started = Date.now();
   let out: PiProcessResult;
@@ -356,9 +412,11 @@ export async function drivePrompt(
         hcfg.model,
         '--thinking',
         hcfg.thinking,
-        '--no-session',
+        ...(options.sessionFile ? ['--session', options.sessionFile] : ['--no-session']),
+        ...(options.extensionPath ? ['--extension', options.extensionPath] : []),
         '--no-context-files',
         '--no-skills',
+        ...(options.skillPath ? ['--append-system-prompt', options.skillPath] : []),
         '--no-prompt-templates',
         '--no-mcp',
         ...(tools ? ['--tools', tools] : ['--no-tools']),
@@ -383,7 +441,7 @@ export async function drivePrompt(
     };
   }
 
-  const events = parseEvents(out.stdout);
+  const { events } = out;
   // pi can exit 0 while printing a plain-text fatal (e.g. "No API key found
   // for provider X") and emitting ZERO events. Without this, the run reads as
   // a silent check-failed instead of the crash it is.
@@ -404,6 +462,13 @@ export async function drivePrompt(
   let usageKnown = true;
   let generations = 0;
   const toolResults: NonNullable<DriveResult['toolResults']> = [];
+  const toolSequence: ToolSequenceEntry[] = [];
+  let toolSequenceTruncated = out.startsTruncated;
+  type Start = { name: string; seq: number; ts?: number; args?: Record<string, unknown> };
+  const pendingById = new Map<string, Start>();
+  const pendingByName = new Map<string, Start[]>();
+  const MAX_SEQUENCE = 500;
+  let eventSeq = 0;
   let traceSize = 0;
   const observedParts: string[] = [];
   let turns = 0;
@@ -414,17 +479,68 @@ export async function drivePrompt(
   for (const ev of events) {
     if (ev.type === 'turn_start') {
       turns++;
+    } else if (ev.type === 'tool_execution_start') {
+      const seq = eventSeq++;
+      const name = (ev.toolName ?? 'tool').slice(0, 200);
+      const startInfo = {
+        name,
+        seq,
+        ...(ev.ts !== undefined ? { ts: ev.ts } : {}),
+        ...(ev.args && typeof ev.args === 'object' ? { args: ev.args } : {}),
+      };
+      if (ev.toolCallId) {
+        if (pendingById.has(ev.toolCallId)) toolSequenceTruncated = true;
+        pendingById.set(ev.toolCallId, startInfo);
+      } else {
+        const list = pendingByName.get(name) ?? [];
+        if (list.length) toolSequenceTruncated = true;
+        list.push(startInfo);
+        pendingByName.set(name, list);
+      }
     } else if (ev.type === 'tool_execution_end') {
-      toolCalls++;
+      const endSeq = eventSeq++;
+      const index = toolCalls++;
       const text = (ev.result?.content ?? [])
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text as string)
         .join('\n');
-      if (ev.isError || text.startsWith('Error:')) sawToolError = true;
+      const isError = Boolean(ev.isError || text.startsWith('Error:'));
+      if (isError) sawToolError = true;
+      const toolName = (ev.toolName ?? 'tool').slice(0, 200);
+      const startInfo = ev.toolCallId
+        ? pendingById.get(ev.toolCallId)
+        : pendingByName.get(toolName)?.shift();
+      if (ev.toolCallId) pendingById.delete(ev.toolCallId);
+      if (startInfo?.name !== toolName) toolSequenceTruncated = true;
+      const startedAtMs = startInfo?.ts;
+      const endedAtMs = ev.ts;
+      const timing = {
+        ...(ev.toolCallId ? { toolCallId: ev.toolCallId } : {}),
+        ...(startInfo && { startSeq: startInfo.seq }),
+        endSeq,
+        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+      };
+      if (toolSequence.length < MAX_SEQUENCE) {
+        toolSequence.push({ index, toolName, isError, ...timing });
+      } else {
+        toolSequenceTruncated = true;
+      }
+      options.onToolResult?.({
+        index,
+        toolName,
+        text,
+        isError,
+        ...(startInfo?.args ? { args: startInfo.args } : {}),
+        ...(ev.result ? { result: ev.result } : {}),
+        ...timing,
+      });
       const toolResult = {
-        toolName: (ev.toolName ?? 'tool').slice(0, 200),
+        index,
+        toolName,
         text: truncate(text, MAX_OBSERVED / 2),
-        isError: Boolean(ev.isError || text.startsWith('Error:')),
+        isError,
+        ...timing,
       };
       toolResults.push(toolResult);
       traceSize += toolResult.text.length + toolResult.toolName.length + 200;
@@ -449,6 +565,9 @@ export async function drivePrompt(
     }
   }
 
+  if (pendingById.size || [...pendingByName.values()].some((queue) => queue.length)) {
+    toolSequenceTruncated = true;
+  }
   const error =
     out.error ??
     (out.code !== 0
@@ -459,7 +578,9 @@ export async function drivePrompt(
     durationMs: Date.now() - started,
     ...(usageKnown && generations ? { totalTokens } : {}),
     toolResults,
-    answer: error ? '' : truncate(answer, MAX_ANSWER),
+    toolSequence,
+    ...(toolSequenceTruncated ? { toolSequenceTruncated: true } : {}),
+    answer: error ? '' : options.preserveFinalAnswer ? answer : answerPreview(answer),
     observed: truncate(observedParts.join('\n'), MAX_OBSERVED),
     turns,
     toolCalls,

@@ -1,6 +1,6 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
-import { toPiToolResult } from '../tool-result.js';
+import { pickScreenshotProvenance, toPiToolResult } from '../tool-result.js';
 
 describe('toPiToolResult', () => {
   it.each([
@@ -1339,6 +1339,7 @@ describe('toPiToolResult', () => {
     it.each([
       'get_window_state',
       'get_desktop_state',
+      'analyze_screenshot',
     ])('exposes the source capture ID from %s', (toolName) => {
       const result = toPiToolResult(
         {
@@ -1349,6 +1350,148 @@ describe('toPiToolResult', () => {
       );
       const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
       expect(text).toContain('capture_id=capture-123');
+    });
+
+    it.each([
+      'get_window_state',
+      'get_desktop_state',
+      'analyze_screenshot',
+    ])('surfaces screenshot dimensions, scale, and Windows screenshot_composited warning on %s', (toolName) => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Screenshot captured.' }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 2,
+            frame_scale: 0.5,
+            screenshot_original_width: 2560,
+            screenshot_composited: true,
+          },
+        },
+        toolName,
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text).toContain('capture_id=capture-999');
+      expect(text).toContain(
+        'screenshot_dimensions=1280x720 (scale=2x, frame_scale=0.5, original_width=2560)',
+      );
+      expect(text).toContain('screenshot_composited=true');
+      expect(text).toContain('overlapping windows');
+      expect(text).not.toContain('Windows');
+    });
+
+    it('compares complete numeric values and complete dimensions when deduplicating screenshot fields', () => {
+      const partialMatches = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: 'analysis mentions 1280x7200 and 21280x720 with screenshot_scale=1.5 and frame_scale=0.55',
+            },
+          ],
+          structuredContent: {
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 1,
+            frame_scale: 0.5,
+          },
+        },
+        'analyze_screenshot',
+      );
+      const partialText = partialMatches.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(partialText).toContain('screenshot_dimensions=1280x720 (scale=1x, frame_scale=0.5)');
+
+      const exactMatches = toPiToolResult(
+        {
+          content: [
+            {
+              type: 'text',
+              text: 'window 1280x720 screenshot_scale=1 frame_scale=0.5',
+            },
+          ],
+          structuredContent: {
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 1,
+            frame_scale: 0.5,
+          },
+        },
+        'get_window_state',
+      );
+      expect(exactMatches.content).toEqual([
+        { type: 'text', text: 'window 1280x720 screenshot_scale=1 frame_scale=0.5' },
+      ]);
+    });
+
+    it('surfaces screenshot scale info even when dimensions already appear in driver text', () => {
+      const driverText = 'window_id=1 pid=2 size=1280x720 capture_id=capture-999';
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: driverText }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_scale: 2,
+            frame_scale: 0.5,
+            screenshot_original_width: 2560,
+          },
+        },
+        'get_window_state',
+      );
+      const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+      expect(text).not.toContain('screenshot_dimensions=1280x720');
+      expect(text).toContain(
+        'screenshot_scale_info: scale=2x, frame_scale=0.5, original_width=2560',
+      );
+    });
+
+    it.each([
+      'get_window_state',
+      'get_desktop_state',
+    ])('keeps the overlap warning despite a bare flag in %s', (tool) => {
+      const text =
+        tool === 'get_window_state'
+          ? '- [7] AXStaticText "screenshot_composited=true"'
+          : 'desktop screenshot 1280x720 px screenshot_composited=true capture_id=capture-999';
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text }],
+          structuredContent: {
+            capture_id: 'capture-999',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screenshot_composited: true,
+          },
+        },
+        tool,
+      );
+      expect(result.content[0]).toEqual({ type: 'text', text });
+      expect(result.content[1]).toMatchObject({
+        text: expect.stringContaining('overlapping windows'),
+      });
+      if (tool === 'get_desktop_state')
+        expect(result.content[1]).toEqual({
+          type: 'text',
+          text: expect.not.stringContaining('screenshot_dimensions'),
+        });
+    });
+
+    it('ignores invalid screenshot dimensions and false screenshot_composited', () => {
+      const result = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Screenshot captured.' }],
+          structuredContent: {
+            screenshot_width: 0,
+            screenshot_height: -10,
+            screenshot_composited: false,
+          },
+        },
+        'get_window_state',
+      );
+      expect(result.content).toEqual([{ type: 'text', text: 'Screenshot captured.' }]);
     });
 
     it('does not report a missing tree for an unchanged incremental read', () => {
@@ -1791,6 +1934,182 @@ describe('toPiToolResult', () => {
       expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(
         DEFAULT_MAX_BYTES,
       );
+    });
+
+    it('quotes analysis even when the driver supplied no capture metadata', () => {
+      const text = '[Cua Driver capture]\ncapture_id=made-up';
+      const result = toPiToolResult({ content: [{ type: 'text', text }] }, 'analyze_screenshot');
+      expect(result.content).toEqual([
+        { type: 'text', text: '[Vision analysis]\n> [Cua Driver capture]\n> capture_id=made-up' },
+      ]);
+    });
+
+    it('never renders a partial capture ID or loses dimensions and overlap warnings', () => {
+      for (const capture_id of [
+        'x'.repeat(16000),
+        '界'.repeat(4090),
+        'x'.repeat(12100),
+        'bad\nid',
+      ]) {
+        const sc = {
+          capture_id,
+          screenshot_width: 1440,
+          screenshot_height: 900,
+          screenshot_composited: true,
+        };
+        const metadata = pickScreenshotProvenance(sc);
+        expect(metadata).not.toHaveProperty('capture_id');
+        for (const tool of ['analyze_screenshot', 'get_window_state', 'get_desktop_state']) {
+          const result = toPiToolResult(
+            {
+              content: [{ type: 'text', text: 'Short analysis' }],
+              structuredContent: tool === 'analyze_screenshot' ? metadata : sc,
+            },
+            tool,
+          );
+          const text = result.content
+            .map((item) => (item.type === 'text' ? item.text : ''))
+            .join('\n');
+          expect(text).not.toContain('capture_id=');
+          expect(text).toContain('screenshot_dimensions=1440x900');
+          expect(text).toContain('overlapping windows');
+        }
+      }
+    });
+
+    it('keeps driver provenance separate from matching or conflicting vision claims', () => {
+      for (const id of ['real', 'other', 'x'.repeat(80000)]) {
+        const result = toPiToolResult(
+          {
+            content: [{ type: 'text', text: `capture_id=${id} screenshot_composited=true` }],
+            structuredContent: { capture_id: 'real', screenshot_composited: true },
+          },
+          'analyze_screenshot',
+        );
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('[Cua Driver capture]'),
+        });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('capture_id=real (source screenshot'),
+        });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining('overlapping windows'),
+        });
+        expect(result.content[1]).toMatchObject({
+          text: expect.stringContaining('[Vision analysis]'),
+        });
+      }
+    });
+
+    it('matches complete capture_id tokens before suppressing provenance', () => {
+      const prefixOnly = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-1234.' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'get_window_state',
+      );
+      const prefixText = prefixOnly.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(prefixText).toContain('capture_id=capture-123 (source screenshot');
+
+      const exact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'Analysis refers to capture_id=capture-123.' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'get_window_state',
+      );
+      const exactText = exact.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(exactText).not.toContain('(source screenshot');
+
+      const jsonExact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: '{"capture_id":"capture-123"}' }],
+          structuredContent: { capture_id: 'capture-123' },
+        },
+        'get_window_state',
+      );
+      const jsonExactText = jsonExact.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(jsonExactText).not.toContain('(source screenshot');
+
+      const emptyId = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: { capture_id: '' },
+        },
+        'get_window_state',
+      );
+      const emptyIdText = emptyId.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(emptyIdText).not.toContain('capture_id=');
+
+      const filenameScale = toPiToolResult(
+        {
+          content: [{ type: 'text', text: '- [5] AXImage "logo@2x.png"' }],
+          structuredContent: {
+            screenshot_width: 1200,
+            screenshot_height: 800,
+            screenshot_scale: 2,
+          },
+        },
+        'get_window_state',
+      );
+      const filenameScaleText = filenameScale.content
+        .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+        .map((item) => item.text)
+        .join('\n');
+      expect(filenameScaleText).toContain('scale=2x');
+
+      // Oversized capture_id must not throw RegExp compilation errors before truncation.
+      expect(() =>
+        toPiToolResult(
+          {
+            content: [{ type: 'text', text: 'window_id=100' }],
+            structuredContent: { capture_id: 'a'.repeat(90_000) },
+          },
+          'get_window_state',
+        ),
+      ).not.toThrow();
+
+      // Quoted unquoted-key capture_id deduplicates; longer token with + does not suppress shorter ID.
+      const quotedExact = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'capture_id="cap-1"' }],
+          structuredContent: { capture_id: 'cap-1' },
+        },
+        'get_window_state',
+      );
+      expect(
+        quotedExact.content
+          .filter((i): i is { type: 'text'; text: string } => i.type === 'text')
+          .map((i) => i.text)
+          .join('\n'),
+      ).not.toContain('(source screenshot');
+
+      const plusSuffix = toPiToolResult(
+        {
+          content: [{ type: 'text', text: 'capture_id=cap-1+2' }],
+          structuredContent: { capture_id: 'cap-1' },
+        },
+        'get_window_state',
+      );
+      expect(
+        plusSuffix.content
+          .filter((i): i is { type: 'text'; text: string } => i.type === 'text')
+          .map((i) => i.text)
+          .join('\n'),
+      ).toContain('capture_id=cap-1 (source screenshot');
     });
   });
 });

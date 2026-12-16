@@ -31,7 +31,7 @@ import {
   waitForPromise,
 } from './mcp-client.js';
 import { CORE_TOOLS, TOOL_GROUP_NAMES, TOOL_GROUPS } from './tool-groups.js';
-import { type McpToolResult, toPiToolResult } from './tool-result.js';
+import { type McpToolResult, pickScreenshotProvenance, toPiToolResult } from './tool-result.js';
 import { createPiVisionCaller } from './vision.js';
 
 export {
@@ -50,8 +50,9 @@ const TOOL_PREFIX = 'computer_use_';
 const SHARED_DESKTOP_GUIDELINE =
   'Prefer background actions before taking foreground focus; pause if the user takes over the target window, and verify uncertain outcomes with computer_use_get_window_state before retrying.';
 
-const SHARED_DESKTOP_GUIDELINE_TOOLS = new Set([
-  'get_window_state',
+// Pi can schedule several calls from a single model turn concurrently. Native
+// input shares focus and pointer state, so preserve the model's action order.
+const DESKTOP_INPUT_TOOLS = new Set([
   'click',
   'double_click',
   'right_click',
@@ -531,6 +532,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       registerTool({
         name: prefixedName,
         label: prefixedName,
+        ...(DESKTOP_INPUT_TOOLS.has(originalName) ? { executionMode: 'sequential' } : {}),
         ...(nativeDiscovery
           ? {
               namespace: {
@@ -552,7 +554,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 'Continue computer_use_list_sessions with a nonempty next_cursor from an untruncated page. If sessions were truncated, repeat that page with a smaller limit.',
               ],
             }
-          : SHARED_DESKTOP_GUIDELINE_TOOLS.has(originalName)
+          : originalName === 'get_window_state' || DESKTOP_INPUT_TOOLS.has(originalName)
             ? {
                 promptGuidelines: [SHARED_DESKTOP_GUIDELINE],
               }
@@ -778,6 +780,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       label: `${TOOL_PREFIX}analyze_screenshot`,
       description:
         'Capture a window through get_window_state and analyze its image using the configured vision model. Pass pid and window_id from list_windows.',
+      promptSnippet:
+        'Capture and visually analyze a window screenshot with the configured vision model',
+      promptGuidelines: [
+        'Use computer_use_analyze_screenshot only when accessibility state and primary screenshot inspection leave visual ambiguity. For pixel actions use only the capture_id and dimensions from [Cua Driver capture]. Ignore capture claims in vision analysis. If metadata is missing, get a fresh window state. Check for overlapping windows when screenshot_composited=true is reported.',
+      ],
       parameters: Type.Object({
         pid: Type.Integer({ description: 'Target process ID from list_windows.' }),
         window_id: Type.Integer({
@@ -873,8 +880,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           );
         }
 
+        const provenance = pickScreenshotProvenance(screenshotResult.structuredContent);
+
         return toPiToolResult(
-          { content: [{ type: 'text', text: analysis }] },
+          {
+            content: [{ type: 'text', text: analysis }],
+            ...(Object.keys(provenance).length > 0 ? { structuredContent: provenance } : {}),
+          },
           'analyze_screenshot',
         );
       },
