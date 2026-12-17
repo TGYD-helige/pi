@@ -187,10 +187,18 @@ describe('dashscopeAdapter.submit', () => {
       dashscopeAdapter.submit(
         happyWanProvider,
         'happywan',
+        { prompt: 'waves', referenceImagePaths: ['ref.png'] },
+        fetchImpl,
+      ),
+    ).rejects.toThrow(/reference images are not supported/);
+    await expect(
+      dashscopeAdapter.submit(
+        happyWanProvider,
+        'happywan',
         { prompt: 'waves', firstFramePath: 'first.png', referenceImagePaths: ['ref.png'] },
         fetchImpl,
       ),
-    ).rejects.toThrow(/not both/);
+    ).rejects.toThrow(/reference images are not supported/);
   });
 
   it('rejects invalid Wan frame combinations before submission', async () => {

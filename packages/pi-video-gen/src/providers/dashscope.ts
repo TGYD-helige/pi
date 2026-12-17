@@ -109,6 +109,12 @@ export const dashscopeAdapter: VideoProviderAdapter = {
         'dashscope: last frame without first frame',
       );
     }
+    if (isHappyWan && params.referenceImagePaths?.length) {
+      throw new VideoGenError(
+        'HappyWan reference images are not supported by the current tool contract. Use firstFramePath/lastFramePath instead.',
+        'dashscope: happywan reference images unsupported',
+      );
+    }
     if ((params.firstFramePath || params.lastFramePath) && params.referenceImagePaths?.length) {
       throw new VideoGenError(
         'Use either a first frame (and optional last frame) OR reference images, not both in one call.',
