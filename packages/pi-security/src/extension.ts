@@ -18,6 +18,13 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import {
+  DEFAULT_AUDIT_MAX_BYTES,
+  DEFAULT_AUDIT_MAX_FILES,
+  type PersistentAuditConfig,
+  PersistentAuditError,
+  writePersistentAuditEvent,
+} from './audit-log.js';
+import {
   canonicalizeSecurityPath,
   type SecurityAuditEvent,
   type SecurityConfig,
@@ -26,13 +33,6 @@ import {
   SecurityGate,
   securityEvaluationDetails,
 } from './index.js';
-import {
-  DEFAULT_AUDIT_MAX_BYTES,
-  DEFAULT_AUDIT_MAX_FILES,
-  PersistentAuditError,
-  type PersistentAuditConfig,
-  writePersistentAuditEvent,
-} from './audit-log.js';
 import { loadFilePoliciesAsync } from './policy-loader.js';
 import { refreshConfiguration } from './refresh.js';
 

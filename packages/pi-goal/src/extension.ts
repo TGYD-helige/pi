@@ -49,6 +49,22 @@ export interface GoalEngineDeps {
 }
 
 /**
+ * Effective token ceiling for a goal: a budget saved with the goal remains a
+ * hard cap even if current settings are removed or raised, and a stricter
+ * current setting still applies.
+ */
+export function effectiveTokenBudget(
+  goal: ActiveGoal | undefined,
+  config: Pick<ResolvedGoalConfig, 'tokenBudget'>,
+): number | undefined {
+  const budgets = [goal?.tokenBudget, config.tokenBudget].filter(
+    (budget): budget is number =>
+      typeof budget === 'number' && Number.isFinite(budget) && budget > 0,
+  );
+  return budgets.length > 0 ? Math.min(...budgets) : undefined;
+}
+
+/**
  * Evaluate the active goal against the transcript and either stop (achieved /
  * impossible / limited) or inject a continuation message. Idempotent guard: the
  * caller must ensure only one invocation runs at a time (see extension wiring).
@@ -117,7 +133,8 @@ export async function runGoalEngine(
     return 'iteration_limited';
   }
 
-  if (config.tokenBudget && tokensUsed >= config.tokenBudget) {
+  const effectiveBudget = effectiveTokenBudget(current, config);
+  if (effectiveBudget !== undefined && tokensUsed >= effectiveBudget) {
     state.markBudgetLimited(verdict.reason);
     deps.notify(`Goal paused: token budget reached. Last check: ${verdict.reason}`, 'warning');
     deps.setStatus(formatStatus(state.get()));
@@ -171,7 +188,17 @@ export default function goalExtension(
         state.release();
       } else {
         flagHandled = true;
-        state.release();
+        const existing = state.get();
+        if (existing) {
+          const wasCleared = existing.status === 'cleared';
+          const cleared = state.clear();
+          if (cleared && !wasCleared) {
+            persistGoalSnapshot(ctx, cleared);
+          }
+          ctx.ui.setStatus(STATUS_KEY, config.model ? 'goal: none' : 'goal: disabled (no model)');
+        } else {
+          state.release();
+        }
       }
     }
 
@@ -287,7 +314,7 @@ export default function goalExtension(
       // No argument: show status if a goal exists, else derive
       const existing = state.get();
       if (existing && existing.status === 'active') {
-        ctx.ui.notify(formatDetail(existing), 'info');
+        ctx.ui.notify(formatDetail(existing, effectiveTokenBudget(existing, config)), 'info');
         return;
       }
 
@@ -421,27 +448,35 @@ export default function goalExtension(
         }
       | undefined;
     const branch = readEntries(() => sm?.getBranch?.());
-    const entries = branch.length > 0 ? [] : readEntries(() => sm?.getEntries?.());
-    const data =
-      findLatestSnapshotData(branch, sessionId) ?? findLatestSnapshotData(entries, sessionId);
-    if (data === undefined) return undefined;
-    const parsed = parseGoalSnapshot(data, sessionId);
-    if (!parsed) return undefined;
-    if (!parsed.ok) {
-      ctx.ui.notify(
-        parsed.reason === 'unsupported'
-          ? 'Saved goal snapshot was ignored: unsupported snapshot version.'
-          : 'Saved goal snapshot was ignored: malformed snapshot.',
-        'warning',
-      );
-      return undefined;
+    const entries = readEntries(() => sm?.getEntries?.());
+    let warnedMalformed = false;
+    let warnedUnsupported = false;
+    for (const data of collectSnapshotCandidates(branch, entries)) {
+      const parsed = parseGoalSnapshot(data, sessionId);
+      if (!parsed) continue;
+      if (!parsed.ok) {
+        if (parsed.reason === 'unsupported' && !warnedUnsupported) {
+          warnedUnsupported = true;
+          ctx.ui.notify(
+            'Saved goal snapshot was ignored: unsupported snapshot version.',
+            'warning',
+          );
+        } else if (parsed.reason === 'malformed' && !warnedMalformed) {
+          warnedMalformed = true;
+          ctx.ui.notify('Saved goal snapshot was ignored: malformed snapshot.', 'warning');
+        }
+        continue;
+      }
+      try {
+        return state.restore(parsed.snapshot);
+      } catch {
+        if (!warnedMalformed) {
+          warnedMalformed = true;
+          ctx.ui.notify('Saved goal snapshot was ignored: malformed snapshot.', 'warning');
+        }
+      }
     }
-    try {
-      return state.restore(parsed.snapshot);
-    } catch {
-      ctx.ui.notify('Saved goal snapshot was ignored: malformed snapshot.', 'warning');
-      return undefined;
-    }
+    return undefined;
   }
 
   function tokenBudgetOpts(): { tokenBudget?: number } {
@@ -458,23 +493,23 @@ function readEntries(read: () => unknown): unknown[] {
   }
 }
 
-function findLatestSnapshotData(entries: unknown[], sessionId: string): unknown {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as
-      | { type?: unknown; customType?: unknown; data?: unknown }
-      | undefined;
-    if (!entry || entry.type !== 'custom' || entry.customType !== GOAL_SNAPSHOT_ENTRY) continue;
-    const data = entry.data;
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      const entrySessionId = (data as Record<string, unknown>).sessionId;
-      if (typeof entrySessionId === 'string') {
-        if (entrySessionId === sessionId) return data;
-        continue;
-      }
+function collectSnapshotCandidates(branch: unknown[], entries: unknown[]): unknown[] {
+  const candidates: unknown[] = [];
+  const seen = new Set<unknown>();
+  const appendLatestFirst = (source: unknown[]): void => {
+    for (let index = source.length - 1; index >= 0; index -= 1) {
+      const entry = source[index] as
+        | { type?: unknown; customType?: unknown; data?: unknown }
+        | undefined;
+      if (!entry || entry.type !== 'custom' || entry.customType !== GOAL_SNAPSHOT_ENTRY) continue;
+      if (seen.has(entry.data)) continue;
+      seen.add(entry.data);
+      candidates.push(entry.data);
     }
-    return data;
-  }
-  return undefined;
+  };
+  appendLatestFirst(branch);
+  appendLatestFirst(entries);
+  return candidates;
 }
 
 function currentSessionId(ctx: ExtensionContext): string | undefined {
@@ -494,13 +529,15 @@ function formatStatus(goal: ActiveGoal | undefined): string {
   return `goal: ${goal.status}`;
 }
 
-function formatDetail(goal: ActiveGoal): string {
+function formatDetail(goal: ActiveGoal, effectiveBudget = goal.tokenBudget): string {
   const lines = [
     `Goal (${goal.origin}): ${goal.condition}`,
     `Status: ${goal.status}`,
     `Rounds: ${goal.iterations}`,
   ];
-  if (goal.tokenBudget) lines.push(`Tokens: ~${goal.tokensUsed} / ${goal.tokenBudget}`);
+  if (effectiveBudget !== undefined) {
+    lines.push(`Tokens: ~${goal.tokensUsed} / ${effectiveBudget}`);
+  }
   if (goal.lastReason) lines.push(`Last check: ${goal.lastReason}`);
   lines.push('/goal clear to stop early');
   return lines.join('\n');

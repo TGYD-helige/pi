@@ -1,6 +1,10 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   matchesScheduledTaskScope,
+  normalizeScheduledTask,
   PersistentTaskScheduler,
   resolveScheduledTaskDefinition,
   type ScheduledTask,
@@ -9,6 +13,7 @@ import {
   scheduleExpressionForCroner,
   type TaskSchedulerScope,
 } from '../index.js';
+import { JsonScheduledTaskStore } from '../stores.js';
 
 const model = { provider: 'test', model: 'test-model' };
 
@@ -591,6 +596,233 @@ describe('task scheduler', () => {
       await scheduler.stop();
       warn.mockRestore();
     });
+  });
+
+  it('clears stale nextRunAt and skips missed/run-once for invalid cron and interval schedules', async () => {
+    await withFakeClock(async (now) => {
+      const expired = new Date(now - 3600_000).toISOString();
+      const invalidCron = normalizeScheduledTask({
+        ...seedOverdueTask(new MemoryScheduledTaskStore(), now, {
+          id: 'normalize-invalid-cron',
+          type: 'cron',
+          schedule: 'not a valid cron',
+          intervalSeconds: 0,
+          nextRunAt: expired,
+        }),
+        nextRunAt: expired,
+      });
+      expect(invalidCron.nextRunAt).toBeUndefined();
+      const invalidInterval = normalizeScheduledTask({
+        ...seedOverdueTask(new MemoryScheduledTaskStore(), now, {
+          id: 'normalize-invalid-interval',
+          type: 'interval',
+          schedule: 'not-an-interval',
+          intervalSeconds: 3600,
+          nextRunAt: expired,
+        }),
+        nextRunAt: expired,
+      });
+      expect(invalidInterval.nextRunAt).toBeUndefined();
+
+      for (const policy of ['skip', 'run-once'] as const) {
+        const store = new MemoryScheduledTaskStore();
+        seedOverdueTask(store, now, {
+          id: 'invalid-cron',
+          type: 'cron',
+          schedule: 'not a valid cron',
+          intervalSeconds: 0,
+          nextRunAt: expired,
+        });
+        seedOverdueTask(store, now, {
+          id: 'invalid-interval',
+          type: 'interval',
+          schedule: 'not-an-interval',
+          intervalSeconds: 3600,
+          nextRunAt: expired,
+        });
+        const runner = vi.fn(async () => {});
+        const scheduler = new PersistentTaskScheduler({
+          store,
+          lock: new MemorySchedulerLock(),
+          runner,
+          missedRunPolicy: policy,
+        });
+        await scheduler.start();
+        expect(runner).not.toHaveBeenCalled();
+        for (const id of ['invalid-cron', 'invalid-interval']) {
+          const stored = store.tasks.get(id)!;
+          expect(stored.enabled).toBe(false);
+          expect(stored.lastStatus).toBe('error');
+          expect(stored.nextRunAt).toBeUndefined();
+          expect(stored.runHistory?.some((entry) => entry.status === 'missed')).toBe(false);
+        }
+        await scheduler.stop();
+      }
+    });
+  });
+
+  it('handles overdue cron tasks under skip and run-once policies', async () => {
+    await withFakeClock(async (now) => {
+      for (const policy of ['skip', 'run-once'] as const) {
+        const store = new MemoryScheduledTaskStore();
+        const dueAt = new Date(now - 120_000).toISOString();
+        const task = seedOverdueTask(store, now, {
+          id: `cron-${policy}`,
+          type: 'cron',
+          schedule: '* * * * *',
+          intervalSeconds: 0,
+          nextRunAt: dueAt,
+        });
+        const runner = vi.fn(async () => {});
+        const scheduler = new PersistentTaskScheduler({
+          store,
+          lock: new MemorySchedulerLock(),
+          runner,
+          missedRunPolicy: policy,
+        });
+        await scheduler.start();
+        const stored = store.tasks.get(task.id)!;
+        expect(runner).toHaveBeenCalledTimes(policy === 'run-once' ? 1 : 0);
+        expect(stored.runHistory?.filter((entry) => entry.status === 'missed')).toHaveLength(1);
+        expect(stored.runHistory?.find((entry) => entry.status === 'missed')?.message).toContain(
+          dueAt,
+        );
+        expect(Date.parse(stored.nextRunAt ?? '')).toBeGreaterThan(now);
+        if (policy === 'skip') {
+          expect(stored.lastStatus).toBe('missed');
+        } else {
+          expect(stored.lastStatus).toBe('success');
+          expect(stored.runCount).toBe(1);
+        }
+        await scheduler.stop();
+      }
+    });
+  });
+
+  it('records exactly one missed entry and one catch-up run for multiple elapsed periods', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const dueAt = new Date(now - 5 * 3600_000).toISOString();
+      const task = seedOverdueTask(store, now, {
+        id: 'multi-period',
+        type: 'interval',
+        schedule: '1h',
+        intervalSeconds: 3600,
+        nextRunAt: dueAt,
+      });
+      const runner = vi.fn(async () => {});
+      const scheduler = new PersistentTaskScheduler({
+        store,
+        lock: new MemorySchedulerLock(),
+        runner,
+        missedRunPolicy: 'run-once',
+      });
+      await scheduler.start();
+      expect(runner).toHaveBeenCalledTimes(1);
+      const stored = store.tasks.get(task.id)!;
+      expect(stored.runCount).toBe(1);
+      const missed = stored.runHistory?.filter((entry) => entry.status === 'missed') ?? [];
+      expect(missed).toHaveLength(1);
+      expect(missed[0]?.message).toContain(dueAt);
+      expect(Date.parse(stored.nextRunAt ?? '')).toBeGreaterThan(now);
+      await scheduler.stop();
+    });
+  });
+
+  it('lets only the lock holder catch up a missed task when two instances contend', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const task = seedOverdueTask(store, now, {
+        id: 'contended-catchup',
+        nextRunAt: new Date(now - 2 * 3600_000).toISOString(),
+      });
+      const lock = new MemorySchedulerLock();
+      let release!: () => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const leaderRunner = vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+          markStarted();
+        });
+      });
+      const standbyRunner = vi.fn(async () => {});
+      const leader = new PersistentTaskScheduler({
+        store,
+        lock,
+        runner: leaderRunner,
+        missedRunPolicy: 'run-once',
+      });
+      const standby = new PersistentTaskScheduler({
+        store,
+        lock,
+        runner: standbyRunner,
+        missedRunPolicy: 'run-once',
+      });
+      const leaderStart = leader.start();
+      await started;
+      await standby.start();
+      expect(standby.isActive()).toBe(false);
+      release();
+      await leaderStart;
+      expect(leaderRunner).toHaveBeenCalledTimes(1);
+      expect(standbyRunner).not.toHaveBeenCalled();
+      const stored = store.tasks.get(task.id)!;
+      expect(stored.runCount).toBe(1);
+      expect(stored.runHistory?.filter((entry) => entry.status === 'missed')).toHaveLength(1);
+      expect(stored.runHistory?.at(-1)?.status).toBe('success');
+      await standby.stop();
+      await leader.stop();
+    });
+  });
+
+  it('persists tasks through a temporary JSON store across scheduler restarts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pi-task-scheduler-json-'));
+    try {
+      const file = join(dir, 'tasks.json');
+      const runAt = new Date(Date.now() + 3_600_000).toISOString();
+      const first = new PersistentTaskScheduler({
+        store: new JsonScheduledTaskStore(file),
+        lock: new MemorySchedulerLock(),
+        runner: async () => {},
+      });
+      await first.start();
+      const created = await first.create({
+        sessionId: 'scheduled-1',
+        prompt: 'persisted prompt',
+        type: 'once',
+        schedule: runAt,
+        intervalSeconds: 0,
+        enabled: true,
+        model,
+        toolPolicyProfile: 'scheduled',
+      });
+      await first.stop();
+
+      const reloaded = await new JsonScheduledTaskStore(file).list();
+      expect(reloaded).toHaveLength(1);
+      expect(reloaded[0]).toMatchObject({
+        id: created.id,
+        prompt: 'persisted prompt',
+        type: 'once',
+        schedule: runAt,
+        nextRunAt: runAt,
+      });
+
+      const second = new PersistentTaskScheduler({
+        store: new JsonScheduledTaskStore(file),
+        lock: new MemorySchedulerLock(),
+        runner: async () => {},
+      });
+      await second.start();
+      const tasks = await second.list();
+      expect(tasks.map((task) => task.id)).toEqual([created.id]);
+      await second.stop();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

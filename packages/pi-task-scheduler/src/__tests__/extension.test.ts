@@ -181,6 +181,47 @@ describe('extension — default file storage mode', () => {
     expect(stored?.runHistory?.some((entry) => entry.status === 'missed')).toBe(true);
   });
 
+  it('falls back to skip with a warning for an invalid missedRunPolicy in settings', async () => {
+    const store = new MemStore();
+    const lock = new MemLock();
+    const now = Date.now();
+    const createdAt = new Date(now - 7200_000).toISOString();
+    store.tasks.set('overdue-invalid-policy', {
+      id: 'overdue-invalid-policy',
+      sessionId: 'test-session-1',
+      prompt: 'do not catch up',
+      type: 'interval',
+      schedule: '1h',
+      intervalSeconds: 3600,
+      enabled: true,
+      model: { provider: 'test', model: 'test-model' },
+      toolPolicyProfile: 'default',
+      createdAt,
+      updatedAt: createdAt,
+      nextRunAt: new Date(now - 3600_000).toISOString(),
+      runCount: 0,
+      runHistory: [],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { pi, ctx } = await setupExtension({
+        store,
+        lock,
+        missedRunPolicy: 'run-all' as never,
+      });
+      expect(pi.sendUserMessage).not.toHaveBeenCalled();
+      const stored = store.tasks.get('overdue-invalid-policy');
+      expect(stored?.lastStatus).toBe('missed');
+      expect(stored?.runHistory?.filter((entry) => entry.status === 'missed')).toHaveLength(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('missedRunPolicy'));
+      for (const handler of pi.eventHandlers.session_shutdown ?? []) {
+        await handler({}, ctx);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('keeps concurrent session files independent', async () => {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');

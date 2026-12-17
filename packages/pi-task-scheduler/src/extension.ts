@@ -6,8 +6,8 @@ import { isProjectTrusted, loadPiSettings, resolveHome } from '@amaster.ai/pi-sh
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
   type MissedRunPolicy,
-  parseMissedRunPolicy,
   PersistentTaskScheduler,
+  parseMissedRunPolicy,
   type ScheduledTask,
   type ScheduledTaskRunner,
   type ScheduledTaskStore,

@@ -136,7 +136,7 @@ Tasks support three schedule types:
 
 ### Missed runs after downtime
 
-When the scheduler starts and acquires the single-owner lock, it checks enabled tasks whose persisted `nextRunAt` (or scheduled time for `once` tasks) is already in the past. One aggregated `missed` run-history entry is recorded per overdue task with the scheduled due time; disabled tasks and tasks without a valid schedule are skipped.
+When the scheduler starts and acquires the single-owner lock, it checks enabled tasks whose persisted `nextRunAt` (or scheduled time for `once` tasks) is already in the past. One aggregated `missed` run-history entry is recorded per overdue task with the scheduled due time; disabled tasks and tasks without a valid schedule are skipped. Normalization and startup validation clear any stale persisted `nextRunAt` on enabled periodic tasks whose cron/interval schedule is invalid, and such tasks are never recorded as `missed` or run under `run-once` (they surface a schedule error instead).
 
 Set `missedRunPolicy` under `pi-scheduler` (or `PersistentTaskSchedulerOptions`) to control recovery:
 

@@ -25,7 +25,9 @@ describe('pi security extension', () => {
   });
 
   it('resolves optional persistent audit settings and surfaces invalid values', () => {
-    expect(resolvePiSecurityConfig({ auditFile: '/tmp/pi-audit.jsonl' }).auditPersist).toMatchObject({
+    expect(
+      resolvePiSecurityConfig({ auditFile: '/tmp/pi-audit.jsonl' }).auditPersist,
+    ).toMatchObject({
       filePath: '/tmp/pi-audit.jsonl',
       maxBytes: 5 * 1024 * 1024,
       maxFiles: 3,

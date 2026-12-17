@@ -162,4 +162,56 @@ describe('createSchedulerTools', () => {
     expect(missing.isError).toBe(true);
     expect(missing.structuredContent).toHaveProperty('error');
   });
+
+  it('accepts missed status and run history in scheduler_list and scheduler_get output', async () => {
+    const missedTask = {
+      id: 'missed-task',
+      type: 'interval',
+      schedule: '5m',
+      enabled: true,
+      prompt: 'missed run',
+      sessionId: 's1',
+      runCount: 0,
+      lastStatus: 'missed',
+      runHistory: [
+        {
+          id: 'history-missed',
+          status: 'missed',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          message: 'Missed scheduled run due at 2025-12-31T23:55:00.000Z',
+        },
+      ],
+    };
+    const scheduler = {
+      list: vi.fn().mockResolvedValue([missedTask]),
+      get: vi.fn().mockResolvedValue(missedTask),
+    } as unknown as TaskScheduler;
+    const tools = createSchedulerTools(scheduler);
+    const ctx = { sessionManager: { getSessionId: () => 's1' } } as never;
+
+    const listTool = tools.find((tool) => tool.name === 'scheduler_list')!;
+    const listResult = await listTool.execute('list', {}, undefined, undefined, ctx);
+    expect(listResult.structuredContent).toMatchObject({
+      tasks: [{ id: 'missed-task', lastStatus: 'missed' }],
+      total: 1,
+    });
+    expect(Value.Check(listTool.outputSchema!, listResult.structuredContent)).toBe(true);
+
+    const getTool = tools.find((tool) => tool.name === 'scheduler_get')!;
+    const getResult = await getTool.execute(
+      'get',
+      { taskId: 'missed-task' },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(getResult.structuredContent).toMatchObject({
+      task: {
+        id: 'missed-task',
+        lastStatus: 'missed',
+        runHistory: [{ id: 'history-missed', status: 'missed' }],
+      },
+    });
+    expect(Value.Check(getTool.outputSchema!, getResult.structuredContent)).toBe(true);
+  });
 });

@@ -380,6 +380,10 @@ export class PersistentTaskScheduler implements TaskScheduler {
             await this.handleMissedTask(task, missedDueAt);
             continue;
           }
+          if (task.enabled && !isValidTaskSchedule(task)) {
+            await this.markScheduleError(task.id, invalidTaskScheduleMessage(task));
+            continue;
+          }
           const refreshed = withNextRun(task);
           if (refreshed.nextRunAt !== task.nextRunAt) {
             await this.options.store.update(task.id, refreshed, this.scope);
@@ -421,11 +425,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
 
   private async handleMissedTask(task: ScheduledTask, dueAt: string): Promise<void> {
     const detectedAt = new Date().toISOString();
-    const missedEntry = createTaskHistoryEntry(
-      'missed',
-      `Missed scheduled run due at ${dueAt}`,
-      { createdAt: detectedAt },
-    );
+    const missedEntry = createTaskHistoryEntry('missed', `Missed scheduled run due at ${dueAt}`, {
+      createdAt: detectedAt,
+    });
     const runHistory = appendTaskHistory(task.runHistory, missedEntry);
 
     if (this.missedRunPolicy === 'skip') {
@@ -449,7 +451,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
         updatedAt: detectedAt,
       });
       delete rescheduled.lastError;
-      const stored = (await this.options.store.update(task.id, rescheduled, this.scope)) ?? rescheduled;
+      const stored =
+        (await this.options.store.update(task.id, rescheduled, this.scope)) ?? rescheduled;
       this.schedule(stored);
       return;
     }
@@ -880,21 +883,56 @@ export function normalizeScheduledTask(rawTask: ScheduledTask): ScheduledTask {
     typeof raw.nextRunAt === 'string' && !Number.isNaN(Date.parse(raw.nextRunAt))
       ? new Date(raw.nextRunAt).toISOString()
       : undefined;
-  const nextRunAt = computeNextRunAt(task);
+  let nextRunAt: string | undefined;
+  try {
+    nextRunAt = isValidTaskSchedule(task) ? computeNextRunAt(task) : undefined;
+  } catch {
+    nextRunAt = undefined;
+  }
   if (nextRunAt) {
     task.nextRunAt =
-      task.enabled &&
-      task.type !== 'once' &&
-      rawNextRunAt &&
-      Date.parse(rawNextRunAt) < Date.now()
+      task.enabled && task.type !== 'once' && rawNextRunAt && Date.parse(rawNextRunAt) < Date.now()
         ? rawNextRunAt
         : nextRunAt;
   } else if (task.enabled && task.type === 'once' && rawNextRunAt) {
     task.nextRunAt = rawNextRunAt;
-  } else if (!task.enabled || task.type === 'once') {
+  } else {
     delete task.nextRunAt;
   }
   return task;
+}
+
+function isValidTaskSchedule(task: ScheduledTask): boolean {
+  if (task.type === 'once') {
+    return Number.isFinite(Date.parse(task.schedule));
+  }
+  if (task.type === 'interval') {
+    if (
+      typeof task.intervalSeconds !== 'number' ||
+      !Number.isFinite(task.intervalSeconds) ||
+      task.intervalSeconds <= 0
+    ) {
+      return false;
+    }
+    if (parseIntervalSeconds(task.schedule) === undefined) {
+      return false;
+    }
+    return intervalRunDate(task.intervalSeconds) !== undefined;
+  }
+  try {
+    const cron = new Cron(scheduleExpressionForCroner(task.schedule), { paused: true });
+    const next = cron.nextRun();
+    cron.stop();
+    return Boolean(next);
+  } catch {
+    return false;
+  }
+}
+
+function invalidTaskScheduleMessage(task: ScheduledTask): string {
+  return task.type === 'interval'
+    ? invalidIntervalSchedule().message
+    : 'The cron schedule is invalid.';
 }
 
 export function computeNextRunAt(task: ScheduledTask): string | undefined {
@@ -981,7 +1019,7 @@ function logSchedulerError(action: string, error: unknown): void {
 }
 
 function missedTaskDueAt(task: ScheduledTask, now: number): string | undefined {
-  if (!task.enabled) {
+  if (!task.enabled || !isValidTaskSchedule(task)) {
     return undefined;
   }
   const source = task.type === 'once' ? task.schedule : task.nextRunAt;

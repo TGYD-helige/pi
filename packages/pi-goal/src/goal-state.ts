@@ -122,7 +122,10 @@ export function parseGoalSnapshot(
   ) {
     return { ok: false, reason: 'malformed' };
   }
-  if (record.tokenBudget !== undefined && (!isFiniteNumber(record.tokenBudget) || record.tokenBudget <= 0)) {
+  if (
+    record.tokenBudget !== undefined &&
+    (!isFiniteNumber(record.tokenBudget) || record.tokenBudget <= 0)
+  ) {
     return { ok: false, reason: 'malformed' };
   }
   if (record.lastReason !== undefined && typeof record.lastReason !== 'string') {
