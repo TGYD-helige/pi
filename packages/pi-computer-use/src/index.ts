@@ -21,10 +21,11 @@ import {
   resolveConfig,
 } from './config.js';
 import {
+  desktopState,
+  driverInterrupted,
   inputRoute,
   isBoundClick,
   isNativeClick,
-  keyboardIdle,
   matchesWindow,
   observedWindow,
   stillVisible,
@@ -64,6 +65,7 @@ const SHARED_DESKTOP_GUIDELINE =
 // Pi can schedule several calls from a single model turn concurrently. Native
 // input shares focus and pointer state, so preserve the model's action order.
 const DESKTOP_INPUT_TOOLS = new Set([
+  'launch_app',
   'click',
   'double_click',
   'right_click',
@@ -796,10 +798,12 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 return { ...targetMismatch(originalName), details: undefined };
               }
             }
-            if (process.platform === 'darwin' && DESKTOP_INPUT_TOOLS.has(originalName)) {
-              const active = signal ? AbortSignal.any([origin.signal, signal]) : origin.signal;
-              const idle = !pause && (await keyboardIdle(active));
-              if (!idle || pause) {
+            const controlsDesktop = DESKTOP_INPUT_TOOLS.has(originalName);
+            const active = signal ? AbortSignal.any([origin.signal, signal]) : origin.signal;
+            const watch = controlsDesktop && process.platform === 'darwin';
+            const before = watch && !pause ? await desktopState(active) : undefined;
+            if (controlsDesktop) {
+              if (pause || (watch && !before?.idle)) {
                 if (origin === sessionAbortController) {
                   pause ??= 'user';
                   lastWindow = undefined;
@@ -808,7 +812,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                   ...agentToolErrorResult({
                     code: 'input_paused',
                     message:
-                      'Input was not sent. Keyboard activity was recent or idle status could not be confirmed.',
+                      'Input was not sent. Desktop control is paused or keyboard idle status could not be confirmed.',
                     recovery:
                       'Stop, report pending actions and wait for explicit handback. Read the target again before acting. Do not automatically retry.',
                   }),
@@ -821,9 +825,46 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             signal?.throwIfAborted();
             if (!origin || origin !== sessionAbortController || origin.signal.aborted)
               return { ...targetMismatch(originalName), details: undefined };
-            if (DESKTOP_INPUT_TOOLS.has(originalName)) lastWindow = undefined;
+            if (controlsDesktop) lastWindow = undefined;
             dispatched = true;
             const result = await client!.callTool(originalName, params, signal);
+            if (controlsDesktop && origin === sessionAbortController) {
+              const after = before ? await desktopState(active) : undefined;
+              active.throwIfAborted();
+              const lostFocus =
+                before &&
+                (!after ||
+                  before.keys !== after.keys ||
+                  (originalName !== 'bring_to_front' && before.pid !== after.pid));
+              if (lostFocus || driverInterrupted(result)) {
+                pause = 'user';
+                lastWindow = undefined;
+                const failed = result.structuredContent?.failed_step;
+                const step =
+                  typeof failed === 'number' && Array.isArray(result.structuredContent?.steps)
+                    ? result.structuredContent.steps[failed]
+                    : undefined;
+                const message =
+                  step?.code === 'user_takeover' && typeof failed === 'number'
+                    ? `Desktop input paused at step ${failed + 1}. Verify earlier effects before continuing.`
+                    : result.structuredContent?.self_activation_suppressed === false
+                      ? 'Desktop input paused. Cua Driver reported self_activation_suppressed=false. The app may have taken focus.'
+                      : 'Desktop input paused after dispatch. Focus or keyboard activity changed, or continued control could not be verified. The action may already have taken effect.';
+                ctx.ui.notify(message, 'warning');
+                return {
+                  ...agentToolErrorResult({
+                    code: 'input_interrupted',
+                    ...(typeof step?.message === 'string'
+                      ? { cause: { source: 'Cua Driver', message: step.message.slice(0, 1024) } }
+                      : {}),
+                    message,
+                    recovery:
+                      'Report completed and uncertain steps. Wait for explicit handback, then inspect the target and receipt before any further input. Never replay the batch.',
+                  }),
+                  details: undefined,
+                };
+              }
+            }
             if (originalName === 'get_window_state' && origin === sessionAbortController) {
               lastWindow = observedWindow(result, params);
               if (pause === 'read' && lastWindow && (!lock || lock.accepts(lastWindow)))

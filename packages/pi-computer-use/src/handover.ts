@@ -176,10 +176,10 @@ export function isBoundClick(args: Args, window: WindowIdentity | undefined) {
   );
 }
 
-// HID state excludes synthetic events posted to a process. Read only event
-// ages, never keystrokes. A failed probe is not proof of an idle keyboard.
+// Capture identity and event counts, never keystrokes. An age alone misses
+// activity that starts and ends during a long Driver operation.
 const probe = promisify(execFile);
-export async function keyboardIdle(signal: AbortSignal): Promise<boolean> {
+export async function desktopState(signal: AbortSignal) {
   try {
     const { stdout } = await probe(
       '/usr/bin/osascript',
@@ -187,13 +187,38 @@ export async function keyboardIdle(signal: AbortSignal): Promise<boolean> {
         '-l',
         'JavaScript',
         '-e',
-        'ObjC.import("CoreGraphics"); [10,11,12].every(t=>$.CGEventSourceSecondsSinceLastEventType(1,t)>=3)?"idle":"busy"',
+        'ObjC.import("AppKit");ObjC.import("CoreGraphics");' +
+          '[$.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,' +
+          '$.CGEventSourceCounterForEventType(1,10),' +
+          'Math.min(...[10,11,12].map(t=>$.CGEventSourceSecondsSinceLastEventType(1,t)))].join(" ")',
       ],
       { signal, timeout: 1500, maxBuffer: 1024 },
     );
-    return stdout.trim() === 'idle';
+    const [pid, keys, age] = stdout.trim().split(/\s+/).map(Number);
+    if (
+      pid &&
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      keys !== undefined &&
+      Number.isSafeInteger(keys) &&
+      keys >= 0 &&
+      age !== undefined &&
+      Number.isFinite(age) &&
+      age >= 0
+    )
+      return { pid, keys, idle: age >= 3 };
   } catch {
     signal.throwIfAborted();
-    return false;
   }
+}
+
+export function driverInterrupted(result: McpToolResult) {
+  const state = result.structuredContent;
+  if (state?.self_activation_suppressed === false || state?.code === 'user_takeover') return true;
+  const index = state?.failed_step;
+  return (
+    typeof index === 'number' &&
+    Array.isArray(state?.steps) &&
+    record(state.steps[index])?.code === 'user_takeover'
+  );
 }

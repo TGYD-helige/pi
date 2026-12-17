@@ -213,7 +213,7 @@ vi.mock('node:child_process', () => ({
   execFile: vi.fn((...args: unknown[]) => {
     const callback = args.at(-1);
     if (typeof callback === 'function')
-      callback(null, { stdout: args[0] === '/usr/bin/osascript' ? 'idle' : '', stderr: '' });
+      callback(null, { stdout: args[0] === '/usr/bin/osascript' ? '101 4 12' : '', stderr: '' });
   }),
 }));
 
@@ -404,7 +404,7 @@ describe('computerUseExtension', () => {
 
   it('orders desktop input without serializing independent window reads', async () => {
     await start();
-    for (const name of ['click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
+    for (const name of ['launch_app', 'click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
       expect(tools.get(`computer_use_${name}`), name).toMatchObject({
         executionMode: 'sequential',
       });
@@ -1957,7 +1957,7 @@ describe('computerUseExtension', () => {
     if (stderr) {
       // The input preflight runs before lazy transport reconnection.
       vi.mocked(execFile)
-        .mockImplementationOnce(probeResult('idle'))
+        .mockImplementationOnce(probeResult('101 4 12'))
         .mockImplementationOnce((...args) => {
           const callback = args.at(-1);
           if (typeof callback === 'function') {
@@ -2581,6 +2581,84 @@ describe('computerUseExtension', () => {
     expect(await run('press_key', { locked_input: true })).toMatchObject({ isError: true });
     await run('type_text', { text: 'new' });
     expect(writes).toEqual(['type_text']);
+  });
+
+  it.each([
+    ['launch_app', '103 4 12'],
+    ['set_value', '101 5 12'],
+    ['set_value', 'unknown'],
+  ])('pauses after %s even when the driver reports successful background delivery (%s)', async (name, after) => {
+    await start({ confirmAppLaunch: false });
+    const calls: string[] = [];
+    mockCallTool = (tool) => {
+      if (tool !== 'check_permissions') calls.push(tool);
+      return { structuredContent: { self_activation_suppressed: true } };
+    };
+    const run = (tool: string) =>
+      tools
+        .get('computer_use_' + tool)!
+        .execute(
+          'id',
+          tool === 'launch_app' ? { name: 'Editor' } : { pid: 7, window_id: 8 },
+          undefined,
+          undefined,
+          mockCtx,
+        );
+    await run('list_windows');
+    calls.length = 0;
+    vi.mocked(execFile)
+      .mockImplementationOnce(probeResult('101 4 12'))
+      .mockImplementationOnce(probeResult(after));
+    expect(await run(name)).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'input_interrupted' } },
+    });
+    expect(mockCtx.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/pause/i), 'warning');
+    expect(await run('type_text')).toMatchObject({ isError: true });
+    expect(calls).toEqual([name]);
+  });
+
+  it('warns and stops when a background launch reports failed focus suppression', async () => {
+    await start({ confirmAppLaunch: false }, 'linux');
+    mockCallTool = () => ({ structuredContent: { self_activation_suppressed: false } });
+    const launch = tools.get('computer_use_launch_app')!;
+    expect(await launch.execute('id', { name: 'Editor' }, undefined, undefined, mockCtx))
+      .toMatchObject({ isError: true, structuredContent: { error: { code: 'input_interrupted' } } });
+    expect(mockCtx.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining('self_activation_suppressed=false'),
+      'warning',
+    );
+  });
+
+  it('honors a Driver takeover during an approved batch and stops subsequent input', async () => {
+    enableAutomation();
+    await start({ toolProfile: 'full' }, 'linux');
+    mockCtx.ui.confirm.mockResolvedValue(true);
+    const calls: string[] = [];
+    mockCallTool = (name) => {
+      if (name !== 'check_permissions') calls.push(name);
+      return {
+        isError: true,
+        structuredContent: {
+          failed_step: 1,
+          steps: [{ ok: true }, { ok: false, code: 'user_takeover', message: 'Stopped' }],
+        },
+      };
+    };
+    const run = (name: string) =>
+      tools.get('computer_use_' + name)!.execute('id', {}, undefined, undefined, mockCtx);
+    expect(await run('run_steps')).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: 'input_interrupted',
+          message: expect.stringContaining('step 2'),
+          cause: { message: 'Stopped' },
+        },
+      },
+    });
+    expect(await run('press_key')).toMatchObject({ isError: true });
+    expect(calls).toEqual(['run_steps']);
   });
 
   it('never dispatches an unbound click even after a valid read and user consent', async () => {
