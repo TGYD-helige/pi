@@ -358,6 +358,12 @@ async function start(config?: Record<string, unknown>, platform = 'darwin') {
 }
 
 describe('computerUseExtension', () => {
+  function enableAutomation() {
+    mockPi.getFlag.mockImplementation((flag) =>
+      flag === 'computer-use-unsafe-automation' ? true : undefined,
+    );
+  }
+
   beforeEach(() => {
     piVersion.value = '1.2.0';
     mockPi.getFlag.mockReset();
@@ -846,6 +852,7 @@ describe('computerUseExtension', () => {
   });
 
   it('preserves run_script JS errors in Cause instead of hiding them behind driver_tool_failed', async () => {
+    enableAutomation();
     await start({ confirmDangerousActions: false, confirmAppLaunch: false });
     mockCallTool = (name) =>
       name === 'run_script'
@@ -1728,6 +1735,7 @@ describe('computerUseExtension', () => {
     ['run_script', 125_000],
     ['run_steps', 65_000],
   ] as const)('allows the full %s runtime while preserving cancellation', async (name, timeout) => {
+    enableAutomation();
     await start({ confirmAppLaunch: false, confirmDangerousActions: false });
     const controller = new AbortController();
     await tools
@@ -1739,6 +1747,7 @@ describe('computerUseExtension', () => {
   });
 
   it('times out a named call before dispatch without aborting the shared proxy startup', async () => {
+    enableAutomation();
     await start();
     await tools
       .get('computer_use_list_windows')!
@@ -1819,6 +1828,7 @@ describe('computerUseExtension', () => {
     'clock',
     'shutdown',
   ])('does not send a waiting action after %s', async (reason) => {
+    enableAutomation();
     await start({ confirmAppLaunch: false });
     const deadline = new AbortController();
     const timeout = AbortSignal.timeout;
@@ -1839,7 +1849,7 @@ describe('computerUseExtension', () => {
       tools.get(`computer_use_${name}`)!.execute(name, args, undefined, undefined, mockCtx);
     const script = execute('run_script', {});
     await running.started;
-    const click = execute('click', { pid: 1, element_token: 's1:2' });
+    const queuedInput = execute('type_text', { pid: 1, text: 'test' });
     let shutdown: Promise<unknown> | undefined;
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1853,7 +1863,7 @@ describe('computerUseExtension', () => {
       } else {
         deadline.abort(new DOMException('deadline elapsed', 'TimeoutError'));
       }
-      expect(await click).toMatchObject({
+      expect(await queuedInput).toMatchObject({
         isError: true,
         structuredContent: { error: { code: 'driver_preflight_failed' } },
       });
@@ -1867,6 +1877,7 @@ describe('computerUseExtension', () => {
   });
 
   it('closes only the proxy whose in-flight action timed out', async () => {
+    enableAutomation();
     await start({ confirmAppLaunch: false });
     const execute = (name: string, args: Record<string, unknown>) =>
       tools.get(`computer_use_${name}`)!.execute(name, args, undefined, undefined, mockCtx);
@@ -1930,8 +1941,8 @@ describe('computerUseExtension', () => {
     };
     await start();
     await tools
-      .get('computer_use_click')!
-      .execute('id', { pid: 1, element_token: 's1:2' }, undefined, undefined, mockCtx);
+      .get('computer_use_type_text')!
+      .execute('id', { pid: 1, text: 'test' }, undefined, undefined, mockCtx);
     const originalArgs = lastTransportOptions?.args;
     lastTransport?.onclose?.();
     if (stderr) {
@@ -1951,8 +1962,8 @@ describe('computerUseExtension', () => {
     }
 
     await tools
-      .get('computer_use_click')!
-      .execute('id', { pid: 1, element_token: 's1:2' }, undefined, undefined, mockCtx);
+      .get('computer_use_type_text')!
+      .execute('id', { pid: 1, text: 'test' }, undefined, undefined, mockCtx);
 
     expect(connects).toBe(2);
     if (stopped) expect(lastTransportOptions?.args).not.toEqual(originalArgs);
@@ -2198,8 +2209,8 @@ describe('computerUseExtension', () => {
 
     await expect(
       tools
-        .get('computer_use_click')!
-        .execute('id', { pid: 1, element_token: 's1:2' }, controller.signal, undefined, mockCtx),
+        .get('computer_use_type_text')!
+        .execute('id', { pid: 1, text: 'test' }, controller.signal, undefined, mockCtx),
     ).rejects.toThrow('[cancelled] The tool call was cancelled.');
   });
 
@@ -2217,7 +2228,7 @@ describe('computerUseExtension', () => {
           };
 
     const result = (await tools
-      .get('computer_use_click')!
+      .get('computer_use_type_text')!
       .execute('id', { pid: 1 }, undefined, undefined, mockCtx)) as any;
 
     expect(result.isError).toBe(true);
@@ -2522,35 +2533,64 @@ describe('computerUseExtension', () => {
     expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
   });
 
-  it('refuses background pixel input without matching live window evidence', async () => {
-    await start();
+  it('never dispatches an unbound click even after a valid read and user consent', async () => {
+    await start({ toolProfile: 'full', confirmDangerousActions: false });
     const target = { pid: 7, window_id: 8 };
     const writes: unknown[] = [];
-    let title = 'Editor';
-    mockCallTool = (name, params) => {
+    mockCallTool = (name, args) => {
       if (name === 'get_window_state')
-        return { structuredContent: { ...target, window_title: 'Editor' } };
+        return { structuredContent: { ...target, window_title: 'Editor', snapshot_id: 's1' } };
       if (name === 'list_windows')
-        return { structuredContent: { windows: [{ ...target, title }] } };
-      if (name === 'click') writes.push(params);
+        return { structuredContent: { windows: [{ ...target, title: 'Editor' }] } };
+      if (name !== 'check_permissions') writes.push(args);
       return { content: [] };
     };
+    mockCtx.ui.confirm.mockResolvedValue(true);
     const run = (name: string, args: Record<string, unknown>) =>
       tools.get(`computer_use_${name}`)!.execute('id', args, undefined, undefined, mockCtx);
-    const pixel = { ...target, x: 20, y: 30 };
-    expect(await run('click', pixel)).toMatchObject({ isError: true });
-    await run('get_window_state', target);
-    title = 'Other';
-    expect(await run('click', pixel)).toMatchObject({ isError: true });
+    const click = { ...target, element_token: 's1:1' };
+    for (const extra of [
+      { x: 1, y: 2 },
+      { button: 'middle' },
+      { modifier: 'cmd' },
+      { count: 2 },
+      { delivery_mode: 'foreground' },
+      { element_token: 's2:1' },
+      { window_id: 9 },
+      { session: 'other' },
+    ]) {
+      await run('get_window_state', target);
+      expect(await run('click', { ...click, ...extra })).toMatchObject({ isError: true });
+    }
+    for (const name of [
+      'drag',
+      'double_click',
+      'right_click',
+      'run_steps',
+      'run_script',
+      'replay_trajectory',
+    ]) {
+      expect(await run(name, target)).toMatchObject({ isError: true });
+    }
     expect(writes).toEqual([]);
-    title = 'Editor';
     await run('get_window_state', target);
-    await run('click', pixel);
-    expect(writes).toEqual([pixel]);
+    await run('click', click);
+    expect(writes).toEqual([{ ...click, delivery_mode: 'background' }]);
+    expect(await run('click', click)).toMatchObject({ isError: true });
+    await run('get_window_state', target);
+    expect(await run('double_click', click)).toMatchObject({ isError: true });
+    expect(await run('right_click', { ...click, modifier: 'cmd' })).toMatchObject({
+      isError: true,
+    });
+    expect(await run('type_text', { ...target, x: 1, y: 2, text: 'test' })).toMatchObject({
+      isError: true,
+    });
+    await run('right_click', click);
+    expect(writes).toEqual(Array(2).fill({ ...click, delivery_mode: 'background' }));
     expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
   });
 
-  it('requires fresh handover for each click and rejects window drift during approval', async () => {
+  it('requires fresh handover for each foreground key and rejects window drift during approval', async () => {
     await start({ confirmDangerousActions: false });
     let title = 'Order Form';
     const calls: string[] = [];
@@ -2572,22 +2612,22 @@ describe('computerUseExtension', () => {
     const execute = (name: string, args: Record<string, unknown>) =>
       tools.get(`computer_use_${name}`)!.execute('id', args, undefined, undefined, mockCtx);
     const target = { pid: 7, window_id: 8 };
-    const click = (args = {}) =>
-      execute('click', { ...target, x: 40, y: 60, delivery_mode: 'foreground', ...args });
-    expect(await click()).toMatchObject({ isError: true });
+    const press = (args = {}) =>
+      execute('press_key', { ...target, key: 'Return', delivery_mode: 'foreground', ...args });
+    expect(await press()).toMatchObject({ isError: true });
     await execute('get_window_state', target);
-    expect(await click({ window_id: 9 })).toMatchObject({ isError: true });
-    expect(await click({ session: 'other' })).toMatchObject({ isError: true });
+    expect(await press({ window_id: 9 })).toMatchObject({ isError: true });
+    expect(await press({ session: 'other' })).toMatchObject({ isError: true });
     expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
-    await click();
-    expect(calls.filter((n) => n === 'click')).toHaveLength(1);
+    await press();
+    expect(calls.filter((n) => n === 'press_key')).toHaveLength(1);
     await execute('get_window_state', target);
     mockCtx.ui.confirm.mockImplementationOnce(async () => {
       title = 'Different tab';
       return true;
     });
-    expect(await click()).toMatchObject({ isError: true });
-    expect(calls.filter((n) => n === 'click')).toHaveLength(1);
+    expect(await press()).toMatchObject({ isError: true });
+    expect(calls.filter((n) => n === 'press_key')).toHaveLength(1);
     expect(mockCtx.ui.confirm).toHaveBeenCalledTimes(2);
     expect(mockCtx.ui.confirm.mock.calls[0]?.[1]).toContain('Order Form');
   });
@@ -2603,7 +2643,7 @@ describe('computerUseExtension', () => {
     mockCallTool = (name, args) => {
       if (name === 'list_windows') return { structuredContent: { windows } };
       if (name === 'get_window_state')
-        return { structuredContent: { ...args, window_title: 'Order Form' } };
+        return { structuredContent: { ...args, window_title: 'Order Form', snapshot_id: 's1' } };
       if (name !== 'check_permissions') writes.push(args);
       return { content: [] };
     };
@@ -2623,19 +2663,22 @@ describe('computerUseExtension', () => {
     });
     expect(writes).toEqual([]);
     await execute('get_window_state', target);
-    await execute('click', target);
-    expect(writes).toEqual([target]);
+    await execute('click', { ...target, element_token: 's1:1' });
+    expect(writes).toEqual([{ ...target, element_token: 's1:1', delivery_mode: 'background' }]);
     await execute('get_window_state', target);
     windows[1]!.title = 'Order Form';
-    expect(await execute('click', target)).toMatchObject({ isError: true });
+    expect(await execute('click', { ...target, element_token: 's1:1' })).toMatchObject({
+      isError: true,
+    });
     windows[0]!.title = 'Other';
     expect(await execute('get_window_state', { pid: 7, window_id: 9 })).toMatchObject({
       isError: true,
     });
-    expect(writes).toEqual([target]);
+    expect(writes).toEqual([{ ...target, element_token: 's1:1', delivery_mode: 'background' }]);
   });
 
   it('requires script approval when app launch confirmation is enabled', async () => {
+    enableAutomation();
     await start({ confirmDangerousActions: false, confirmAppLaunch: true });
     mockCtx.ui.confirm.mockResolvedValueOnce(false);
     const invoked = vi.fn(() => ({ content: [] }));
@@ -2680,6 +2723,7 @@ describe('computerUseExtension', () => {
     'run_steps',
     'run_script',
   ])('confirms the new %s capability', async (name) => {
+    enableAutomation();
     let invoked = false;
     mockCtx.ui.confirm.mockResolvedValueOnce(false);
     await start();

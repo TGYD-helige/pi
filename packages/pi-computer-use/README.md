@@ -35,7 +35,7 @@ Upgrading to Cua Driver 0.34 removes `element_index` and `snapshot_id` from acti
 
 Cua Driver 0.35 replaces the legacy `set_config({key, value})` form with named properties, for example `set_config({"cursor.motion.timing": "steady"})`. Use the registered schema for the supported properties. The new `automation` group exposes `run_steps` for fixed action sequences and `run_script` for sandboxed JavaScript; both require interactive approval when `confirmDangerousActions:true`. Scripts also require approval when `confirmAppLaunch:true`, because they can launch applications; the approval covers the full script.
 
-Cua Driver 0.37 adds `browser_select` for native HTML `<select>` controls and `get_guide({topic})` for built-in guidance on browsers, dragging, permissions, batching, and menus. Activate the `browser` or `diagnostics` group respectively. On macOS, window-scoped `drag` defaults to `delivery_mode:"background"`; use `"foreground"` only when background delivery had no effect, because it briefly fronts the target and moves the physical pointer. `list_windows({pid})` includes every window layer for that process.
+Cua Driver 0.37 adds `browser_select` for native HTML `<select>` controls and `get_guide({topic})` for built-in guidance on browsers, dragging, permissions, batching, and menus. Activate the `browser` or `diagnostics` group respectively. `list_windows({pid})` includes every window layer for that process.
 
 ## Configuration
 
@@ -70,9 +70,11 @@ A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVE
 
 ### Control handover and window selection
 
-Foreground delivery, desktop input, bringing an app forward, session escalation, scripts, batches and trajectory replay each need a separate interactive confirmation. Launch approval and `confirmDangerousActions: false` cannot grant this handover. In unattended runs these calls fail before dispatch with `handover_required`. This also applies to `run_steps` because individual steps and fallback routes can take control. For unattended work, use individual background operations.
+Native clicks use background accessibility actions. Read the intended window with `computer_use_get_window_state`, then call `computer_use_click` with the same PID, window ID, session and a fresh element token. For a context menu use `button:"right"` or a token-bound `right_click`. A change of focus after validation cannot redirect an accessibility press through the screen pointer. The original control may still be activated. Verify the outcome before repeating an action.
 
-Read the intended window with `computer_use_get_window_state` before window pixel input or foreground delivery. Supply the same PID, window ID and session. Pi checks the live title and window identity after confirmation. If the target is missing or has changed, stop and identify the intended window again.
+Coordinate clicks, foreground clicks, modifiers, multiple clicks, middle clicks, coordinate-targeted keyboard input, `double_click`, `move_cursor` and `drag` are refused even after handover. For custom canvases without accessible controls, ask the user to act manually. A separate browser tool targeting a specific page is unaffected.
+
+Scripts, batches and trajectory replay can generate unbound pointer events. They are disabled by default. On a dedicated desktop only, starting Pi with `--computer-use-unsafe-automation` allows these tools to request interactive confirmation for each call. This opts out of the click protection inside those tools. Window lock still excludes them. Other foreground operations, desktop input and session escalation require interactive confirmation even with `confirmDangerousActions: false`. Unattended handover fails before dispatch.
 
 To constrain native input further, pass `--computer-use-window '1234:Exact title'` to Pi. Use the application's actual PID and full window title. This mode requires one visible match, pins its window ID for the Pi session and checks again before each input. Use the implicit Driver session and top-level `pid` and `window_id`, omit `session` and `target`, and read fresh state before each action. It allows native window inspection and individual background inputs only through the Driver wrappers. A mismatch returns `target_window_mismatch`. Restart with a new selection if the intended title changes.
 

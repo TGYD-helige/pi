@@ -22,10 +22,11 @@ import {
 } from './config.js';
 import {
   inputRoute,
+  isBoundClick,
+  isNativeClick,
   matchesWindow,
   observedWindow,
   stillVisible,
-  usesWindowPixels,
   type WindowIdentity,
   WindowLock,
 } from './handover.js';
@@ -57,7 +58,7 @@ export { loadConfigFromFile, resolveConfig };
 const TOOL_PREFIX = 'computer_use_';
 
 const SHARED_DESKTOP_GUIDELINE =
-  'Prefer background actions. Use a fresh computer_use_get_window_state and the same pid and window_id for window pixels. Never escalate to physical input without interactive handover. Stop on target mismatch or user takeover. Verify uncertain outcomes with computer_use_get_window_state before retrying.';
+  'Prefer background actions. For native clicks use computer_use_click with the fresh computer_use_get_window_state element_token, pid and window_id. No pixels, modifiers or foreground clicks. Never escalate to physical input without interactive handover. Stop on target mismatch or user takeover. Verify uncertain outcomes with computer_use_get_window_state before retrying.';
 
 // Pi can schedule several calls from a single model turn concurrently. Native
 // input shares focus and pointer state, so preserve the model's action order.
@@ -186,6 +187,12 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     });
 
   let config: ComputerUseConfig | undefined;
+  const automationFlag = 'computer-use-unsafe-automation';
+  pi.registerFlag?.(automationFlag, {
+    type: 'boolean',
+    description:
+      'Allow separately confirmed scripts, batches and replays that can click the wrong window.',
+  });
   const windowFlag = 'computer-use-window';
   pi.registerFlag?.(windowFlag, {
     type: 'string',
@@ -280,6 +287,25 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         }),
       };
     }
+    if (
+      (isNativeClick(toolName) && !isBoundClick(params, lastWindow)) ||
+      ['drag', 'double_click', 'move_cursor'].includes(toolName) ||
+      (['type_text', 'press_key', 'hotkey'].includes(toolName) &&
+        (params.x !== undefined || params.y !== undefined)) ||
+      (['run_steps', 'run_script', 'replay_trajectory'].includes(toolName) &&
+        pi.getFlag?.(automationFlag) !== true)
+    ) {
+      return {
+        allowed: false,
+        errorResult: agentToolErrorResult({
+          code: 'unbound_pointer_input',
+          message: `${toolName} was not executed. Pointer input could reach another window after a focus change.`,
+          recovery:
+            'Read the intended window again. Use computer_use_click with its pid, window_id and fresh element_token in background, or ask the user to act manually.',
+        }),
+      };
+    }
+    if (isNativeClick(toolName)) params.delivery_mode = 'background';
     const needsAuthPolicy =
       Boolean(route) ||
       toolName === 'launch_app' ||
@@ -736,7 +762,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             const route = inputRoute(originalName, params);
             if (
               !lock &&
-              (route === 'window' || (!route && usesWindowPixels(originalName, params)))
+              (isNativeClick(originalName) ||
+                route === 'window' ||
+                (!route &&
+                  originalName === 'scroll' &&
+                  (params.x !== undefined || params.y !== undefined)))
             ) {
               if (!observed || lastWindow !== observed || !matchesWindow(observed, params)) {
                 return { ...targetMismatch(originalName), details: undefined };

@@ -1,7 +1,13 @@
 import type { McpToolResult } from './tool-result.js';
 
 type Args = Record<string, unknown>;
-export type WindowIdentity = { pid: number; windowId: number; title: string; session: unknown };
+export type WindowIdentity = {
+  pid: number;
+  windowId: number;
+  title: string;
+  snapshotId: string | undefined;
+  session: unknown;
+};
 
 function record(value: unknown): Args | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Args) : undefined;
@@ -21,7 +27,13 @@ export function observedWindow(result: McpToolResult, args: Args): WindowIdentit
     (args.window_id !== undefined && args.window_id !== windowId)
   )
     return;
-  return { pid, windowId, title, session: args.session };
+  return {
+    pid,
+    windowId,
+    title,
+    snapshotId: typeof state.snapshot_id === 'string' ? state.snapshot_id : undefined,
+    session: args.session,
+  };
 }
 
 export function matchesWindow(window: WindowIdentity, args: Args): boolean {
@@ -94,13 +106,11 @@ export class WindowLock {
         'get_accessibility_tree',
         'verify_state',
         'click',
-        'double_click',
         'right_click',
         'type_text',
         'press_key',
         'hotkey',
         'scroll',
-        'drag',
         'set_value',
       ].includes(name)
     )
@@ -137,18 +147,29 @@ export class WindowLock {
   }
 }
 
-export function usesWindowPixels(name: string, args: Args): boolean {
+export function isNativeClick(name: string) {
+  return name === 'click' || name === 'right_click';
+}
+
+// AX actions resolve a snapshot element. Middle buttons, modifiers and pixel
+// arguments can instead route through a mouse event after the preflight.
+export function isBoundClick(args: Args, window: WindowIdentity | undefined) {
+  if (!window?.snapshotId || !matchesWindow(window, args)) return false;
+  const token = args.element_token;
+  const prefix = `${window.snapshotId}:`;
   return (
-    name === 'drag' ||
-    ([
-      'click',
-      'double_click',
-      'right_click',
-      'scroll',
-      'type_text',
-      'press_key',
-      'hotkey',
-    ].includes(name) &&
-      (args.x !== undefined || args.y !== undefined))
+    typeof token === 'string' &&
+    token.startsWith(prefix) &&
+    /^\d+$/.test(token.slice(prefix.length)) &&
+    (args.delivery_mode === undefined || args.delivery_mode === 'background') &&
+    (args.scope === undefined || args.scope === 'window') &&
+    (args.button === undefined || args.button === 'left' || args.button === 'right') &&
+    (args.count === undefined || args.count === 1) &&
+    args.target === undefined &&
+    args.x === undefined &&
+    args.y === undefined &&
+    args.modifier === undefined &&
+    !args.from_zoom &&
+    !args.foreground_fallback
   );
 }
