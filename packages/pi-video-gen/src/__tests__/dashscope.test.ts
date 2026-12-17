@@ -95,6 +95,112 @@ describe('dashscopeAdapter.submit', () => {
     expect(body.parameters.audio).toBe(true);
   });
 
+  const happyWanProvider: ResolvedProvider = {
+    style: 'dashscope',
+    apiKey: 'test-key',
+    baseUrl: 'https://ws-123.cn-beijing.maas.aliyuncs.com',
+  };
+
+  it('rejects HappyWan on the classic dashscope.aliyuncs.com host (including trailing dot) before submitting', async () => {
+    const fetchImpl = mockFetch(() => {
+      throw new Error('must not submit');
+    });
+    for (const baseUrl of ['https://dashscope.aliyuncs.com', 'https://dashscope.aliyuncs.com.']) {
+      await expect(
+        dashscopeAdapter.submit(
+          { ...provider, baseUrl },
+          'happywan',
+          { prompt: 'waves' },
+          fetchImpl,
+        ),
+      ).rejects.toThrow(/dashscope\.aliyuncs\.com/);
+    }
+  });
+
+  it.each([
+    'happywan',
+    'happywan-prime',
+    'happywan-prime-us',
+  ])('submits %s with unchanged ID, first/last media, 45s duration and audio control', async (model) => {
+    let body: Record<string, any> = {};
+    const handle = await dashscopeAdapter.submit(
+      happyWanProvider,
+      model,
+      {
+        prompt: 'waves',
+        firstFramePath: join(suiteDir, 'frame.png'),
+        lastFramePath: join(suiteDir, 'frame.png'),
+        durationSec: 45,
+        resolution: '1080P',
+        aspectRatio: 'adaptive',
+        generateAudio: true,
+      },
+      mockFetch((_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return jsonResponse(200, { output: { task_id: 'hw-1' } });
+      }),
+    );
+    expect(handle.taskId).toBe('hw-1');
+    expect(body.model).toBe(model);
+    expect(body.input.media.map((m: { type: string }) => m.type)).toEqual([
+      'first_frame',
+      'last_frame',
+    ]);
+    expect(body.parameters).toEqual({
+      watermark: false,
+      duration: 45,
+      resolution: '1080P',
+      ratio: 'adaptive',
+      audio: true,
+    });
+  });
+
+  it('HappyWan text-only mode keeps model ID and forwards audio', async () => {
+    let body: Record<string, any> = {};
+    await dashscopeAdapter.submit(
+      happyWanProvider,
+      'happywan-prime',
+      { prompt: 'waves', generateAudio: false },
+      mockFetch((_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return jsonResponse(200, { output: { task_id: 'hw-t2v' } });
+      }),
+    );
+    expect(body.model).toBe('happywan-prime');
+    expect(body.input.media).toBeUndefined();
+    expect(body.parameters.audio).toBe(false);
+  });
+
+  it('rejects invalid HappyWan frame combinations before submission', async () => {
+    const fetchImpl = mockFetch(() => {
+      throw new Error('must not submit');
+    });
+    await expect(
+      dashscopeAdapter.submit(
+        happyWanProvider,
+        'happywan',
+        { prompt: 'waves', lastFramePath: 'last.png' },
+        fetchImpl,
+      ),
+    ).rejects.toThrow(/requires a first frame/);
+    await expect(
+      dashscopeAdapter.submit(
+        happyWanProvider,
+        'happywan',
+        { prompt: 'waves', referenceImagePaths: ['ref.png'] },
+        fetchImpl,
+      ),
+    ).rejects.toThrow(/reference images are not supported/);
+    await expect(
+      dashscopeAdapter.submit(
+        happyWanProvider,
+        'happywan',
+        { prompt: 'waves', firstFramePath: 'first.png', referenceImagePaths: ['ref.png'] },
+        fetchImpl,
+      ),
+    ).rejects.toThrow(/reference images are not supported/);
+  });
+
   it('rejects invalid Wan frame combinations before submission', async () => {
     const fetchImpl = mockFetch(() => {
       throw new Error('must not submit');

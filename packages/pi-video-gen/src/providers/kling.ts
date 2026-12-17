@@ -165,13 +165,26 @@ export const klingAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) throw missingKeyError('kling', 'KLING_API_KEY', provider.apiKeyPath);
 
+    if (params.lastFramePath && !params.firstFramePath) {
+      throw new VideoGenError(
+        'A last frame requires a first frame.',
+        'kling: last frame without first frame',
+      );
+    }
+
     const taskType = params.firstFramePath ? 'image-to-video' : 'text-to-video';
     const fp = requestFingerprint(remoteModelId, params);
+    const isV4 =
+      remoteModelId === 'kling-4.0' ||
+      remoteModelId === 'kling-4.0-flash' ||
+      remoteModelId === 'kling-4.5-preview';
 
     const settings: Record<string, unknown> = {};
     if (params.resolution) settings.resolution = params.resolution;
     if (params.durationSec != null) settings.duration = params.durationSec;
-    if (params.generateAudio === true) settings.audio = 'native';
+    // Kling 4.x text-to-video / image-to-video endpoints generate native audio
+    // automatically and do not accept a settings.audio toggle.
+    if (!isV4 && params.generateAudio === true) settings.audio = 'native';
 
     const body: Record<string, unknown> = {
       settings,
@@ -182,17 +195,16 @@ export const klingAdapter: VideoProviderAdapter = {
       if (params.aspectRatio) settings.aspect_ratio = params.aspectRatio;
     } else {
       const contents: Record<string, unknown>[] = [{ type: 'prompt', text: params.prompt }];
-      const v4 = remoteModelId === 'kling-4.0' || remoteModelId === 'kling-4.0-flash';
       contents.push({
         type: 'first_frame',
         url: await imageFileToDataUri(params.firstFramePath!),
-        ...(v4 ? { id: 'first_frame' } : {}),
+        ...(isV4 ? { id: 'first_frame' } : {}),
       });
       if (params.lastFramePath) {
         contents.push({
           type: 'last_frame',
           url: await imageFileToDataUri(params.lastFramePath),
-          ...(v4 ? { id: 'last_frame' } : {}),
+          ...(isV4 ? { id: 'last_frame' } : {}),
         });
       }
       body.contents = contents;

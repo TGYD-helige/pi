@@ -418,6 +418,75 @@ describe('resolveModel', () => {
     );
   });
 
+  it('preserves explicit customProviders routes for newly added endpoint-specific/preview models', () => {
+    const settings = {
+      providers: {
+        ark: { apiKey: 'cn-key' },
+        dashscope: { apiKey: 'classic-key' },
+        kling: { apiKey: 'kling-key' },
+      },
+      customProviders: {
+        byteplus: {
+          api: 'ark' as const,
+          baseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
+          apiKey: 'bp-key',
+          models: ['dreamina-seedance-2-6-261215', 'dreamina-seedance-2-6-flash-261215'],
+        },
+        byteplusOverride: {
+          api: 'ark' as const,
+          baseUrl: 'https://custom-alias.example/api/v3',
+          apiKey: 'alias-key',
+          models: [{ id: 'custom-26-id', alias: 'seedance-2.6' }],
+        },
+        bailian: {
+          api: 'dashscope' as const,
+          baseUrl: 'https://ws-123.cn-beijing.maas.aliyuncs.com',
+          apiKey: 'ws-key',
+          models: ['happywan'],
+        },
+        klingRelay: {
+          api: 'kling' as const,
+          baseUrl: 'https://kling-relay.example',
+          apiKey: 'relay-key',
+          models: ['kling-4.5-preview'],
+        },
+      },
+    };
+    // Explicit custom alias wins over canonical-id fallback.
+    const seedance26Alias = resolveModel(settings, 'seedance-2.6');
+    expect(seedance26Alias?.provider.baseUrl).toBe('https://custom-alias.example/api/v3');
+    expect(seedance26Alias?.remoteId).toBe('custom-26-id');
+
+    // Built-in alias resolves to string-form custom model by canonical ID.
+    const seedance26Flash = resolveModel(settings, 'seedance-2.6-flash');
+    expect(seedance26Flash?.provider.baseUrl).toBe(
+      'https://ark.ap-southeast.bytepluses.com/api/v3',
+    );
+    expect(seedance26Flash?.provider.apiKey).toBe('bp-key');
+    expect(seedance26Flash?.entry.capabilities.resolutions).toEqual(['720p', '1080p']);
+
+    const seedance26ById = resolveModel(
+      { ...settings, customProviders: { byteplus: settings.customProviders.byteplus } },
+      'seedance-2.6',
+    );
+    expect(seedance26ById?.provider.baseUrl).toBe('https://ark.ap-southeast.bytepluses.com/api/v3');
+    expect(seedance26ById?.entry.capabilities.resolutions).toEqual(['720p', '1080p', '4k']);
+
+    const happywan = resolveModel(settings, 'happywan');
+    expect(happywan?.provider.baseUrl).toBe('https://ws-123.cn-beijing.maas.aliyuncs.com');
+    expect(happywan?.provider.apiKey).toBe('ws-key');
+    expect(happywan?.entry.capabilities.durations).toEqual([2, 45]);
+
+    const kling45 = resolveModel(settings, 'kling-4.5-preview');
+    expect(kling45?.provider.baseUrl).toBe('https://kling-relay.example');
+    expect(kling45?.provider.apiKey).toBe('relay-key');
+
+    // Existing built-ins remain isolated on the default provider.
+    const seedance25 = resolveModel(settings, 'seedance-2.5');
+    expect(seedance25?.provider.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3');
+    expect(seedance25?.provider.apiKey).toBe('cn-key');
+  });
+
   it('keeps legacy MAGI-2 relay defaults when the relay uses an existing wire format', () => {
     const result = resolveModel(
       {

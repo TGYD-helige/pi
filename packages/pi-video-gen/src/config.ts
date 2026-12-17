@@ -458,15 +458,21 @@ function resolveCustomModel(settings: VideoGenSettings, wanted: string): Resolve
 
 /**
  * Resolve a model id/alias (defaulting to settings.defaultModel, then
- * DEFAULT_VIDEO_MODEL_ID). Built-in registry wins over custom provider
- * models on conflict. An unconfigured built-in Sand route preserves an existing MAGI-2 relay.
+ * DEFAULT_VIDEO_MODEL_ID). Existing built-in entries win over custom provider
+ * models on conflict, except for:
+ * - an unconfigured built-in Sand route (preserves an existing MAGI-2 relay);
+ * - built-in entries declaring `preferCustomProvider`, preserving existing
+ *   custom routes and letting operators isolate model-specific hosts.
  */
 export function resolveModel(settings: VideoGenSettings, modelId?: string): ResolvedModel | null {
   const wanted = modelId ?? settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID;
   const entry = findBuiltInModel(wanted);
   if (entry) {
-    if (entry.provider === 'sand' && !settings.providers?.sand?.apiKey) {
-      const custom = resolveCustomModel(settings, wanted);
+    if (
+      entry.preferCustomProvider ||
+      (entry.provider === 'sand' && !settings.providers?.sand?.apiKey)
+    ) {
+      const custom = resolveCustomModel(settings, wanted) ?? resolveCustomModel(settings, entry.id);
       if (custom) return custom;
     }
     return {

@@ -1,4 +1,13 @@
-import type { BuiltInVideoModel } from '../types.js';
+import type { BuiltInVideoModel, VideoModelCapabilities } from '../types.js';
+
+const HAPPYWAN_CAPABILITIES: VideoModelCapabilities = {
+  maxReferenceImages: 2,
+  durations: [2, 45],
+  resolutions: ['480P', '720P', '1080P'],
+  aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  nativeAudio: true,
+  supportsFirstLastFrame: true,
+};
 
 /**
  * Built-in video model registry. Only models with a published request contract
@@ -32,6 +41,50 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
       referenceAssetModalities: ['image', 'video', 'audio'],
     },
     defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Verified against BytePlus ModelArk model detail & pricing pages (2026-12-16):
+    // 4-30s, 720p/1080p/4k (480p not supported), native audio, first/last frames.
+    // Reference asset limits follow Seedance 2.5 pending BytePlus's 2.6 API parameter table;
+    // API access is marked "coming soon" and uses BytePlus baseUrl (ark.ap-southeast.bytepluses.com/api/v3).
+    id: 'dreamina-seedance-2-6-261215',
+    aliases: ['seedance-2.6'],
+    provider: 'ark',
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: 30,
+      maxReferenceVideos: 10,
+      maxReferenceAudios: 10,
+      durations: [4, 30],
+      resolutions: ['720p', '1080p', '4k'],
+      aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+      referenceAssetModalities: ['image', 'video', 'audio'],
+    },
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'dreamina-seedance-2-6-flash-261215',
+    aliases: ['seedance-2.6-flash'],
+    provider: 'ark',
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: 10,
+      maxReferenceVideos: 5,
+      maxReferenceAudios: 5,
+      durations: [4, 30],
+      resolutions: ['720p', '1080p'],
+      aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+      referenceAssetModalities: ['image', 'video', 'audio'],
+    },
+    defaultResolution: '720p',
     defaultAspectRatio: '16:9',
     defaultDurationSec: 5,
   },
@@ -140,6 +193,25 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
       supportsFirstLastFrame: false,
     },
     defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Verified against kling.ai/document-api (2026-12): 3-45s, 480p (Draft Mode)
+    // or 1080p, always-on native audio (no settings.audio field), first/last frames.
+    id: 'kling-4.5-preview',
+    aliases: [],
+    provider: 'kling',
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 45],
+      resolutions: ['480p', '1080p'],
+      aspectRatios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
     defaultAspectRatio: '16:9',
     defaultDurationSec: 5,
   },
@@ -470,6 +542,19 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
     defaultAspectRatio: '16:9',
     defaultDurationSec: 5,
   },
+  // Verified against help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference (2026-12).
+  ...(['happywan', 'happywan-prime', 'happywan-prime-us'] as const).map(
+    (id): BuiltInVideoModel => ({
+      id,
+      aliases: [],
+      provider: 'dashscope',
+      preferCustomProvider: true,
+      capabilities: HAPPYWAN_CAPABILITIES,
+      defaultResolution: '1080P',
+      defaultAspectRatio: '16:9',
+      defaultDurationSec: 5,
+    }),
+  ),
 ];
 
 /** Resolve a model id or alias against the built-in registry. */

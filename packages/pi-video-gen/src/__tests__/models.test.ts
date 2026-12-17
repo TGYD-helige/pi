@@ -5,6 +5,8 @@ describe('model registry', () => {
   it('resolves the current video releases with provider-specific defaults', () => {
     for (const [alias, id, provider, resolution, maxDuration] of [
       ['magi-2', 'magi-2', 'sand', '1080p', 30],
+      ['seedance-2.6', 'dreamina-seedance-2-6-261215', 'ark', '720p', 30],
+      ['seedance-2.6-flash', 'dreamina-seedance-2-6-flash-261215', 'ark', '720p', 30],
       ['seedance-2.5-flash', 'doubao-seedance-2-5-flash-261115', 'ark', '720p', 30],
       ['seedance-2.5', 'doubao-seedance-2-5-260628', 'ark', '720p', 30],
       ['minimax-h3-highspeed', 'MiniMax-H3-Highspeed', 'minimax', '768P', 15],
@@ -12,6 +14,7 @@ describe('model registry', () => {
       ['minimax-h3-max-turbo', 'MiniMax-H3-Max-Turbo', 'minimax', '768P', 15],
       ['minimax-h3-mg', 'MiniMax-H3-MG', 'minimax', '768P', 15],
       ['minimax-h3-nc', 'MiniMax-H3-NC', 'minimax', '768P', 15],
+      ['kling-4.5-preview', 'kling-4.5-preview', 'kling', '1080p', 45],
       ['kling-4.0', 'kling-4.0', 'kling', '1080p', 30],
       ['kling-4.0-flash', 'kling-4.0-flash', 'kling', '720p', 20],
       ['minimax-h3-max', 'MiniMax-H3-Max', 'minimax', '768P', 15],
@@ -21,6 +24,9 @@ describe('model registry', () => {
       ['gemini-omni-1.2-flash', 'google/gemini-omni-1.2-flash', 'openrouter', '720p', 15],
       ['wan-3.0', 'wan3.0-video', 'dashscope', '1080P', 30],
       ['wan-3.0-prime', 'wan3.0-video-prime', 'dashscope', '1080P', 30],
+      ['happywan', 'happywan', 'dashscope', '1080P', 45],
+      ['happywan-prime', 'happywan-prime', 'dashscope', '1080P', 45],
+      ['happywan-prime-us', 'happywan-prime-us', 'dashscope', '1080P', 45],
     ] as const) {
       const model = findBuiltInModel(alias);
       expect(model?.id, alias).toBe(id);
@@ -28,6 +34,37 @@ describe('model registry', () => {
       expect(model?.defaultResolution).toBe(resolution);
       expect(model?.capabilities.durations[1]).toBe(maxDuration);
     }
+    expect(findBuiltInModel('kling-4.5-preview')?.capabilities).toMatchObject({
+      maxReferenceImages: 2,
+      durations: [3, 45],
+      resolutions: ['480p', '1080p'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    });
+    expect(findBuiltInModel('kling-4.5-preview')?.capabilities.aspectRatios).toContain('adaptive');
+    for (const id of ['happywan', 'happywan-prime', 'happywan-prime-us']) {
+      expect(findBuiltInModel(id)?.capabilities).toMatchObject({
+        maxReferenceImages: 2,
+        durations: [2, 45],
+        resolutions: ['480P', '720P', '1080P'],
+        nativeAudio: true,
+        supportsFirstLastFrame: true,
+      });
+    }
+    expect(findBuiltInModel('seedance-2.6')?.capabilities).toMatchObject({
+      durations: [4, 30],
+      resolutions: ['720p', '1080p', '4k'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+      referenceAssetModalities: ['image', 'video', 'audio'],
+    });
+    expect(findBuiltInModel('seedance-2.6-flash')?.capabilities).toMatchObject({
+      durations: [4, 30],
+      resolutions: ['720p', '1080p'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+      referenceAssetModalities: ['image', 'video', 'audio'],
+    });
     expect(findBuiltInModel('seedance-2.5')?.capabilities.maxReferenceImages).toBe(30);
     expect(findBuiltInModel('seedance-2.5')?.capabilities.maxReferenceVideos).toBe(10);
     expect(findBuiltInModel('minimax-h3-max')?.capabilities.durations).toEqual([5, 15]);
@@ -42,7 +79,10 @@ describe('model registry', () => {
       expect(
         m.id === 'magi-2' ||
           m.id.startsWith('doubao-seedance-') ||
+          m.id.startsWith('dreamina-seedance-') ||
           m.id.startsWith('wan3.0-') ||
+          m.id === 'happywan' ||
+          m.id.startsWith('happywan-') ||
           m.id.startsWith('happyhorse-') ||
           m.id.startsWith('kling-') ||
           m.id.startsWith('google/') ||
