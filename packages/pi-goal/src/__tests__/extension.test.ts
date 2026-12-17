@@ -50,7 +50,10 @@ function createMockPi(flagValue?: string) {
   };
 }
 
-function createMockCtx(hasUI = true) {
+function createMockCtx(
+  hasUI = true,
+  session: { sessionId?: string; entries?: unknown[]; branch?: unknown[] } = {},
+) {
   return {
     cwd: '/tmp/pi-goal-test',
     hasUI,
@@ -65,7 +68,9 @@ function createMockCtx(hasUI = true) {
       getApiKeyAndHeaders: async () => ({ ok: true }),
     },
     sessionManager: {
-      getEntries: () => [],
+      getSessionId: () => session.sessionId ?? 'test-session',
+      getEntries: () => session.entries ?? [],
+      getBranch: () => session.branch ?? session.entries ?? [],
       getLeafId: () => null,
     },
   };
@@ -269,5 +274,146 @@ describe('goalExtension wiring', () => {
       expect.stringContaining('build succeeds'),
       'info',
     );
+  });
+
+  it('persists goal snapshots and does not write cleared on shutdown', async () => {
+    const pi = createMockPi();
+    goalExtension(pi as never, injected);
+    const ctx = createMockCtx();
+    await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, ctx);
+    await pi.commands.get('goal')!.handler('build succeeds', ctx);
+    const snapshots = pi.appendEntry.mock.calls.filter(
+      ([type]) => type === 'pi-goal:snapshot',
+    );
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.[1]).toMatchObject({
+      version: 1,
+      sessionId: 'test-session',
+      status: 'active',
+      condition: 'build succeeds',
+    });
+    pi.appendEntry.mockClear();
+    await pi.eventHandlers.session_shutdown![0]!({ type: 'session_shutdown' }, ctx);
+    expect(pi.appendEntry).not.toHaveBeenCalled();
+  });
+
+  it('restores an active snapshot once and resumes with remaining limits', async () => {
+    const pi = createMockPi();
+    goalExtension(pi as never, injected);
+    const ctx = createMockCtx(true, {
+      sessionId: 'session-1',
+      branch: [
+        {
+          type: 'custom',
+          customType: 'pi-goal:snapshot',
+          data: {
+            version: 1,
+            sessionId: 'session-1',
+            condition: 'finish the task',
+            origin: 'explicit',
+            status: 'active',
+            iterations: 2,
+            tokensUsed: 30,
+            tokenBudget: 100,
+            setAt: 100,
+            lastReason: 'still failing',
+            updatedAt: 200,
+          },
+        },
+      ],
+    });
+    await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, ctx);
+    expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendUserMessage.mock.calls[0]?.[0]).toContain('finish the task');
+    expect(ctx.ui.setStatus).toHaveBeenLastCalledWith('pi-goal', 'goal: active (2)');
+  });
+
+  it('does not auto-resume terminal or cleared snapshots and ignores other sessions', async () => {
+    for (const status of ['achieved', 'impossible', 'budget_limited', 'iteration_limited', 'cleared']) {
+      const pi = createMockPi();
+      goalExtension(pi as never, injected);
+      const ctx = createMockCtx(true, {
+        sessionId: 'session-1',
+        branch: [
+          {
+            type: 'custom',
+            customType: 'pi-goal:snapshot',
+            data: {
+              version: 1,
+              sessionId: 'session-1',
+              condition: 'task',
+              origin: 'explicit',
+              status,
+              iterations: 1,
+              tokensUsed: 10,
+              setAt: 100,
+              updatedAt: 200,
+            },
+          },
+        ],
+      });
+      await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, ctx);
+      expect(pi.sendUserMessage).not.toHaveBeenCalled();
+    }
+
+    const pi = createMockPi();
+    goalExtension(pi as never, injected);
+    const other = createMockCtx(true, {
+      sessionId: 'session-2',
+      branch: [
+        {
+          type: 'custom',
+          customType: 'pi-goal:snapshot',
+          data: { version: 1, sessionId: 'session-1', condition: 'old', origin: 'explicit', status: 'active', iterations: 1, tokensUsed: 1, setAt: 1, updatedAt: 2 },
+        },
+      ],
+    });
+    await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, other);
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('prefers an explicit --goal flag over a restored snapshot', async () => {
+    const pi = createMockPi('new condition');
+    goalExtension(pi as never, injected);
+    const ctx = createMockCtx(true, {
+      sessionId: 'session-1',
+      branch: [
+        {
+          type: 'custom',
+          customType: 'pi-goal:snapshot',
+          data: { version: 1, sessionId: 'session-1', condition: 'old goal', origin: 'explicit', status: 'active', iterations: 3, tokensUsed: 5, setAt: 1, updatedAt: 2 },
+        },
+      ],
+    });
+    await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, ctx);
+    expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendUserMessage.mock.calls[0]?.[0]).toContain('new condition');
+    expect(pi.appendEntry).toHaveBeenCalledWith(
+      'pi-goal:snapshot',
+      expect.objectContaining({ condition: 'new condition', iterations: 0 }),
+    );
+  });
+
+  it('persists cleared snapshots so /goal clear stays cleared', async () => {
+    const pi = createMockPi();
+    goalExtension(pi as never, injected);
+    const ctx = createMockCtx();
+    await pi.eventHandlers.session_start![0]!({ type: 'session_start' }, ctx);
+    await pi.commands.get('goal')!.handler('task', ctx);
+    await pi.commands.get('goal')!.handler('clear', ctx);
+    const cleared = pi.appendEntry.mock.calls
+      .filter(([type]) => type === 'pi-goal:snapshot')
+      .at(-1)?.[1];
+    expect(cleared).toMatchObject({ status: 'cleared', condition: 'task' });
+
+    const restoredPi = createMockPi();
+    goalExtension(restoredPi as never, injected);
+    const restoredCtx = createMockCtx(true, {
+      sessionId: 'test-session',
+      branch: [{ type: 'custom', customType: 'pi-goal:snapshot', data: cleared }],
+    });
+    await restoredPi.eventHandlers.session_start![0]!({ type: 'session_start' }, restoredCtx);
+    expect(restoredPi.sendUserMessage).not.toHaveBeenCalled();
+    expect(restoredCtx.ui.setStatus).toHaveBeenLastCalledWith('pi-goal', 'goal: cleared');
   });
 });

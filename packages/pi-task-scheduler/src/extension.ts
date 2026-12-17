@@ -5,6 +5,8 @@ import { describeToolError, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted, loadPiSettings, resolveHome } from '@amaster.ai/pi-shared/settings';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
+  type MissedRunPolicy,
+  parseMissedRunPolicy,
   PersistentTaskScheduler,
   type ScheduledTask,
   type ScheduledTaskRunner,
@@ -23,6 +25,7 @@ export type PiSchedulerExtensionConfig = {
   store?: ScheduledTaskStore;
   lock?: SchedulerLock;
   scheduler?: TaskScheduler;
+  missedRunPolicy?: MissedRunPolicy;
 };
 
 type ResolvedConfig = {
@@ -30,11 +33,13 @@ type ResolvedConfig = {
   store?: ScheduledTaskStore;
   lock?: SchedulerLock;
   scheduler?: TaskScheduler;
+  missedRunPolicy: MissedRunPolicy;
 };
 
 function resolveConfig(raw?: PiSchedulerExtensionConfig): ResolvedConfig {
   const resolved: ResolvedConfig = {
     dataDir: raw?.dataDir?.trim() || path.join(resolveHome(), 'data'),
+    missedRunPolicy: parseMissedRunPolicy(raw?.missedRunPolicy),
   };
   if (raw?.store) resolved.store = raw.store;
   if (raw?.lock) resolved.lock = raw.lock;
@@ -99,6 +104,7 @@ export default function taskSchedulerExtension(
           lock,
           runner,
           scope: { sessionId },
+          missedRunPolicy: config.missedRunPolicy,
         });
         await instance.start();
         scheduler = instance;

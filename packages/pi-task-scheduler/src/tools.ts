@@ -77,9 +77,17 @@ const taskSchema = Type.Union([
       Type.Array(
         Type.Object({
           id: Type.String(),
-          status: Type.String(),
+          status: Type.Union([
+            Type.Literal('success'),
+            Type.Literal('error'),
+            Type.Literal('running'),
+            Type.Literal('missed'),
+            Type.Literal('paused'),
+            Type.Literal('resumed'),
+          ]),
           createdAt: Type.String(),
           sessionId: Type.Optional(Type.String()),
+          message: Type.Optional(Type.String()),
         }),
       ),
     ),

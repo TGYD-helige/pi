@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { GoalState, isClearKeyword, MAX_CONDITION_LENGTH } from '../goal-state.js';
+import {
+  createGoalSnapshot,
+  GOAL_SNAPSHOT_VERSION,
+  GoalState,
+  isClearKeyword,
+  MAX_CONDITION_LENGTH,
+  parseGoalSnapshot,
+} from '../goal-state.js';
 
 describe('GoalState', () => {
   it('sets an active goal and reports it', () => {
@@ -76,6 +83,58 @@ describe('GoalState', () => {
     expect(state.recordIteration('x', 1)).toBeUndefined();
     expect(state.markAchieved('x')).toBeUndefined();
     expect(state.clear()).toBeUndefined();
+  });
+
+  it('restores a snapshot and releases without marking cleared', () => {
+    const source = new GoalState();
+    source.set('finish the task', 'explicit', { tokenBudget: 500 });
+    source.recordIteration('still open', 42);
+    const snapshot = createGoalSnapshot(source.get()!, 'session-1', 1234);
+    const restored = new GoalState();
+    const goal = restored.restore(snapshot);
+    expect(goal).toMatchObject({
+      condition: 'finish the task',
+      origin: 'explicit',
+      status: 'active',
+      iterations: 1,
+      tokensUsed: 42,
+      tokenBudget: 500,
+      lastReason: 'still open',
+    });
+    restored.release();
+    expect(restored.get()).toBeUndefined();
+    expect(goal.status).toBe('active');
+  });
+});
+
+describe('goal snapshots', () => {
+  it('round-trips validated snapshots and ignores other sessions', () => {
+    const goal = {
+      condition: 'all tests pass',
+      origin: 'derived' as const,
+      status: 'active' as const,
+      iterations: 2,
+      tokensUsed: 20,
+      setAt: 100,
+      tokenBudget: 1000,
+      lastReason: 'one failure',
+    };
+    const snapshot = createGoalSnapshot(goal, 'session-1', 200);
+    expect(snapshot.version).toBe(GOAL_SNAPSHOT_VERSION);
+    expect(parseGoalSnapshot(snapshot, 'session-1')).toEqual({ ok: true, snapshot });
+    expect(parseGoalSnapshot(snapshot, 'session-2')).toBeUndefined();
+  });
+
+  it('rejects malformed and unsupported-version snapshots', () => {
+    expect(parseGoalSnapshot({ version: 99, sessionId: 's1' }, 's1')).toEqual({
+      ok: false,
+      reason: 'unsupported',
+    });
+    expect(parseGoalSnapshot({ version: 1, sessionId: 's1', condition: '' }, 's1')).toEqual({
+      ok: false,
+      reason: 'malformed',
+    });
+    expect(parseGoalSnapshot(null, 's1')).toEqual({ ok: false, reason: 'malformed' });
   });
 });
 

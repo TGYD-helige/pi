@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type {
   JsonObject,
   JsonValue,
@@ -6,7 +7,7 @@ import type {
   ToolSource,
 } from '@amaster.ai/pi-shared';
 import { agentToolErrorResult } from '@amaster.ai/pi-shared';
-import { isProjectTrusted, loadPiSettingsAsync } from '@amaster.ai/pi-shared/settings';
+import { isProjectTrusted, loadPiSettingsAsync, resolveHome } from '@amaster.ai/pi-shared/settings';
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -25,6 +26,13 @@ import {
   SecurityGate,
   securityEvaluationDetails,
 } from './index.js';
+import {
+  DEFAULT_AUDIT_MAX_BYTES,
+  DEFAULT_AUDIT_MAX_FILES,
+  PersistentAuditError,
+  type PersistentAuditConfig,
+  writePersistentAuditEvent,
+} from './audit-log.js';
 import { loadFilePoliciesAsync } from './policy-loader.js';
 import { refreshConfiguration } from './refresh.js';
 
@@ -60,6 +68,9 @@ export type PiSecurityExtensionConfig = {
   profile?: string;
   security?: SecurityConfig;
   auditLimit?: number;
+  auditFile?: string;
+  auditMaxBytes?: number;
+  auditMaxFiles?: number;
   approvals?: {
     allowSessionGrants?: boolean;
   };
@@ -83,6 +94,7 @@ export type ResolvedPiSecurityExtensionConfig = {
   security?: SecurityConfig;
   auditLimit: number;
   allowSessionGrants: boolean;
+  auditPersist?: PersistentAuditConfig;
 };
 
 export default function piSecurityExtension(pi: ExtensionAPI): void {
@@ -119,10 +131,18 @@ export default function piSecurityExtension(pi: ExtensionAPI): void {
       ctx.ui.setStatus(EXTENSION_STATUS_KEY, 'security: configuration invalid');
       return;
     }
-    ctx.ui.setStatus(
-      EXTENSION_STATUS_KEY,
-      state.config.enabled ? `security: ${state.config.profile}` : 'security: disabled',
-    );
+    if (state.config.auditPersist?.error) {
+      ctx.ui.setStatus(EXTENSION_STATUS_KEY, 'security: audit configuration invalid');
+      ctx.ui.notify(
+        `Persistent security audit configuration is invalid: ${state.config.auditPersist.error}`,
+        'error',
+      );
+    } else {
+      ctx.ui.setStatus(
+        EXTENSION_STATUS_KEY,
+        state.config.enabled ? `security: ${state.config.profile}` : 'security: disabled',
+      );
+    }
   });
 
   pi.on('session_shutdown', async (_event, ctx) => {
@@ -224,7 +244,14 @@ async function authorizeCurrentCall(
     if (capturedTrust && !isProjectTrusted(ctx))
       return { kind: 'deny', reason: 'Project trust was revoked during authorization.' };
     return evaluation.decision;
-  } catch {
+  } catch (error) {
+    if (error instanceof PersistentAuditError) {
+      console.error('[pi-security] persistent audit write failed; execution blocked');
+      return {
+        kind: 'deny',
+        reason: 'Persistent security audit log could not be written; execution blocked.',
+      };
+    }
     console.error(
       '[pi-security] security configuration or authorization failed; execution blocked',
     );
@@ -245,12 +272,74 @@ export function resolvePiSecurityConfig(
     configuredAuditLimit > 0
       ? Math.min(configuredAuditLimit, 1_000)
       : DEFAULT_AUDIT_LIMIT;
+  const auditPersist = resolvePersistentAuditConfig(config);
   return {
     enabled: config?.enabled !== false,
     profile: config?.profile?.trim() || DEFAULT_PROFILE,
     ...(config?.security ? { security: config.security } : {}),
     auditLimit,
     allowSessionGrants: config?.approvals?.allowSessionGrants !== false,
+    ...(auditPersist ? { auditPersist } : {}),
+  };
+}
+
+function resolvePersistentAuditConfig(
+  config?: PiSecurityExtensionConfig,
+): PersistentAuditConfig | undefined {
+  const rawFile = (config as { auditFile?: unknown } | undefined)?.auditFile;
+  if (rawFile === undefined) {
+    return undefined;
+  }
+  let error: string | undefined;
+  let filePath: string | undefined;
+  if (typeof rawFile !== 'string' || !rawFile.trim()) {
+    error = 'auditFile must be a non-empty absolute or ~/ path.';
+  } else {
+    let expanded = rawFile.trim();
+    if (expanded === '~') {
+      error = 'auditFile must point to a file, not a directory.';
+    } else {
+      if (expanded.startsWith('~/')) {
+        expanded = path.join(resolveHome(), expanded.slice(2));
+      }
+      if (!path.isAbsolute(expanded)) {
+        error = 'auditFile must be an absolute path or start with ~/.';
+      } else {
+        filePath = expanded;
+      }
+    }
+  }
+  const rawMaxBytes = (config as { auditMaxBytes?: unknown } | undefined)?.auditMaxBytes;
+  const maxBytes = rawMaxBytes === undefined ? DEFAULT_AUDIT_MAX_BYTES : rawMaxBytes;
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    !Number.isInteger(maxBytes) ||
+    maxBytes <= 0
+  ) {
+    error ??= 'auditMaxBytes must be a positive integer.';
+  }
+  const rawMaxFiles = (config as { auditMaxFiles?: unknown } | undefined)?.auditMaxFiles;
+  const maxFiles = rawMaxFiles === undefined ? DEFAULT_AUDIT_MAX_FILES : rawMaxFiles;
+  if (
+    typeof maxFiles !== 'number' ||
+    !Number.isFinite(maxFiles) ||
+    !Number.isInteger(maxFiles) ||
+    maxFiles <= 0
+  ) {
+    error ??= 'auditMaxFiles must be a positive integer.';
+  }
+  return {
+    ...(filePath ? { filePath } : {}),
+    maxBytes:
+      typeof maxBytes === 'number' && Number.isInteger(maxBytes) && maxBytes > 0
+        ? maxBytes
+        : DEFAULT_AUDIT_MAX_BYTES,
+    maxFiles:
+      typeof maxFiles === 'number' && Number.isInteger(maxFiles) && maxFiles > 0
+        ? maxFiles
+        : DEFAULT_AUDIT_MAX_FILES,
+    ...(error ? { error } : {}),
   };
 }
 
@@ -317,8 +406,12 @@ async function createGate(
         resolveApproval(ctx, effectiveState, toolCall, decision, evaluation),
       auditSink: (event) => {
         state.auditLog.push(event);
-        if (state.auditLog.length > state.config.auditLimit) {
-          state.auditLog.splice(0, state.auditLog.length - state.config.auditLimit);
+        if (state.auditLog.length > config.auditLimit) {
+          state.auditLog.splice(0, state.auditLog.length - config.auditLimit);
+        }
+        const auditPersist = config.auditPersist;
+        if (auditPersist) {
+          writePersistentAuditEvent(auditPersist, event);
         }
       },
     }),
@@ -521,10 +614,17 @@ function summarizeToolCall(toolCall: ToolCallRequest): string {
 }
 
 function formatSecurityStatus(state: PiSecurityExtensionState): string {
+  const auditPersist = state.config.auditPersist;
+  const persistentAudit = !auditPersist
+    ? 'disabled'
+    : auditPersist.error
+      ? 'invalid configuration'
+      : 'enabled';
   return [
     `Pi security: ${state.config.enabled ? 'enabled' : 'disabled'}`,
     `Profile: ${state.config.profile}`,
     `Audit entries: ${state.auditLog.length}`,
+    `Persistent audit: ${persistentAudit}`,
     `Session grants: ${state.grants.length}`,
   ].join('\n');
 }

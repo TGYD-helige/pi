@@ -153,6 +153,34 @@ describe('extension — default file storage mode', () => {
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('pi-scheduler', 'scheduler: active');
   });
 
+  it('passes missedRunPolicy through to the scheduler and records missed runs', async () => {
+    const store = new MemStore();
+    const lock = new MemLock();
+    const now = Date.now();
+    const createdAt = new Date(now - 7200_000).toISOString();
+    store.tasks.set('overdue-ext', {
+      id: 'overdue-ext',
+      sessionId: 'test-session-1',
+      prompt: 'catch up now',
+      type: 'interval',
+      schedule: '1h',
+      intervalSeconds: 3600,
+      enabled: true,
+      model: { provider: 'test', model: 'test-model' },
+      toolPolicyProfile: 'default',
+      createdAt,
+      updatedAt: createdAt,
+      nextRunAt: new Date(now - 3600_000).toISOString(),
+      runCount: 0,
+      runHistory: [],
+    });
+    const { pi } = await setupExtension({ store, lock, missedRunPolicy: 'run-once' });
+    expect(pi.sendUserMessage).toHaveBeenCalledWith('catch up now', { deliverAs: 'followUp' });
+    const stored = store.tasks.get('overdue-ext');
+    expect(stored?.runCount).toBe(1);
+    expect(stored?.runHistory?.some((entry) => entry.status === 'missed')).toBe(true);
+  });
+
   it('keeps concurrent session files independent', async () => {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');

@@ -3,7 +3,19 @@ import { describeToolError } from '@amaster.ai/pi-shared';
 import { Cron } from 'croner';
 
 export type ScheduledTaskType = 'cron' | 'once' | 'interval';
-export type ScheduledTaskStatus = 'success' | 'error' | 'running';
+export type ScheduledTaskStatus = 'success' | 'error' | 'running' | 'missed';
+export type MissedRunPolicy = 'skip' | 'run-once';
+
+export function parseMissedRunPolicy(value: unknown): MissedRunPolicy {
+  if (value === undefined || value === 'skip') {
+    return 'skip';
+  }
+  if (value === 'run-once') {
+    return 'run-once';
+  }
+  console.warn('[pi-task-scheduler] Invalid missedRunPolicy; using "skip".');
+  return 'skip';
+}
 export type ScheduledTaskModelConfig = {
   provider: string;
   model: string;
@@ -183,6 +195,7 @@ export type PersistentTaskSchedulerOptions = {
   scope?: TaskSchedulerScope;
   hooks?: TaskSchedulerHooks;
   lockHeartbeatMs?: number;
+  missedRunPolicy?: MissedRunPolicy;
 };
 
 // Node runs a timer whose delay is over this at once, so a longer wait is held in steps.
@@ -196,9 +209,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private lockHeartbeat: NodeJS.Timeout | undefined;
   private standbyTimer: NodeJS.Timeout | undefined;
   private readonly scope: TaskSchedulerScope;
+  private readonly missedRunPolicy: MissedRunPolicy;
 
   constructor(private readonly options: PersistentTaskSchedulerOptions) {
     this.scope = { ...options.scope };
+    this.missedRunPolicy = parseMissedRunPolicy(options.missedRunPolicy);
   }
 
   async list(scope: TaskSchedulerScope = {}): Promise<ScheduledTask[]> {
@@ -360,6 +375,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
           await this.options.store.update(task.id, fixedTask, this.scope);
           this.schedule(fixedTask);
         } else {
+          const missedDueAt = missedTaskDueAt(task, Date.now());
+          if (missedDueAt) {
+            await this.handleMissedTask(task, missedDueAt);
+            continue;
+          }
           const refreshed = withNextRun(task);
           if (refreshed.nextRunAt !== task.nextRunAt) {
             await this.options.store.update(task.id, refreshed, this.scope);
@@ -397,6 +417,56 @@ export class PersistentTaskScheduler implements TaskScheduler {
     }
     await this.options.lock.release();
     await this.emitSchedulerStopped();
+  }
+
+  private async handleMissedTask(task: ScheduledTask, dueAt: string): Promise<void> {
+    const detectedAt = new Date().toISOString();
+    const missedEntry = createTaskHistoryEntry(
+      'missed',
+      `Missed scheduled run due at ${dueAt}`,
+      { createdAt: detectedAt },
+    );
+    const runHistory = appendTaskHistory(task.runHistory, missedEntry);
+
+    if (this.missedRunPolicy === 'skip') {
+      if (task.type === 'once') {
+        const disabled: ScheduledTask = {
+          ...task,
+          enabled: false,
+          lastStatus: 'missed',
+          runHistory,
+          updatedAt: detectedAt,
+        };
+        delete disabled.lastError;
+        delete disabled.nextRunAt;
+        await this.options.store.update(task.id, disabled, this.scope);
+        return;
+      }
+      const rescheduled = withNextRun({
+        ...task,
+        lastStatus: 'missed' as const,
+        runHistory,
+        updatedAt: detectedAt,
+      });
+      delete rescheduled.lastError;
+      const stored = (await this.options.store.update(task.id, rescheduled, this.scope)) ?? rescheduled;
+      this.schedule(stored);
+      return;
+    }
+
+    // run-once: record the missed occurrence first, then run once through the
+    // normal execution path (which keeps lock, enablement, and dedup guards).
+    const queued: ScheduledTask = {
+      ...task,
+      runHistory,
+      updatedAt: detectedAt,
+    };
+    await this.options.store.update(task.id, queued, this.scope);
+    await this.execute(task.id);
+    const latest = (await this.options.store.get(task.id, this.scope)) ?? queued;
+    if (latest.type !== 'once' && latest.enabled) {
+      this.schedule(latest);
+    }
   }
 
   private schedule(task: ScheduledTask): void {
@@ -806,9 +876,21 @@ export function normalizeScheduledTask(rawTask: ScheduledTask): ScheduledTask {
   } else {
     delete task.timeoutMs;
   }
+  const rawNextRunAt =
+    typeof raw.nextRunAt === 'string' && !Number.isNaN(Date.parse(raw.nextRunAt))
+      ? new Date(raw.nextRunAt).toISOString()
+      : undefined;
   const nextRunAt = computeNextRunAt(task);
   if (nextRunAt) {
-    task.nextRunAt = nextRunAt;
+    task.nextRunAt =
+      task.enabled &&
+      task.type !== 'once' &&
+      rawNextRunAt &&
+      Date.parse(rawNextRunAt) < Date.now()
+        ? rawNextRunAt
+        : nextRunAt;
+  } else if (task.enabled && task.type === 'once' && rawNextRunAt) {
+    task.nextRunAt = rawNextRunAt;
   } else if (!task.enabled || task.type === 'once') {
     delete task.nextRunAt;
   }
@@ -898,6 +980,21 @@ function logSchedulerError(action: string, error: unknown): void {
   console.error(`[pi-task-scheduler] ${failure.errorCategory}: ${failure.error}`);
 }
 
+function missedTaskDueAt(task: ScheduledTask, now: number): string | undefined {
+  if (!task.enabled) {
+    return undefined;
+  }
+  const source = task.type === 'once' ? task.schedule : task.nextRunAt;
+  if (!source) {
+    return undefined;
+  }
+  const dueMs = new Date(source).getTime();
+  if (!Number.isFinite(dueMs) || dueMs >= now) {
+    return undefined;
+  }
+  return new Date(dueMs).toISOString();
+}
+
 function withNextRun<T extends ScheduledTask>(task: T): T {
   const nextRunAt = computeNextRunAt(task);
   const result: T = { ...task };
@@ -924,6 +1021,7 @@ function isTaskHistoryEntry(value: unknown): value is ScheduledTaskRunHistoryEnt
     (entry.status === 'success' ||
       entry.status === 'error' ||
       entry.status === 'running' ||
+      entry.status === 'missed' ||
       entry.status === 'paused' ||
       entry.status === 'resumed') &&
     (entry.sessionId === undefined || typeof entry.sessionId === 'string') &&

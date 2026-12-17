@@ -1,6 +1,6 @@
 /**
- * Session-scoped goal state. A single active goal per session, held in memory
- * (mirrors Claude Code's session-level activeGoal — no cross-session persistence).
+ * Session-scoped goal state. A single active goal per session, persisted as a
+ * versioned custom session entry so the same session can resume after restart.
  */
 
 export type GoalStatus =
@@ -26,6 +26,131 @@ export interface ActiveGoal {
 
 /** Max length of a goal condition, matching Claude Code's 4000-char cap. */
 export const MAX_CONDITION_LENGTH = 4000;
+
+/** Custom session entry key used to persist goal snapshots. */
+export const GOAL_SNAPSHOT_ENTRY = 'pi-goal:snapshot';
+export const GOAL_SNAPSHOT_VERSION = 1;
+
+export type GoalSnapshot = {
+  version: number;
+  sessionId: string;
+  condition: string;
+  origin: GoalOrigin;
+  status: GoalStatus;
+  iterations: number;
+  tokensUsed: number;
+  setAt: number;
+  updatedAt: number;
+  tokenBudget?: number;
+  lastReason?: string;
+};
+
+export type GoalSnapshotParseResult =
+  | { ok: true; snapshot: GoalSnapshot }
+  | { ok: false; reason: 'malformed' | 'unsupported' };
+
+export function createGoalSnapshot(
+  goal: ActiveGoal,
+  sessionId: string,
+  updatedAt: number = Date.now(),
+): GoalSnapshot {
+  return {
+    version: GOAL_SNAPSHOT_VERSION,
+    sessionId,
+    condition: goal.condition,
+    origin: goal.origin,
+    status: goal.status,
+    iterations: goal.iterations,
+    tokensUsed: goal.tokensUsed,
+    setAt: goal.setAt,
+    updatedAt,
+    ...(goal.tokenBudget !== undefined ? { tokenBudget: goal.tokenBudget } : {}),
+    ...(goal.lastReason !== undefined ? { lastReason: goal.lastReason } : {}),
+  };
+}
+
+/**
+ * Parse and validate a persisted goal snapshot. Snapshots belonging to another
+ * session return undefined so new sessions and forks never inherit a goal.
+ */
+export function parseGoalSnapshot(
+  data: unknown,
+  sessionId: string,
+): GoalSnapshotParseResult | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, reason: 'malformed' };
+  }
+  const record = data as Record<string, unknown>;
+  if (typeof record.sessionId === 'string' && record.sessionId !== sessionId) {
+    return undefined;
+  }
+  if (typeof record.version !== 'number' || !Number.isInteger(record.version)) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (record.version !== GOAL_SNAPSHOT_VERSION) {
+    return { ok: false, reason: 'unsupported' };
+  }
+  if (record.sessionId !== sessionId) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (
+    typeof record.condition !== 'string' ||
+    !record.condition.trim() ||
+    record.condition.length > MAX_CONDITION_LENGTH
+  ) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (record.origin !== 'derived' && record.origin !== 'explicit') {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (
+    record.status !== 'active' &&
+    record.status !== 'achieved' &&
+    record.status !== 'impossible' &&
+    record.status !== 'budget_limited' &&
+    record.status !== 'iteration_limited' &&
+    record.status !== 'cleared'
+  ) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (
+    !isFiniteNonNegative(record.iterations) ||
+    !Number.isInteger(record.iterations) ||
+    !isFiniteNonNegative(record.tokensUsed) ||
+    !isFiniteNumber(record.setAt) ||
+    !isFiniteNumber(record.updatedAt)
+  ) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (record.tokenBudget !== undefined && (!isFiniteNumber(record.tokenBudget) || record.tokenBudget <= 0)) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (record.lastReason !== undefined && typeof record.lastReason !== 'string') {
+    return { ok: false, reason: 'malformed' };
+  }
+  const snapshot: GoalSnapshot = {
+    version: GOAL_SNAPSHOT_VERSION,
+    sessionId,
+    condition: record.condition as string,
+    origin: record.origin as GoalOrigin,
+    status: record.status as GoalStatus,
+    iterations: record.iterations as number,
+    tokensUsed: record.tokensUsed as number,
+    setAt: record.setAt as number,
+    updatedAt: record.updatedAt as number,
+  };
+  if (record.tokenBudget !== undefined) snapshot.tokenBudget = record.tokenBudget as number;
+  if (record.lastReason !== undefined) snapshot.lastReason = record.lastReason as string;
+  return { ok: true, snapshot };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isFiniteNonNegative(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
 
 /** Keywords that clear an active goal (matches Claude Code's clear-keyword set). */
 export const CLEAR_KEYWORDS = new Set(['clear', 'stop', 'off', 'reset', 'none', 'cancel']);
@@ -74,6 +199,34 @@ export class GoalState {
     }
     this.goal = goal;
     return goal;
+  }
+
+  /** Restore a validated snapshot into memory, including terminal states. */
+  restore(snapshot: GoalSnapshot): ActiveGoal {
+    const trimmed = snapshot.condition.trim();
+    if (!trimmed) {
+      throw new Error('Goal condition cannot be empty');
+    }
+    if (trimmed.length > MAX_CONDITION_LENGTH) {
+      throw new Error(`Goal condition is limited to ${MAX_CONDITION_LENGTH} characters`);
+    }
+    const goal: ActiveGoal = {
+      condition: snapshot.condition,
+      origin: snapshot.origin,
+      status: snapshot.status,
+      iterations: snapshot.iterations,
+      setAt: snapshot.setAt,
+      tokensUsed: snapshot.tokensUsed,
+    };
+    if (snapshot.tokenBudget !== undefined) goal.tokenBudget = snapshot.tokenBudget;
+    if (snapshot.lastReason !== undefined) goal.lastReason = snapshot.lastReason;
+    this.goal = goal;
+    return goal;
+  }
+
+  /** Release the in-memory reference without marking the goal cleared. */
+  release(): void {
+    this.goal = undefined;
   }
 
   clear(): ActiveGoal | undefined {

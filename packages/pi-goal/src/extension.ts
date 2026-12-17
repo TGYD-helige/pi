@@ -14,7 +14,15 @@ import {
 } from './config.js';
 import { deriveCondition } from './derive.js';
 import { evaluateCondition } from './evaluate.js';
-import { type ActiveGoal, GoalState, isClearKeyword, MAX_CONDITION_LENGTH } from './goal-state.js';
+import {
+  type ActiveGoal,
+  createGoalSnapshot,
+  GOAL_SNAPSHOT_ENTRY,
+  GoalState,
+  isClearKeyword,
+  MAX_CONDITION_LENGTH,
+  parseGoalSnapshot,
+} from './goal-state.js';
 import type { GoalModelRegistry } from './llm.js';
 import { buildActivationMessage, buildContinueMessage } from './prompts.js';
 import { buildTranscript, buildTranscriptWithMeta } from './transcript.js';
@@ -135,22 +143,50 @@ export default function goalExtension(
   let pendingDerive = false;
 
   pi.on('session_start', async (_event, ctx) => {
+    state.release();
+    pendingDerive = false;
     const fileConfig = loadSettings(ctx.cwd, isProjectTrusted(ctx));
     config = resolveConfig({ ...fileConfig, ...injectedConfig });
     registry = ctx.modelRegistry as unknown as GoalModelRegistry;
     ctx.ui.setStatus(STATUS_KEY, config.model ? 'goal: none' : 'goal: disabled (no model)');
 
+    const sessionId = currentSessionId(ctx);
+    const restored = sessionId ? restoreSavedGoal(ctx, sessionId) : undefined;
+
     // --goal <condition> flag: set the goal at startup (print mode can't dispatch
     // the /goal slash command, so the flag is the CLI entry point). An empty
     // string (bare --goal) defers derivation to before_agent_start, where the
-    // user's prompt for the turn is available to derive from.
+    // user's prompt for the turn is available to derive from. An explicit flag
+    // takes precedence over a persisted snapshot.
     const flagValue = pi.getFlag('goal');
+    let flagHandled = false;
     if (typeof flagValue === 'string') {
       const condition = flagValue.trim();
       if (condition && !isClearKeyword(condition)) {
+        flagHandled = true;
         setExplicitGoal(condition, ctx);
       } else if (!condition) {
+        flagHandled = true;
         pendingDerive = true;
+        state.release();
+      } else {
+        flagHandled = true;
+        state.release();
+      }
+    }
+
+    if (restored && !flagHandled) {
+      ctx.ui.setStatus(STATUS_KEY, formatStatus(restored));
+      if (restored.status === 'active') {
+        if (config.model) {
+          ctx.ui.notify(`Goal restored: ${restored.condition}`, 'info');
+          pi.sendUserMessage(buildActivationMessage(restored.condition));
+        } else {
+          ctx.ui.notify(
+            'Goal restored, but no evaluator model is configured — auto-continuation is disabled.',
+            'warning',
+          );
+        }
       }
     }
   });
@@ -179,7 +215,7 @@ export default function goalExtension(
         producer: 'pi-goal',
         operation: 'evaluate',
       });
-      await runGoalEngine(
+      const outcome = await runGoalEngine(
         {
           state,
           config,
@@ -192,6 +228,9 @@ export default function goalExtension(
         },
         messages,
       );
+      if (outcome !== 'skipped') {
+        persistGoalSnapshot(ctx);
+      }
     } catch (err) {
       const failure = describeToolError('Goal engine', err);
       console.error(`[pi-goal] engine failed (category=${failure.errorCategory})`);
@@ -205,7 +244,8 @@ export default function goalExtension(
   });
 
   pi.on('session_shutdown', async () => {
-    state.clear();
+    // Release memory only; shutdown must not write a cleared snapshot.
+    state.release();
     registry = undefined;
     pendingDerive = false;
   });
@@ -230,6 +270,9 @@ export default function goalExtension(
       // Clear
       if (isClearKeyword(arg)) {
         const cleared = state.clear();
+        if (cleared) {
+          persistGoalSnapshot(ctx, cleared);
+        }
         ctx.ui.setStatus(STATUS_KEY, config.model ? 'goal: none' : 'goal: disabled (no model)');
         ctx.ui.notify(cleared ? `Goal cleared: ${cleared.condition}` : 'No goal was set.', 'info');
         return;
@@ -273,6 +316,7 @@ export default function goalExtension(
     }
     try {
       const goal = state.set(condition, 'explicit', tokenBudgetOpts());
+      persistGoalSnapshot(ctx);
       ctx.ui.setStatus(STATUS_KEY, formatStatus(goal));
       if (config.model) {
         pi.sendUserMessage(buildActivationMessage(goal.condition));
@@ -340,6 +384,7 @@ export default function goalExtension(
 
     try {
       const goal = state.set(condition, 'derived', tokenBudgetOpts());
+      persistGoalSnapshot(ctx);
       ctx.ui.setStatus(STATUS_KEY, formatStatus(goal));
       // Only inject the activation nudge when the agent is idle (interactive
       // /goal). When deriving at before_agent_start, the agent is already about
@@ -354,8 +399,92 @@ export default function goalExtension(
     }
   }
 
+  function persistGoalSnapshot(ctx: ExtensionContext, goalOverride?: ActiveGoal): void {
+    const sessionId = currentSessionId(ctx);
+    if (!sessionId) return;
+    const goal = goalOverride ?? state.get();
+    if (!goal) return;
+    try {
+      if (typeof pi.appendEntry === 'function') {
+        pi.appendEntry(GOAL_SNAPSHOT_ENTRY, createGoalSnapshot(goal, sessionId));
+      }
+    } catch {
+      console.error('[pi-goal] failed to persist goal snapshot');
+    }
+  }
+
+  function restoreSavedGoal(ctx: ExtensionContext, sessionId: string): ActiveGoal | undefined {
+    const sm = ctx.sessionManager as
+      | {
+          getBranch?: () => unknown;
+          getEntries?: () => unknown;
+        }
+      | undefined;
+    const branch = readEntries(() => sm?.getBranch?.());
+    const entries = branch.length > 0 ? [] : readEntries(() => sm?.getEntries?.());
+    const data =
+      findLatestSnapshotData(branch, sessionId) ?? findLatestSnapshotData(entries, sessionId);
+    if (data === undefined) return undefined;
+    const parsed = parseGoalSnapshot(data, sessionId);
+    if (!parsed) return undefined;
+    if (!parsed.ok) {
+      ctx.ui.notify(
+        parsed.reason === 'unsupported'
+          ? 'Saved goal snapshot was ignored: unsupported snapshot version.'
+          : 'Saved goal snapshot was ignored: malformed snapshot.',
+        'warning',
+      );
+      return undefined;
+    }
+    try {
+      return state.restore(parsed.snapshot);
+    } catch {
+      ctx.ui.notify('Saved goal snapshot was ignored: malformed snapshot.', 'warning');
+      return undefined;
+    }
+  }
+
   function tokenBudgetOpts(): { tokenBudget?: number } {
     return config.tokenBudget ? { tokenBudget: config.tokenBudget } : {};
+  }
+}
+
+function readEntries(read: () => unknown): unknown[] {
+  try {
+    const value = read();
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function findLatestSnapshotData(entries: unknown[], sessionId: string): unknown {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as
+      | { type?: unknown; customType?: unknown; data?: unknown }
+      | undefined;
+    if (!entry || entry.type !== 'custom' || entry.customType !== GOAL_SNAPSHOT_ENTRY) continue;
+    const data = entry.data;
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const entrySessionId = (data as Record<string, unknown>).sessionId;
+      if (typeof entrySessionId === 'string') {
+        if (entrySessionId === sessionId) return data;
+        continue;
+      }
+    }
+    return data;
+  }
+  return undefined;
+}
+
+function currentSessionId(ctx: ExtensionContext): string | undefined {
+  const sm = ctx.sessionManager as { getSessionId?: () => unknown } | undefined;
+  if (!sm || typeof sm.getSessionId !== 'function') return undefined;
+  try {
+    const sessionId = sm.getSessionId();
+    return typeof sessionId === 'string' && sessionId ? sessionId : undefined;
+  } catch {
+    return undefined;
   }
 }
 

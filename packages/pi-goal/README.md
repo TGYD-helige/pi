@@ -16,7 +16,9 @@ Modeled on Claude Code's stop-condition mechanism, with a token/iteration budget
    - **Impossible** → Pi stops and tells you why.
 4. **Backstops.** Continuation stops after `maxIterations` rounds or once an optional `tokenBudget` is exceeded, so a bad goal can't loop forever.
 
-Goal state is session-scoped and held in memory (no cross-session persistence), matching Claude Code's behavior.
+Goal state is scoped to the current Pi session. The extension appends a versioned snapshot (`pi-goal:snapshot`) as a Pi custom session entry whenever the goal is set or changes, and restores the latest snapshot for the same `sessionId` on `session_start`. New sessions and forks do not inherit goals from another session, and `session_shutdown` releases memory without marking the goal cleared. Terminal snapshots (`achieved`, `impossible`, `budget_limited`, `iteration_limited`, `cleared`) are restored without auto-continuation; `/goal clear` persists a cleared snapshot so the goal does not come back as active.
+
+A restored active goal keeps its condition, origin, iteration count, token usage/budget and last evaluator reason. If an evaluator model is configured, one activation follow-up resumes the goal under the remaining limits; otherwise the state is restored without auto-continuation and a disabled warning is shown. Passing `--goal <condition>` at startup takes precedence over a restored snapshot. Malformed or unsupported-version snapshots are ignored with a bounded warning and never fail extension startup.
 
 ## Pi lifecycle (how the engine hooks in)
 
@@ -113,7 +115,7 @@ Prefer a small, cheap model for `model` — the evaluator runs after every agent
 - **Prompts (from Claude Code):** the evaluator and activation prompts are adapted almost verbatim from Claude Code's own stop-hook prompts — including the quote-the-evidence requirement, the "insufficient evidence in transcript" fallback, the impossible-judgment discipline (the assistant's claim is *evidence, not proof*), and the truncated-transcript note.
 - **Auto-derivation:** you don't have to phrase the condition; it's inferred and confirmed. (No CC analogue — CC always takes an explicit condition.)
 - **Budget backstop (from Codex):** token + iteration limits prevent runaway loops.
-- **Not included:** Codex's idle auto-resume, pause/resume dialogs, file-backed objectives, and cross-session persistence.
+- **Not included:** Codex's idle auto-resume, pause/resume dialogs, cloud or cross-device sync, and inheriting a goal into a brand-new or forked session. Persistence is limited to the current Pi session via custom session entries.
 
 Transcript limits include role labels and separators. An oversized newest message retains its beginning and conclusion within the configured limit and is reported as partially omitted evidence. If evaluation reports insufficient evidence, continuation asks the agent to recover original files or recorded results before rerunning unavailable checks.
 

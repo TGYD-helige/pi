@@ -84,7 +84,8 @@ Project `.pi/settings.json` values are loaded only after project trust is accept
 ```json
 {
   "pi-scheduler": {
-    "dataDir": "/custom/path"
+    "dataDir": "/custom/path",
+    "missedRunPolicy": "skip"
   }
 }
 ```
@@ -133,7 +134,18 @@ Tasks support three schedule types:
 - `once`: ISO timestamps or relative values such as `+5m`
 - `cron`: 5/6-field cron expressions and a small RRULE subset
 
-The scheduler does not catch up missed runs after process downtime. When it starts, it registers future timers for enabled tasks.
+### Missed runs after downtime
+
+When the scheduler starts and acquires the single-owner lock, it checks enabled tasks whose persisted `nextRunAt` (or scheduled time for `once` tasks) is already in the past. One aggregated `missed` run-history entry is recorded per overdue task with the scheduled due time; disabled tasks and tasks without a valid schedule are skipped.
+
+Set `missedRunPolicy` under `pi-scheduler` (or `PersistentTaskSchedulerOptions`) to control recovery:
+
+| Policy | Behavior |
+|---|---|
+| `skip` (default) | Do not execute missed runs. Periodic tasks are rescheduled to the next future occurrence; an overdue `once` task is disabled with `lastStatus: "missed"`. |
+| `run-once` | Record the `missed` history entry, then execute the task at most once through the normal runner path. Periodic tasks then continue on their future schedule; `once` tasks are disabled after a successful catch-up. |
+
+Invalid policy values fall back to `skip` with a warning and never enable catch-up. A task interrupted while `running` keeps the existing interrupted-error and reschedule behavior and is not replayed in the same startup pass. Catch-up does not replay multiple missed periods and does not run while the application is closed.
 
 ## Hooks
 

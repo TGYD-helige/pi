@@ -24,6 +24,22 @@ describe('pi security extension', () => {
     });
   });
 
+  it('resolves optional persistent audit settings and surfaces invalid values', () => {
+    expect(resolvePiSecurityConfig({ auditFile: '/tmp/pi-audit.jsonl' }).auditPersist).toMatchObject({
+      filePath: '/tmp/pi-audit.jsonl',
+      maxBytes: 5 * 1024 * 1024,
+      maxFiles: 3,
+    });
+    expect(resolvePiSecurityConfig({ auditFile: '' }).auditPersist?.error).toContain('auditFile');
+    expect(resolvePiSecurityConfig({ auditFile: 'relative.jsonl' }).auditPersist?.error).toContain(
+      'absolute',
+    );
+    expect(
+      resolvePiSecurityConfig({ auditFile: '/tmp/a.jsonl', auditMaxBytes: 0 }).auditPersist?.error,
+    ).toContain('auditMaxBytes');
+    expect(resolvePiSecurityConfig()).not.toHaveProperty('auditPersist');
+  });
+
   it('blocks denied approvals before a Pi tool executes', async () => {
     const { handlers } = registerExtension();
     const ctx = createContext({ select: vi.fn(async () => 'Deny') });

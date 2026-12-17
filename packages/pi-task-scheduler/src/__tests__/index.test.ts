@@ -432,7 +432,194 @@ describe('task scheduler', () => {
       await scheduler.stop();
     });
   });
+
+  it('records missed interval runs and reschedules by default skip policy', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const task = seedOverdueTask(store, now, {
+        type: 'interval',
+        schedule: '1h',
+        intervalSeconds: 3600,
+        nextRunAt: new Date(now - 3600_000).toISOString(),
+      });
+      const runner = vi.fn(async () => {});
+      const scheduler = new PersistentTaskScheduler({
+        store,
+        lock: new MemorySchedulerLock(),
+        runner,
+      });
+      await scheduler.start();
+      expect(runner).not.toHaveBeenCalled();
+      const stored = store.tasks.get(task.id)!;
+      expect(stored.lastStatus).toBe('missed');
+      expect(stored.runHistory?.at(-1)).toMatchObject({
+        status: 'missed',
+        message: expect.stringContaining(task.nextRunAt!),
+      });
+      expect(Date.parse(stored.nextRunAt ?? '')).toBeGreaterThan(now);
+      expect(scheduler.isActive()).toBe(true);
+      await scheduler.stop();
+    });
+  });
+
+  it('runs an overdue task exactly once under run-once and records missed history', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const overdue = new Date(now - 3 * 3600_000).toISOString();
+      const task = seedOverdueTask(store, now, {
+        type: 'interval',
+        schedule: '1h',
+        intervalSeconds: 3600,
+        nextRunAt: overdue,
+      });
+      const runner = vi.fn(async () => {});
+      const scheduler = new PersistentTaskScheduler({
+        store,
+        lock: new MemorySchedulerLock(),
+        runner,
+        missedRunPolicy: 'run-once',
+      });
+      await scheduler.start();
+      expect(runner).toHaveBeenCalledTimes(1);
+      const stored = store.tasks.get(task.id)!;
+      expect(stored.runCount).toBe(1);
+      expect(stored.runHistory?.some((entry) => entry.status === 'missed')).toBe(true);
+      expect(stored.runHistory?.at(-1)?.status).toBe('success');
+      expect(Date.parse(stored.nextRunAt ?? '')).toBeGreaterThan(now);
+      await scheduler.stop();
+    });
+  });
+
+  it('handles overdue once tasks under skip and run-once', async () => {
+    await withFakeClock(async (now) => {
+      const past = new Date(now - 60_000).toISOString();
+      for (const policy of ['skip', 'run-once'] as const) {
+        const store = new MemoryScheduledTaskStore();
+        const task = seedOverdueTask(store, now, {
+          type: 'once',
+          schedule: past,
+          nextRunAt: past,
+        });
+        const runner = vi.fn(async () => {});
+        const scheduler = new PersistentTaskScheduler({
+          store,
+          lock: new MemorySchedulerLock(),
+          runner,
+          missedRunPolicy: policy,
+        });
+        await scheduler.start();
+        const stored = store.tasks.get(task.id)!;
+        if (policy === 'skip') {
+          expect(runner).not.toHaveBeenCalled();
+          expect(stored.enabled).toBe(false);
+          expect(stored.lastStatus).toBe('missed');
+          expect(stored.runHistory?.at(-1)?.status).toBe('missed');
+        } else {
+          expect(runner).toHaveBeenCalledTimes(1);
+          expect(stored.enabled).toBe(false);
+          expect(stored.lastStatus).toBe('success');
+          expect(stored.runHistory?.some((entry) => entry.status === 'missed')).toBe(true);
+        }
+        await scheduler.stop();
+      }
+    });
+  });
+
+  it('does not catch up disabled tasks, standby instances, or interrupted tasks', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const disabled = seedOverdueTask(store, now, {
+        id: 'disabled',
+        enabled: false,
+        nextRunAt: new Date(now - 3600_000).toISOString(),
+      });
+      const interrupted = seedOverdueTask(store, now, {
+        id: 'interrupted',
+        lastStatus: 'running',
+        nextRunAt: new Date(now - 3600_000).toISOString(),
+        runHistory: [
+          {
+            id: 'running-entry',
+            status: 'running',
+            createdAt: new Date(now - 7200_000).toISOString(),
+          },
+        ],
+      });
+      const lock = new MemorySchedulerLock();
+      const runner = vi.fn(async () => {});
+      const leader = new PersistentTaskScheduler({
+        store,
+        lock,
+        runner,
+        missedRunPolicy: 'run-once',
+      });
+      const standby = new PersistentTaskScheduler({
+        store,
+        lock,
+        runner,
+        missedRunPolicy: 'run-once',
+      });
+      await leader.start();
+      await standby.start();
+      expect(standby.isActive()).toBe(false);
+      expect(runner).not.toHaveBeenCalled();
+      expect(store.tasks.get('disabled')?.runHistory ?? []).toHaveLength(0);
+      expect(store.tasks.get('interrupted')?.lastStatus).toBe('error');
+      expect(store.tasks.get('interrupted')?.lastError).toContain('interrupted');
+      await leader.stop();
+    });
+  });
+
+  it('falls back to skip with a warning for an invalid missed policy', async () => {
+    await withFakeClock(async (now) => {
+      const store = new MemoryScheduledTaskStore();
+      const task = seedOverdueTask(store, now, {
+        nextRunAt: new Date(now - 3600_000).toISOString(),
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const runner = vi.fn(async () => {});
+      const scheduler = new PersistentTaskScheduler({
+        store,
+        lock: new MemorySchedulerLock(),
+        runner,
+        missedRunPolicy: 'run-all' as never,
+      });
+      await scheduler.start();
+      expect(runner).not.toHaveBeenCalled();
+      expect(store.tasks.get(task.id)?.lastStatus).toBe('missed');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('missedRunPolicy'));
+      await scheduler.stop();
+      warn.mockRestore();
+    });
+  });
 });
+
+function seedOverdueTask(
+  store: MemoryScheduledTaskStore,
+  now: number,
+  overrides: Partial<ScheduledTask> = {},
+): ScheduledTask {
+  const createdAt = new Date(now - 7200_000).toISOString();
+  const task: ScheduledTask = {
+    id: 'overdue-task',
+    sessionId: 'scheduled-1',
+    prompt: 'catch up',
+    type: 'interval',
+    schedule: '1h',
+    intervalSeconds: 3600,
+    enabled: true,
+    model,
+    toolPolicyProfile: 'scheduled',
+    createdAt,
+    updatedAt: createdAt,
+    nextRunAt: new Date(now - 3600_000).toISOString(),
+    runCount: 0,
+    runHistory: [],
+    ...overrides,
+  };
+  store.tasks.set(task.id, task);
+  return task;
+}
 
 class MemoryScheduledTaskStore implements ScheduledTaskStore {
   readonly tasks = new Map<string, ScheduledTask>();

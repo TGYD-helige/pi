@@ -22,6 +22,29 @@ Install the extension entry point `@amaster.ai/pi-security/extension` and load t
 }
 ```
 
+### Persistent audit log (optional)
+
+Set `auditFile` under `pi-security` to append one redacted JSON line per authorization decision (allow, deny, or an `ask` resolved to a final decision). When `auditFile` is omitted, no audit file is created and in-memory behavior is unchanged.
+
+```json
+{
+  "pi-security": {
+    "profile": "default",
+    "auditFile": "~/.pi/agent/audit/security.jsonl",
+    "auditMaxBytes": 5242880,
+    "auditMaxFiles": 3
+  }
+}
+```
+
+- `auditFile`: absolute path or `~/` path. Empty, relative, or otherwise invalid values are reported as configuration errors and block authorization (fail-closed) instead of silently disabling the configured audit.
+- `auditMaxBytes`: positive integer, default 5 MiB. Before appending, the current file is rotated to `.1` (shifting up to `auditMaxFiles` retained files and deleting older ones) when the next record would exceed the limit. A single record larger than the limit is still written as one complete JSON line and does not trigger a rotation loop.
+- `auditMaxFiles`: positive integer, default 3. The current file plus `.1`…`.auditMaxFiles` are retained.
+- Files are created with mode `0600` and parent directories with restricted permissions; startup never truncates an existing file. Writes use a single append operation so concurrent calls do not interleave partial lines.
+- On write/rotation/permission failure, the tool call is blocked with a visible, non-sensitive error; later calls resume logging once storage is writable.
+
+Record format (`schemaVersion: 1`) includes `createdAt`, `sessionId`, `conversationId`, optional `traceId`, `toolCallId`, `toolName`, `decision` (`kind` and bounded `reason`), `risk` (`level`, bounded `reasons`), `matchedRuleIds`, optional `approvalId`, and sanitized `resources` (`kind`, `operation`, `scope`, `sensitivity`, optional redacted/truncated target). Raw `bash` commands, full tool arguments, prompts/messages, file contents, and secrets are never persisted: shell resources omit targets, `secret`/`credential` resources omit targets, and other target summaries are credential-redacted and bounded to 200 characters. The in-memory ring buffer and `/pi-security-audit` stay per-session; `/pi-security-status` reports persistent audit status; `session_shutdown` does not delete the audit file.
+
 The extension listens to Pi `tool_call` and `user_bash` events. It does not register an LLM-callable tool that can bypass policy. Human approvals are requested through Pi UI primitives when UI is available; non-interactive contexts fail closed when a rule requires approval.
 
 ## Built-in profiles
