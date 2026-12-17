@@ -24,6 +24,7 @@ import {
   inputRoute,
   isBoundClick,
   isNativeClick,
+  keyboardIdle,
   matchesWindow,
   observedWindow,
   stillVisible,
@@ -58,7 +59,7 @@ export { loadConfigFromFile, resolveConfig };
 const TOOL_PREFIX = 'computer_use_';
 
 const SHARED_DESKTOP_GUIDELINE =
-  'Prefer background actions. For native clicks use computer_use_click with the fresh computer_use_get_window_state element_token, pid and window_id. No pixels, modifiers or foreground clicks. Never escalate to physical input without interactive handover. Stop on target mismatch or user takeover. Verify uncertain outcomes with computer_use_get_window_state before retrying.';
+  'Prefer background actions. For native clicks use computer_use_click with the fresh computer_use_get_window_state element_token, pid and window_id. Keep the same session. If omitted on read, omit it on every action. No pixels, modifiers or foreground clicks. Never escalate to physical input without interactive handover. Stop on target mismatch or user takeover. Verify uncertain outcomes with computer_use_get_window_state before retrying.';
 
 // Pi can schedule several calls from a single model turn concurrently. Native
 // input shares focus and pointer state, so preserve the model's action order.
@@ -199,6 +200,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     description: 'Limit native input to PID:exact window title, in background only.',
   });
   let windowLock: WindowLock | undefined;
+  let pause: 'user' | 'read' | undefined;
   let lastWindow: WindowIdentity | undefined;
   let client: CuaDriverClient | undefined;
   let sessionAbortController: AbortController | undefined;
@@ -276,6 +278,15 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         ? AbortSignal.any([originSession.signal, signal])
         : (originSession?.signal ?? signal);
 
+    if (params.locked_input === true && DESKTOP_INPUT_TOOLS.has(toolName)) {
+      return {
+        allowed: false,
+        errorResult: agentToolErrorResult({
+          code: 'locked_input_refused',
+          message: 'Input was not executed. Unlock the screen and verify the target first.',
+        }),
+      };
+    }
     const route = inputRoute(toolName, params);
     if (route && !ctx.hasUI) {
       return {
@@ -785,6 +796,28 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
                 return { ...targetMismatch(originalName), details: undefined };
               }
             }
+            if (process.platform === 'darwin' && DESKTOP_INPUT_TOOLS.has(originalName)) {
+              const active = signal ? AbortSignal.any([origin.signal, signal]) : origin.signal;
+              const idle = !pause && (await keyboardIdle(active));
+              if (!idle || pause) {
+                if (origin === sessionAbortController) {
+                  pause ??= 'user';
+                  lastWindow = undefined;
+                }
+                return {
+                  ...agentToolErrorResult({
+                    code: 'input_paused',
+                    message:
+                      'Input was not sent. Keyboard activity was recent or idle status could not be confirmed.',
+                    recovery:
+                      'Stop, report pending actions and wait for explicit handback. Read the target again before acting. Do not automatically retry.',
+                  }),
+                  details: undefined,
+                };
+              }
+              if (observed !== lastWindow)
+                return { ...targetMismatch(originalName), details: undefined };
+            }
             signal?.throwIfAborted();
             if (!origin || origin !== sessionAbortController || origin.signal.aborted)
               return { ...targetMismatch(originalName), details: undefined };
@@ -793,6 +826,8 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             const result = await client!.callTool(originalName, params, signal);
             if (originalName === 'get_window_state' && origin === sessionAbortController) {
               lastWindow = observedWindow(result, params);
+              if (pause === 'read' && lastWindow && (!lock || lock.accepts(lastWindow)))
+                pause = undefined;
               if (lock && !lock.accepts(lastWindow)) {
                 lastWindow = undefined;
                 return { ...targetMismatch(originalName), details: undefined };
@@ -1042,6 +1077,12 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 
   registerToolGroupSurface();
 
+  // A queued tool or an extension-generated message cannot resume desktop input.
+  pi.on('input', (event) => {
+    if (pause === 'user' && (event.source === 'interactive' || event.source === 'rpc'))
+      pause = 'read';
+  });
+
   pi.on('session_start', async (_event, ctx) => {
     const selectedWindow = pi.getFlag?.(windowFlag);
     windowLock = selectedWindow === undefined ? undefined : new WindowLock(selectedWindow);
@@ -1053,6 +1094,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
     );
     client = undefined;
     sessionAbortController = new AbortController();
+    pause = undefined;
     permissionProbe = undefined;
     lastWindow = undefined;
     approvedLaunchApprovalKeys.clear();

@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { McpToolResult } from './tool-result.js';
 
 type Args = Record<string, unknown>;
@@ -172,4 +174,26 @@ export function isBoundClick(args: Args, window: WindowIdentity | undefined) {
     !args.from_zoom &&
     !args.foreground_fallback
   );
+}
+
+// HID state excludes synthetic events posted to a process. Read only event
+// ages, never keystrokes. A failed probe is not proof of an idle keyboard.
+const probe = promisify(execFile);
+export async function keyboardIdle(signal: AbortSignal): Promise<boolean> {
+  try {
+    const { stdout } = await probe(
+      '/usr/bin/osascript',
+      [
+        '-l',
+        'JavaScript',
+        '-e',
+        'ObjC.import("CoreGraphics"); [10,11,12].every(t=>$.CGEventSourceSecondsSinceLastEventType(1,t)>=3)?"idle":"busy"',
+      ],
+      { signal, timeout: 1500, maxBuffer: 1024 },
+    );
+    return stdout.trim() === 'idle';
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
 }

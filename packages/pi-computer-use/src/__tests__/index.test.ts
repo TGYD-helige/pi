@@ -187,6 +187,14 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
   },
 }));
 
+function probeResult(stdout: string) {
+  return (...args: unknown[]) => {
+    const callback = args.at(-1);
+    if (typeof callback === 'function') callback(null, { stdout, stderr: '' });
+    return {} as ReturnType<typeof execFile>;
+  };
+}
+
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(() => {
     const child = new EventEmitter() as EventEmitter & {
@@ -204,7 +212,8 @@ vi.mock('node:child_process', () => ({
   }),
   execFile: vi.fn((...args: unknown[]) => {
     const callback = args.at(-1);
-    if (typeof callback === 'function') callback(null, { stdout: '', stderr: '' });
+    if (typeof callback === 'function')
+      callback(null, { stdout: args[0] === '/usr/bin/osascript' ? 'idle' : '', stderr: '' });
   }),
 }));
 
@@ -1946,19 +1955,22 @@ describe('computerUseExtension', () => {
     const originalArgs = lastTransportOptions?.args;
     lastTransport?.onclose?.();
     if (stderr) {
-      vi.mocked(execFile).mockImplementationOnce((...args) => {
-        const callback = args.at(-1);
-        if (typeof callback === 'function') {
-          callback(
-            Object.assign(new Error('daemon status failed'), {
-              stderr,
-            }),
-            '',
-            '',
-          );
-        }
-        return {} as ReturnType<typeof execFile>;
-      });
+      // The input preflight runs before lazy transport reconnection.
+      vi.mocked(execFile)
+        .mockImplementationOnce(probeResult('idle'))
+        .mockImplementationOnce((...args) => {
+          const callback = args.at(-1);
+          if (typeof callback === 'function') {
+            callback(
+              Object.assign(new Error('daemon status failed'), {
+                stderr,
+              }),
+              '',
+              '',
+            );
+          }
+          return {} as ReturnType<typeof execFile>;
+        });
     }
 
     await tools
@@ -2531,6 +2543,44 @@ describe('computerUseExtension', () => {
     expect(result).toMatchObject({ isError: true });
     expect(JSON.stringify(result)).toContain('handover_required');
     expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'busy',
+    'unknown',
+  ])('blocks queued input until a fresh observation when user activity is %s', async (activity) => {
+    await start({ toolProfile: 'full' });
+    const target = { pid: 7, window_id: 8 };
+    const writes: string[] = [];
+    mockCallTool = (name) => {
+      if (name === 'get_window_state')
+        return { structuredContent: { ...target, window_title: 'Editor', snapshot_id: 's1' } };
+      if (name !== 'check_permissions') writes.push(name);
+      return { content: [] };
+    };
+    const run = (name: string, args = {}) =>
+      tools
+        .get(`computer_use_${name}`)!
+        .execute('id', { ...target, ...args }, undefined, undefined, mockCtx);
+    await run('get_window_state');
+    vi.mocked(execFile).mockImplementationOnce(probeResult(activity));
+    expect(await run('set_value', { element_token: 's1:1', value: 'Auto' })).toMatchObject({
+      isError: true,
+    });
+    for (const name of ['type_text', 'press_key', 'hotkey', 'scroll', 'click'])
+      expect(await run(name, { element_token: 's1:1' })).toMatchObject({ isError: true });
+    expect(writes).toEqual([]);
+    await run('get_window_state');
+    expect(writes).toEqual([]);
+    for (const handle of handlers.input ?? []) await handle({ source: 'extension' }, mockCtx);
+    await run('get_window_state');
+    expect(await run('type_text', { text: 'queued' })).toMatchObject({ isError: true });
+    for (const handle of handlers.input ?? []) await handle({ source: 'interactive' }, mockCtx);
+    expect(await run('type_text', { text: 'queued' })).toMatchObject({ isError: true });
+    await run('get_window_state');
+    expect(await run('press_key', { locked_input: true })).toMatchObject({ isError: true });
+    await run('type_text', { text: 'new' });
+    expect(writes).toEqual(['type_text']);
   });
 
   it('never dispatches an unbound click even after a valid read and user consent', async () => {
