@@ -404,7 +404,15 @@ describe('computerUseExtension', () => {
 
   it('orders desktop input without serializing independent window reads', async () => {
     await start();
-    for (const name of ['launch_app', 'click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
+    for (const name of [
+      'launch_app',
+      'click',
+      'type_text',
+      'press_key',
+      'drag',
+      'scroll',
+      'set_value',
+    ]) {
       expect(tools.get(`computer_use_${name}`), name).toMatchObject({
         executionMode: 'sequential',
       });
@@ -2611,8 +2619,9 @@ describe('computerUseExtension', () => {
     await start({ confirmAppLaunch: false }, 'linux');
     mockCallTool = () => ({ structuredContent: { self_activation_suppressed: false } });
     const launch = tools.get('computer_use_launch_app')!;
-    expect(await launch.execute('id', { name: 'Editor' }, undefined, undefined, mockCtx))
-      .toMatchObject({ isError: true, structuredContent: { error: { code: 'input_interrupted' } } });
+    expect(
+      await launch.execute('id', { name: 'Editor' }, undefined, undefined, mockCtx),
+    ).toMatchObject({ isError: true, structuredContent: { error: { code: 'input_interrupted' } } });
     expect(mockCtx.ui.notify).toHaveBeenCalledWith(
       expect.stringContaining('self_activation_suppressed=false'),
       'warning',
