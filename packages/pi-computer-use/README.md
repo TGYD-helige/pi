@@ -84,6 +84,19 @@ To constrain native input further, pass `--computer-use-window '1234:Exact title
 
 The check and Driver dispatch are separate operations. A window title cannot distinguish same-title tabs within one browser window. Use an isolated browser profile for desktop tests. The flag does not constrain shell commands or other extensions.
 
+### Optional macOS Driver build for takeover testing
+
+The bundled Driver remains the upstream release. For a dedicated Mac test profile, the included [Driver patch](macos/guard.patch) checks the front process against a retained element's observation, skips AppKit key-window priming for ordinary AX buttons and checks for takeover between batch actions and retries. It compares hardware event counts and the front process, plus readable editor state after window-targeted key presses. An interrupted step returns `user_takeover`. A single action already in flight can still finish. A switch away and back between samples or an edit in an unreadable control may go undetected.
+
+From the installed package directory on macOS with Git, Xcode command line tools and stable Rust via rustup, run the following in a fresh directory for the source and output. The script extracts pinned Git trees, applies the patch in a temporary directory and builds a local debug binary. It leaves the upstream app and Pi settings untouched.
+
+```sh
+git clone --depth 1 --filter=blob:none --no-checkout --branch cua-driver-rs-v0.65.0 https://github.com/trycua/cua.git /tmp/cua-source-example
+bash macos/build.sh /tmp/cua-source-example "$HOME/cua-guarded"
+```
+
+Keep the matching macOS platform package installed for tool discovery. In the test profile's `settings.json`, set `"pi-computer-use": {"mode":"path","binaryPath":"/absolute/path/to/cua-guarded/cua-driver"}` and restart Pi. The local build may need separate macOS permissions. Remove those two settings to return to the bundled runtime. The same confirmation and window restrictions apply to both builds.
+
 ### Tool groups
 
 With the default `core` profile, only everyday tools are visible to the model (`list_apps`, `launch_app`, `get_window_state`, `verify_state`, the click/type/scroll family, and `zoom`). The remaining driver tools stay registered but inactive, so they cost no prompt context. The model activates a group itself by calling `computer_use_tools` (without arguments it lists the groups); users can do the same with `/computer-use-tools <group>`:

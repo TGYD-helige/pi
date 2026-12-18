@@ -19,6 +19,7 @@
   },
   "files": [
     "dist",
+    "macos",
     "skills",
     "preview.png",
     "README.md"
