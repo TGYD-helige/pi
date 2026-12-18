@@ -1952,22 +1952,19 @@ describe('computerUseExtension', () => {
     const originalArgs = lastTransportOptions?.args;
     lastTransport?.onclose?.();
     if (stderr) {
-      // The input preflight runs before lazy transport reconnection.
-      vi.mocked(execFile)
-        .mockImplementationOnce(probeResult('101 4 12'))
-        .mockImplementationOnce((...args) => {
-          const callback = args.at(-1);
-          if (typeof callback === 'function') {
-            callback(
-              Object.assign(new Error('daemon status failed'), {
-                stderr,
-              }),
-              '',
-              '',
-            );
-          }
-          return {} as ReturnType<typeof execFile>;
-        });
+      vi.mocked(execFile).mockImplementationOnce((...args) => {
+        const callback = args.at(-1);
+        if (typeof callback === 'function') {
+          callback(
+            Object.assign(new Error('daemon status failed'), {
+              stderr,
+            }),
+            '',
+            '',
+          );
+        }
+        return {} as ReturnType<typeof execFile>;
+      });
     }
 
     await tools
@@ -2542,11 +2539,46 @@ describe('computerUseExtension', () => {
     expect(mockCtx.ui.confirm).not.toHaveBeenCalled();
   });
 
+  it('blocks queued input after losing the result of a dispatched write', async () => {
+    await start({ toolProfile: 'full' });
+    const run = () =>
+      tools
+        .get('computer_use_set_value')!
+        .execute('id', { pid: 7, window_id: 8, value: 'Auto' }, undefined, undefined, mockCtx);
+    const dispatch = vi.fn(() => {
+      throw new Error('connection lost');
+    });
+    mockCallTool = (name) => (name === 'check_permissions' ? { content: [] } : dispatch());
+    expect(await run()).toMatchObject({ isError: true });
+    expect(await run()).toMatchObject({ structuredContent: { error: { code: 'input_paused' } } });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['input_paused', 'input_paused'],
+    ['user_takeover', 'input_interrupted'],
+  ])('honors bundled Driver %s without starting a second desktop probe', async (code, expected) => {
+    await start({ toolProfile: 'full' });
+    const run = () =>
+      tools
+        .get('computer_use_set_value')!
+        .execute('id', { pid: 7, window_id: 8, value: 'Auto' }, undefined, undefined, mockCtx);
+    const dispatch = vi.fn(() => ({ isError: true, structuredContent: { code } }));
+    mockCallTool = (name) => (name === 'check_permissions' ? { content: [] } : dispatch());
+    vi.mocked(execFile).mockClear();
+    expect(await run()).toMatchObject({ structuredContent: { error: { code: expected } } });
+    expect(await run()).toMatchObject({ structuredContent: { error: { code: 'input_paused' } } });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(execFile).mock.calls.some(([path]) => path === '/usr/bin/osascript')).toBe(
+      false,
+    );
+  });
+
   it.each([
     'busy',
     'unknown',
   ])('blocks queued input until a fresh observation when user activity is %s', async (activity) => {
-    await start({ toolProfile: 'full' });
+    await start({ mode: 'path', binaryPath: '/opt/custom-driver', toolProfile: 'full' });
     const target = { pid: 7, window_id: 8 };
     const writes: string[] = [];
     mockCallTool = (name) => {
@@ -2585,7 +2617,7 @@ describe('computerUseExtension', () => {
     ['set_value', '101 5 12'],
     ['set_value', 'unknown'],
   ])('pauses after %s even when the driver reports successful background delivery (%s)', async (name, after) => {
-    await start({ confirmAppLaunch: false });
+    await start({ mode: 'path', binaryPath: '/opt/custom-driver', confirmAppLaunch: false });
     const calls: string[] = [];
     mockCallTool = (tool) => {
       if (tool !== 'check_permissions') calls.push(tool);

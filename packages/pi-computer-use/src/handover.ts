@@ -50,24 +50,6 @@ export function matchesWindow(window: WindowIdentity, args: Args): boolean {
   );
 }
 
-export function stillVisible(window: WindowIdentity, result: McpToolResult): boolean {
-  const windows = result.structuredContent?.windows;
-  return (
-    !result.isError &&
-    Array.isArray(windows) &&
-    windows.some((item) => {
-      const row = record(item);
-      return (
-        row?.pid === window.pid &&
-        row.window_id === window.windowId &&
-        row.title === window.title &&
-        row.is_on_screen !== false &&
-        row.on_current_space !== false
-      );
-    })
-  );
-}
-
 // The model may select a delivery route, but cannot grant itself a handover.
 export function inputRoute(name: string, args: Args) {
   if (name === 'run_script' || name === 'replay_trajectory' || name === 'escalate_session')
@@ -89,9 +71,9 @@ export function inputRoute(name: string, args: Args) {
 
 // A CLI-selected native window cannot be changed by a tool argument or a group activation.
 export class WindowLock {
-  private windowId?: number;
+  windowId?: number;
   private readonly pid: number;
-  private readonly title: string;
+  readonly title: string;
   constructor(value: string | boolean) {
     const match = typeof value === 'string' ? /^([1-9]\d*):(.{1,512})$/.exec(value) : null;
     this.pid = Number(match?.[1]);
@@ -123,30 +105,42 @@ export class WindowLock {
     return true;
   }
 
-  bind(args: Args, result: McpToolResult): boolean {
-    const windows = result.structuredContent?.windows;
-    if (result.isError || !Array.isArray(windows)) return false;
-    const matches = windows.filter((w) => w?.pid === this.pid && w.title === this.title);
-    const id = matches[0]?.window_id;
-    if (
-      matches.length !== 1 ||
-      !Number.isSafeInteger(id) ||
-      matches[0].is_on_screen === false ||
-      matches[0].on_current_space === false ||
-      (args.window_id !== undefined && args.window_id !== id)
-    )
-      return false;
-    this.windowId ??= id;
-    if (this.windowId !== id) return false;
-    args.window_id = id;
-    return true;
-  }
-
   accepts(window: WindowIdentity | undefined) {
     return (
       window?.pid === this.pid && window?.windowId === this.windowId && window?.title === this.title
     );
   }
+}
+
+// A pinned title must be unique. Otherwise the observed ID disambiguates equal titles.
+export function bindWindow(
+  result: McpToolResult,
+  args: Args,
+  lock: WindowLock | undefined,
+  observed: WindowIdentity | undefined,
+  input: boolean,
+) {
+  const windows = result.structuredContent?.windows;
+  if (result.isError || !Array.isArray(windows)) return false;
+  const pid = lock ? args.pid : observed?.pid;
+  const title = lock?.title ?? observed?.title;
+  const matches = windows.filter(
+    (w) => w?.pid === pid && w.title === title && (lock || w.window_id === observed?.windowId),
+  );
+  const row = matches[0];
+  if (!row || row.is_on_screen === false || row.on_current_space === false) return false;
+  if (!lock) return true;
+  const id = row.window_id;
+  if (
+    matches.length !== 1 ||
+    !Number.isSafeInteger(id) ||
+    (args.window_id !== undefined && args.window_id !== id)
+  )
+    return false;
+  lock.windowId ??= id;
+  if (lock.windowId !== id || (input && !lock.accepts(observed))) return false;
+  args.window_id = id;
+  return true;
 }
 
 export function isNativeClick(name: string) {
@@ -194,15 +188,12 @@ export async function desktopState(signal: AbortSignal) {
       ],
       { signal, timeout: 1500, maxBuffer: 1024 },
     );
-    const [pid, keys, age] = stdout.trim().split(/\s+/).map(Number);
+    const [pid = NaN, keys = NaN, age = NaN] = stdout.trim().split(/\s+/).map(Number);
     if (
-      pid &&
       Number.isSafeInteger(pid) &&
       pid > 0 &&
-      keys !== undefined &&
       Number.isSafeInteger(keys) &&
       keys >= 0 &&
-      age !== undefined &&
       Number.isFinite(age) &&
       age >= 0
     )
@@ -212,13 +203,38 @@ export async function desktopState(signal: AbortSignal) {
   }
 }
 
-export function driverInterrupted(result: McpToolResult) {
+export const pausedInput = {
+  code: 'input_paused',
+  message:
+    'Input was not sent. Desktop control is paused or keyboard idle status could not be confirmed.',
+  recovery:
+    'Stop, report pending actions and wait for explicit handback. Read the target again before acting. Do not automatically retry.',
+};
+
+export function interruption(result: McpToolResult, changed: boolean) {
   const state = result.structuredContent;
-  if (state?.self_activation_suppressed === false || state?.code === 'user_takeover') return true;
+  if (state?.code === 'input_paused') return pausedInput;
   const index = state?.failed_step;
-  return (
-    typeof index === 'number' &&
-    Array.isArray(state?.steps) &&
-    record(state.steps[index])?.code === 'user_takeover'
-  );
+  const step =
+    typeof index === 'number' && Array.isArray(state?.steps)
+      ? record(state.steps[index])
+      : undefined;
+  const activated = state?.self_activation_suppressed === false;
+  if (!changed && !activated && state?.code !== 'user_takeover' && step?.code !== 'user_takeover')
+    return;
+  const message =
+    step?.code === 'user_takeover' && typeof index === 'number'
+      ? `Desktop input paused at step ${index + 1}. Verify earlier effects before continuing.`
+      : activated
+        ? 'Desktop input paused. Cua Driver reported self_activation_suppressed=false. The app may have taken focus.'
+        : 'Desktop input paused. Control changed or could not be verified. The action may already have taken effect.';
+  return {
+    code: 'input_interrupted',
+    message,
+    ...(typeof step?.message === 'string'
+      ? { cause: { source: 'Cua Driver', message: step.message.slice(0, 1024) } }
+      : {}),
+    recovery:
+      'Report completed and uncertain steps. Wait for explicit handback, then inspect the target and receipt before any further input. Never replay the batch.',
+  };
 }

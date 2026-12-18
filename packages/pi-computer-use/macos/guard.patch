@@ -1,5 +1,5 @@
 diff --git a/crates/cua-driver-core/src/batch_tools.rs b/crates/cua-driver-core/src/batch_tools.rs
-index 74574ca..2720299 100644
+index 74574ca..3fd46b8 100644
 --- a/crates/cua-driver-core/src/batch_tools.rs
 +++ b/crates/cua-driver-core/src/batch_tools.rs
 @@ -25,6 +25,9 @@ use crate::{
@@ -12,14 +12,13 @@ index 74574ca..2720299 100644
 
  use locate::{Check, ElementSpec, Locator, Window, WindowSpec};
 
-@@ -617,6 +620,14 @@ impl Plan {
+@@ -617,6 +620,13 @@ impl Plan {
      }
 
      async fn run(self, registry: &ToolRegistry) -> ToolResult {
 +        #[cfg(target_os = "macos")]
-+        if self.steps.len() > 1 {
-+            return takeover::scoped(self.execute_plan(registry)).await;
-+        }
++        return takeover::scoped(self.execute_plan(registry)).await;
++        #[cfg(not(target_os = "macos"))]
 +        self.execute_plan(registry).await
 +    }
 +
@@ -27,7 +26,7 @@ index 74574ca..2720299 100644
          let total = self.steps.len();
          let started = Instant::now();
          let mut locator = Locator::new(
-@@ -985,12 +996,29 @@ async fn run_step(
+@@ -985,12 +995,29 @@ async fn run_step(
              *last_window = Some(window);
          }
 
@@ -57,7 +56,7 @@ index 74574ca..2720299 100644
                  result = registry.invoke("invoke_menu", menu_args.clone()).await;
                  attempt = StepAttempt::MenuRoute {
                      args: menu_args,
-@@ -1001,6 +1029,7 @@ async fn run_step(
+@@ -1001,6 +1028,7 @@ async fn run_step(
          if result.is_error == Some(true) && matches!(attempt, StepAttempt::Original) {
              if let Some((retry, note)) = refind_stale_target(locator, &args, &result).await {
                  report["refound"] = json!(note);
@@ -65,7 +64,7 @@ index 74574ca..2720299 100644
                  result = registry.invoke(tool, retry.clone()).await;
                  attempt = StepAttempt::Refound { args: retry, note };
              }
-@@ -1017,6 +1046,7 @@ async fn run_step(
+@@ -1017,6 +1045,7 @@ async fn run_step(
              // menu route, not the original arguments.
              let mut retry = attempt.current_args(&args).clone();
              retry["delivery_mode"] = json!("foreground");
@@ -75,15 +74,16 @@ index 74574ca..2720299 100644
              fell_back = true;
 diff --git a/crates/cua-driver-core/src/batch_tools/hardware.rs b/crates/cua-driver-core/src/batch_tools/hardware.rs
 new file mode 100644
-index 0000000..38f0346
+index 0000000..04f2562
 --- /dev/null
 +++ b/crates/cua-driver-core/src/batch_tools/hardware.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,103 @@
 +// SPDX-License-Identifier: MIT
 +//! Capture counts, not the user's key codes. The counter remains changed
 +//! even if the user finished typing during a wait or a previous step.
 +#[link(name = "ApplicationServices", kind = "framework")]
 +extern "C" {
++    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 +    fn CGEventSourceCounterForEventType(state: i32, event_type: u32) -> u32;
 +}
 +
@@ -103,6 +103,50 @@ index 0000000..38f0346
 +            .map(|kind| unsafe { CGEventSourceCounterForEventType(HID_SYSTEM_STATE, kind) }),
 +        psn,
 +    )
++}
++
++use crate::protocol::ToolResult;
++
++// Sample at the dispatch boundary, after admission and any wait for the desktop lane.
++// A batch already checks its own baseline before each action and retry.
++pub(crate) async fn guard(
++    name: &str,
++    action: impl std::future::Future<Output = ToolResult>,
++) -> ToolResult {
++    if watching() {
++        return action.await;
++    }
++    let (events, front) = counts();
++    if front == [0, 0]
++        || ![10, 11, 12].into_iter().all(|kind| {
++            let age = unsafe { CGEventSourceSecondsSinceLastEventType(1, kind) };
++            age.is_finite() && age >= 3.0
++        })
++    {
++        return ToolResult::error("Desktop input paused before dispatch.")
++            .with_structured(serde_json::json!({"code":"input_paused","status":"refused"}));
++    }
++    let result = action.await;
++    let (after, current) = counts();
++    if events[3..] != after[3..]
++        || current == [0, 0]
++        || (name != "bring_to_front" && current != front)
++    {
++        if let Some(state) = &result.structured_content {
++            if state.get("failed_step").is_some()
++                && state["steps"][state["failed_step"].as_u64().unwrap_or_default() as usize]
++                    ["code"]
++                    == "user_takeover"
++            {
++                return result;
++            }
++        }
++        return ToolResult::error(
++            "Desktop input interrupted. Verify the outcome before continuing.",
++        )
++        .with_structured(serde_json::json!({"code":"user_takeover","status":"unknown"}));
++    }
++    result
 +}
 +
 +type Check = Box<dyn FnOnce() -> bool + Send>;
@@ -137,6 +181,34 @@ index 0000000..38f0346
 +    }
 +    changed()
 +}
+diff --git a/crates/cua-driver-core/src/tool.rs b/crates/cua-driver-core/src/tool.rs
+index 92dc35b..44b6c66 100644
+--- a/crates/cua-driver-core/src/tool.rs
++++ b/crates/cua-driver-core/src/tool.rs
+@@ -2735,6 +2735,23 @@ impl ToolRegistry {
+         }
+         crate::tool_activity::note_tool_activity();
+         let invoke = tool.invoke(args.clone());
++        #[cfg(target_os = "macos")]
++        let invoke = async {
++            if is_physical_desktop_action(resolved_name)
++                || matches!(
++                    resolved_name,
++                    "launch_app"
++                        | "run_steps"
++                        | "run_script"
++                        | "replay_trajectory"
++                        | "escalate_session"
++                )
++            {
++                crate::batch_tools::takeover::guard(resolved_name, invoke).await
++            } else {
++                invoke.await
++            }
++        };
+         let mut result =
+             crate::recording::scope_dispatch_click_capture(pending_turn.as_ref(), async {
+                 match (&input_admission.desktop, lane_refusal) {
 diff --git a/crates/platform-macos/src/ax/snapshot.rs b/crates/platform-macos/src/ax/snapshot.rs
 index 997c852..b85b434 100644
 --- a/crates/platform-macos/src/ax/snapshot.rs

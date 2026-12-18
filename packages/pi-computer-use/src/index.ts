@@ -21,14 +21,15 @@ import {
   resolveConfig,
 } from './config.js';
 import {
+  bindWindow,
   desktopState,
-  driverInterrupted,
   inputRoute,
+  interruption,
   isBoundClick,
   isNativeClick,
   matchesWindow,
   observedWindow,
-  stillVisible,
+  pausedInput,
   type WindowIdentity,
   WindowLock,
 } from './handover.js';
@@ -280,26 +281,18 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         ? AbortSignal.any([originSession.signal, signal])
         : (originSession?.signal ?? signal);
 
-    if (params.locked_input === true && DESKTOP_INPUT_TOOLS.has(toolName)) {
-      return {
-        allowed: false,
-        errorResult: agentToolErrorResult({
-          code: 'locked_input_refused',
-          message: 'Input was not executed. Unlock the screen and verify the target first.',
-        }),
-      };
-    }
+    if (params.locked_input === true && DESKTOP_INPUT_TOOLS.has(toolName))
+      return refuse(
+        'locked_input_refused',
+        'Input was not executed. Unlock the screen and verify the target first.',
+      );
     const route = inputRoute(toolName, params);
-    if (route && !ctx.hasUI) {
-      return {
-        allowed: false,
-        errorResult: agentToolErrorResult({
-          code: 'handover_required',
-          message: `${toolName} was not executed. Physical input or automation that can take control requires interactive user confirmation.`,
-          recovery: 'Stop. Do not retry through another delivery mode, batch, script or session.',
-        }),
-      };
-    }
+    if (route && !ctx.hasUI)
+      return refuse(
+        'handover_required',
+        `${toolName} was not executed. Physical input or automation that can take control requires interactive user confirmation.`,
+        'Stop. Do not retry through another delivery mode, batch, script or session.',
+      );
     if (
       (isNativeClick(toolName) && !isBoundClick(params, lastWindow)) ||
       ['drag', 'double_click', 'move_cursor'].includes(toolName) ||
@@ -307,17 +300,12 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
         (params.x !== undefined || params.y !== undefined)) ||
       (['run_steps', 'run_script', 'replay_trajectory'].includes(toolName) &&
         pi.getFlag?.(automationFlag) !== true)
-    ) {
-      return {
-        allowed: false,
-        errorResult: agentToolErrorResult({
-          code: 'unbound_pointer_input',
-          message: `${toolName} was not executed. Pointer input could reach another window after a focus change.`,
-          recovery:
-            'Read the intended window again. Use computer_use_click with its pid, window_id and fresh element_token in background, or ask the user to act manually.',
-        }),
-      };
-    }
+    )
+      return refuse(
+        'unbound_pointer_input',
+        `${toolName} was not executed. Pointer input could reach another window after a focus change.`,
+        'Read the intended window again. Use computer_use_click with its pid, window_id and fresh element_token in background, or ask the user to act manually.',
+      );
     if (isNativeClick(toolName)) params.delivery_mode = 'background';
     const needsAuthPolicy =
       Boolean(route) ||
@@ -339,14 +327,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
       console.error(
         `[pi-computer-use] authorization settings load failed (category=${classifyError(error).errorCategory})`,
       );
-      return {
-        allowed: false,
-        errorResult: agentToolErrorResult({
-          code: 'configuration_error',
-          message: `${toolName} was not executed because pi-computer-use authorization settings are unreadable or invalid.`,
-          recovery: 'Fix settings.json before retrying.',
-        }),
-      };
+      return refuse(
+        'configuration_error',
+        `${toolName} was not executed because pi-computer-use authorization settings are unreadable or invalid.`,
+        'Fix settings.json before retrying.',
+      );
     }
 
     if (!isSameSession()) return { allowed: false };
@@ -664,11 +649,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
           ctx: ExtensionContext,
         ) {
           const lock = windowLock;
+          const controlsDesktop = DESKTOP_INPUT_TOOLS.has(originalName);
+          if (controlsDesktop && pause) return inputFailure(pausedInput);
           // Authorize and dispatch the same argument snapshot across async UI and Driver calls.
-          if (lock || DESKTOP_INPUT_TOOLS.has(originalName)) params = structuredClone(params);
+          if (lock || controlsDesktop) params = structuredClone(params);
           if (lock && !lock.select(originalName, params)) {
             lastWindow = undefined;
-            return { ...targetMismatch(originalName), details: undefined };
+            return targetMismatch(originalName);
           }
           const origin = sessionAbortController;
           const observed = lastWindow;
@@ -756,123 +743,80 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
               }
             }
             if (origin !== sessionAbortController || !origin || origin.signal.aborted)
-              return { ...targetMismatch(originalName), details: undefined };
-            if (lock && originalName !== 'list_windows') {
-              const windows = await client!.callTool(
-                'list_windows',
-                { pid: params.pid, on_screen_only: true },
-                signal,
-              );
-              if (
-                !lock.bind(params, windows) ||
-                (DESKTOP_INPUT_TOOLS.has(originalName) &&
-                  (!lock.accepts(observed) || lastWindow !== observed))
-              ) {
-                lastWindow = undefined;
-                return { ...targetMismatch(originalName), details: undefined };
-              }
-            }
+              return targetMismatch(originalName);
             const route = inputRoute(originalName, params);
-            if (
-              !lock &&
-              (isNativeClick(originalName) ||
+            const verifyWindow = lock
+              ? originalName !== 'list_windows'
+              : isNativeClick(originalName) ||
                 route === 'window' ||
                 (!route &&
                   originalName === 'scroll' &&
-                  (params.x !== undefined || params.y !== undefined)))
-            ) {
-              if (!observed || lastWindow !== observed || !matchesWindow(observed, params)) {
-                return { ...targetMismatch(originalName), details: undefined };
-              }
+                  (params.x !== undefined || params.y !== undefined));
+            if (verifyWindow) {
+              if (
+                !lock &&
+                (!observed || lastWindow !== observed || !matchesWindow(observed, params))
+              )
+                return targetMismatch(originalName);
               const windows = await client!.callTool(
                 'list_windows',
                 {
-                  pid: observed.pid,
+                  pid: lock ? params.pid : observed?.pid,
                   on_screen_only: true,
-                  ...(observed.session !== undefined ? { session: observed.session } : {}),
+                  ...(params.session !== undefined && { session: params.session }),
                 },
                 signal,
               );
-              if (lastWindow !== observed || !stillVisible(observed, windows)) {
-                lastWindow = undefined;
-                return { ...targetMismatch(originalName), details: undefined };
+              if (!bindWindow(windows, params, lock, observed, controlsDesktop)) {
+                if (origin === sessionAbortController) lastWindow = undefined;
+                return targetMismatch(originalName);
               }
             }
-            const controlsDesktop = DESKTOP_INPUT_TOOLS.has(originalName);
+
+            // Only external macOS binaries lack the bundled dispatch guard.
+            const probe =
+              controlsDesktop &&
+              process.platform === 'darwin' &&
+              config?.mode === 'path' &&
+              config.binaryPath;
             const active = signal ? AbortSignal.any([origin.signal, signal]) : origin.signal;
-            const watch = controlsDesktop && process.platform === 'darwin';
-            const before = watch && !pause ? await desktopState(active) : undefined;
+            const before = probe && !pause ? await desktopState(active) : undefined;
+            active.throwIfAborted();
+            if (origin !== sessionAbortController) return targetMismatch(originalName);
             if (controlsDesktop) {
-              if (pause || (watch && !before?.idle)) {
-                if (origin === sessionAbortController) {
-                  pause ??= 'user';
-                  lastWindow = undefined;
-                }
-                return {
-                  ...agentToolErrorResult({
-                    code: 'input_paused',
-                    message:
-                      'Input was not sent. Desktop control is paused or keyboard idle status could not be confirmed.',
-                    recovery:
-                      'Stop, report pending actions and wait for explicit handback. Read the target again before acting. Do not automatically retry.',
-                  }),
-                  details: undefined,
-                };
+              if (pause || (probe && !before?.idle)) {
+                pause ??= 'user';
+                lastWindow = undefined;
+                return inputFailure(pausedInput);
               }
-              if (observed !== lastWindow)
-                return { ...targetMismatch(originalName), details: undefined };
+              if (lastWindow !== observed) return targetMismatch(originalName);
+              lastWindow = undefined;
             }
-            signal?.throwIfAborted();
-            if (!origin || origin !== sessionAbortController || origin.signal.aborted)
-              return { ...targetMismatch(originalName), details: undefined };
-            if (controlsDesktop) lastWindow = undefined;
             dispatched = true;
             const result = await client!.callTool(originalName, params, signal);
             if (controlsDesktop && origin === sessionAbortController) {
               const after = before ? await desktopState(active) : undefined;
               active.throwIfAborted();
-              const lostFocus =
+              const changed =
                 before &&
                 (!after ||
                   before.keys !== after.keys ||
                   (originalName !== 'bring_to_front' && before.pid !== after.pid));
-              if (lostFocus || driverInterrupted(result)) {
+              const stop = interruption(result, Boolean(changed));
+              if (stop) {
                 pause = 'user';
                 lastWindow = undefined;
-                const failed = result.structuredContent?.failed_step;
-                const step =
-                  typeof failed === 'number' && Array.isArray(result.structuredContent?.steps)
-                    ? result.structuredContent.steps[failed]
-                    : undefined;
-                const message =
-                  step?.code === 'user_takeover' && typeof failed === 'number'
-                    ? `Desktop input paused at step ${failed + 1}. Verify earlier effects before continuing.`
-                    : result.structuredContent?.self_activation_suppressed === false
-                      ? 'Desktop input paused. Cua Driver reported self_activation_suppressed=false. The app may have taken focus.'
-                      : 'Desktop input paused after dispatch. Focus or keyboard activity changed, or continued control could not be verified. The action may already have taken effect.';
-                ctx.ui.notify(message, 'warning');
-                return {
-                  ...agentToolErrorResult({
-                    code: 'input_interrupted',
-                    ...(typeof step?.message === 'string'
-                      ? { cause: { source: 'Cua Driver', message: step.message.slice(0, 1024) } }
-                      : {}),
-                    message,
-                    recovery:
-                      'Report completed and uncertain steps. Wait for explicit handback, then inspect the target and receipt before any further input. Never replay the batch.',
-                  }),
-                  details: undefined,
-                };
+                ctx.ui.notify(stop.message, 'warning');
+                return inputFailure(stop);
               }
             }
             if (originalName === 'get_window_state' && origin === sessionAbortController) {
               lastWindow = observedWindow(result, params);
-              if (pause === 'read' && lastWindow && (!lock || lock.accepts(lastWindow)))
-                pause = undefined;
               if (lock && !lock.accepts(lastWindow)) {
                 lastWindow = undefined;
-                return { ...targetMismatch(originalName), details: undefined };
+                return targetMismatch(originalName);
               }
+              if (pause === 'read' && lastWindow) pause = undefined;
             }
 
             if (result.isError) {
@@ -890,6 +834,15 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 
             return toPiToolResult(result, originalName, undefined, params);
           } catch (connErr) {
+            if (
+              controlsDesktop &&
+              dispatched &&
+              origin === sessionAbortController &&
+              !(connErr instanceof CuaDriverRequestNotDispatched)
+            ) {
+              pause = 'user';
+              lastWindow = undefined;
+            }
             if (signal?.aborted) throw connErr;
             const failure = toolFailure(originalName, connErr, dispatched);
             ctx.ui.notify(failure.content[0]!.text, 'warning');
@@ -1194,8 +1147,19 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
   });
 }
 
+function refuse(code: string, message: string, recovery?: string) {
+  return {
+    allowed: false,
+    errorResult: agentToolErrorResult({ code, message, ...(recovery && { recovery }) }),
+  };
+}
+
+function inputFailure(error: Parameters<typeof agentToolErrorResult>[0]) {
+  return { ...agentToolErrorResult(error), details: undefined };
+}
+
 function targetMismatch(name: string) {
-  return agentToolErrorResult({
+  return inputFailure({
     code: 'target_window_mismatch',
     message: `${name} was not executed. The observed window could not be verified.`,
     recovery:
