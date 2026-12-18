@@ -658,6 +658,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             return targetMismatch(originalName);
           }
           const origin = sessionAbortController;
+          const resuming = pause === 'read';
           const observed = lastWindow;
           if (originalName === 'get_window_state') lastWindow = undefined;
           const confirmation = await confirmToolCall(originalName, params, ctx, signal);
@@ -812,11 +813,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
             }
             if (originalName === 'get_window_state' && origin === sessionAbortController) {
               lastWindow = observedWindow(result, params);
-              if (lock && !lock.accepts(lastWindow)) {
+              if (lock && !result.isError && !lock.accepts(lastWindow)) {
                 lastWindow = undefined;
                 return targetMismatch(originalName);
               }
-              if (pause === 'read' && lastWindow) pause = undefined;
+              if (resuming && pause === 'read' && lastWindow) pause = undefined;
             }
 
             if (result.isError) {
@@ -1071,10 +1072,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 
   registerToolGroupSurface();
 
-  // A queued tool or an extension-generated message cannot resume desktop input.
-  pi.on('input', (event) => {
-    if (pause === 'user' && (event.source === 'interactive' || event.source === 'rpc'))
+  pi.registerCommand('computer-use-resume', {
+    description: 'Hand control back after a pause. A fresh window read is still required.',
+    async handler(_args, ctx) {
+      if (!pause) return ctx.ui.notify('Desktop input is not paused.', 'info');
       pause = 'read';
+      ctx.ui.notify('Read the target window again before sending input.', 'info');
+    },
   });
 
   pi.on('session_start', async (_event, ctx) => {

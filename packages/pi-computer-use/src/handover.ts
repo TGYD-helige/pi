@@ -208,7 +208,7 @@ export const pausedInput = {
   message:
     'Input was not sent. Desktop control is paused or keyboard idle status could not be confirmed.',
   recovery:
-    'Stop, report pending actions and wait for explicit handback. Read the target again before acting. Do not automatically retry.',
+    'Stop, report pending actions and wait for the user to run /computer-use-resume. Read the target again before acting. Do not automatically retry.',
 };
 
 export function interruption(result: McpToolResult, changed: boolean) {
@@ -224,7 +224,7 @@ export function interruption(result: McpToolResult, changed: boolean) {
     return;
   const message =
     step?.code === 'user_takeover' && typeof index === 'number'
-      ? `Desktop input paused at step ${index + 1}. Verify earlier effects before continuing.`
+      ? `Desktop input paused at step ${index + 1}. Driver reported ${index} successful steps before the interruption. Verify their effects.`
       : activated
         ? 'Desktop input paused. Cua Driver reported self_activation_suppressed=false. The app may have taken focus.'
         : 'Desktop input paused. Control changed or could not be verified. The action may already have taken effect.';
@@ -235,6 +235,6 @@ export function interruption(result: McpToolResult, changed: boolean) {
       ? { cause: { source: 'Cua Driver', message: step.message.slice(0, 1024) } }
       : {}),
     recovery:
-      'Report completed and uncertain steps. Wait for explicit handback, then inspect the target and receipt before any further input. Never replay the batch.',
+      'Report completed and uncertain steps. Wait for the user to run /computer-use-resume, then inspect the target and receipt before any further input. Never replay the batch.',
   };
 }

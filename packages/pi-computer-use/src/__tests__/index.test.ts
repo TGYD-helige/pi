@@ -2604,7 +2604,15 @@ describe('computerUseExtension', () => {
     for (const handle of handlers.input ?? []) await handle({ source: 'extension' }, mockCtx);
     await run('get_window_state');
     expect(await run('type_text', { text: 'queued' })).toMatchObject({ isError: true });
-    for (const handle of handlers.input ?? []) await handle({ source: 'interactive' }, mockCtx);
+    for (const source of ['interactive', 'rpc']) {
+      for (const handle of handlers.input ?? [])
+        await handle({ source, text: 'Did it submit?' }, mockCtx);
+      await run('get_window_state');
+      expect(await run('type_text', { text: 'queued' })).toMatchObject({ isError: true });
+    }
+    const earlierRead = run('get_window_state');
+    await commands.get('computer-use-resume')!.handler('', mockCtx);
+    await earlierRead;
     expect(await run('type_text', { text: 'queued' })).toMatchObject({ isError: true });
     await run('get_window_state');
     expect(await run('press_key', { locked_input: true })).toMatchObject({ isError: true });
@@ -2682,7 +2690,7 @@ describe('computerUseExtension', () => {
       structuredContent: {
         error: {
           code: 'input_interrupted',
-          message: expect.stringContaining('step 2'),
+          message: expect.stringContaining('step 2. Driver reported 1 successful'),
           cause: { message: 'Stopped' },
         },
       },
@@ -2797,9 +2805,12 @@ describe('computerUseExtension', () => {
       { pid: 7, window_id: 8, title: 'Order Form' },
       { pid: 7, window_id: 9, title: 'Other' },
     ];
+    let denied = true;
     const writes: unknown[] = [];
     mockCallTool = (name, args) => {
       if (name === 'list_windows') return { structuredContent: { windows } };
+      if (name === 'get_window_state' && denied)
+        return { isError: true, content: [{ type: 'text', text: 'ax_not_granted' }] };
       if (name === 'get_window_state')
         return { structuredContent: { ...args, window_title: 'Order Form', snapshot_id: 's1' } };
       if (name !== 'check_permissions') writes.push(args);
@@ -2811,6 +2822,8 @@ describe('computerUseExtension', () => {
         .execute('id', args, undefined, undefined, { ...mockCtx, hasUI: false });
     const target = { pid: 7, window_id: 8 };
     expect(await execute('click', target)).toMatchObject({ isError: true });
+    expect(JSON.stringify(await execute('get_window_state', target))).toContain('ax_not_granted');
+    denied = false;
     await execute('get_window_state', target);
     expect(await execute('click', { pid: 7, window_id: 9 })).toMatchObject({ isError: true });
     expect(

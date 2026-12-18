@@ -278,31 +278,61 @@ index 997c852..b85b434 100644
              identities: vec![],
          }
 diff --git a/crates/platform-macos/src/tools/click.rs b/crates/platform-macos/src/tools/click.rs
-index 43f24a4..c5d573f 100644
+index 43f24a4..5141650 100644
 --- a/crates/platform-macos/src/tools/click.rs
 +++ b/crates/platform-macos/src/tools/click.rs
-@@ -76,6 +76,9 @@ impl std::fmt::Display for ObservedIdentityChanged {
+@@ -75,7 +75,24 @@ impl std::fmt::Display for ObservedIdentityChanged {
+ }
  impl std::error::Error for ObservedIdentityChanged {}
 
++#[derive(Debug)]
++struct FocusChanged;
++impl std::fmt::Display for FocusChanged {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("Focus changed after observation. Click not sent.")
++    }
++}
++impl std::error::Error for FocusChanged {}
++
++fn focus_refusal() -> ToolResult {
++    ToolResult::error(FocusChanged.to_string())
++        .with_structured(serde_json::json!({"code":"user_takeover","status":"refused"}))
++}
++
  fn ensure_observed_identity(element: &crate::ax::snapshot::RetainedElement) -> anyhow::Result<()> {
 +    if element.focus_changed() {
-+        anyhow::bail!("user_takeover: focus changed before delivery");
++        anyhow::bail!(FocusChanged);
 +    }
      if !element.observed_identity_is_current() {
          anyhow::bail!(ObservedIdentityChanged);
      }
-@@ -768,6 +771,10 @@ impl ClickTool {
+@@ -768,6 +785,9 @@ impl ClickTool {
              Err(e) => return e,
          };
          let (element_index, window_id, element_guard) = resolved.into_parts(window_id_arg);
 +        if element_guard.as_ref().is_some_and(|e| e.focus_changed()) {
-+            return ToolResult::error("Focus changed after observation. Click not sent.")
-+                .with_structured(serde_json::json!({"code":"user_takeover","status":"refused"}));
++            return focus_refusal();
 +        }
          if capture_id.is_some() && element_guard.is_some() {
              return ToolResult::error(
                  "click.capture_id is valid only for the pixel x,y path, not element actions.",
-@@ -2033,17 +2040,24 @@ impl AxClickOutcome {
+@@ -1075,6 +1095,7 @@ impl ClickTool {
+                     ))
+                     .with_structured(serde_json::json!({ "path": "cgevent", "verified": false, "effect": "unverifiable" })),
+                     Ok(Err(e)) if e.downcast_ref::<SheetBlockedTarget>().is_some() => sheet_refusal(),
++                    Ok(Err(e)) if e.is::<FocusChanged>() => focus_refusal(),
+                     Ok(Err(e)) if e.downcast_ref::<ObservedIdentityChanged>().is_some() => identity_refusal(),
+                     Ok(Err(e)) => crate::security_prompt::tool_result(&e)
+                         .or_else(|| super::element_disabled_error(pid, wid, &e, foreground))
+@@ -1310,6 +1331,7 @@ impl ClickTool {
+                     ToolResult::text(msg).with_structured(structured)
+                 }
+                 Ok(Err(e)) if e.downcast_ref::<SheetBlockedTarget>().is_some() => sheet_refusal(),
++                Ok(Err(e)) if e.is::<FocusChanged>() => focus_refusal(),
+                 Ok(Err(e)) if e.downcast_ref::<ObservedIdentityChanged>().is_some() => {
+                     identity_refusal()
+                 }
+@@ -2033,17 +2055,24 @@ impl AxClickOutcome {
  /// window nothing is key, so the press flips the control but the document
  /// does not change. Browsers and Electron shells run page content in their own
  /// process and take no part in this.
@@ -331,7 +361,7 @@ index 43f24a4..c5d573f 100644
          && crate::input::skylight::activate_without_raise_with(pid, window_id, false)
      {
          std::thread::sleep(std::time::Duration::from_millis(80));
-@@ -2332,7 +2346,7 @@ fn perform_ax_click(
+@@ -2332,7 +2361,7 @@ fn perform_ax_click(
          .then(|| unsafe { window_before_open(element) })
          .flatten();
      if !foreground {
@@ -340,7 +370,7 @@ index 43f24a4..c5d573f 100644
      }
      let page = (watch_page && !foreground && ax_action == "AXPress")
          .then(|| unsafe { crate::ax::web_effect::PageProbe::before_press(pid, element) })
-@@ -3017,16 +3031,35 @@ mod tests {
+@@ -3017,16 +3046,35 @@ mod tests {
      /// consumers branch on this enum being present.
      #[test]
      fn background_press_needs_the_key_window_only_in_a_native_background_app() {
