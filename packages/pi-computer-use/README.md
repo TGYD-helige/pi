@@ -27,7 +27,7 @@ The `cursor` group exposes six motion styles through `set_agent_cursor_motion`: 
 bun add @amaster.ai/pi-computer-use
 ```
 
-The package selects one signed/precompiled platform runtime through npm `optionalDependencies`. Installation downloads the matching Driver package from npm, with no separate Driver installation required. Offline mirrors must include `@amaster.ai/pi-computer-use` and the matching `@amaster.ai/pi-computer-use-cua-driver-*` package. Optional Perception artifacts are downloaded directly from Cua only when needed; they are not npm dependencies.
+The package selects one precompiled platform runtime through npm `optionalDependencies`. Installation downloads the matching Driver package from npm, with no separate Driver installation required. Offline mirrors must include `@amaster.ai/pi-computer-use` and the matching `@amaster.ai/pi-computer-use-cua-driver-*` package. Optional Perception artifacts are downloaded directly from Cua only when needed; they are not npm dependencies.
 
 Upgrading from Cua Driver 0.9 is a deliberate public-tool migration: upstream removed `set_agent_cursor_style` and replaced it with `set_agent_cursor_theme`. The new tool selects an installed `theme_id`; the old custom color/image parameters have no 0.28 equivalent.
 
@@ -84,18 +84,13 @@ To constrain native input further, pass `--computer-use-window '1234:Exact title
 
 The check and Driver dispatch are separate operations. A window title cannot distinguish same-title tabs within one browser window. Use an isolated browser profile for desktop tests. The flag does not constrain shell commands or other extensions.
 
-### Optional macOS Driver build for takeover testing
+### macOS installation and input
 
-The bundled Driver remains the upstream release. For a dedicated Mac test profile, the included [Driver patch](macos/guard.patch) checks the front process against a retained element's observation, skips AppKit key-window priming for ordinary AX buttons and checks for takeover between batch actions and retries. It compares hardware event counts and the front process, plus readable editor state after window-targeted key presses. An interrupted step returns `user_takeover`. A single action already in flight can still finish. A switch away and back between samples or an edit in an unreadable control may go undetected.
+The macOS platform package includes a prebuilt universal Cua Driver with takeover checks between batch actions and retries. Pi starts it in embedded mode. On upgrade, grant Accessibility and Screen Recording to the host running Pi if prompted. Earlier grants to the standalone CuaDriver app may not cover that host. No local compilation or custom path is required.
 
-From the installed package directory on macOS with Git, Xcode command line tools and stable Rust via rustup, run the following in a fresh directory for the source and output. The script extracts pinned Git trees, applies the patch in a temporary directory and builds a local debug binary. It leaves the upstream app and Pi settings untouched.
+The Driver checks the front process against the observed element and skips key-window priming for ordinary AX buttons. During batches it compares hardware event counts, the front process and readable editor state after window-targeted key presses. A single action in flight can still finish. A transient switch between samples or changes to an unreadable control may go undetected.
 
-```sh
-git clone --depth 1 --filter=blob:none --no-checkout --branch cua-driver-rs-v0.65.0 https://github.com/trycua/cua.git /tmp/cua-source-example
-bash macos/build.sh /tmp/cua-source-example "$HOME/cua-guarded"
-```
-
-Keep the matching macOS platform package installed for tool discovery. In the test profile's `settings.json`, set `"pi-computer-use": {"mode":"path","binaryPath":"/absolute/path/to/cua-guarded/cua-driver"}` and restart Pi. The local build may need separate macOS permissions. Remove those two settings to return to the bundled runtime. The same confirmation and window restrictions apply to both builds.
+Use `press_key` for key events. An input method can compose those keys into different text. For literal text use `set_value` for whole fields or `type_text` for insertion, then verify the resulting value.
 
 ### Tool groups
 
@@ -218,10 +213,7 @@ Linux and Windows discover tools at session startup when using a custom `binaryP
 
 Driver startup, reconnect, and the first permission probe are session-owned. Cancelling a tool stops only that caller's wait or MCP request; session shutdown aborts the shared work. macOS and Linux use a transient pipe-backed cleanup process in a separate process group. After an abrupt host exit it stops the owned daemon and removes its socket.
 
-- **Bundled macOS:** launches the signed `CuaDriver.app` through LaunchServices,
-  so Accessibility and Screen Recording grants belong to `com.trycua.driver`.
-- **Custom macOS binary:** uses Cua Driver embedded mode and inherits the host
-  application's TCC responsibility chain.
+- **macOS** uses Cua Driver embedded mode under the host application's permissions for both bundled and custom binaries.
 - **Linux/Windows:** starts an extension-owned daemon in the interactive user
   session and tears it down on session shutdown.
 

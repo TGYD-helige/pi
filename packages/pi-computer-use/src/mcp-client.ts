@@ -285,8 +285,9 @@ export async function waitForDaemonStatus(
 }
 
 export interface DriverLayout {
-  binaryPath: string;
+  /** @deprecated Embedded macOS drivers have no application bundle. Use binaryPath. */
   appPath?: string;
+  binaryPath: string;
   embedded: boolean;
 }
 
@@ -303,18 +304,9 @@ export function resolveDriverLayout(
   const binDir = rootDir
     ? path.join(rootDir, 'bin', resolveBundledTarget(platform, arch))
     : path.join(resolveDriverPackageRoot(platform, arch), 'bin');
-  if (platform === 'darwin') {
-    const appPath = path.join(binDir, 'CuaDriver.app');
-    return {
-      appPath,
-      binaryPath: path.join(appPath, 'Contents', 'MacOS', 'cua-driver'),
-      embedded: false,
-    };
-  }
-
   return {
     binaryPath: path.join(binDir, platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'),
-    embedded: false,
+    embedded: platform === 'darwin',
   };
 }
 
@@ -761,7 +753,7 @@ export class CuaDriverClient {
       idleSeconds > 0 &&
       idleSeconds !== DRIVER_065_DEFAULT_IDLE_SECONDS
     ) {
-      const binDir = path.dirname(layout.appPath ?? layout.binaryPath);
+      const binDir = path.dirname(layout.binaryPath);
       if (await isDriver065(binDir, signal)) {
         endpoint.sessionObservationIdleSeconds = idleSeconds;
       }
@@ -793,7 +785,7 @@ export class CuaDriverClient {
   }
 
   private async startDaemon(endpoint: DaemonEndpoint, signal: AbortSignal): Promise<void> {
-    const { layout, socket, env } = endpoint;
+    const { layout, socket } = endpoint;
     if (process.platform !== 'win32') {
       // Keep the lease outside the owner's process group. Owner death closes its stdin pipe.
       const lease = spawn(
@@ -828,27 +820,6 @@ export class CuaDriverClient {
       });
     }
 
-    if (process.platform === 'darwin' && layout.appPath && !layout.embedded) {
-      const launcher = spawn(
-        '/usr/bin/open',
-        [
-          '-n',
-          '-g',
-          layout.appPath,
-          ...Object.entries(env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-          '--args',
-          'serve',
-          '--socket',
-          socket,
-          '--no-overlay',
-        ],
-        { stdio: 'ignore' },
-      );
-      await this.waitForLauncher(launcher, signal);
-      await this.waitForSocket(socket, signal);
-      return;
-    }
-
     const args = [
       'serve',
       ...(layout.embedded ? ['--embedded'] : []),
@@ -865,39 +836,6 @@ export class CuaDriverClient {
     if (process.platform === 'win32') {
       await waitForDaemonStatus(layout.binaryPath, socket, signal);
     }
-  }
-
-  private waitForLauncher(child: ChildProcess, signal?: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(
-        () =>
-          reject(new DOMException('Cua Driver LaunchServices startup timed out.', 'TimeoutError')),
-        DAEMON_START_TIMEOUT_MS,
-      );
-      const finish = (error?: Error) => {
-        clearTimeout(timeout);
-        signal?.removeEventListener('abort', onAbort);
-        error ? reject(error) : resolve();
-      };
-      const onAbort = () => {
-        child.kill();
-        finish(abortError(signal));
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      child.once('error', finish);
-      child.once('exit', (code) =>
-        code === 0 ? finish() : finish(new Error(`LaunchServices exited with code ${code ?? -1}.`)),
-      );
-    });
-  }
-
-  private async waitForSocket(socket: string, signal?: AbortSignal): Promise<void> {
-    const deadline = Date.now() + DAEMON_START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (existsSync(socket)) return;
-      await delay(50, signal);
-    }
-    throw new Error('Cua Driver daemon socket did not become ready.');
   }
 
   private waitForDaemonReady(

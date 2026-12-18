@@ -15,6 +15,30 @@ if (!artifact) throw new Error(`Unsupported Cua Driver target: ${target}`);
 
 const work = mkdtempSync(join(tmpdir(), `pi-cua-driver-${target}-`));
 try {
+  const staged = join(work, 'bin');
+  mkdirSync(staged);
+  if (target === 'darwin-universal') {
+    if (process.platform !== 'darwin') throw new Error('The universal Driver requires a macOS build host.');
+    const repo = join(work, 'source');
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, 'fetch', '--depth=1', 'https://github.com/trycua/cua.git', artifact.commit], { stdio: 'inherit' });
+    execFileSync('bash', [join(packageRoot, 'macos/build.sh'), repo, staged], { stdio: 'inherit' });
+  } else {
+    await unpackRelease(staged);
+  }
+  writeFileSync(join(staged, '.version'), release.tag + '\n');
+  if (target === hostDriverTarget) generateToolManifest(staged, target, release.version);
+  const packageBin = join(packageRoot, 'platforms', `cua-driver-${target}`, 'bin');
+  rmSync(packageBin, { recursive: true, force: true });
+  mkdirSync(packageBin, { recursive: true });
+
+  cpSync(staged, packageBin, { recursive: true });
+  process.stdout.write(packageBin + '\n');
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
+
+async function unpackRelease(packageBin) {
   const archive = join(work, artifact.asset);
   const response = await fetch(`https://github.com/trycua/cua/releases/download/${release.tag}/${artifact.asset}`);
   if (!response.ok) throw new Error(`Cua Driver download failed (${response.status}).`);
@@ -42,19 +66,8 @@ try {
   }
 
   const sourceRoot = join(unpacked, readdirSync(unpacked)[0]);
-  const packageBin = join(packageRoot, 'platforms', `cua-driver-${target}`, 'bin');
-  rmSync(packageBin, { recursive: true, force: true });
-  mkdirSync(packageBin, { recursive: true });
-
-  const entries = target === 'darwin-universal'
-    ? ['CuaDriver.app']
-    : target.startsWith('win32-')
-      ? ['cua-driver.exe', 'cua-driver-uia.exe', 'cua-cursor-theme.exe']
-      : ['cua-driver', 'cua-cursor-theme', 'wayland-helper'];
+  const entries = target.startsWith('win32-')
+    ? ['cua-driver.exe', 'cua-driver-uia.exe', 'cua-cursor-theme.exe']
+    : ['cua-driver', 'cua-cursor-theme', 'wayland-helper'];
   for (const entry of entries) cpSync(join(sourceRoot, entry), join(packageBin, basename(entry)), { recursive: true });
-  writeFileSync(join(packageBin, '.version'), `${release.tag}\n`);
-  if (target === hostDriverTarget) generateToolManifest(packageBin, target, release.version);
-  process.stdout.write(`${packageBin}\n`);
-} finally {
-  rmSync(work, { recursive: true, force: true });
 }

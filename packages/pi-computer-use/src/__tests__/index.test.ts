@@ -475,16 +475,9 @@ describe('computerUseExtension', () => {
       await start({ sessionIdleTimeoutSeconds: setting });
       await tools.get('computer_use_get_config')!.execute('id', {}, undefined, undefined, mockCtx);
 
-      const launch = vi
-        .mocked(spawn)
-        .mock.calls.findLast(([command]) => command === '/usr/bin/open');
-      expect(launch).toBeDefined();
-      const timeout = launch?.[1]?.find((arg) =>
-        arg.startsWith('CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS='),
-      );
-      expect(timeout).toBe(
-        expected === undefined ? undefined : `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS=${expected}`,
-      );
+      const launch = vi.mocked(spawn).mock.calls.findLast(([, args]) => args?.[0] === 'serve');
+      expect(launch?.[1]).toContain('--embedded');
+      expect(launch?.[2]?.env?.CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS).toBe(expected);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -605,18 +598,14 @@ describe('computerUseExtension', () => {
     try {
       await start();
       await tools.get('computer_use_get_config')!.execute('id', {}, undefined, undefined, mockCtx);
-      const launch = vi
-        .mocked(spawn)
-        .mock.calls.findLast(([command]) => command === '/usr/bin/open');
-      expect(launch?.[1]).toEqual(
-        expect.arrayContaining([
-          '--env',
-          'CUA_DRIVER_PERCEPTION_CATALOG=/reviewed/catalog.json',
-          '--env',
-          'CUA_DRIVER_RS_HOME=/isolated/driver-home',
-        ]),
-      );
+      const launch = vi.mocked(spawn).mock.calls.findLast(([, args]) => args?.[0] === 'serve');
+      expect(launch?.[2]?.env).toMatchObject({
+        CUA_DRIVER_EMBEDDED: '1',
+        CUA_DRIVER_PERCEPTION_CATALOG: '/reviewed/catalog.json',
+        CUA_DRIVER_RS_HOME: '/isolated/driver-home',
+      });
       expect(lastTransportOptions?.env).toMatchObject({
+        CUA_DRIVER_EMBEDDED: '1',
         CUA_DRIVER_PERCEPTION_CATALOG: '/reviewed/catalog.json',
         CUA_DRIVER_RS_HOME: '/isolated/driver-home',
       });

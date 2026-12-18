@@ -9,9 +9,7 @@ export const hostDriverTarget = process.platform === 'darwin'
   : `${process.platform}-${process.arch}`;
 
 export function generateToolManifest(packageBin, target, driverVersion) {
-  const binaryPath = target === 'darwin-universal'
-    ? join(packageBin, 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')
-    : join(packageBin, target.startsWith('win32-') ? 'cua-driver.exe' : 'cua-driver');
+  const binaryPath = join(packageBin, target.startsWith('win32-') ? 'cua-driver.exe' : 'cua-driver');
 
   // This metadata command works without a daemon or an interactive desktop.
   const { version, tools } = JSON.parse(execFileSync(binaryPath, ['dump-docs', '--type', 'mcp'], {

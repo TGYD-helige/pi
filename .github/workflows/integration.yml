@@ -108,7 +108,7 @@ jobs:
     name: Computer use driver and perception E2E (${{ matrix.target }})
     needs: detect-extension-matrix
     if: contains(needs.detect-extension-matrix.outputs.matrix, 'pi-computer-use') && !inputs.browser_session_only
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -144,7 +144,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxi6 libxtst6 libxext6 libwayland-client0 libxkbcommon0
-      - name: Fetch verified Cua Driver runtime
+      - name: Install macOS cross-compilation targets
+        if: runner.os == 'macOS'
+        run: rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
+      - name: Prepare pinned Cua Driver runtime
         run: node packages/pi-computer-use/scripts/fetch-driver.mjs ${{ matrix.target }}
         shell: bash
       - run: pnpm --filter @amaster.ai/pi-shared build
@@ -422,7 +425,7 @@ jobs:
       needs.detect-extension-matrix.outputs.has_extensions == 'true' &&
       vars.PI_INTEGRATION_SKIP_STAGE_C != 'true'
     runs-on: ${{ matrix.scenario == 'macos' && 'macos-15' || matrix.scenario == 'windows' && 'windows-2025' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.extension == 'pi-computer-use' && matrix.scenario == 'macos' && 60 || 15 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.detect-extension-matrix.outputs.matrix) }}
@@ -463,7 +466,10 @@ jobs:
           # does not, and its platform legs use the narrow build below.
           prebuild-better-sqlite3: ${{ matrix.extension != 'pi-computer-use' && 'true' || 'false' }}
 
-      - name: Fetch verified Cua Driver runtime
+      - name: Install macOS cross-compilation targets
+        if: matrix.extension == 'pi-computer-use' && runner.os == 'macOS'
+        run: rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
+      - name: Prepare pinned Cua Driver runtime
         if: matrix.extension == 'pi-computer-use'
         run: node packages/pi-computer-use/scripts/fetch-driver.mjs
 

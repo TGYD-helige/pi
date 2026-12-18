@@ -19,6 +19,7 @@ jobs:
   decide:
     runs-on: ubuntu-latest
     outputs:
+      driver_build: ${{ steps.check.outputs.driver_build }}
       missing: ${{ steps.check.outputs.missing }}
       package_version: ${{ steps.check.outputs.package_version }}
     steps:
@@ -29,6 +30,7 @@ jobs:
       - id: check
         run: |
           missing=false
+          driver_build="$(node .github/scripts/resolve-cua-driver-package-version.mjs --build-id)"
           driver_version="$(node -p "require('./packages/pi-computer-use/driver-release.json').version")"
           package_dir="packages/pi-computer-use/platforms/cua-driver-darwin-universal"
           package_name="$(node -p "require('./${package_dir}/package.json').name")"
@@ -41,6 +43,7 @@ jobs:
                 echo "${name}@${package_version} contains Cua Driver ${published_driver_version:-unknown}, expected ${driver_version}."
                 exit 1
               fi
+              [ "$(npm view "${name}@${package_version}" cuaDriverBuild)" = "$driver_build" ] || exit 1
               published_manifest="$(npm view "${name}@${package_version}" cuaDriverToolManifest)"
               if [ "$published_manifest" != 1 ]; then
                 echo "${name}@${package_version} does not declare tool manifest format 1."
@@ -52,8 +55,11 @@ jobs:
               missing=true
             fi
           done
-          echo "missing=${missing}" >> "$GITHUB_OUTPUT"
-          echo "package_version=${package_version}" >> "$GITHUB_OUTPUT"
+          {
+            echo "driver_build=${driver_build}"
+            echo "missing=${missing}"
+            echo "package_version=${package_version}"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     needs: decide
@@ -73,30 +79,32 @@ jobs:
           - target: win32-x64
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Fetch verified upstream runtime
+      - name: Install macOS cross-compilation targets
+        if: runner.os == 'macOS'
+        run: rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
+      - name: Prepare pinned runtime
         shell: bash
         run: node packages/pi-computer-use/scripts/fetch-driver.mjs ${{ matrix.target }}
       - name: Verify runtime
         shell: bash
         run: |
           dir="packages/pi-computer-use/platforms/cua-driver-${{ matrix.target }}"
+          driver_build="${{ needs.decide.outputs.driver_build }}"
           driver_version="$(node -p "require('./packages/pi-computer-use/driver-release.json').version")"
           package_version="${{ needs.decide.outputs.package_version }}"
-          npm pkg set version="$package_version" cuaDriverVersion="$driver_version" cuaDriverToolManifest=1 --prefix "$dir"
+          npm pkg set version="$package_version" cuaDriverVersion="$driver_version" cuaDriverToolManifest=1 cuaDriverBuild="$driver_build" --prefix "$dir"
           case "${{ matrix.target }}" in
             darwin-universal)
-              bin="$dir/bin/CuaDriver.app/Contents/MacOS/cua-driver"
-              codesign --verify --deep --strict "$dir/bin/CuaDriver.app"
-              lipo -archs "$bin" | grep -q arm64
-              lipo -archs "$bin" | grep -q x86_64
-              [ "$(plutil -extract CFBundleShortVersionString raw "$dir/bin/CuaDriver.app/Contents/Info.plist")" = "$driver_version" ]
-              [ "$(plutil -extract CFBundleVersion raw "$dir/bin/CuaDriver.app/Contents/Info.plist")" = "$driver_version" ]
+              bin="$dir/bin/cua-driver"
+              codesign --verify --all-architectures --strict "$bin"
+              lipo "$bin" -verify_arch arm64
+              lipo "$bin" -verify_arch x86_64
               ;;
             win32-*) bin="$dir/bin/cua-driver.exe" ;;
             *) bin="$dir/bin/cua-driver" ;;
@@ -104,6 +112,9 @@ jobs:
           "$bin" --version | grep -F "$driver_version"
           "$bin" list-tools | grep -F 'get_window_state:'
           archive="$(npm pack "$dir" --pack-destination "$RUNNER_TEMP")"
+          if [ "$RUNNER_OS" = macOS ]; then
+            tar -xzOf - package/bin/cua-driver < "$RUNNER_TEMP/$archive" | cmp - "$bin"
+          fi
           # Read from stdin so GNU tar does not interpret Windows drive letters as remote hosts.
           tar -xzOf - package/bin/tools.json < "$RUNNER_TEMP/$archive" | cmp - "$dir/bin/tools.json"
           tar -xzOf - package/bin/.version < "$RUNNER_TEMP/$archive" | cmp - "$dir/bin/.version"

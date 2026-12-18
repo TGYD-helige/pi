@@ -8,6 +8,6 @@
   "exports": { "./package.json": "./package.json" },
   "publishConfig": {
     "access": "public",
-    "executableFiles": ["./bin/CuaDriver.app/Contents/MacOS/cua-driver", "./bin/CuaDriver.app/Contents/MacOS/cua-cursor-theme"]
+    "executableFiles": ["./bin/cua-driver"]
   }
 }

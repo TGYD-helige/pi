@@ -40,11 +40,10 @@ describe('CuaDriverClient', () => {
     expect(resolveBundledTarget(platform, arch)).toBe(expected);
   });
 
-  it('uses the bundled Rust app identity on macOS', () => {
+  it('uses the prebuilt guarded Driver in embedded mode on macOS', () => {
     expect(resolveDriverLayout({ mode: 'bundled' }, '/package', 'darwin', 'arm64')).toEqual({
-      appPath: '/package/bin/darwin-universal/CuaDriver.app',
-      binaryPath: '/package/bin/darwin-universal/CuaDriver.app/Contents/MacOS/cua-driver',
-      embedded: false,
+      binaryPath: '/package/bin/darwin-universal/cua-driver',
+      embedded: true,
     });
   });
 

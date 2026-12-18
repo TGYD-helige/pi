@@ -16,7 +16,7 @@ const mainPackage = JSON.parse(readFileSync(join(packageRoot, 'package.json'), '
 const release = JSON.parse(readFileSync(join(packageRoot, 'driver-release.json'), 'utf8')) as {
   version: string;
   tag: string;
-  targets: Record<string, { asset: string; sha256: string }>;
+  targets: Record<string, { asset: string; sha256: string } | { commit: string }>;
 };
 const targets = [
   { suffix: 'darwin-universal', os: 'darwin', cpu: undefined },
@@ -83,8 +83,14 @@ describe('pi-computer-use package artifacts', () => {
       );
       const artifact = release.targets[target.suffix]!;
       expect(source).toContain(release.tag);
-      expect(source).toContain(artifact.asset);
-      expect(source).toContain(artifact.sha256);
+      if ('commit' in artifact) {
+        expect(target.suffix).toBe('darwin-universal');
+        expect(source).toContain(artifact.commit);
+        expect(pkg.publishConfig.executableFiles).toEqual(['./bin/cua-driver']);
+      } else {
+        expect(source).toContain(artifact.asset);
+        expect(source).toContain(artifact.sha256);
+      }
       expect(pkg.name).toBe(`@amaster.ai/pi-computer-use-cua-driver-${target.suffix}`);
       expect(pkg.version).toBe(preparedPackageVersion ?? '0.1.0');
       expect(pkg.version).toMatch(/^0\.1\.\d+$/);

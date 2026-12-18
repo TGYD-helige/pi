@@ -3,8 +3,7 @@
   "tag": "cua-driver-rs-v0.65.0",
   "targets": {
     "darwin-universal": {
-      "asset": "cua-driver-rs-0.65.0-darwin-universal.tar.gz",
-      "sha256": "e5b10276619b70eb5966516f15a578b64c16dad8eb0e17654d617d2759a6da18"
+      "commit": "953083a02ae04b49f05f96cb560363a27669775d"
     },
     "linux-arm64": {
       "asset": "cua-driver-rs-0.65.0-linux-arm64.tar.gz",

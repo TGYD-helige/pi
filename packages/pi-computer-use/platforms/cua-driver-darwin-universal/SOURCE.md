@@ -1,8 +1,5 @@
-# Cua Driver runtime
+# Cua Driver for macOS
 
-This package redistributes the signed `CuaDriver.app` from Cua Driver Rust 0.65.0 without modification.
+The Pi release workflow builds this universal executable from [Cua Driver 0.65.0](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.65.0), commit `953083a02ae04b49f05f96cb560363a27669775d`, with Pi's `packages/pi-computer-use/macos/guard.patch` for background button delivery and takeover checks. It uses an ad hoc signature for embedded execution. The upstream app's Developer ID and notarization do not apply to this build.
 
-- Release: https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.65.0
-- Asset: `cua-driver-rs-0.65.0-darwin-universal.tar.gz`
-- SHA256: `e5b10276619b70eb5966516f15a578b64c16dad8eb0e17654d617d2759a6da18`
-- Upstream license: MIT; see `LICENSE.md`
+See LICENSE.md for the upstream MIT license.
