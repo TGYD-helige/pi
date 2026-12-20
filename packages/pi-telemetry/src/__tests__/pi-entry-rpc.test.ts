@@ -210,7 +210,7 @@ describe('pi-entry through Pi RPC without the host peer on disk', () => {
       // Spawn the Pi CLI from the package devDependency, not from any repo cwd resolution.
       const hostDir = await realpath(join(packageRoot, 'node_modules', HOST_PEER));
       const hostManifest = JSON.parse(await readFile(join(hostDir, 'package.json'), 'utf8')) as {
-        bin: Record<string, string>;
+        bin: { pi: string };
       };
       const probe = await runRpcProbe({
         cli: join(hostDir, hostManifest.bin.pi),
