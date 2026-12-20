@@ -53,7 +53,7 @@
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-telemetry/preview-observability.png",
     "extensions": [
-      "./dist/index.js"
+      "./dist/pi-entry.js"
     ]
   },
   "publishConfig": {

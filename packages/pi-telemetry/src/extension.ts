@@ -29,6 +29,12 @@ import { createTelemetryExporter } from './otel.js';
 
 const MAX_STREAM_CAPTURE_BYTES = 1_000_000;
 
+/** Host runtime values injected by the Pi-facing entry (`pi-entry.ts`). */
+export type TelemetryExtensionRuntime = {
+  version: string;
+  convertToLlm: typeof import('@earendil-works/pi-coding-agent').convertToLlm;
+};
+
 function modelConfigFromCtx(ctx: ExtensionContext): RuntimeModelConfig {
   const model = ctx.model;
   if (!model) {
@@ -241,7 +247,10 @@ function subagentLifecycleDetails(input: {
   return Object.keys(details).length > 0 ? details : undefined;
 }
 
-export default function telemetryExtension(pi: ExtensionAPI): void {
+export default function telemetryExtension(
+  pi: ExtensionAPI,
+  runtime?: TelemetryExtensionRuntime,
+): void {
   const correlationKeys = [
     'PI_TELEMETRY_TRACE_ID',
     'PI_TELEMETRY_SESSION_ID',
@@ -315,6 +324,7 @@ export default function telemetryExtension(pi: ExtensionAPI): void {
   const auxiliaryTraces = new Map<string, { traceId: string; observationName: string }>();
   const observedAuxiliary = new Set<string>();
   let convertMessages: typeof import('@earendil-works/pi-coding-agent').convertToLlm | undefined;
+  let warnedMissingRuntime = false;
 
   function observationLineage(traceId: string) {
     return {
@@ -489,11 +499,26 @@ export default function telemetryExtension(pi: ExtensionAPI): void {
         }),
       );
     }
-    // Keep the runtime peer optional for callers importing programmatic exporters.
-    const runtime = await import('@earendil-works/pi-coding-agent');
-    const [major = 0, minor = 0, patch = 0] = runtime.VERSION.split('.').map(Number);
-    supportsSettlement = major > 0 || minor > 84 || (minor === 84 && patch >= 2);
-    convertMessages = runtime.convertToLlm;
+    // Prefer the runtime injected by the Pi-facing entry (`pi-entry.ts`): Pi's loader
+    // only maps static host imports, so a dynamic import fails on standard installs
+    // where the optional peer is absent from disk.
+    let resolvedRuntime: TelemetryExtensionRuntime | undefined = runtime;
+    if (!resolvedRuntime) {
+      // Keep the runtime peer optional for callers importing programmatic exporters.
+      resolvedRuntime = await import('@earendil-works/pi-coding-agent')
+        .then((module) => ({ version: module.VERSION, convertToLlm: module.convertToLlm }))
+        .catch(() => undefined);
+    }
+    if (resolvedRuntime) {
+      const [major = 0, minor = 0, patch = 0] = resolvedRuntime.version.split('.').map(Number);
+      supportsSettlement = major > 0 || minor > 84 || (minor === 84 && patch >= 2);
+      convertMessages = resolvedRuntime.convertToLlm;
+    } else if (!warnedMissingRuntime) {
+      warnedMissingRuntime = true;
+      console.warn(
+        '[pi-telemetry] Pi runtime module is unavailable; settlement timing and LLM message conversion use their defaults',
+      );
+    }
     promptNumber = (ctx.sessionManager?.getEntries?.() ?? []).filter(
       (entry) => entry.type === 'message' && entry.message.role === 'user',
     ).length;
