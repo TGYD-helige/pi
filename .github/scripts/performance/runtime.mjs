@@ -167,6 +167,9 @@ if (mode === '--self-test') {
   console.log(`Checked built extension entries for ${packages.length} packages.`);
 } else if (mode === '--import') {
   const manifest = JSON.parse(readFileSync(path.join(candidate, 'package.json'), 'utf8'));
+  // Pi is already running when it loads extensions. Use the measured checkout's host.
+  const host = path.resolve(candidate, 'node_modules/@earendil-works/pi-coding-agent/dist/index.js');
+  await import(pathToFileURL(host).href);
   const started = performance.now();
   for (const entry of manifest.pi.extensions) {
     const extension = await import(pathToFileURL(path.resolve(candidate, entry)).href);
@@ -238,7 +241,7 @@ if (mode === '--self-test') {
               '',
             ]
           : [
-              'Cold imports exclude Node startup. File I/O uses warm filesystem caches. Telemetry uses an in-memory SDK sink; its retained heap metric covers 100 exporter cycles.',
+              'Extension cold imports exclude Node startup and Pi host loading. File I/O uses warm filesystem caches. Telemetry uses an in-memory SDK sink; its retained heap metric covers 100 exporter cycles.',
               '',
             ]),
     'Failure limit: baseline × 1.30 + max(configured margin, 3 × baseline median absolute deviation), shown below. Soak uses one long-lived process per revision and its configured margin. Initial margins need hosted-runner calibration. Resource-growth probes do not replace production soak tests.',
