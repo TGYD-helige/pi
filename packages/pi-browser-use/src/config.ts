@@ -202,10 +202,10 @@ export function resolveConfig(config?: BrowserUseConfig): BrowserUseConfig {
         throw new Error('Browser session.reconnectExistingEndpoint must be true or false.');
       if (
         reconnectExistingEndpoint &&
-        (backend || adapterModule || provider || !resolved.wsEndpoint)
+        (backend || adapterModule || provider || (!resolved.wsEndpoint && !resolved.browserUrl))
       )
         throw new Error(
-          'Browser session.reconnectExistingEndpoint requires a direct external wsEndpoint without a provider, backend, or adapterModule.',
+          'Browser session.reconnectExistingEndpoint requires a direct external wsEndpoint or browserUrl without a provider, backend, or adapterModule.',
         );
     }
     if (provider) createCloudBrowserAdapter(provider);

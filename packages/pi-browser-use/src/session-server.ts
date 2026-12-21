@@ -579,19 +579,20 @@ export async function serveBrowserSession(
             );
         };
         assertCanPublish();
-        const nextManaged = { ...managed!, connection: resolved };
-        if (options.onAcquire) {
-          await abortable(
-            Promise.resolve().then(() => options.onAcquire!(nextManaged)),
-            recoverySignal,
-          );
+        if (!isDeepStrictEqual(managed!.connection, resolved)) {
+          managed!.connection = resolved;
+          if (options.onAcquire) {
+            await abortable(
+              Promise.resolve().then(() => options.onAcquire!(managed!)),
+              recoverySignal,
+            );
+          }
+          assertCanPublish();
         }
-        assertCanPublish();
       } catch (error) {
         await closeBrowser(nextClient, nextConnection);
         throw error;
       }
-      managed!.connection = resolved;
       marker = nextMarker;
       connection = nextConnection;
       client = nextClient;

@@ -20,12 +20,19 @@ describe('browser session configuration', () => {
     ).toThrow('retentionMs');
   });
 
-  it('permits reconnectExistingEndpoint only as a boolean on a direct external wsEndpoint', () => {
+  it('permits reconnectExistingEndpoint only as a boolean on a direct external wsEndpoint or browserUrl', () => {
     const base = { enabled: true as const, key: 'ext-reconnect', retentionMs: 5000 };
     expect(
       resolveConfig({
         sessionMode: 'existing',
         wsEndpoint: 'wss://cdp.example.test/browser/1',
+        session: { ...base, reconnectExistingEndpoint: true },
+      }).session,
+    ).toEqual({ ...base, reconnectExistingEndpoint: true });
+    expect(
+      resolveConfig({
+        sessionMode: 'existing',
+        browserUrl: 'http://127.0.0.1:9222',
         session: { ...base, reconnectExistingEndpoint: true },
       }).session,
     ).toEqual({ ...base, reconnectExistingEndpoint: true });
@@ -46,10 +53,10 @@ describe('browser session configuration', () => {
     expect(() =>
       resolveConfig({
         sessionMode: 'existing',
-        browserUrl: 'http://127.0.0.1:9222',
+        autoConnect: true,
         session: { ...base, reconnectExistingEndpoint: true },
       }),
-    ).toThrow('direct external wsEndpoint');
+    ).toThrow('direct external wsEndpoint or browserUrl');
     expect(() =>
       resolveConfig({
         wsEndpoint: 'wss://cdp.example.test/browser/1',
@@ -59,7 +66,7 @@ describe('browser session configuration', () => {
           provider: { name: 'steel', apiKey: 'test-key' },
         },
       }),
-    ).toThrow('direct external wsEndpoint');
+    ).toThrow('direct external wsEndpoint or browserUrl');
   });
   it('rejects provider instance IDs in persistent settings', () => {
     const session = JSON.parse(

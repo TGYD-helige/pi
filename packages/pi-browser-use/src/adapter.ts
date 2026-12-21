@@ -50,9 +50,9 @@ export async function createBrowserAdapter(
       adapter = await module.createBrowserLifecycleAdapter();
     } else {
       const { session: _session, ...connection } = resolveConfig(config);
-      const canReconnectExternal =
-        Boolean(connection.browserUrl && !connection.wsEndpoint) ||
-        Boolean(session?.reconnectExistingEndpoint && connection.wsEndpoint);
+      const canReconnectExternal = Boolean(
+        session?.reconnectExistingEndpoint && (connection.wsEndpoint || connection.browserUrl),
+      );
       adapter = {
         ownership:
           connection.wsEndpoint ||
