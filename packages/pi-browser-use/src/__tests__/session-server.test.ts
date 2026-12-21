@@ -987,13 +987,18 @@ describe('browser session tool recovery', () => {
       expect(tunnels).toHaveLength(2);
       expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
 
-      // Managed cloud sessions are not terminated by release; explicit stop releases the binding.
+      // Managed cloud sessions are not terminated by release; explicit stop drains pending onAcquire
+      // and releases the original binding.
       expect(await request('release')).toMatchObject({
         result: { ownership: 'adapter', toolState: 'failed' },
       });
       expect(released).toHaveLength(0);
+      neverSettles.resolve();
       await server.stop();
       expect(released).toHaveLength(1);
+      expect(released[0]!.connection).toEqual({
+        wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original',
+      });
     } finally {
       neverSettles.resolve();
       await server.stop();

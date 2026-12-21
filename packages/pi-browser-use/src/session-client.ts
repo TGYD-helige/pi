@@ -531,6 +531,13 @@ export class BrowserSessionClient {
             this.clearAttachment();
             throw error;
           }
+          if (
+            !(
+              error instanceof BrowserSessionError &&
+              error.message === 'Browser session client is not attached.'
+            )
+          )
+            throw error;
         }
       }
     }

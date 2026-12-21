@@ -580,12 +580,14 @@ export async function serveBrowserSession(
         };
         assertCanPublish();
         if (!isDeepStrictEqual(managed!.connection, resolved)) {
-          managed!.connection = resolved;
           if (options.onAcquire) {
-            await abortable(
-              Promise.resolve().then(() => options.onAcquire!(managed!)),
-              recoverySignal,
-            );
+            const persisting = Promise.resolve()
+              .then(() => options.onAcquire!({ ...managed!, connection: resolved }))
+              .finally(() => {
+                pendingCleanups.delete(persisting);
+              });
+            pendingCleanups.add(persisting);
+            await abortable(persisting, recoverySignal);
           }
           assertCanPublish();
         }
@@ -593,6 +595,7 @@ export async function serveBrowserSession(
         await closeBrowser(nextClient, nextConnection);
         throw error;
       }
+      managed!.connection = resolved;
       marker = nextMarker;
       connection = nextConnection;
       client = nextClient;

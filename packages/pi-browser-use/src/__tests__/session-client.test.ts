@@ -963,9 +963,59 @@ describe('BrowserSessionClient', () => {
       (client as unknown as { connected: boolean }).connected = false;
       await expect(client.control('release')).resolves.toEqual({ state: 'released' });
       expect(client.getState()).toBe('disconnected');
+      await client.close();
       expect(actions).toEqual(['attach', 'release']);
     } finally {
       await client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not spawn a new worker when a direct release response socket is lost', async () => {
+    const config = {
+      sessionMode: 'existing' as const,
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: { enabled: true as const, key: 'ambiguous-direct-release', retentionMs: 1000 },
+    };
+    const directory = join(
+      root,
+      'browser-sessions',
+      createHash('sha256').update(config.session.key).digest('hex'),
+    );
+    const recordPath = join(directory, 'session.json');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { action } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (action === 'release') {
+        await rm(recordPath, { force: true });
+        req.socket.destroy();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ result: { state: 'active' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('No server address');
+    await writeFile(
+      recordPath,
+      JSON.stringify({
+        token: 'a'.repeat(64),
+        configHash: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
+        port: address.port,
+      }),
+      { mode: 0o600 },
+    );
+    const client = new BrowserSessionClient(config);
+    try {
+      await client.connect();
+      (client as unknown as { connected: boolean }).connected = false;
+      await expect(client.control('release')).rejects.toThrow('Browser session request');
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      await client.close().catch(() => {});
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
