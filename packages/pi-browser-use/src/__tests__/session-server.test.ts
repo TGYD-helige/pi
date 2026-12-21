@@ -7,11 +7,13 @@ import { connect as connectSocket, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createBrowserAdapter } from '../adapter.js';
 import { DevToolsClient } from '../index.js';
 import { BrowserAcquisitionError, type ManagedBrowser } from '../session-backend.js';
 import * as connectionModule from '../session-connection.js';
 import { BrowserSessionError } from '../session-control.js';
 import { serveBrowserSession } from '../session-server.js';
+import { createWorkerRecordCallbacks } from '../session-worker.js';
 
 vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:net')>();
@@ -976,7 +978,12 @@ describe('browser session tool recovery', () => {
       expect(tunnels).toHaveLength(2);
       expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
 
-      expect(await request('release')).toEqual({ result: { state: 'released' } });
+      // Managed cloud sessions are not terminated by release; explicit stop releases the original binding.
+      expect(await request('release')).toMatchObject({
+        result: { ownership: 'adapter', toolState: 'failed' },
+      });
+      expect(released).toHaveLength(0);
+      await server.stop();
       expect(released).toHaveLength(1);
       expect(released[0]!.connection).toEqual({
         wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original',
@@ -985,6 +992,155 @@ describe('browser session tool recovery', () => {
       neverSettles.resolve();
       await server.stop();
       vi.restoreAllMocks();
+    }
+  });
+
+  it('rejects recovery if the replacement tunnel dies before publication and enforces directExternal on SDK-supplied built-in adapters', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const tunnels: Array<{
+      wsEndpoint: string;
+      remoteEndpoint: string;
+      alive: boolean;
+      connected: boolean;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async () => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_800 + id}/tunnel`,
+        remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/same',
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      tunnels.push(tunnel);
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '1: https://example.test' }],
+    });
+    const config = {
+      sessionMode: 'existing' as const,
+      browserUrl: 'http://127.0.0.1:9222',
+      session: { enabled: true as const, key: 'sdk-direct-replacement-drop', retentionMs: 30_000 },
+    };
+    const builtInAdapter = await createBrowserAdapter(config);
+    let acquireCalls = 0;
+    const server = await serveBrowserSession(config, token, {
+      adapter: builtInAdapter,
+      async onAcquire() {
+        if (++acquireCalls === 2) {
+          tunnels[1]!.alive = false;
+          tunnels[1]!.connected = false;
+        }
+      },
+    });
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(tunnels).toHaveLength(2);
+      expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
+      expect(tunnels[0]!.close).not.toHaveBeenCalled();
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('bounds worker record drain on stuck writes, preserves late handles in cleanup-failed, and fences startup writes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pi-browser-use-worker-'));
+    const recordPath = join(dir, 'session.json');
+    const record = { token: 'a'.repeat(64), configHash: 'hash' };
+    try {
+      // 1. Late onAcquire after cleanup-failed preserves managed handle without clearing ended.
+      const callbacks = createWorkerRecordCallbacks(recordPath, record);
+      await callbacks.onStop('cleanup-failed', {
+        markerRemoved: true,
+        transportClosed: true,
+        providerReleased: false,
+      });
+      await callbacks.onAcquire({
+        id: 'late-handle',
+        connection: { wsEndpoint: 'ws://127.0.0.1:1' },
+      });
+      await callbacks.markReady(12345);
+      const saved = JSON.parse(
+        await import('node:fs/promises').then((fs) => fs.readFile(recordPath, 'utf8')),
+      );
+      expect(saved).toMatchObject({
+        ended: 'cleanup-failed',
+        managed: { id: 'late-handle' },
+      });
+      expect(saved.port).toBeUndefined();
+
+      // 2. Closed record is not recreated by late onAcquire or markStartupFailed.
+      const closedCallbacks = createWorkerRecordCallbacks(recordPath, {
+        token: 'b'.repeat(64),
+        configHash: 'hash',
+      });
+      await closedCallbacks.onStop('closed');
+      await closedCallbacks.onAcquire({ id: 'revive', connection: {} });
+      await closedCallbacks.markStartupFailed();
+      await expect(
+        import('node:fs/promises').then((fs) => fs.readFile(recordPath, 'utf8')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // 3. Stuck onAcquire write bounds onStop drain so shutdown rejects instead of hanging forever,
+      //    and still applies the terminal cleanup once the slow write eventually settles.
+      await writeFile(recordPath, JSON.stringify({ token: 'c'.repeat(64), configHash: 'hash' }));
+      const writeStarted = deferred();
+      const stuck = deferred();
+      const stuckCallbacks = createWorkerRecordCallbacks(
+        recordPath,
+        { token: 'c'.repeat(64), configHash: 'hash' },
+        async () => {
+          writeStarted.resolve();
+          return stuck.promise;
+        },
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const acquiring = stuckCallbacks.onAcquire({ id: 'stuck', connection: {} });
+        await writeStarted.promise;
+        const stopping = stuckCallbacks.onStop('closed').catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(5001);
+        expect(await stopping).toBeInstanceOf(Error);
+        stuck.resolve();
+        await acquiring;
+        await vi.waitFor(async () => {
+          await expect(
+            import('node:fs/promises').then((fs) => fs.readFile(recordPath, 'utf8')),
+          ).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+      } finally {
+        stuck.resolve();
+        vi.useRealTimers();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { classifyError, describeToolError } from '@amaster.ai/pi-shared';
-import { createBrowserAdapter } from './adapter.js';
+import { createBrowserAdapter, isDirectExternalAdapter } from './adapter.js';
 import { type BrowserUseConfig, resolveConfig } from './config.js';
 import { DevToolsClient } from './index.js';
 import { prepareBrowserProfile } from './profile.js';
@@ -91,12 +91,7 @@ export async function serveBrowserSession(
       throw new BrowserSessionError('Local parking requires the direct browser adapter.');
   }
   const adapter = await createBrowserAdapter(config, options);
-  const isDirectExternalAdapter =
-    !options.adapter &&
-    !session.provider &&
-    !session.backend &&
-    !session.adapterModule &&
-    adapter.ownership === 'external';
+  const directExternal = isDirectExternalAdapter(adapter);
   const toolConcurrency = await loadConcurrencyMap();
   let managed: ManagedBrowser | undefined;
   let acquiring: Promise<void> | undefined;
@@ -469,9 +464,10 @@ export async function serveBrowserSession(
   function shouldStopOnRelease() {
     return (
       localParkingMs !== undefined ||
-      recoveryFailed ||
-      client.getState() === 'stalled' ||
-      Boolean(connection && !connection.alive)
+      (adapter.ownership === 'external' &&
+        (recoveryFailed ||
+          client.getState() === 'stalled' ||
+          Boolean(connection && !connection.alive)))
     );
   }
 
@@ -480,10 +476,12 @@ export async function serveBrowserSession(
       recoveryFailed ||
       !managed ||
       !adapter.reconnect ||
-      (isDirectExternalAdapter && !connection?.connected && !marker)
+      (directExternal && !connection?.connected && !marker)
     )
       throw new BrowserSessionError(
-        'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally, or call browser_session with action "release" to reset the stalled session bridge before starting another session. No action was replayed.',
+        adapter.ownership === 'external'
+          ? 'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally, or call browser_session with action "release" to reset the stalled session bridge before starting another session. No action was replayed.'
+          : 'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally before explicitly starting another session. No action was replayed.',
         undefined,
         'reconnect_exhausted',
       );
@@ -512,17 +510,18 @@ export async function serveBrowserSession(
       validateBrowserBinding({ ...managed!, connection: resolved });
       const oldClient = client;
       const oldConnection = connection;
-      const connectBeforeClose = Boolean(oldConnection?.connected);
+      const connectBeforeClose = directExternal && Boolean(oldConnection?.connected);
       if (!connectBeforeClose) {
         await abortable(closeBrowser(oldClient, oldConnection), recoverySignal);
         recoverySignal.throwIfAborted();
       }
       let nextConnection: Awaited<ReturnType<typeof createBrowserConnection>> | undefined;
       let nextClient: DevToolsClient | undefined;
+      let nextMarker = marker;
       try {
         nextConnection = await createBrowserConnection(resolved, recoverySignal);
         recoverySignal.throwIfAborted();
-        if (isDirectExternalAdapter && !marker) {
+        if (directExternal && !marker) {
           if (!oldConnection?.connected) {
             throw new BrowserSessionError(
               'The original CDP connection was lost during recovery. No replacement browser was published.',
@@ -565,15 +564,21 @@ export async function serveBrowserSession(
             ) !== true
           )
             throw new BrowserSessionError('The original browser marker was lost.');
-          marker = { ...marker, pageId };
+          nextMarker = { ...marker, pageId };
         }
-        recoverySignal.throwIfAborted();
-        if (stopped) throw new BrowserSessionError('The browser session has ended.');
-        if (isDirectExternalAdapter && !marker && !oldConnection?.connected) {
-          throw new BrowserSessionError(
-            'The original CDP connection was lost before recovery completed. No replacement browser was published.',
-          );
-        }
+        const assertCanPublish = () => {
+          recoverySignal.throwIfAborted();
+          if (stopped) throw new BrowserSessionError('The browser session has ended.');
+          if (!nextConnection!.alive)
+            throw new BrowserSessionError(
+              'The replacement CDP connection was lost before recovery completed.',
+            );
+          if (directExternal && !marker && !oldConnection?.connected)
+            throw new BrowserSessionError(
+              'The original CDP connection was lost before recovery completed. No replacement browser was published.',
+            );
+        };
+        assertCanPublish();
         const nextManaged = { ...managed!, connection: resolved };
         if (options.onAcquire) {
           await abortable(
@@ -581,18 +586,13 @@ export async function serveBrowserSession(
             recoverySignal,
           );
         }
-        recoverySignal.throwIfAborted();
-        if (stopped) throw new BrowserSessionError('The browser session has ended.');
-        if (isDirectExternalAdapter && !marker && !oldConnection?.connected) {
-          throw new BrowserSessionError(
-            'The original CDP connection was lost before recovery completed. No replacement browser was published.',
-          );
-        }
+        assertCanPublish();
       } catch (error) {
         await closeBrowser(nextClient, nextConnection);
         throw error;
       }
       managed!.connection = resolved;
+      marker = nextMarker;
       connection = nextConnection;
       client = nextClient;
       toolLifetime = new AbortController();
@@ -612,7 +612,9 @@ export async function serveBrowserSession(
     } catch {
       console.error('[pi-browser-use] browser tool recovery failed (phase=recovery)');
       throw new BrowserSessionError(
-        'Browser tool recovery failed. The previous action may have completed; inspect the original browser externally, or call browser_session with action "release" to reset the stalled session bridge. No action was replayed.',
+        adapter.ownership === 'external'
+          ? 'Browser tool recovery failed. The previous action may have completed; inspect the original browser externally, or call browser_session with action "release" to reset the stalled session bridge. No action was replayed.'
+          : 'Browser tool recovery failed. The previous action may have completed; inspect the original browser externally. No action was replayed.',
         undefined,
         'reconnect_exhausted',
       );
