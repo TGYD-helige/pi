@@ -44,6 +44,9 @@ export async function createBrowserAdapter(
       adapter = await module.createBrowserLifecycleAdapter();
     } else {
       const { session: _session, ...connection } = resolveConfig(config);
+      const canReconnectExternal =
+        Boolean(connection.browserUrl && !connection.wsEndpoint) ||
+        Boolean(session?.reconnectExistingEndpoint && connection.wsEndpoint);
       adapter = {
         ownership:
           connection.wsEndpoint ||
@@ -56,6 +59,14 @@ export async function createBrowserAdapter(
           signal.throwIfAborted();
           return { id: randomUUID(), connection };
         },
+        ...(canReconnectExternal
+          ? {
+              async reconnect(browser, signal) {
+                signal.throwIfAborted();
+                return browser.connection;
+              },
+            }
+          : {}),
         // MCP/tunnel cleanup closes local launches and detaches external connections.
         async release() {},
       };

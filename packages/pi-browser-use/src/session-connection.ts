@@ -174,6 +174,7 @@ export async function createBrowserConnection(config: BrowserUseConfig, signal: 
   const port = await listenOnReachablePort(server, signal);
   return {
     wsEndpoint: `ws://${LOOPBACK}:${port}${path}`,
+    remoteEndpoint: endpoint,
     get alive() {
       return !lost;
     },

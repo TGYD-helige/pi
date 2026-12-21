@@ -196,6 +196,18 @@ export function resolveConfig(config?: BrowserUseConfig): BrowserUseConfig {
           'Browser session.localParkingMs requires a direct loopback WebSocket in existing mode.',
         );
     }
+    const { reconnectExistingEndpoint } = resolved.session;
+    if (reconnectExistingEndpoint !== undefined) {
+      if (typeof reconnectExistingEndpoint !== 'boolean')
+        throw new Error('Browser session.reconnectExistingEndpoint must be true or false.');
+      if (
+        reconnectExistingEndpoint &&
+        (backend || adapterModule || provider || !resolved.wsEndpoint)
+      )
+        throw new Error(
+          'Browser session.reconnectExistingEndpoint requires a direct external wsEndpoint without a provider, backend, or adapterModule.',
+        );
+    }
     if (provider) createCloudBrowserAdapter(provider);
     if (backend && Object.hasOwn(backend, 'sessionId'))
       throw new Error(

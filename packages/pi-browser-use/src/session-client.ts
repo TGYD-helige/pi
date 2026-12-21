@@ -528,8 +528,6 @@ export class BrowserSessionClient {
     } catch (error) {
       if (
         action === 'release' &&
-        this.config.session?.enabled &&
-        this.config.session.localParkingMs !== undefined &&
         error instanceof BrowserSessionError &&
         error.code === 'session_cleanup_partial'
       )

@@ -134,6 +134,7 @@ export async function serveBrowserSession(
   let stopping: Promise<void> | undefined;
   let sweepScheduled = false;
   const activeCalls = new Set<Promise<unknown>>();
+  const pendingCleanups = new Set<Promise<void>>();
   let pendingToolCalls = 0;
   let toolLifetime = new AbortController();
   const lifetime = new AbortController();
@@ -339,6 +340,14 @@ export async function serveBrowserSession(
         }
       }
       await closeBrowser(client, connection);
+      if (pendingCleanups.size) {
+        try {
+          await bounded(Promise.allSettled(pendingCleanups), 15_000);
+        } catch {
+          outcome = 'cleanup-failed';
+          cleanup.transportClosed = false;
+        }
+      }
       if (browserCleanupFailed) {
         cleanup.transportClosed = false;
         outcome = 'cleanup-failed';
@@ -451,10 +460,24 @@ export async function serveBrowserSession(
     browserUsed = true;
   }
 
+  function shouldStopOnRelease() {
+    return (
+      localParkingMs !== undefined ||
+      recoveryFailed ||
+      client.getState() === 'stalled' ||
+      Boolean(connection && !connection.alive)
+    );
+  }
+
   async function recoverTools(signal: AbortSignal) {
-    if (recoveryFailed || !managed || !adapter.reconnect)
+    if (
+      recoveryFailed ||
+      !managed ||
+      !adapter.reconnect ||
+      (adapter.ownership === 'external' && !connection?.connected && !marker)
+    )
       throw new BrowserSessionError(
-        'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally before explicitly starting another session. No action was replayed.',
+        'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally, or call browser_session with action "release" to reset the stalled session bridge before starting another session. No action was replayed.',
         undefined,
         'reconnect_exhausted',
       );
@@ -468,6 +491,7 @@ export async function serveBrowserSession(
       );
     const recoverySignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     console.error('[pi-browser-use] recovering browser tool execution (phase=recovery)');
+    let cleanupOld: Promise<void> | undefined;
     replacing = (async () => {
       const reconnect = () =>
         abortable(adapter.reconnect!(managed!, recoverySignal), recoverySignal);
@@ -480,56 +504,86 @@ export async function serveBrowserSession(
         });
       recoverySignal.throwIfAborted();
       validateBrowserBinding({ ...managed!, connection: resolved });
-      await abortable(closeBrowser(client, connection), recoverySignal);
-      recoverySignal.throwIfAborted();
-      connection = await createBrowserConnection(resolved, recoverySignal);
-      recoverySignal.throwIfAborted();
-      client = new DevToolsClient({
-        ...localConfig,
-        sessionMode: 'existing',
-        wsEndpoint: connection.wsEndpoint,
-      });
-      await client.connect(recoverySignal);
-      const pages = await client.callTool('list_pages', {}, recoverySignal);
-      if (pages.isError) throw new BrowserSessionError('Browser inspection failed after recovery.');
-      if (marker) {
-        const text = pages.content?.map((item) => item.text ?? '').join('\n') ?? '';
-        const match = new RegExp(
-          `^(\\d+): about:blank#pi-retained-session-${marker.nonce}(?: |$)`,
-          'm',
-        ).exec(text);
-        if (!match) throw new BrowserSessionError('The original browser marker was lost.');
-        const pageId = Number(match[1]);
-        if (
-          scriptValue(
-            await client.callTool(
-              'evaluate_script',
-              {
-                pageId,
-                function: `() => globalThis.__piBrowserRetention === ${JSON.stringify(marker.nonce)}`,
-              },
-              recoverySignal,
-            ),
-          ) !== true
-        )
-          throw new BrowserSessionError('The original browser marker was lost.');
-        marker = { ...marker, pageId };
+      const oldClient = client;
+      const oldConnection = connection;
+      const connectBeforeClose = Boolean(oldConnection?.connected);
+      if (!connectBeforeClose) {
+        await abortable(closeBrowser(oldClient, oldConnection), recoverySignal);
+        recoverySignal.throwIfAborted();
       }
-      recoverySignal.throwIfAborted();
-      managed!.connection = resolved;
-      await options.onAcquire?.(managed!);
-      recoverySignal.throwIfAborted();
+      let nextConnection: Awaited<ReturnType<typeof createBrowserConnection>> | undefined;
+      let nextClient: DevToolsClient | undefined;
+      try {
+        nextConnection = await createBrowserConnection(resolved, recoverySignal);
+        recoverySignal.throwIfAborted();
+        if (
+          adapter.ownership === 'external' &&
+          oldConnection?.remoteEndpoint &&
+          !marker &&
+          nextConnection.remoteEndpoint !== oldConnection.remoteEndpoint
+        ) {
+          throw new BrowserSessionError('The external browser CDP endpoint changed.');
+        }
+        nextClient = new DevToolsClient({
+          ...localConfig,
+          sessionMode: 'existing',
+          wsEndpoint: nextConnection.wsEndpoint,
+        });
+        await nextClient.connect(recoverySignal);
+        const pages = await nextClient.callTool('list_pages', {}, recoverySignal);
+        if (pages.isError)
+          throw new BrowserSessionError('Browser inspection failed after recovery.');
+        if (marker) {
+          const text = pages.content?.map((item) => item.text ?? '').join('\n') ?? '';
+          const match = new RegExp(
+            `^(\\d+): about:blank#pi-retained-session-${marker.nonce}(?: |$)`,
+            'm',
+          ).exec(text);
+          if (!match) throw new BrowserSessionError('The original browser marker was lost.');
+          const pageId = Number(match[1]);
+          if (
+            scriptValue(
+              await nextClient.callTool(
+                'evaluate_script',
+                {
+                  pageId,
+                  function: `() => globalThis.__piBrowserRetention === ${JSON.stringify(marker.nonce)}`,
+                },
+                recoverySignal,
+              ),
+            ) !== true
+          )
+            throw new BrowserSessionError('The original browser marker was lost.');
+          marker = { ...marker, pageId };
+        }
+        recoverySignal.throwIfAborted();
+        managed!.connection = resolved;
+        await options.onAcquire?.(managed!);
+        recoverySignal.throwIfAborted();
+      } catch (error) {
+        await closeBrowser(nextClient, nextConnection);
+        throw error;
+      }
+      connection = nextConnection;
+      client = nextClient;
       toolLifetime = new AbortController();
       requiresPageList = true;
       refreshedSnapshots = new Set();
       recoveryFailed = false;
+      if (connectBeforeClose) {
+        const closing = closeBrowser(oldClient, oldConnection).finally(() => {
+          pendingCleanups.delete(closing);
+        });
+        pendingCleanups.add(closing);
+        cleanupOld = closing;
+      }
     })();
     try {
       await abortable(replacing, recoverySignal);
     } catch {
       console.error('[pi-browser-use] browser tool recovery failed (phase=recovery)');
       throw new BrowserSessionError(
-        'Browser tool recovery failed. The previous action may have completed; inspect the original browser externally. No action was replayed.',
+        'Browser tool recovery failed. The previous action may have completed; inspect the original browser externally, or call browser_session with action "release" to reset the stalled session bridge. No action was replayed.',
         undefined,
         'reconnect_exhausted',
       );
@@ -541,6 +595,7 @@ export async function serveBrowserSession(
         })
         .catch(() => {});
     }
+    if (cleanupOld) await abortable(cleanupOld, signal);
     throw new BrowserSessionError(
       'The MCP subprocess was replaced and inspection of the same live browser succeeded. No action was replayed. Page IDs and element UIDs may have changed: call browser_list_pages, then browser_take_snapshot and inspect the actual state before continuing.',
     );
@@ -706,7 +761,7 @@ export async function serveBrowserSession(
       return status();
     }
     if (action === 'release') {
-      if (localParkingMs !== undefined) {
+      if (shouldStopOnRelease()) {
         await stop();
         if (stopFailed)
           throw new BrowserSessionError(
@@ -891,7 +946,7 @@ export async function serveBrowserSession(
       const work = (
         input.action === 'heartbeat' ||
         (input.action === 'detach' && localParkingMs === undefined && expiresAt === undefined) ||
-        (input.action === 'release' && localParkingMs !== undefined)
+        (input.action === 'release' && shouldStopOnRelease())
           ? dispatch(input, signal)
           : scheduleOperation(scheduled, pageId, signal, prepare)
       ).finally(() => {
