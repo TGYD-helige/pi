@@ -518,6 +518,28 @@ export class BrowserSessionClient {
       } finally {
         await unlock();
       }
+      // If a failed heartbeat cleared connected while we still own the worker, try release
+      // directly before reattaching so it can bypass a blocked tool queue on the server.
+      if (this.record?.port && this.attachAttempted) {
+        try {
+          const result = await this.request<object>('release', {}, signal);
+          if ('state' in result && result.state === 'released') this.clearAttachment();
+          return result;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (error instanceof BrowserSessionError && error.code === 'session_cleanup_partial') {
+            this.clearAttachment();
+            throw error;
+          }
+          if (
+            !(
+              error instanceof BrowserSessionError &&
+              error.message === 'Browser session client is not attached.'
+            )
+          )
+            throw error;
+        }
+      }
     }
     await this.connect(signal);
     try {
@@ -528,8 +550,6 @@ export class BrowserSessionClient {
     } catch (error) {
       if (
         action === 'release' &&
-        this.config.session?.enabled &&
-        this.config.session.localParkingMs !== undefined &&
         error instanceof BrowserSessionError &&
         error.code === 'session_cleanup_partial'
       )

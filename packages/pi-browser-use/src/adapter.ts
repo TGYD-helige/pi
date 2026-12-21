@@ -14,6 +14,12 @@ import {
 } from './session-backend.js';
 import { BrowserSessionError } from './session-control.js';
 
+const directExternalAdapters = new WeakSet<BrowserAdapter>();
+
+export function isDirectExternalAdapter(adapter: BrowserAdapter): boolean {
+  return directExternalAdapters.has(adapter);
+}
+
 /** Select lifecycle behavior independently of the MCP/CDP transport. */
 export async function createBrowserAdapter(
   config: BrowserUseConfig,
@@ -44,6 +50,9 @@ export async function createBrowserAdapter(
       adapter = await module.createBrowserLifecycleAdapter();
     } else {
       const { session: _session, ...connection } = resolveConfig(config);
+      const canReconnectExternal = Boolean(
+        session?.reconnectExistingEndpoint && (connection.wsEndpoint || connection.browserUrl),
+      );
       adapter = {
         ownership:
           connection.wsEndpoint ||
@@ -56,9 +65,18 @@ export async function createBrowserAdapter(
           signal.throwIfAborted();
           return { id: randomUUID(), connection };
         },
+        ...(canReconnectExternal
+          ? {
+              async reconnect(browser, signal) {
+                signal.throwIfAborted();
+                return browser.connection;
+              },
+            }
+          : {}),
         // MCP/tunnel cleanup closes local launches and detaches external connections.
         async release() {},
       };
+      if (adapter.ownership === 'external') directExternalAdapters.add(adapter);
     }
   }
   if (

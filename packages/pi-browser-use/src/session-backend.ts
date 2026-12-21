@@ -83,6 +83,8 @@ export type BrowserSessionConfig = {
       retentionMs: number;
       /** Opt-in detachable idle window for a held loopback CDP socket. */
       localParkingMs?: number;
+      /** Opt-in safe MCP reattachment for an external wsEndpoint that preserves the same live browser. */
+      reconnectExistingEndpoint?: boolean;
     }
   | { enabled: false; key?: string; retentionMs?: number }
 );

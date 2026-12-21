@@ -786,4 +786,237 @@ describe('BrowserSessionClient', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('clears attachment on release when a non-parking worker stops with session_cleanup_partial', async () => {
+    const config = {
+      sessionMode: 'existing' as const,
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: { enabled: true as const, key: 'partial-release', retentionMs: 1000 },
+    };
+    const directory = join(
+      root,
+      'browser-sessions',
+      createHash('sha256').update(config.session.key).digest('hex'),
+    );
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const actions: string[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { action } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      actions.push(action);
+      res.setHeader('Content-Type', 'application/json');
+      if (action === 'release') {
+        res.statusCode = 409;
+        res.end(
+          JSON.stringify({
+            error: 'The browser session stopped with incomplete cleanup.',
+            code: 'session_cleanup_partial',
+          }),
+        );
+        return;
+      }
+      res.end(JSON.stringify({ result: { state: 'active' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('No server address');
+    await writeFile(
+      join(directory, 'session.json'),
+      JSON.stringify({
+        token: 'a'.repeat(64),
+        configHash: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
+        port: address.port,
+      }),
+      { mode: 0o600 },
+    );
+    const client = new BrowserSessionClient(config);
+    try {
+      await client.connect();
+      expect(client.getState()).toBe('ready');
+      await expect(client.control('release')).rejects.toMatchObject({
+        code: 'session_cleanup_partial',
+      });
+      expect(client.getState()).toBe('disconnected');
+      await client.close();
+      expect(actions).toEqual(['attach', 'release']);
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('clears attachment when release stops a stalled worker and connects cleanly to a fresh session', async () => {
+    const config = {
+      sessionMode: 'existing' as const,
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: { enabled: true as const, key: 'release-then-reconnect', retentionMs: 1000 },
+    };
+    const directory = join(
+      root,
+      'browser-sessions',
+      createHash('sha256').update(config.session.key).digest('hex'),
+    );
+    const recordPath = join(directory, 'session.json');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const firstActions: string[] = [];
+    const secondActions: string[] = [];
+    const makeServer = (actions: string[], onRelease?: () => Promise<void>) =>
+      createServer(async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const { action } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        actions.push(action);
+        res.setHeader('Content-Type', 'application/json');
+        if (action === 'release') {
+          await onRelease?.();
+          res.end(JSON.stringify({ result: { state: 'released' } }));
+          return;
+        }
+        res.end(JSON.stringify({ result: { state: 'active' } }));
+      });
+    const first = makeServer(firstActions, () => rm(recordPath, { force: true }));
+    const second = makeServer(secondActions);
+    await new Promise<void>((resolve) => first.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => second.listen(0, '127.0.0.1', resolve));
+    const firstAddress = first.address();
+    const secondAddress = second.address();
+    if (
+      !firstAddress ||
+      typeof firstAddress === 'string' ||
+      !secondAddress ||
+      typeof secondAddress === 'string'
+    )
+      throw Error('No server address');
+    const configHash = createHash('sha256').update(JSON.stringify(config)).digest('hex');
+    await writeFile(
+      recordPath,
+      JSON.stringify({ token: 'a'.repeat(64), configHash, port: firstAddress.port }),
+      { mode: 0o600 },
+    );
+    const client = new BrowserSessionClient(config);
+    try {
+      await client.connect();
+      expect(client.getState()).toBe('ready');
+      await expect(client.control('release')).resolves.toEqual({ state: 'released' });
+      expect(client.getState()).toBe('disconnected');
+
+      await writeFile(
+        recordPath,
+        JSON.stringify({ token: 'b'.repeat(64), configHash, port: secondAddress.port }),
+        { mode: 0o600 },
+      );
+      await client.connect();
+      expect(client.getState()).toBe('ready');
+      expect(firstActions).toEqual(['attach', 'release']);
+      expect(secondActions).toEqual(['attach']);
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => first.close(() => resolve()));
+      await new Promise<void>((resolve) => second.close(() => resolve()));
+    }
+  });
+
+  it('sends release directly after a failed heartbeat without queueing attach first', async () => {
+    const config = {
+      sessionMode: 'existing' as const,
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: { enabled: true as const, key: 'heartbeat-then-release', retentionMs: 1000 },
+    };
+    const directory = join(
+      root,
+      'browser-sessions',
+      createHash('sha256').update(config.session.key).digest('hex'),
+    );
+    const recordPath = join(directory, 'session.json');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const actions: string[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { action } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      actions.push(action);
+      res.setHeader('Content-Type', 'application/json');
+      if (action === 'release') {
+        await rm(recordPath, { force: true });
+        res.end(JSON.stringify({ result: { state: 'released' } }));
+        return;
+      }
+      res.end(JSON.stringify({ result: { state: 'active' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('No server address');
+    await writeFile(
+      recordPath,
+      JSON.stringify({
+        token: 'a'.repeat(64),
+        configHash: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
+        port: address.port,
+      }),
+      { mode: 0o600 },
+    );
+    const client = new BrowserSessionClient(config);
+    try {
+      await client.connect();
+      // Simulate a failed heartbeat clearing `connected` while the client still owns the worker.
+      (client as unknown as { connected: boolean }).connected = false;
+      await expect(client.control('release')).resolves.toEqual({ state: 'released' });
+      expect(client.getState()).toBe('disconnected');
+      await client.close();
+      expect(actions).toEqual(['attach', 'release']);
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not spawn a new worker when a direct release response socket is lost', async () => {
+    const config = {
+      sessionMode: 'existing' as const,
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: { enabled: true as const, key: 'ambiguous-direct-release', retentionMs: 1000 },
+    };
+    const directory = join(
+      root,
+      'browser-sessions',
+      createHash('sha256').update(config.session.key).digest('hex'),
+    );
+    const recordPath = join(directory, 'session.json');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { action } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (action === 'release') {
+        await rm(recordPath, { force: true });
+        req.socket.destroy();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ result: { state: 'active' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('No server address');
+    await writeFile(
+      recordPath,
+      JSON.stringify({
+        token: 'a'.repeat(64),
+        configHash: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
+        port: address.port,
+      }),
+      { mode: 0o600 },
+    );
+    const client = new BrowserSessionClient(config);
+    try {
+      await client.connect();
+      (client as unknown as { connected: boolean }).connected = false;
+      await expect(client.control('release')).rejects.toThrow('Browser session request');
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      await client.close().catch(() => {});
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

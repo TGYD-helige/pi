@@ -68,4 +68,58 @@ describe('browser adapter', () => {
       (await adapter.acquire(config, new AbortController().signal)).connection,
     ).not.toHaveProperty('session');
   });
+
+  it('exposes reconnect only for opt-in direct external wsEndpoint or browserUrl', async () => {
+    const signal = new AbortController().signal;
+    const plainWs = await createBrowserAdapter({
+      sessionMode: 'existing',
+      wsEndpoint: 'wss://cdp.example.test/launch',
+      session: { enabled: true, key: 'plain-ws', retentionMs: 5000 },
+    });
+    expect(plainWs.ownership).toBe('external');
+    expect(plainWs.reconnect).toBeUndefined();
+
+    const plainBrowserUrl = await createBrowserAdapter({
+      sessionMode: 'existing',
+      browserUrl: 'http://127.0.0.1:9222',
+      session: { enabled: true, key: 'plain-browser-url', retentionMs: 5000 },
+    });
+    expect(plainBrowserUrl.ownership).toBe('external');
+    expect(plainBrowserUrl.reconnect).toBeUndefined();
+
+    const optInWs = await createBrowserAdapter({
+      sessionMode: 'existing',
+      wsEndpoint: 'wss://cdp.example.test/browser/1',
+      session: {
+        enabled: true,
+        key: 'opt-in-ws',
+        retentionMs: 5000,
+        reconnectExistingEndpoint: true,
+      },
+    });
+    expect(optInWs.ownership).toBe('external');
+    expect(optInWs.reconnect).toEqual(expect.any(Function));
+    const wsBrowser = await optInWs.acquire({}, signal);
+    expect(await optInWs.reconnect!(wsBrowser, signal)).toEqual(wsBrowser.connection);
+
+    const optInBrowserUrl = await createBrowserAdapter({
+      sessionMode: 'existing',
+      browserUrl: 'http://127.0.0.1:9222',
+      session: {
+        enabled: true,
+        key: 'opt-in-browser-url',
+        retentionMs: 5000,
+        reconnectExistingEndpoint: true,
+      },
+    });
+    expect(optInBrowserUrl.ownership).toBe('external');
+    expect(optInBrowserUrl.reconnect).toEqual(expect.any(Function));
+
+    const autoConnect = await createBrowserAdapter({
+      sessionMode: 'existing',
+      autoConnect: true,
+      session: { enabled: true, key: 'auto', retentionMs: 5000 },
+    });
+    expect(autoConnect.reconnect).toBeUndefined();
+  });
 });

@@ -994,7 +994,7 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
       promptSnippet:
         'Inspect a session without attaching, or retain the original page for a human handoff.',
       promptGuidelines: [
-        'Use browser_session retain before a human handoff and release when complete. Release disconnects parking-enabled sessions.',
+        'Use browser_session retain before a human handoff and release when complete. Release disconnects parking-enabled sessions and resets stalled or failed external session bridges.',
         'After reattachment, call browser_list_pages and take a fresh snapshot before using element UIDs.',
       ],
       parameters: sessionParameters,

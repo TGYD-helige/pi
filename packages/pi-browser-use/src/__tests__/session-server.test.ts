@@ -7,6 +7,7 @@ import { connect as connectSocket, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createBrowserAdapter } from '../adapter.js';
 import { DevToolsClient } from '../index.js';
 import { BrowserAcquisitionError, type ManagedBrowser } from '../session-backend.js';
 import * as connectionModule from '../session-connection.js';
@@ -242,6 +243,826 @@ describe('browser session tool recovery', () => {
       expect(call).toHaveBeenCalledTimes(callsBefore);
     } finally {
       pending.resolve();
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('replaces a stalled external MCP subprocess connect-before-close while keeping the old CDP connection open', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    const events: string[] = [];
+    let tunnelIndex = 0;
+    const tunnels: Array<{ alive: boolean; connected: boolean; close: ReturnType<typeof vi.fn> }> =
+      [];
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async (cfg) => {
+      const id = ++tunnelIndex;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_000 + id}/tunnel`,
+        remoteEndpoint: cfg.wsEndpoint ?? 'ws://127.0.0.1:9222/devtools/browser/same',
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          events.push(`tunnel-${id}:close`);
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      tunnels.push(tunnel);
+      events.push(`tunnel-${id}:create`);
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockImplementation(async () => {
+      events.push(`client:connect:tunnels=${tunnels.length}`);
+      state.mockReturnValue('ready');
+    });
+    vi.spyOn(DevToolsClient.prototype, 'close').mockImplementation(async () => {
+      events.push('client:close');
+    });
+    const call = vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async (name) => {
+      events.push(`tool:${name}`);
+      if (name === 'list_pages')
+        return { content: [{ type: 'text', text: '1: https://example.test' }] };
+      if (name === 'take_snapshot') return { content: [{ type: 'text', text: 'uid=1_1 button' }] };
+      return { content: [{ type: 'text', text: 'ok' }] };
+    });
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        wsEndpoint: 'wss://cdp.example.test/browser/same',
+        session: {
+          enabled: true,
+          key: 'external-connect-before-close',
+          retentionMs: 30_000,
+          reconnectExistingEndpoint: true,
+        },
+      },
+      token,
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      events.length = 0;
+
+      state.mockReturnValue('stalled');
+      expect(
+        await request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } }),
+      ).toMatchObject({
+        error: expect.stringMatching(
+          /^The browser tool call was not sent\..*call browser_list_pages, then browser_take_snapshot/,
+        ),
+      });
+      expect(call.mock.calls.some(([name]) => name === 'click')).toBe(false);
+      // Replacement connection, MCP connect, and list_pages must complete before closing tunnel-1.
+      const createIdx = events.indexOf('tunnel-2:create');
+      const connectIdx = events.indexOf('client:connect:tunnels=2');
+      const listIdx = events.indexOf('tool:list_pages');
+      const closeOldIdx = events.indexOf('tunnel-1:close');
+      const closeOldClientIdx = events.indexOf('client:close');
+      expect(createIdx).toBeGreaterThanOrEqual(0);
+      expect(connectIdx).toBeGreaterThan(createIdx);
+      expect(listIdx).toBeGreaterThan(connectIdx);
+      expect(closeOldIdx).toBeGreaterThan(listIdx);
+      expect(closeOldClientIdx).toBeGreaterThan(listIdx);
+
+      // Post-recovery guards require fresh list_pages and take_snapshot before using UIDs.
+      expect(
+        await request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } }),
+      ).toMatchObject({ code: 'stale_page_state' });
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        result: { content: [{ type: 'text', text: '1: https://example.test' }] },
+      });
+      expect(
+        await request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } }),
+      ).toMatchObject({ code: 'stale_page_state' });
+      expect(await request('call', { name: 'take_snapshot', args: { pageId: 1 } })).toMatchObject({
+        result: { content: [{ type: 'text', text: 'uid=1_1 button' }] },
+      });
+      expect(
+        await request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } }),
+      ).toMatchObject({ result: { content: [{ type: 'text', text: 'ok' }] } });
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('refuses automatic external recovery when the original connection is not connected or browserUrl changed instance', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const firstTunnel = {
+      wsEndpoint: 'ws://127.0.0.1:10101/tunnel',
+      remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/instance-1',
+      alive: true,
+      connected: false,
+      close: vi.fn(async () => {
+        firstTunnel.alive = false;
+        firstTunnel.connected = false;
+      }),
+    };
+    const secondTunnel = {
+      wsEndpoint: 'ws://127.0.0.1:10102/tunnel',
+      remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/instance-2',
+      alive: true,
+      connected: true,
+      close: vi.fn(async () => {
+        secondTunnel.alive = false;
+        secondTunnel.connected = false;
+      }),
+    };
+    const createConn = vi
+      .spyOn(connectionModule, 'createBrowserConnection')
+      .mockImplementation(async () => (++tunnelCount === 1 ? firstTunnel : secondTunnel));
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '1: https://example.test' }],
+    });
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        browserUrl: 'http://127.0.0.1:9222',
+        session: {
+          enabled: true,
+          key: 'external-identity-guard',
+          retentionMs: 30_000,
+          reconnectExistingEndpoint: true,
+        },
+      },
+      token,
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+      // Case 1: disconnected without marker -> refused without dialing a replacement tunnel.
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(createConn).toHaveBeenCalledTimes(1);
+
+      // Case 2: connected, but /json/version now reports a different browser instance -> refused & closed.
+      firstTunnel.connected = true;
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(createConn).toHaveBeenCalledTimes(2);
+      expect(secondTunnel.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('allows release without localParkingMs to bypass blocked queues and stop a stalled external worker', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    const blocked = deferred();
+    const entered = deferred();
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockResolvedValue({
+      wsEndpoint: 'ws://127.0.0.1:10201/tunnel',
+      remoteEndpoint: 'wss://cdp.example.test/browser/1',
+      alive: true,
+      connected: true,
+      close: vi.fn(async () => {}),
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    let callCount = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(
+      async (_name, _args, signal) => {
+        if (++callCount === 1)
+          return { content: [{ type: 'text', text: '1: https://example.test' }] };
+        entered.resolve();
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+          void blocked.promise.then(resolve);
+        });
+        throw new DOMException('Aborted', 'AbortError');
+      },
+    );
+    const onStop = vi.fn();
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        wsEndpoint: 'wss://cdp.example.test/browser/1',
+        session: { enabled: true, key: 'stalled-release', retentionMs: 30_000 },
+      },
+      token,
+      { onStop },
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      const hungCall = request('call', { name: 'take_screenshot', args: {} }).catch(
+        () => undefined,
+      );
+      await entered.promise;
+      state.mockReturnValue('stalled');
+
+      expect(await request('release')).toEqual({ result: { state: 'released' } });
+      expect(onStop).toHaveBeenCalledWith('closed');
+      await hungCall;
+    } finally {
+      blocked.resolve();
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('rolls back failed connect-before-close replacement and lets release clean up the original connection', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const tunnels: Array<{
+      wsEndpoint: string;
+      remoteEndpoint: string;
+      alive: boolean;
+      connected: boolean;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async () => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_300 + id}/tunnel`,
+        remoteEndpoint: 'wss://cdp.example.test/browser/same',
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      tunnels.push(tunnel);
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    let listCalls = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async () => {
+      if (++listCalls === 1)
+        return { content: [{ type: 'text', text: '1: https://example.test' }] };
+      return { isError: true, content: [{ type: 'text', text: 'probe failed' }] };
+    });
+    const onStop = vi.fn();
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        wsEndpoint: 'wss://cdp.example.test/browser/same',
+        session: {
+          enabled: true,
+          key: 'connect-before-close-rollback',
+          retentionMs: 30_000,
+          reconnectExistingEndpoint: true,
+        },
+      },
+      token,
+      { onStop },
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      // Failed replacement tunnel is closed; original tunnel remains until explicit release.
+      expect(tunnels).toHaveLength(2);
+      expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
+      expect(tunnels[0]!.close).not.toHaveBeenCalled();
+
+      // Calling release after recoveryFailed stops the worker and closes the original tunnel.
+      expect(await request('release')).toEqual({ result: { state: 'released' } });
+      expect(tunnels[0]!.close).toHaveBeenCalledTimes(1);
+      expect(onStop).toHaveBeenCalledWith('closed');
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('tracks slow old-client close during connect-before-close without tripping recoverySignal and drains it on stop()', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 10_000 ? deadline.signal : timeout(ms),
+    );
+    const oldCloseStarted = deferred();
+    const finishOldClose = deferred();
+    let tunnelCount = 0;
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async () => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_400 + id}/tunnel`,
+        remoteEndpoint: 'wss://cdp.example.test/browser/same',
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+          if (id === 1) {
+            oldCloseStarted.resolve();
+            await finishOldClose.promise;
+          }
+        }),
+      };
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockImplementation(async () => {
+      state.mockReturnValue('ready');
+    });
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '1: https://example.test' }],
+    });
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        wsEndpoint: 'wss://cdp.example.test/browser/same',
+        session: {
+          enabled: true,
+          key: 'slow-old-close-drain',
+          retentionMs: 30_000,
+          reconnectExistingEndpoint: true,
+        },
+      },
+      token,
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+
+      const recovering = request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } });
+      await oldCloseStarted.promise;
+      // Aborting the 10s recoverySignal while old close is still running must not fail recovery.
+      deadline.abort(new DOMException('Recovery deadline exceeded', 'TimeoutError'));
+
+      // Concurrent stop() must wait for the pending old cleanup before resolving.
+      let stopped = false;
+      const stopping = server.stop('closed').then(() => {
+        stopped = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(stopped).toBe(false);
+
+      finishOldClose.resolve();
+      await stopping;
+      expect(stopped).toBe(true);
+      await recovering.catch(() => undefined);
+    } finally {
+      finishOldClose.resolve();
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns session_cleanup_partial when release stops a stalled external session with an unremovable marker', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(markerTools());
+    const onStop = vi.fn();
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        autoConnect: true,
+        session: { enabled: true, key: 'stalled-marker-release', retentionMs: 30_000 },
+      },
+      token,
+      { onStop },
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      await request('retain');
+      state.mockReturnValue('stalled');
+
+      expect(await request('release')).toMatchObject({ code: 'session_cleanup_partial' });
+      expect(onStop).toHaveBeenCalledWith('cleanup-failed', {
+        markerRemoved: false,
+        transportClosed: true,
+        providerReleased: true,
+      });
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    'discovery',
+    'verification',
+  ] as const)('rejects unmarked direct browserUrl recovery if the original tunnel drops during %s', async (phase) => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const firstTunnel = {
+      wsEndpoint: 'ws://127.0.0.1:10501/tunnel',
+      remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/same',
+      alive: true,
+      connected: true,
+      close: vi.fn(async () => {
+        firstTunnel.alive = false;
+        firstTunnel.connected = false;
+      }),
+    };
+    const secondTunnel = {
+      wsEndpoint: 'ws://127.0.0.1:10502/tunnel',
+      remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/same',
+      alive: true,
+      connected: true,
+      close: vi.fn(async () => {
+        secondTunnel.alive = false;
+        secondTunnel.connected = false;
+      }),
+    };
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async () => {
+      if (++tunnelCount === 1) return firstTunnel;
+      if (phase === 'discovery') {
+        firstTunnel.alive = false;
+        firstTunnel.connected = false;
+      }
+      return secondTunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    const connect = vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    let listCalls = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async () => {
+      if (++listCalls === 2 && phase === 'verification') {
+        firstTunnel.alive = false;
+        firstTunnel.connected = false;
+      }
+      return { content: [{ type: 'text', text: '1: https://example.test' }] };
+    });
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        browserUrl: 'http://127.0.0.1:9222',
+        session: {
+          enabled: true,
+          key: `browser-url-drop-${phase}`,
+          retentionMs: 30_000,
+          reconnectExistingEndpoint: true,
+        },
+      },
+      token,
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      const connectsBeforeRecovery = connect.mock.calls.length;
+      state.mockReturnValue('stalled');
+
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(secondTunnel.close).toHaveBeenCalledTimes(1);
+      if (phase === 'discovery') {
+        // Rejected before MCP dials the replacement tunnel.
+        expect(connect).toHaveBeenCalledTimes(connectsBeforeRecovery);
+      }
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('preserves custom external adapter reconnect when signed URL query parameters rotate', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async (cfg) => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_600 + id}/tunnel`,
+        remoteEndpoint: cfg.wsEndpoint!,
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockImplementation(async () => {
+      state.mockReturnValue('ready');
+    });
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '1: https://example.test' }],
+    });
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        session: { enabled: true, key: 'custom-external-ticket', retentionMs: 30_000 },
+      },
+      token,
+      {
+        adapter: {
+          ownership: 'external',
+          async acquire() {
+            return {
+              id: 'same-browser',
+              connection: { wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=old' },
+            };
+          },
+          async reconnect() {
+            return { wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=fresh' };
+          },
+          async release() {},
+        },
+      },
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+
+      expect(
+        await request('call', { name: 'click', args: { pageId: 1, uid: '1_1' } }),
+      ).toMatchObject({
+        error: expect.stringMatching(
+          /^The browser tool call was not sent\..*call browser_list_pages, then browser_take_snapshot/,
+        ),
+      });
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        result: { content: [{ type: 'text', text: '1: https://example.test' }] },
+      });
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not rewrite session records via onAcquire during recovery and keeps original managed.connection on failure', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const tunnels: Array<{
+      wsEndpoint: string;
+      remoteEndpoint: string;
+      alive: boolean;
+      connected: boolean;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async (cfg) => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_700 + id}/tunnel`,
+        remoteEndpoint: cfg.wsEndpoint!,
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      tunnels.push(tunnel);
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    let listCalls = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async () => {
+      if (++listCalls === 1)
+        return { content: [{ type: 'text', text: '1: https://example.test' }] };
+      return { isError: true, content: [{ type: 'text', text: 'probe failed' }] };
+    });
+    const released: ManagedBrowser[] = [];
+    const onAcquire = vi.fn(async () => {});
+    const server = await serveBrowserSession(
+      {
+        sessionMode: 'existing',
+        session: { enabled: true, key: 'no-recovery-on-acquire', retentionMs: 30_000 },
+      },
+      token,
+      {
+        adapter: {
+          ownership: 'adapter',
+          async acquire() {
+            return {
+              id: 'same-browser',
+              connection: { wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original' },
+            };
+          },
+          async reconnect() {
+            return { wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=replacement' };
+          },
+          async release(browser) {
+            released.push(structuredClone(browser));
+          },
+        },
+        onAcquire,
+      },
+    );
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      expect(onAcquire).toHaveBeenCalledTimes(1);
+      state.mockReturnValue('stalled');
+
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(onAcquire).toHaveBeenCalledTimes(1);
+      expect(tunnels).toHaveLength(2);
+      expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
+
+      // Managed cloud sessions are not terminated by release; explicit stop releases original binding.
+      expect(await request('release')).toMatchObject({
+        result: { ownership: 'adapter', toolState: 'failed' },
+      });
+      expect(released).toHaveLength(0);
+      await server.stop();
+      expect(released).toHaveLength(1);
+      expect(released[0]!.connection).toEqual({
+        wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original',
+      });
+    } finally {
+      await server.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('rejects recovery if the replacement tunnel dies before publication and enforces directExternal on SDK-supplied built-in adapters', async () => {
+    const token = randomBytes(32).toString('hex');
+    const owner = randomBytes(32).toString('hex');
+    let tunnelCount = 0;
+    const tunnels: Array<{
+      wsEndpoint: string;
+      remoteEndpoint: string;
+      alive: boolean;
+      connected: boolean;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.spyOn(connectionModule, 'createBrowserConnection').mockImplementation(async () => {
+      const id = ++tunnelCount;
+      const tunnel = {
+        wsEndpoint: `ws://127.0.0.1:${10_800 + id}/tunnel`,
+        remoteEndpoint: 'ws://127.0.0.1:9222/devtools/browser/same',
+        alive: true,
+        connected: true,
+        close: vi.fn(async () => {
+          tunnel.alive = false;
+          tunnel.connected = false;
+        }),
+      };
+      tunnels.push(tunnel);
+      return tunnel;
+    });
+    const state = vi.spyOn(DevToolsClient.prototype, 'getState').mockReturnValue('ready');
+    vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
+    vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
+    let listCalls = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async () => {
+      if (++listCalls === 2) {
+        tunnels[1]!.alive = false;
+        tunnels[1]!.connected = false;
+      }
+      return { content: [{ type: 'text', text: '1: https://example.test' }] };
+    });
+    const config = {
+      sessionMode: 'existing' as const,
+      browserUrl: 'http://127.0.0.1:9222',
+      session: {
+        enabled: true as const,
+        key: 'sdk-direct-replacement-drop',
+        retentionMs: 30_000,
+        reconnectExistingEndpoint: true,
+      },
+    };
+    const builtInAdapter = await createBrowserAdapter(config);
+    const server = await serveBrowserSession(config, token, {
+      adapter: builtInAdapter,
+    });
+    const request = async (action: string, data: object = {}) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ owner, action, ...data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.json();
+    };
+    try {
+      await request('attach');
+      await request('call', { name: 'list_pages', args: {} });
+      state.mockReturnValue('stalled');
+
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(tunnels).toHaveLength(2);
+      expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
+      expect(tunnels[0]!.close).not.toHaveBeenCalled();
+    } finally {
       await server.stop();
       vi.restoreAllMocks();
     }
