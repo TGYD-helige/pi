@@ -53,16 +53,26 @@ export interface SessionCleanupProgress {
 export async function writeSessionRecord(
   path: string,
   record: SessionRecord,
-  signal?: AbortSignal,
+  options?: AbortSignal | { signal?: AbortSignal | undefined; onlyIfActiveToken?: string },
 ) {
+  const signal = options instanceof AbortSignal ? options : options?.signal;
+  const onlyIfActiveToken = options instanceof AbortSignal ? undefined : options?.onlyIfActiveToken;
   signal?.throwIfAborted();
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   await writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
-  if (signal?.aborted) {
+  try {
+    signal?.throwIfAborted();
+    if (onlyIfActiveToken !== undefined) {
+      const current = await readSessionRecord(path);
+      if (!current || current.token !== onlyIfActiveToken || current.ended !== undefined) {
+        throw new BrowserSessionError('Browser session record is no longer active.');
+      }
+    }
+    await rename(temporary, path);
+  } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
-    throw signal.reason;
+    throw error;
   }
-  await rename(temporary, path);
 }
 
 async function readSessionRecord(path: string) {

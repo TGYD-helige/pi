@@ -937,7 +937,7 @@ describe('browser session tool recovery', () => {
     const recordPath = join(dir, 'session.json');
     const record: SessionRecord = { token: 'a'.repeat(64), configHash: 'hash', port: 1234 };
     const released: ManagedBrowser[] = [];
-    const reappliedStop = deferred();
+    const lateWriteDone = deferred();
     let acquireCalls = 0;
     let stopCalls = 0;
     const server = await serveBrowserSession(
@@ -970,17 +970,24 @@ describe('browser session tool recovery', () => {
           }
           onAcquireEntered.resolve();
           if (mode === 'rejects') throw new Error('disk full');
-          // Hold the write past stop()'s 15 s drain, then simulate an in-flight rename completing late.
+          // Hold the write past stop()'s 15 s drain; verify aborted write does not touch successor.
           const preStopSnapshot: SessionRecord = { ...record, managed: browser };
           await neverSettles.promise;
-          await writeSessionRecord(recordPath, preStopSnapshot);
+          try {
+            await writeSessionRecord(recordPath, preStopSnapshot, {
+              signal,
+              onlyIfActiveToken: record.token,
+            });
+          } finally {
+            lateWriteDone.resolve();
+          }
         },
         async onStop(reason, cleanup) {
+          stopCalls++;
           record.ended = reason;
           if (cleanup) record.cleanup = cleanup;
           if (reason === 'closed') await rm(recordPath, { force: true });
           else await writeSessionRecord(recordPath, record);
-          if (++stopCalls >= 2) reappliedStop.resolve();
         },
       },
     );
@@ -1020,12 +1027,27 @@ describe('browser session tool recovery', () => {
         await vi.advanceTimersByTimeAsync(15_001);
         await stopping;
         vi.useRealTimers();
+        expect(stopCalls).toBe(1);
         expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
 
-        // Release the held late rename and wait for onStop re-application before reading/cleaning up.
-        neverSettles.resolve();
-        await reappliedStop.promise;
+        // 1. Even a non-aborted late write is rejected by onlyIfActiveToken once ended is set.
+        await expect(
+          writeSessionRecord(
+            recordPath,
+            { token: record.token, configHash: 'hash', port: 1234 },
+            { onlyIfActiveToken: record.token },
+          ),
+        ).rejects.toThrow('no longer active');
         expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
+
+        // 2. After manual reset installs a successor record, unblocking the aborted write
+        //    must neither rename over the successor nor replay onStop.
+        const successor: SessionRecord = { token: 'b'.repeat(64), configHash: 'hash', port: 5678 };
+        await writeSessionRecord(recordPath, successor);
+        neverSettles.resolve();
+        await lateWriteDone.promise;
+        expect(stopCalls).toBe(1);
+        expect(JSON.parse(await readFile(recordPath, 'utf8'))).toEqual(successor);
       } else {
         await server.stop();
       }
