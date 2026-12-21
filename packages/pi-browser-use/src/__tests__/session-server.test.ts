@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect as connectSocket, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserAdapter } from '../adapter.js';
 import { DevToolsClient } from '../index.js';
 import { BrowserAcquisitionError, type ManagedBrowser } from '../session-backend.js';
-import { type SessionRecord, writeSessionRecord } from '../session-client.js';
 import * as connectionModule from '../session-connection.js';
 import { BrowserSessionError } from '../session-control.js';
 import { serveBrowserSession } from '../session-server.js';
@@ -890,19 +889,9 @@ describe('browser session tool recovery', () => {
     }
   });
 
-  it.each([
-    'rejects',
-    'hangs',
-  ] as const)('keeps managed.connection unchanged and closes replacement when onAcquire %s during recovery', async (mode) => {
+  it('does not rewrite session records via onAcquire during recovery and keeps original managed.connection on failure', async () => {
     const token = randomBytes(32).toString('hex');
     const owner = randomBytes(32).toString('hex');
-    const deadline = new AbortController();
-    const timeout = AbortSignal.timeout;
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-      ms === 10_000 ? deadline.signal : timeout(ms),
-    );
-    const onAcquireEntered = deferred();
-    const neverSettles = deferred();
     let tunnelCount = 0;
     const tunnels: Array<{
       wsEndpoint: string;
@@ -930,20 +919,18 @@ describe('browser session tool recovery', () => {
     vi.spyOn(DevToolsClient.prototype, 'ensureReady').mockResolvedValue();
     vi.spyOn(DevToolsClient.prototype, 'connect').mockResolvedValue();
     vi.spyOn(DevToolsClient.prototype, 'close').mockResolvedValue();
-    vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
-      content: [{ type: 'text', text: '1: https://example.test' }],
+    let listCalls = 0;
+    vi.spyOn(DevToolsClient.prototype, 'callTool').mockImplementation(async () => {
+      if (++listCalls === 1)
+        return { content: [{ type: 'text', text: '1: https://example.test' }] };
+      return { isError: true, content: [{ type: 'text', text: 'probe failed' }] };
     });
-    const dir = await mkdtemp(join(tmpdir(), 'pi-browser-use-late-write-'));
-    const recordPath = join(dir, 'session.json');
-    const record: SessionRecord = { token: 'a'.repeat(64), configHash: 'hash', port: 1234 };
     const released: ManagedBrowser[] = [];
-    const lateWriteDone = deferred();
-    let acquireCalls = 0;
-    let stopCalls = 0;
+    const onAcquire = vi.fn(async () => {});
     const server = await serveBrowserSession(
       {
         sessionMode: 'existing',
-        session: { enabled: true, key: `on-acquire-${mode}`, retentionMs: 30_000 },
+        session: { enabled: true, key: 'no-recovery-on-acquire', retentionMs: 30_000 },
       },
       token,
       {
@@ -962,33 +949,7 @@ describe('browser session tool recovery', () => {
             released.push(structuredClone(browser));
           },
         },
-        async onAcquire(browser, signal) {
-          if (++acquireCalls === 1) {
-            record.managed = browser;
-            await writeSessionRecord(recordPath, record, signal);
-            return;
-          }
-          onAcquireEntered.resolve();
-          if (mode === 'rejects') throw new Error('disk full');
-          // Hold the write past stop()'s 15 s drain; verify aborted write does not touch successor.
-          const preStopSnapshot: SessionRecord = { ...record, managed: browser };
-          await neverSettles.promise;
-          try {
-            await writeSessionRecord(recordPath, preStopSnapshot, {
-              signal,
-              onlyIfActiveToken: record.token,
-            });
-          } finally {
-            lateWriteDone.resolve();
-          }
-        },
-        async onStop(reason, cleanup) {
-          stopCalls++;
-          record.ended = reason;
-          if (cleanup) record.cleanup = cleanup;
-          if (reason === 'closed') await rm(recordPath, { force: true });
-          else await writeSessionRecord(recordPath, record);
-        },
+        onAcquire,
       },
     );
     const request = async (action: string, data: object = {}) => {
@@ -1003,14 +964,13 @@ describe('browser session tool recovery', () => {
     try {
       await request('attach');
       await request('call', { name: 'list_pages', args: {} });
+      expect(onAcquire).toHaveBeenCalledTimes(1);
       state.mockReturnValue('stalled');
 
-      const recovering = request('call', { name: 'list_pages', args: {} });
-      if (mode === 'hangs') {
-        await onAcquireEntered.promise;
-        deadline.abort(new DOMException('Recovery deadline exceeded', 'TimeoutError'));
-      }
-      expect(await recovering).toMatchObject({ code: 'reconnect_exhausted' });
+      expect(await request('call', { name: 'list_pages', args: {} })).toMatchObject({
+        code: 'reconnect_exhausted',
+      });
+      expect(onAcquire).toHaveBeenCalledTimes(1);
       expect(tunnels).toHaveLength(2);
       expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
 
@@ -1019,47 +979,13 @@ describe('browser session tool recovery', () => {
         result: { ownership: 'adapter', toolState: 'failed' },
       });
       expect(released).toHaveLength(0);
-
-      if (mode === 'hangs') {
-        // Keep the pending write blocked until AFTER stop() exhausts its 15 s drain.
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        const stopping = server.stop();
-        await vi.advanceTimersByTimeAsync(15_001);
-        await stopping;
-        vi.useRealTimers();
-        expect(stopCalls).toBe(1);
-        expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
-
-        // 1. Even a non-aborted late write is rejected by onlyIfActiveToken once ended is set.
-        await expect(
-          writeSessionRecord(
-            recordPath,
-            { token: record.token, configHash: 'hash', port: 1234 },
-            { onlyIfActiveToken: record.token },
-          ),
-        ).rejects.toThrow('no longer active');
-        expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
-
-        // 2. After manual reset installs a successor record, unblocking the aborted write
-        //    must neither rename over the successor nor replay onStop.
-        const successor: SessionRecord = { token: 'b'.repeat(64), configHash: 'hash', port: 5678 };
-        await writeSessionRecord(recordPath, successor);
-        neverSettles.resolve();
-        await lateWriteDone.promise;
-        expect(stopCalls).toBe(1);
-        expect(JSON.parse(await readFile(recordPath, 'utf8'))).toEqual(successor);
-      } else {
-        await server.stop();
-      }
+      await server.stop();
       expect(released).toHaveLength(1);
       expect(released[0]!.connection).toEqual({
         wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original',
       });
     } finally {
-      neverSettles.resolve();
-      vi.useRealTimers();
       await server.stop();
-      await rm(dir, { recursive: true, force: true });
       vi.restoreAllMocks();
     }
   });

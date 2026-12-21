@@ -71,7 +71,7 @@ export async function serveBrowserSession(
   options: {
     adapter?: BrowserLifecycleAdapter;
     browser?: ManagedBrowser;
-    onAcquire?: (browser: ManagedBrowser, signal?: AbortSignal) => Promise<void>;
+    onAcquire?: (browser: ManagedBrowser) => Promise<void>;
     onStop?: (
       reason: 'closed' | 'expired' | 'lost' | 'cleanup-failed',
       cleanup?: SessionCleanupProgress,
@@ -136,7 +136,6 @@ export async function serveBrowserSession(
   let sweepScheduled = false;
   const activeCalls = new Set<Promise<unknown>>();
   const pendingCleanups = new Set<Promise<void>>();
-  const pendingWrites = new Set<Promise<void>>();
   let pendingToolCalls = 0;
   let toolLifetime = new AbortController();
   const lifetime = new AbortController();
@@ -342,9 +341,9 @@ export async function serveBrowserSession(
         }
       }
       await closeBrowser(client, connection);
-      if (pendingCleanups.size || pendingWrites.size) {
+      if (pendingCleanups.size) {
         try {
-          await bounded(Promise.allSettled([...pendingCleanups, ...pendingWrites]), 15_000);
+          await bounded(Promise.allSettled(pendingCleanups), 15_000);
         } catch {
           outcome = 'cleanup-failed';
           cleanup.transportClosed = false;
@@ -580,19 +579,6 @@ export async function serveBrowserSession(
             );
         };
         assertCanPublish();
-        if (!isDeepStrictEqual(managed!.connection, resolved)) {
-          if (options.onAcquire) {
-            const persistSignal = AbortSignal.any([recoverySignal, lifetime.signal]);
-            const persisting = Promise.resolve()
-              .then(() => options.onAcquire!({ ...managed!, connection: resolved }, persistSignal))
-              .finally(() => {
-                pendingWrites.delete(persisting);
-              });
-            pendingWrites.add(persisting);
-            await abortable(persisting, recoverySignal);
-          }
-          assertCanPublish();
-        }
       } catch (error) {
         await closeBrowser(nextClient, nextConnection);
         throw error;
