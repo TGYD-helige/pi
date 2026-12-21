@@ -13,18 +13,31 @@ process.once(
     };
     process.once('SIGTERM', shutdown);
     process.once('SIGINT', shutdown);
+    let ended = false;
+    let recordWrite = Promise.resolve();
+    const enqueueRecordWrite = (task: () => Promise<void>) => {
+      const next = recordWrite.catch(() => {}).then(task);
+      recordWrite = next;
+      return next;
+    };
     try {
       server = await serveBrowserSession(message.config, message.record.token, {
         ...(message.record.binding ? { browser: message.record.binding } : {}),
         async onAcquire(browser) {
-          message.record.managed = browser;
-          await writeSessionRecord(message.path, message.record);
+          await enqueueRecordWrite(async () => {
+            if (ended) return;
+            message.record.managed = browser;
+            await writeSessionRecord(message.path, message.record);
+          });
         },
         async onStop(reason, cleanup) {
-          message.record.ended = reason;
-          if (cleanup) message.record.cleanup = cleanup;
-          if (reason === 'closed') await rm(message.path, { force: true });
-          else await writeSessionRecord(message.path, message.record);
+          ended = true;
+          await enqueueRecordWrite(async () => {
+            message.record.ended = reason;
+            if (cleanup) message.record.cleanup = cleanup;
+            if (reason === 'closed') await rm(message.path, { force: true });
+            else await writeSessionRecord(message.path, message.record);
+          });
         },
       });
       message.record.port = server.port;

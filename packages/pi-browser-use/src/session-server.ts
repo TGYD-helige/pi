@@ -91,6 +91,12 @@ export async function serveBrowserSession(
       throw new BrowserSessionError('Local parking requires the direct browser adapter.');
   }
   const adapter = await createBrowserAdapter(config, options);
+  const isDirectExternalAdapter =
+    !options.adapter &&
+    !session.provider &&
+    !session.backend &&
+    !session.adapterModule &&
+    adapter.ownership === 'external';
   const toolConcurrency = await loadConcurrencyMap();
   let managed: ManagedBrowser | undefined;
   let acquiring: Promise<void> | undefined;
@@ -474,7 +480,7 @@ export async function serveBrowserSession(
       recoveryFailed ||
       !managed ||
       !adapter.reconnect ||
-      (adapter.ownership === 'external' && !connection?.connected && !marker)
+      (isDirectExternalAdapter && !connection?.connected && !marker)
     )
       throw new BrowserSessionError(
         'Browser tools are stalled. The previous action may have completed. Safe reattachment to the same live browser is unavailable; inspect it externally, or call browser_session with action "release" to reset the stalled session bridge before starting another session. No action was replayed.',
@@ -516,13 +522,18 @@ export async function serveBrowserSession(
       try {
         nextConnection = await createBrowserConnection(resolved, recoverySignal);
         recoverySignal.throwIfAborted();
-        if (
-          adapter.ownership === 'external' &&
-          oldConnection?.remoteEndpoint &&
-          !marker &&
-          nextConnection.remoteEndpoint !== oldConnection.remoteEndpoint
-        ) {
-          throw new BrowserSessionError('The external browser CDP endpoint changed.');
+        if (isDirectExternalAdapter && !marker) {
+          if (!oldConnection?.connected) {
+            throw new BrowserSessionError(
+              'The original CDP connection was lost during recovery. No replacement browser was published.',
+            );
+          }
+          if (
+            oldConnection.remoteEndpoint &&
+            nextConnection.remoteEndpoint !== oldConnection.remoteEndpoint
+          ) {
+            throw new BrowserSessionError('The external browser CDP endpoint changed.');
+          }
         }
         nextClient = new DevToolsClient({
           ...localConfig,
@@ -557,13 +568,31 @@ export async function serveBrowserSession(
           marker = { ...marker, pageId };
         }
         recoverySignal.throwIfAborted();
-        managed!.connection = resolved;
-        await options.onAcquire?.(managed!);
+        if (stopped) throw new BrowserSessionError('The browser session has ended.');
+        if (isDirectExternalAdapter && !marker && !oldConnection?.connected) {
+          throw new BrowserSessionError(
+            'The original CDP connection was lost before recovery completed. No replacement browser was published.',
+          );
+        }
+        const nextManaged = { ...managed!, connection: resolved };
+        if (options.onAcquire) {
+          await abortable(
+            Promise.resolve().then(() => options.onAcquire!(nextManaged)),
+            recoverySignal,
+          );
+        }
         recoverySignal.throwIfAborted();
+        if (stopped) throw new BrowserSessionError('The browser session has ended.');
+        if (isDirectExternalAdapter && !marker && !oldConnection?.connected) {
+          throw new BrowserSessionError(
+            'The original CDP connection was lost before recovery completed. No replacement browser was published.',
+          );
+        }
       } catch (error) {
         await closeBrowser(nextClient, nextConnection);
         throw error;
       }
+      managed!.connection = resolved;
       connection = nextConnection;
       client = nextClient;
       toolLifetime = new AbortController();
