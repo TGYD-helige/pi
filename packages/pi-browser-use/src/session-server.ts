@@ -71,7 +71,7 @@ export async function serveBrowserSession(
   options: {
     adapter?: BrowserLifecycleAdapter;
     browser?: ManagedBrowser;
-    onAcquire?: (browser: ManagedBrowser) => Promise<void>;
+    onAcquire?: (browser: ManagedBrowser, signal?: AbortSignal) => Promise<void>;
     onStop?: (
       reason: 'closed' | 'expired' | 'lost' | 'cleanup-failed',
       cleanup?: SessionCleanupProgress,
@@ -136,6 +136,8 @@ export async function serveBrowserSession(
   let sweepScheduled = false;
   const activeCalls = new Set<Promise<unknown>>();
   const pendingCleanups = new Set<Promise<void>>();
+  const pendingWrites = new Set<Promise<void>>();
+  let terminalStop: { reason: 'cleanup-failed'; cleanup: SessionCleanupProgress } | undefined;
   let pendingToolCalls = 0;
   let toolLifetime = new AbortController();
   const lifetime = new AbortController();
@@ -341,9 +343,9 @@ export async function serveBrowserSession(
         }
       }
       await closeBrowser(client, connection);
-      if (pendingCleanups.size) {
+      if (pendingCleanups.size || pendingWrites.size) {
         try {
-          await bounded(Promise.allSettled(pendingCleanups), 15_000);
+          await bounded(Promise.allSettled([...pendingCleanups, ...pendingWrites]), 15_000);
         } catch {
           outcome = 'cleanup-failed';
           cleanup.transportClosed = false;
@@ -363,8 +365,10 @@ export async function serveBrowserSession(
         );
       }
       try {
-        if (outcome === 'cleanup-failed') await options.onStop?.(outcome, cleanup);
-        else await options.onStop?.(outcome);
+        if (outcome === 'cleanup-failed') {
+          terminalStop = { reason: outcome, cleanup };
+          await options.onStop?.(outcome, cleanup);
+        } else await options.onStop?.(outcome);
       } catch {
         outcome = 'cleanup-failed';
         console.error('[pi-browser-use] could not save browser session cleanup status');
@@ -582,11 +586,17 @@ export async function serveBrowserSession(
         if (!isDeepStrictEqual(managed!.connection, resolved)) {
           if (options.onAcquire) {
             const persisting = Promise.resolve()
-              .then(() => options.onAcquire!({ ...managed!, connection: resolved }))
+              .then(() => options.onAcquire!({ ...managed!, connection: resolved }, recoverySignal))
               .finally(() => {
-                pendingCleanups.delete(persisting);
+                pendingWrites.delete(persisting);
+                // If an in-flight rename outlasted stop()'s 15 s drain, re-persist cleanup-failed.
+                if (terminalStop) {
+                  void Promise.resolve()
+                    .then(() => options.onStop?.(terminalStop!.reason, terminalStop!.cleanup))
+                    .catch(() => {});
+                }
               });
-            pendingCleanups.add(persisting);
+            pendingWrites.add(persisting);
             await abortable(persisting, recoverySignal);
           }
           assertCanPublish();

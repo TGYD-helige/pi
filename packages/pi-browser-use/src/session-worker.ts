@@ -16,9 +16,11 @@ process.once(
     try {
       server = await serveBrowserSession(message.config, message.record.token, {
         ...(message.record.binding ? { browser: message.record.binding } : {}),
-        async onAcquire(browser) {
+        async onAcquire(browser, signal) {
+          if (message.record.ended && message.record.ended !== 'cleanup-failed') return;
+          const nextRecord = { ...message.record, managed: browser };
+          await writeSessionRecord(message.path, nextRecord, signal);
           message.record.managed = browser;
-          await writeSessionRecord(message.path, message.record);
         },
         async onStop(reason, cleanup) {
           message.record.ended = reason;

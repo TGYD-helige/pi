@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect as connectSocket, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserAdapter } from '../adapter.js';
 import { DevToolsClient } from '../index.js';
 import { BrowserAcquisitionError, type ManagedBrowser } from '../session-backend.js';
+import { type SessionRecord, writeSessionRecord } from '../session-client.js';
 import * as connectionModule from '../session-connection.js';
 import { BrowserSessionError } from '../session-control.js';
 import { serveBrowserSession } from '../session-server.js';
@@ -932,8 +933,13 @@ describe('browser session tool recovery', () => {
     vi.spyOn(DevToolsClient.prototype, 'callTool').mockResolvedValue({
       content: [{ type: 'text', text: '1: https://example.test' }],
     });
+    const dir = await mkdtemp(join(tmpdir(), 'pi-browser-use-late-write-'));
+    const recordPath = join(dir, 'session.json');
+    const record: SessionRecord = { token: 'a'.repeat(64), configHash: 'hash', port: 1234 };
     const released: ManagedBrowser[] = [];
+    const reappliedStop = deferred();
     let acquireCalls = 0;
+    let stopCalls = 0;
     const server = await serveBrowserSession(
       {
         sessionMode: 'existing',
@@ -956,11 +962,25 @@ describe('browser session tool recovery', () => {
             released.push(structuredClone(browser));
           },
         },
-        async onAcquire() {
-          if (++acquireCalls === 1) return;
+        async onAcquire(browser, signal) {
+          if (++acquireCalls === 1) {
+            record.managed = browser;
+            await writeSessionRecord(recordPath, record, signal);
+            return;
+          }
           onAcquireEntered.resolve();
           if (mode === 'rejects') throw new Error('disk full');
+          // Hold the write past stop()'s 15 s drain, then simulate an in-flight rename completing late.
+          const preStopSnapshot: SessionRecord = { ...record, managed: browser };
           await neverSettles.promise;
+          await writeSessionRecord(recordPath, preStopSnapshot);
+        },
+        async onStop(reason, cleanup) {
+          record.ended = reason;
+          if (cleanup) record.cleanup = cleanup;
+          if (reason === 'closed') await rm(recordPath, { force: true });
+          else await writeSessionRecord(recordPath, record);
+          if (++stopCalls >= 2) reappliedStop.resolve();
         },
       },
     );
@@ -987,21 +1007,37 @@ describe('browser session tool recovery', () => {
       expect(tunnels).toHaveLength(2);
       expect(tunnels[1]!.close).toHaveBeenCalledTimes(1);
 
-      // Managed cloud sessions are not terminated by release; explicit stop drains pending onAcquire
-      // and releases the original binding.
+      // Managed cloud sessions are not terminated by release; explicit stop releases original binding.
       expect(await request('release')).toMatchObject({
         result: { ownership: 'adapter', toolState: 'failed' },
       });
       expect(released).toHaveLength(0);
-      neverSettles.resolve();
-      await server.stop();
+
+      if (mode === 'hangs') {
+        // Keep the pending write blocked until AFTER stop() exhausts its 15 s drain.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const stopping = server.stop();
+        await vi.advanceTimersByTimeAsync(15_001);
+        await stopping;
+        vi.useRealTimers();
+        expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
+
+        // Release the held late rename and wait for onStop re-application before reading/cleaning up.
+        neverSettles.resolve();
+        await reappliedStop.promise;
+        expect(JSON.parse(await readFile(recordPath, 'utf8')).ended).toBe('cleanup-failed');
+      } else {
+        await server.stop();
+      }
       expect(released).toHaveLength(1);
       expect(released[0]!.connection).toEqual({
         wsEndpoint: 'wss://cdp.example.test/browser/1?ticket=original',
       });
     } finally {
       neverSettles.resolve();
+      vi.useRealTimers();
       await server.stop();
+      await rm(dir, { recursive: true, force: true });
       vi.restoreAllMocks();
     }
   });

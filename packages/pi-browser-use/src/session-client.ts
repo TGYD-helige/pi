@@ -50,9 +50,18 @@ export interface SessionCleanupProgress {
   providerReleased: boolean;
 }
 
-export async function writeSessionRecord(path: string, record: SessionRecord) {
+export async function writeSessionRecord(
+  path: string,
+  record: SessionRecord,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   await writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
+  if (signal?.aborted) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw signal.reason;
+  }
   await rename(temporary, path);
 }
 
