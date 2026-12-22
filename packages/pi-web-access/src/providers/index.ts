@@ -15,6 +15,7 @@ import { OpenRouterProvider } from './openrouter.js';
 import { ParallelProvider } from './parallel.js';
 import { PerplexityProvider } from './perplexity.js';
 import { TavilyProvider } from './tavily.js';
+import { TinyFishProvider } from './tinyfish.js';
 import { UnsplashProvider } from './unsplash.js';
 import { XaiProvider } from './xai.js';
 import { YouProvider } from './you.js';
@@ -37,6 +38,7 @@ const providers: WebProvider[] = [
   new CloudflareProvider(),
   new ParallelProvider(),
   new KeenableProvider(),
+  new TinyFishProvider(),
   new TavilyProvider(),
   new BraveProvider(),
   new FirecrawlProvider(),

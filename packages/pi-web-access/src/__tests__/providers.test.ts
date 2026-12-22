@@ -717,6 +717,7 @@ describe('search - all providers', () => {
       'openrouter',
       'perplexity',
       'tavily',
+      'tinyfish',
       'xai',
       'you',
       'zai',

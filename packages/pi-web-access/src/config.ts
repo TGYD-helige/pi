@@ -10,6 +10,7 @@ const DEFAULT_BASE_URL: Record<BuiltInProviderId, string> = {
   cloudflare: 'https://api.cloudflare.com/client/v4',
   parallel: 'https://search.parallel.ai/mcp',
   keenable: 'https://api.keenable.ai',
+  tinyfish: 'https://api.search.tinyfish.ai',
   tavily: 'https://api.tavily.com',
   brave: 'https://api.search.brave.com',
   firecrawl: 'https://api.firecrawl.dev',
@@ -31,6 +32,7 @@ const DEFAULT_BASE_URL: Record<BuiltInProviderId, string> = {
 const ENV_VARS: Partial<Record<BuiltInProviderId, string>> = {
   cloudflare: 'CLOUDFLARE_API_TOKEN',
   keenable: 'KEENABLE_API_KEY',
+  tinyfish: 'TINYFISH_API_KEY',
   tavily: 'TAVILY_API_KEY',
   brave: 'BRAVE_API_KEY',
   firecrawl: 'FIRECRAWL_API_KEY',
