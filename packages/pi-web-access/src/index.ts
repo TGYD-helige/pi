@@ -174,6 +174,11 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
                 '- DeepSeek queries, including domain and date filters, must fit within 128 Unicode characters. Returns sources without a synthesized answer; topic is ignored.',
               ]
             : []),
+          ...(searchResolved.id === 'tinyfish'
+            ? [
+                '- TinyFish returns one page of results, cut to maxResults. Queries must fit within 2000 characters; includeDomains and excludeDomains take hostnames only.',
+              ]
+            : []),
           ...(searchResolved.id === 'cloudflare'
             ? [
                 '- Cloudflare returns at most 10 results and ignores topic, timeRange, includeDomains, and excludeDomains.',

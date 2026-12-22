@@ -717,20 +717,23 @@ describe('search - all providers', () => {
       'openrouter',
       'perplexity',
       'tavily',
+      'tinyfish',
       'xai',
       'you',
       'zai',
     ];
     for (const id of ids) {
       mockFetch.mockReset();
-      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockFetch.mockResolvedValueOnce(Response.json(id === 'tinyfish' ? { results: [] } : {}));
       const settings: WebToolSettings = {
         search: { provider: id },
         providers: { [id]: { apiKey: 'key' } },
       };
 
       const caller = new AbortController();
-      await search({ query: 'test' }, settings, caller.signal).catch(() => {});
+      const pending = search({ query: 'test' }, settings, caller.signal);
+      if (id === 'tinyfish') await expect(pending).resolves.toMatchObject({ results: [] });
+      else await pending.catch(() => {});
       caller.abort();
 
       const captured = mockFetch.mock.calls[0]?.[1]?.signal;
