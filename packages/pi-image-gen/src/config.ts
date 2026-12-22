@@ -186,7 +186,7 @@ export function resolveModel(
       if (provider) return { provider, remoteId, requestedId: requested };
     }
     const custom = settings.customProviders?.[providerKey];
-    if (custom) {
+    if (custom && !isBuiltInProviderId(providerKey)) {
       const provider = buildCustomProvider(providerKey, custom);
       if (provider) return { provider, remoteId, requestedId: requested };
       return { error: 'Invalid custom image provider configuration.' };

@@ -12,6 +12,27 @@ describe('resolveModel', () => {
     ).toMatchObject({ provider: { baseUrl: 'https://original.example' } });
   });
 
+  it('keeps built-in routes when a custom provider only shares their name', () => {
+    const settings: ImageGenSettings = {
+      customProviders: { openrouter: { api: 'openai', baseUrl: 'https://custom.example' } },
+    };
+    const name = 'openrouter/google/gemini-3-pro-image';
+    expect(resolveModel(name, settings)).toMatchObject({
+      provider: { builtIn: true, api: 'openrouter' },
+      remoteId: 'google/gemini-3-pro-image',
+    });
+    const registry = {
+      findOfType: vi.fn(() => ({
+        provider: 'openrouter',
+        id: 'google/gemini-3-pro-image',
+        api: 'openrouter-images',
+        input: ['text'],
+      })),
+      generateImages: vi.fn(),
+    };
+    expect(resolveModel(name, settings, registry)).toMatchObject({ registry });
+  });
+
   it('routes nano-banana alias to gemini provider', () => {
     process.env.GEMINI_API_KEY = 'gem-test';
     const result = resolveModel('nano-banana', {});

@@ -50,7 +50,7 @@ export async function generatePiImages(
   if (requestSignal.aborted) throw cancelledError('image generation');
   const inputs = await resolveImageInputs(params.image, cwd, safeFetch, requestSignal);
   if (requestSignal.aborted) throw cancelledError('image generation');
-  const route = `${model.provider}/${model.id}`;
+  const route = JSON.stringify([model.provider, model.id]);
   if (draining.get(registry)?.has(route))
     throw new ImageGenError(
       'A cancelled request for this Pi image model is still pending. No new request was sent.',

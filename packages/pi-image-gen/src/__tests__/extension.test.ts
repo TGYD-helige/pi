@@ -602,7 +602,7 @@ describe('image_generate execution and sanitized errors', () => {
   });
 
   it('blocks only the cancelled provider/model across reloads until its request settles', async () => {
-    const cwd = makeProject({ defaultModel: 'studio/art' });
+    const cwd = makeProject({ defaultModel: 'studio/team/art' });
     const controller = new AbortController();
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -610,7 +610,8 @@ describe('image_generate execution and sanitized errors', () => {
     });
     const modelRegistry = {
       findOfType: (_type: string, provider: string, id: string) => ({
-        provider,
+        // A registry can return a canonical provider containing a slash.
+        provider: provider === 'alias' ? 'studio/team' : provider,
         id,
         input: ['text'],
       }),
@@ -636,18 +637,18 @@ describe('image_generate execution and sanitized errors', () => {
     };
     try {
       await expect(execute(controller.signal)).resolves.toMatchObject({ isError: true });
-      for (const model of ['other/art', 'studio/other']) {
+      for (const model of ['other/team/art', 'studio/other', 'alias/art']) {
         await reload(model);
         await expect(execute()).resolves.toMatchObject({ details: { model } });
       }
-      await reload('studio/art');
+      await reload('studio/team/art');
       await expect(execute()).resolves.toMatchObject({ isError: true });
-      expect(modelRegistry.generateImages).toHaveBeenCalledTimes(3);
+      expect(modelRegistry.generateImages).toHaveBeenCalledTimes(4);
     } finally {
       release();
       await pending;
     }
-    await expect(execute()).resolves.toMatchObject({ details: { model: 'studio/art' } });
+    await expect(execute()).resolves.toMatchObject({ details: { model: 'studio/team/art' } });
   });
 
   it('cancels a hung Pi request without writing late images or starting another request', async () => {

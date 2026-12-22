@@ -77,7 +77,7 @@ That's it. From the agent: `image_generate({ prompt: "a cyberpunk cat" })`.
 
 Set `pi-image-gen.defaultModel` in `settings.json` to `provider/model-id`. For example, `openrouter/google/gemini-3-pro-image` selects provider `openrouter` and model ID `google/gemini-3-pro-image`.
 
-1. Explicit plugin model IDs and aliases, named custom providers, and matching `pi-image-gen.providers` overrides take priority.
+1. Explicit plugin model IDs and aliases, matching `pi-image-gen.providers` overrides, and custom providers with distinct names take priority. A custom provider named `openrouter` cannot claim the built-in `openrouter/` prefix by name alone. Use a distinct provider name or explicitly map the full selector as a model ID or alias.
 2. Pi looks up the exact provider and ID in its image registry, including [image models declared in models.json](https://pi.dev/docs/latest/models#declare-decision-and-image-models).
 3. If there is no match or the host lacks the registry API, the plugin uses its built-in routes and then its existing catch-all providers.
 
