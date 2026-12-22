@@ -115,7 +115,7 @@ export class TinyFishProvider extends BaseProvider {
     }
     const rawResults =
       data && typeof data === 'object' ? (data as { results?: unknown }).results : undefined;
-    if (!data || typeof data !== 'object' || (rawResults != null && !Array.isArray(rawResults))) {
+    if (rawResults !== null && !Array.isArray(rawResults)) {
       throw new ValidationError(
         'TinySearch returned results in an unexpected shape.',
         'invalid_response',
@@ -127,7 +127,7 @@ export class TinyFishProvider extends BaseProvider {
     const results: SearchResult[] = ((rawResults ?? []) as TinySearchResult[])
       .filter(
         (item): item is TinySearchResult & { url: string } =>
-          typeof item?.url === 'string' && /^https?:\/\//i.test(item.url),
+          typeof item?.url === 'string' && /^https?:\/\//i.test(item.url) && URL.canParse(item.url),
       )
       .slice(0, limit)
       .map((item) => ({

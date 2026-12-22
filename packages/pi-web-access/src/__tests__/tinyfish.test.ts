@@ -167,11 +167,13 @@ describe('tinyfish search provider', () => {
         results: [
           { title: 'Script', url: 'javascript:alert(1)' },
           { title: 'Number', url: 42 },
+          { url: 'https://' },
+          { url: 'https://%' },
           { title: 'Kept', url: 'HTTPS://example.com/ok', snippet: 7 },
         ],
       }),
     );
-    const result = await search({ query: 'q' }, settings);
+    const result = await search({ query: 'q', maxResults: 1 }, settings);
     expect(result.results).toEqual([{ title: 'Kept', url: 'HTTPS://example.com/ok', content: '' }]);
   });
 
@@ -204,6 +206,9 @@ describe('tinyfish search provider', () => {
 
   it.each([
     ['null', 'null'],
+    ['top-level array', '[]'],
+    ['missing results', '{}'],
+    ['error object', '{"error":"unavailable"}'],
     ['HTML', '<html>oops</html>'],
   ])('rejects a %s success body as an invalid response', async (_name, body) => {
     mockFetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
