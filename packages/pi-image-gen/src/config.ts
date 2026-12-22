@@ -8,6 +8,7 @@ import {
   findBuiltInModel,
   PROVIDER_DISPLAY_NAME,
 } from './models.js';
+import type { ImageRegistry, PiImageTarget } from './pi-model.js';
 import type {
   ApiStyle,
   BuiltInProviderId,
@@ -141,20 +142,19 @@ function customModels(
   });
 }
 
-/**
- * Resolve a model id (or alias) to a (provider, remoteModelId) pair using:
- *   1. Custom providers' explicit model lists (alias or id match).
- *   2. Built-in known models (alias or id match).
- *   3. `<provider>/<remote-id>` fallback for explicit routing.
- *   4. Catch-all: any custom provider that didn't declare a `models` list
- *      will accept any unknown model id, passing it through as the remote id.
- *      This lets users configure a single OpenAI-compatible gateway and use
- *      any model name without restating it in `models`.
- */
+type PluginResolution = ResolvedModel | { error: string };
+
+export function resolveModel(modelOrAlias: string, settings: ImageGenSettings): PluginResolution;
 export function resolveModel(
   modelOrAlias: string,
   settings: ImageGenSettings,
-): ResolvedModel | { error: string } {
+  registry: ImageRegistry | undefined,
+): PluginResolution | PiImageTarget;
+export function resolveModel(
+  modelOrAlias: string,
+  settings: ImageGenSettings,
+  registry?: ImageRegistry,
+): PluginResolution | PiImageTarget {
   const requested = modelOrAlias.trim();
   if (!requested) return { error: 'Model id is empty.' };
 
@@ -176,6 +176,30 @@ export function resolveModel(
     }
   }
 
+  // Split once: OpenRouter IDs often contain another slash.
+  const slash = requested.indexOf('/');
+  const providerKey = slash > 0 ? requested.slice(0, slash) : '';
+  const remoteId = requested.slice(slash + 1);
+  if (providerKey && remoteId) {
+    if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
+      const provider = buildBuiltInProvider(providerKey, settings);
+      if (provider) return { provider, remoteId, requestedId: requested };
+    }
+    const custom = settings.customProviders?.[providerKey];
+    if (custom && !isBuiltInProviderId(providerKey)) {
+      const provider = buildCustomProvider(providerKey, custom);
+      if (provider) return { provider, remoteId, requestedId: requested };
+      return { error: 'Invalid custom image provider configuration.' };
+    }
+    if (
+      typeof registry?.findOfType === 'function' &&
+      typeof registry.generateImages === 'function'
+    ) {
+      const model = registry.findOfType('image', providerKey, remoteId);
+      if (model) return { model, registry };
+    }
+  }
+
   const builtIn = findBuiltInModel(requested);
   if (builtIn) {
     const provider = buildBuiltInProvider(builtIn.provider, settings);
@@ -192,19 +216,9 @@ export function resolveModel(
     // catch-all customProvider can still pick this up.
   }
 
-  const slash = requested.indexOf('/');
-  if (slash > 0) {
-    const providerKey = requested.slice(0, slash);
-    const remoteId = requested.slice(slash + 1);
-    if (isBuiltInProviderId(providerKey)) {
-      const provider = buildBuiltInProvider(providerKey, settings);
-      if (provider) return { provider, remoteId, requestedId: requested };
-    }
-    const customRaw = settings.customProviders?.[providerKey];
-    if (customRaw) {
-      const provider = buildCustomProvider(providerKey, customRaw);
-      if (provider) return { provider, remoteId, requestedId: requested };
-    }
+  if (remoteId && isBuiltInProviderId(providerKey)) {
+    const provider = buildBuiltInProvider(providerKey, settings);
+    if (provider) return { provider, remoteId, requestedId: requested };
   }
 
   for (const [name, raw] of Object.entries(settings.customProviders ?? {})) {

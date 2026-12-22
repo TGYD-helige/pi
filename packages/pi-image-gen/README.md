@@ -73,6 +73,40 @@ export GEMINI_API_KEY=sk-...
 
 That's it. From the agent: `image_generate({ prompt: "a cyberpunk cat" })`.
 
+### Use a Pi image model (Pi 1.11+)
+
+Set `pi-image-gen.defaultModel` in `settings.json` to `provider/model-id`. For example, `openrouter/google/gemini-3-pro-image` selects provider `openrouter` and model ID `google/gemini-3-pro-image`.
+
+1. Explicit plugin model IDs and aliases, matching `pi-image-gen.providers` overrides, and custom providers with distinct names take priority. A custom provider named `openrouter` cannot claim the built-in `openrouter/` prefix by name alone. Use a distinct provider name or explicitly map the full selector as a model ID or alias.
+2. Pi looks up the exact provider and ID in its image registry, including [image models declared in models.json](https://pi.dev/docs/latest/models#declare-decision-and-image-models).
+3. If there is no match or the host lacks the registry API, the plugin uses its built-in routes and then its existing catch-all providers.
+
+A provider key in the environment alone does not override a registry match. Bare aliases like `nano-banana` continue to use the plugin.
+
+```json
+{ "pi-image-gen": { "defaultModel": "studio/vendor/art" } }
+```
+
+For example, a service implementing the OpenRouter Images API could have this `models.json` entry. Replace the example endpoint and model ID with your provider's values.
+
+```json
+{
+  "providers": {
+    "studio": {
+      "baseUrl": "https://example.com/v1",
+      "apiKey": "STUDIO_API_KEY",
+      "models": [
+        { "type": "image", "api": "openrouter-images", "id": "vendor/art", "input": ["text", "image"] }
+      ]
+    }
+  }
+}
+```
+
+Pi handles authentication and endpoint selection for this route. The plugin keeps its output directory and file handling. Use `size` for resolution (e.g. `2K`) and `aspectRatio` for proportions (e.g. `16:9`) when supported. Reference images require image input support. The registry route omits `n`, `quality` and `imageSize`. Failed requests never switch providers.
+
+After editing `models.json`, open `/model` to refresh Pi's registry, then run `/image-gen reload` to rebuild the tool parameters and editing guidance. Refreshing the registry alone can change where requests go while leaving the previous model's parameters in place. If you changed only plugin settings, run `/image-gen reload`. Use `/image-gen list` to check the active route.
+
 ### All settings fields
 
 ```json
@@ -205,7 +239,7 @@ export OPENROUTER_API_KEY=...
 
 The string after `openrouter/` is the OpenRouter model slug; pass any image model OpenRouter supports (`google/gemini-3.1-flash-image`, `openai/gpt-image-2`, `bytedance-seed/seedream-4.5`, …).
 
-OpenRouter's image API is **not** OpenAI-compatible despite the family name — it lives at `POST /api/v1/images` (no `/generations` suffix) and uses JSON `input_references` for image-to-image. The extension targets the right endpoint automatically; no wire-shape config needed.
+Pi registry matches use the API declared by the image model. To keep the plugin's OpenRouter adapter for a matching ID, set `pi-image-gen.providers.openrouter` explicitly. That adapter posts to `/api/v1/images` and uses JSON `input_references` for edits.
 
 ## Custom providers
 
@@ -350,8 +384,8 @@ Returns the absolute file path(s) of saved images. Files land in `outputDir` (de
 - `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`512px`/`1K`/`2K`/`4K`/`8K`, model-dependent; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
 - `n` carries the model's documented ceiling in its description (qwen 6, gpt-image 10) and is **hidden for Seedream** — that API has no count parameter, so `n` would be silently dropped.
 - `image` spells out the active model's documented reference-image contract in its description (formats, max count, per-image byte ceiling, dimension advice): qwen documents ≤ 3 images, or ≤ 10 on the 2.1 series (JPG/JPEG/PNG/BMP/TIFF/WEBP/GIF, ≤ 10MB each), Seedream ≤ 10–14 (incl. HEIC/HEIF, ≤ 30MB), gpt-image ≤ 16 (png/webp/jpg, ≤ 50MB), Gemini ≤ 3–14 (≤ 100MB). These are descriptions of the cloud platform's limits, not client-side gates — the provider enforces its own rules.
-- `quality` appears **only** for a **built-in gpt-image** route — the built-in OpenAI provider on `gpt-image-*`, or an OpenRouter route whose model id is gpt-image (e.g. `openrouter/openai/gpt-image-2`). Only there is it constrained to `low`/`medium`/`high`/`auto`; GPT Image 2.5 and 2.6 additionally expose `xhigh` and `max`. It is **omitted from the schema entirely** for:
-  - Gemini, DashScope/Qwen, and Ark/Seedream — their image APIs have no `quality` field (Seedream varies quality by `size` resolution tier instead);
+- `quality` appears **only** for a **built-in gpt-image** route — the built-in OpenAI provider on `gpt-image-*`, or the plugin OpenRouter adapter when the model id is gpt-image (e.g. `openrouter/openai/gpt-image-2`). Only there is it constrained to `low`/`medium`/`high`/`auto`; GPT Image 2.5 and 2.6 additionally expose `xhigh` and `max`. It is **omitted from the schema entirely** for:
+  - Pi registry models, Gemini, DashScope/Qwen, and Ark/Seedream — their image APIs have no `quality` field (Seedream varies quality by `size` resolution tier instead);
   - **non-gpt-image routes** on the OpenAI/OpenRouter wire — e.g. built-in `openai/dall-e-3` (which uses `standard`/`hd`) or an OpenRouter route to a non-OpenAI model like Seedream — because the enum above is gpt-image's vocabulary, not the wire format's; and
   - **any custom provider**, including OpenAI-*compatible* ones — a self-hosted or third-party model may use a different quality vocabulary (e.g. DALL·E 3's `standard`/`hd`) or none at all, so the OpenAI wire format alone does **not** imply the quality values above. Passing an unsupported value would only surface as a provider-side 400.
 
