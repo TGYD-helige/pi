@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -476,7 +476,7 @@ describe('sizeDescription', () => {
   });
 });
 
-describe('image_generate execute error surfaces are sanitized', () => {
+describe('image_generate execution and sanitized errors', () => {
   // A provider CDN URL whose credential lives in the query — the thing a raw
   // fetch rejection would reproduce into stderr / the tool result if we trusted
   // plain Error messages. It must reach NEITHER surface.
@@ -503,6 +503,140 @@ describe('image_generate execute error surfaces are sanitized', () => {
     writeFileSync(join(dir, '.pi', 'settings.json'), JSON.stringify({ 'pi-image-gen': settings }));
     return dir;
   };
+
+  it('uses Pi image models for both entry points and saves the returned bytes', async () => {
+    const cwd = makeProject({ defaultModel: 'openrouter/vendor/art' });
+    const model = { provider: 'openrouter', id: 'vendor/art', input: ['text', 'image'] };
+    const modelRegistry = {
+      findOfType: vi.fn(() => model),
+      generateImages: vi.fn(async () => ({
+        stopReason: 'stop',
+        output: [{ type: 'image', data: PNG_B64 }],
+      })),
+    };
+    const ctx = { cwd, modelRegistry, isProjectTrusted: () => true, ui: { notify: vi.fn() } };
+    const { tools, handlers, commands } = setup();
+    await handlers.get('session_start')!({}, ctx);
+    const tool = tools.get('image_generate')!;
+    const signal = new AbortController().signal;
+    writeFileSync(join(cwd, 'ref.png'), Buffer.from(PNG_B64, 'base64'));
+    const result = (await tool.execute(
+      'id',
+      { prompt: 'edit', image: ['ref.png'], aspectRatio: '3:2', size: '2K' },
+      signal,
+      undefined,
+      ctx,
+    )) as { details: { images: { path: string }[] } };
+    expect(modelRegistry.findOfType).toHaveBeenCalledWith('image', 'openrouter', 'vendor/art');
+    expect(modelRegistry.generateImages).toHaveBeenCalledWith(
+      model,
+      {
+        input: [
+          { type: 'text', text: 'edit' },
+          { type: 'image', mimeType: 'image/png', data: PNG_B64 },
+        ],
+      },
+      expect.objectContaining({ aspectRatio: '3:2', size: '2K', signal: expect.any(AbortSignal) }),
+    );
+    expect(readFileSync(result.details.images[0]!.path, 'base64')).toBe(PNG_B64);
+    expect(tool.parameters.properties).not.toHaveProperty('n');
+    expect(tool.parameters.properties).not.toHaveProperty('quality');
+    await commands.get('image-gen')!.handler('generate landscape', ctx);
+    expect(modelRegistry.generateImages).toHaveBeenCalledTimes(2);
+    expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('.png'), 'info');
+  });
+
+  it('prefers explicit plugin settings and never retries failed Pi requests through the plugin', async () => {
+    const cwd = makeProject({
+      defaultModel: 'openai/gpt-image-2',
+      providers: { openai: { apiKey: 'fixture' } },
+    });
+    const fetchMock = vi.fn(async () => pngResponse());
+    globalThis.fetch = fetchMock;
+    const modelRegistry = {
+      findOfType: vi.fn(() => ({ provider: 'openai', api: 'openrouter-images', input: ['text'] })),
+      generateImages: vi.fn(async () => ({ stopReason: 'error', errorMessage: 'fixture failure' })),
+    };
+    const ctx = { cwd, modelRegistry, isProjectTrusted: () => true, ui: { notify: vi.fn() } };
+    const { tools, handlers, commands } = setup();
+    await handlers.get('session_start')!({}, ctx);
+    await commands.get('image-gen')!.handler('generate cat', ctx);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(modelRegistry.findOfType).not.toHaveBeenCalled();
+    writeFileSync(
+      join(cwd, '.pi', 'settings.json'),
+      JSON.stringify({ 'pi-image-gen': { defaultModel: 'openai/gpt-image-2' } }),
+    );
+    await commands.get('image-gen')!.handler('reload', ctx);
+    await commands.get('image-gen')!.handler('list', ctx);
+    expect(ctx.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining('Pi registry openai'),
+      'info',
+    );
+    const result = await tools
+      .get('image_generate')!
+      .execute('id', { prompt: 'cat' }, undefined, undefined, ctx);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: 'image_generate_failed', cause: { message: 'fixture failure' } },
+      },
+      content: [{ text: expect.stringContaining('Cause: fixture failure') }],
+    });
+    expect(tools.get('image_generate')!.parameters.properties).not.toHaveProperty('image');
+    expect(modelRegistry.generateImages).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the built-in provider when Pi has no matching image model', async () => {
+    const cwd = makeProject({ defaultModel: 'openai/gpt-image-2' });
+    const modelRegistry = { findOfType: vi.fn(), generateImages: vi.fn() };
+    const ctx = { cwd, modelRegistry, isProjectTrusted: () => true, ui: { notify: vi.fn() } };
+    const { handlers, commands } = setup();
+    globalThis.fetch = vi.fn(async () => pngResponse());
+    await handlers.get('session_start')!({}, ctx);
+    await commands.get('image-gen')!.handler('generate cat', ctx);
+    expect(modelRegistry.findOfType).toHaveBeenCalledWith('image', 'openai', 'gpt-image-2');
+    expect(modelRegistry.generateImages).not.toHaveBeenCalled();
+    expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('.png'), 'info');
+  });
+
+  it('cancels a hung Pi request without writing late images or starting another request', async () => {
+    const cwd = makeProject({ defaultModel: 'studio/art' });
+    const controller = new AbortController();
+    let release!: (result: unknown) => void;
+    const pending = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const modelRegistry = {
+      findOfType: () => ({ input: ['text'] }),
+      generateImages: vi.fn(() => {
+        ready();
+        return pending;
+      }),
+    };
+    const ctx = { cwd, modelRegistry, isProjectTrusted: () => true };
+    const { handlers, tools } = setup();
+    await handlers.get('session_start')!({}, ctx);
+    const execute = (signal?: AbortSignal) =>
+      tools.get('image_generate')!.execute('id', { prompt: 'cat' }, signal, undefined, ctx);
+    const call = execute(controller.signal);
+    await started;
+    controller.abort();
+    try {
+      await expect(call).resolves.toMatchObject({ isError: true });
+      await expect(execute()).resolves.toMatchObject({ isError: true });
+      expect(modelRegistry.generateImages).toHaveBeenCalledTimes(1);
+    } finally {
+      release({ stopReason: 'stop', output: [{ type: 'image', data: PNG_B64 }] });
+      await pending;
+    }
+    expect(existsSync(join(cwd, '.pi', 'images'))).toBe(false);
+  });
 
   const runExecute = async (cwd: string, params: Record<string, unknown> = { prompt: 'a cat' }) => {
     const { tools, handlers } = setup();

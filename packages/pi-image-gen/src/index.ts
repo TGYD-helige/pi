@@ -22,6 +22,7 @@ import {
 } from './config.js';
 import { errorMessageForUser, toLogSummary } from './errors.js';
 import { generateImage } from './generate.js';
+import type { ImageRegistry } from './pi-model.js';
 import { imageOutput, imageOutputSchema } from './tool-output.js';
 import type {
   ApiStyle,
@@ -49,7 +50,8 @@ export const QUALITY_VALUES = ['low', 'medium', 'high', 'auto'] as const;
 /** Provider-derived shape decisions for the `image_generate` schema. */
 export interface ImageToolCapabilities {
   /** Active provider wire format, or null when the default model is unset/unresolvable. */
-  api: ApiStyle | null;
+  api: ApiStyle | 'pi' | null;
+  textOnly?: boolean;
   /** Allowed `quality` enum values, or null to omit `quality` from the schema entirely. */
   quality: readonly string[] | null;
   /**
@@ -74,9 +76,10 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   const runGenerate = (
     params: GenerateImageParams,
     cwd: string,
+    registry: ExtensionContext['modelRegistry'] | undefined,
     signal?: AbortSignal,
   ): Promise<ImageGenResult> => {
-    const opts: Parameters<typeof generateImage>[1] = { cwd, settings };
+    const opts: Parameters<typeof generateImage>[1] = { cwd, settings, registry };
     if (signal) opts.signal = signal;
     return generateImage(params, opts);
   };
@@ -88,23 +91,25 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   // set always reflects the active model. Notably, `quality` only appears for
   // providers whose API honors it; the model never sees a no-op knob it would
   // otherwise have to reason about.
-  const registerImageTool = (): void => {
-    const caps = resolveImageToolCapabilities(settings);
+  const registerImageTool = (registry: ImageRegistry): void => {
+    const caps = resolveImageToolCapabilities(settings, registry);
     registerTool({
       name: 'image_generate',
       outputSchema: imageOutputSchema,
       label: 'ImageGen',
-      description:
-        'Generate or edit images. The image model is fixed by pi-image-gen.defaultModel in settings (this tool does not accept a model parameter). Pass `image` to do image-to-image / edit / style transfer / character preservation: a regular image file inside the session cwd (absolute or relative) or a public http(s) URL. To iterate on a previous result, pass its file path back when it is inside cwd. Do NOT pass base64 or data: URIs — write bytes to a file under cwd first. Saves the output to disk and returns the absolute path(s). When reporting the result to the user, render each generated image as inline markdown — copy the `![alt](…)` line(s) from the tool result verbatim so the UI can display it; do not just paste the bare path. Run /image-gen list to see the active model.',
-      promptSnippet:
-        'Generate or edit raster images (photos, illustrations, textures, mockups). Not for icons/logos/diagrams that should be repo-native SVG/CSS/canvas.',
+      description: caps.textOnly
+        ? 'Generate an image from text. This model cannot edit or accept reference images. Show the saved image using the inline markdown from the result.'
+        : 'Generate or edit images. The image model is fixed by pi-image-gen.defaultModel in settings (this tool does not accept a model parameter). Pass `image` to do image-to-image / edit / style transfer / character preservation: a regular image file inside the session cwd (absolute or relative) or a public http(s) URL. To iterate on a previous result, pass its file path back when it is inside cwd. Do NOT pass base64 or data: URIs — write bytes to a file under cwd first. Saves the output to disk and returns the absolute path(s). When reporting the result to the user, render each generated image as inline markdown — copy the `![alt](…)` line(s) from the tool result verbatim so the UI can display it; do not just paste the bare path. Run /image-gen list to see the active model.',
+      promptSnippet: caps.textOnly
+        ? 'Generate raster images from text only.'
+        : 'Generate or edit raster images (photos, illustrations, textures, mockups). Not for icons/logos/diagrams that should be repo-native SVG/CSS/canvas.',
       promptGuidelines: buildImageGuidelines(caps),
       parameters: buildImageToolParameters(caps) as never,
       async execute(_toolCallId: string, rawParams: unknown, signal, _onUpdate, ctx) {
         const params = rawParams as GenerateImageParams;
         const cwd = ctx?.cwd ?? sessionCwd;
         try {
-          const result = imageOutput(await runGenerate(params, cwd, signal));
+          const result = imageOutput(await runGenerate(params, cwd, ctx?.modelRegistry, signal));
           return {
             content: [{ type: 'text' as const, text: formatToolResultText(result) }],
             details: result,
@@ -142,7 +147,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event: unknown, ctx: ExtensionContext) => {
     sessionCwd = ctx.cwd;
     settings = loadImageGenSettings(ctx.cwd, isProjectTrusted(ctx));
-    registerImageTool();
+    registerImageTool(ctx.modelRegistry);
   });
 
   pi.registerCommand('image-gen', {
@@ -154,7 +159,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
         settings = loadImageGenSettings(ctx.cwd, isProjectTrusted(ctx));
         // Re-register so the schema (e.g. whether `quality` is exposed) tracks
         // the newly loaded model, not just the settings read at execute time.
-        registerImageTool();
+        registerImageTool(ctx.modelRegistry);
         ctx.ui.notify('pi-image-gen settings reloaded.', 'info');
         return;
       }
@@ -166,7 +171,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
         }
         const cwd = ctx.cwd ?? sessionCwd;
         try {
-          const result = await runGenerate({ prompt }, cwd, ctx.signal);
+          const result = await runGenerate({ prompt }, cwd, ctx.modelRegistry, ctx.signal);
           // notify() renders as a plain status line, not markdown — surface a
           // readable path summary here rather than `![](…)` image syntax (which
           // would show up literally). The tool path keeps markdown for the LLM.
@@ -185,8 +190,11 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
       const defaultModel = settings.defaultModel?.trim();
       let activeLine = `Default model: ${defaultModel ?? '(not set — configure pi-image-gen.defaultModel in settings.json)'}`;
       if (defaultModel) {
-        const resolved = resolveModel(defaultModel, settings);
-        if ('error' in resolved) {
+        const resolved = resolveModel(defaultModel, settings, ctx.modelRegistry);
+        if ('registry' in resolved) {
+          const { model } = resolved;
+          activeLine += `\n  routes to: Pi registry ${model.provider} [${model.api}]`;
+        } else if ('error' in resolved) {
           activeLine += `\n  ! ${resolved.error}`;
         } else {
           const provider = resolved.provider;
@@ -252,10 +260,20 @@ function honorsGptImageQuality(api: ApiStyle, remoteId: string): boolean {
  * the fully-featured schema so the tool stays usable and `execute` can surface a
  * friendly config error.
  */
-export function resolveImageToolCapabilities(settings: ImageGenSettings): ImageToolCapabilities {
+export function resolveImageToolCapabilities(
+  settings: ImageGenSettings,
+  registry?: ImageRegistry,
+): ImageToolCapabilities {
   const defaultModel = settings.defaultModel?.trim();
   if (!defaultModel) return { api: null, quality: QUALITY_VALUES, model: null };
-  const resolved = resolveModel(defaultModel, settings);
+  const resolved = resolveModel(defaultModel, settings, registry);
+  if ('registry' in resolved)
+    return {
+      api: 'pi',
+      quality: null,
+      model: null,
+      textOnly: !resolved.model.input.includes('image'),
+    };
   if ('error' in resolved) return { api: null, quality: QUALITY_VALUES, model: null };
   const { provider } = resolved;
   const quality =
@@ -283,6 +301,10 @@ export function sizeDescription(api: ApiStyle | null): string {
 const IMAGE_PARAM_BASE =
   'Optional reference image(s) for image-to-image / edit / style transfer / character preservation. Each entry MUST be either (a) a regular image file inside the session cwd — absolute or relative — or (b) a public http(s) URL. Symlinks, Base64 strings, and data: URIs are rejected; write raw image bytes to a file under cwd first. For a single image pass ["path"]. Multi-image conditioning is supported by OpenAI gpt-image-2, Gemini, and Qwen sync models. To iterate on a previous output inside cwd, pass that file path here.';
 
+function supportsVariants(caps: ImageToolCapabilities): boolean {
+  return caps.api !== 'pi' && caps.api !== 'ark' && (!caps.model || caps.model.nMax > 1);
+}
+
 /**
  * Build the `image_generate` parameter schema for the resolved capabilities.
  * The invariant params are always present; everything else is shaped by the
@@ -304,22 +326,29 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
   const aspectRatios = model && hasAspectRatioKnob(model) ? model.aspectRatios : undefined;
   const tieredImageSizes = model && hasImageSizeKnob(model) ? model.imageSizes : undefined;
   const showSize = !aspectRatios;
-  const sizeText = showSize
-    ? ((model ? capabilitySizeDescription(model) : null) ?? sizeDescription(caps.api))
-    : null;
+  const sizeText =
+    caps.api === 'pi'
+      ? 'Resolution supported by the Pi image model, e.g. 1K or 2K.'
+      : showSize
+        ? ((model ? capabilitySizeDescription(model) : null) ?? sizeDescription(caps.api))
+        : null;
   return Type.Object({
     prompt: Type.String({
       description:
         'Describe the subject, intended use, composition, and constraints. For edits, specify what changes and what must stay unchanged.',
     }),
-    image: Type.Optional(
-      Type.Array(Type.String(), {
-        description: model
-          ? `${IMAGE_PARAM_BASE} ${referenceImageDescription(model)}`
-          : IMAGE_PARAM_BASE,
-      }),
-    ),
-    ...(caps.api !== 'ark' && (!model || model.nMax > 1)
+    ...(caps.textOnly
+      ? {}
+      : {
+          image: Type.Optional(
+            Type.Array(Type.String(), {
+              description: model
+                ? `${IMAGE_PARAM_BASE} ${referenceImageDescription(model)}`
+                : IMAGE_PARAM_BASE,
+            }),
+          ),
+        }),
+    ...(supportsVariants(caps)
       ? {
           n: Type.Optional(
             Type.Number({
@@ -341,6 +370,15 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
             model?.sizes
               ? StringEnum(model.sizes, { description: sizeText })
               : Type.String({ description: sizeText }),
+          ),
+        }
+      : {}),
+    ...(caps.api === 'pi'
+      ? {
+          aspectRatio: Type.Optional(
+            Type.String({
+              description: 'Aspect ratio supported by the Pi image model, e.g. 16:9.',
+            }),
           ),
         }
       : {}),
@@ -389,17 +427,24 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
  * model cannot use.
  */
 export function buildImageGuidelines(caps: ImageToolCapabilities): string[] {
-  const showN = caps.api !== 'ark' && (!caps.model || caps.model.nMax > 1);
   const guidelines = [
     'Read the `image-gen` skill bundled with this package before using image_generate; it contains the prompt-shaping workflow.',
     'Use image_generate for bitmap assets: photos, illustrations, textures, sprites, product/UI mockups, concept art. Do NOT use it for icons, logos, or diagrams that should match existing repo-native SVG/vector/CSS/canvas assets — edit or write those directly instead.',
-    'Generate vs edit: with no `image`, or when `image` entries are only style/composition/mood references, this is a fresh generation. To modify an existing image while preserving most of it, pass that image and describe the change as an edit.',
-    ...(showN
+    ...(caps.textOnly
+      ? []
+      : [
+          'Generate vs edit: with no `image`, or when `image` entries are only style/composition/mood references, this is a fresh generation. To modify an existing image while preserving most of it, pass that image and describe the change as an edit.',
+        ]),
+    ...(supportsVariants(caps)
       ? [
           '`n` produces variants of ONE prompt, not distinct assets. For several different assets, make one image_generate call per asset with its own prompt (do not raise `n` to cover distinct subjects).',
         ]
       : []),
-    'For edits and multi-image conditioning, label each reference by role (e.g. "Image 1: edit target; Image 2: style reference") and restate invariants every iteration ("change only X; keep Y unchanged") to reduce drift.',
+    ...(caps.textOnly
+      ? []
+      : [
+          'For edits and multi-image conditioning, label each reference by role (e.g. "Image 1: edit target; Image 2: style reference") and restate invariants every iteration ("change only X; keep Y unchanged") to reduce drift.',
+        ]),
     'Inspect generated images with an available image-viewing tool before claiming requirements passed; report what remains unverified if inspection is unavailable.',
     'For text inside an image, quote the exact string verbatim, preserving capitalization and punctuation; specify placement, repetition count, and whether extra text is allowed. Spell uncommon words letter-by-letter when accuracy matters.',
   ];

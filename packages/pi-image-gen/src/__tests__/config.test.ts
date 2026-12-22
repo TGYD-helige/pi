@@ -3,6 +3,15 @@ import { resolveModel } from '../config.js';
 import type { ImageGenSettings } from '../types.js';
 
 describe('resolveModel', () => {
+  it('keeps the explicit built-in override ahead of a same-name custom provider', () => {
+    expect(
+      resolveModel('openrouter/google/gemini-3-pro-image', {
+        providers: { openrouter: { baseUrl: 'https://original.example' } },
+        customProviders: { openrouter: { api: 'openai', baseUrl: 'https://custom.example' } },
+      }),
+    ).toMatchObject({ provider: { baseUrl: 'https://original.example' } });
+  });
+
   it('routes nano-banana alias to gemini provider', () => {
     process.env.GEMINI_API_KEY = 'gem-test';
     const result = resolveModel('nano-banana', {});
