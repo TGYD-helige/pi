@@ -601,6 +601,55 @@ describe('image_generate execution and sanitized errors', () => {
     expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('.png'), 'info');
   });
 
+  it('blocks only the cancelled provider/model across reloads until its request settles', async () => {
+    const cwd = makeProject({ defaultModel: 'studio/art' });
+    const controller = new AbortController();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const modelRegistry = {
+      findOfType: (_type: string, provider: string, id: string) => ({
+        provider,
+        id,
+        input: ['text'],
+      }),
+      generateImages: vi.fn(async () => {
+        if (!controller.signal.aborted) {
+          controller.abort();
+          await pending;
+        }
+        return { stopReason: 'stop', output: [{ type: 'image', data: PNG_B64 }] };
+      }),
+    };
+    const ctx = { cwd, modelRegistry, isProjectTrusted: () => true, ui: { notify: vi.fn() } };
+    const { handlers, tools, commands } = setup();
+    await handlers.get('session_start')!({}, ctx);
+    const execute = (signal?: AbortSignal) =>
+      tools.get('image_generate')!.execute('id', { prompt: 'tree' }, signal, undefined, ctx);
+    const reload = async (defaultModel: string) => {
+      writeFileSync(
+        join(cwd, '.pi', 'settings.json'),
+        JSON.stringify({ 'pi-image-gen': { defaultModel } }),
+      );
+      await commands.get('image-gen')!.handler('reload', ctx);
+    };
+    try {
+      await expect(execute(controller.signal)).resolves.toMatchObject({ isError: true });
+      for (const model of ['other/art', 'studio/other']) {
+        await reload(model);
+        await expect(execute()).resolves.toMatchObject({ details: { model } });
+      }
+      await reload('studio/art');
+      await expect(execute()).resolves.toMatchObject({ isError: true });
+      expect(modelRegistry.generateImages).toHaveBeenCalledTimes(3);
+    } finally {
+      release();
+      await pending;
+    }
+    await expect(execute()).resolves.toMatchObject({ details: { model: 'studio/art' } });
+  });
+
   it('cancels a hung Pi request without writing late images or starting another request', async () => {
     const cwd = makeProject({ defaultModel: 'studio/art' });
     const controller = new AbortController();

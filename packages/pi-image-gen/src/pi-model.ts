@@ -4,7 +4,7 @@ import { MAX_GENERATED_IMAGES, resolveImageInputs } from './image-input.js';
 import type { GenerateImageParams, RawImageResult } from './types.js';
 
 // Keep emitted declarations usable with Pi peers predating the image API.
-type RegistryModel = { provider: string; api: string; input: readonly string[] };
+type RegistryModel = { id: string; provider: string; api: string; input: readonly string[] };
 type ImageBlock =
   | { type: 'image'; mimeType: string; data: string }
   | { type: 'text'; text: string };
@@ -23,7 +23,7 @@ export interface ImageRegistry {
 export type PiImageTarget = { model: RegistryModel; registry: ImageRegistry };
 
 // An aborted provider can still be processing a billable request.
-const draining = new WeakMap<ImageRegistry, number>();
+const draining = new WeakMap<ImageRegistry, Map<string, number>>();
 
 export async function generatePiImages(
   { model, registry }: PiImageTarget,
@@ -50,9 +50,10 @@ export async function generatePiImages(
   if (requestSignal.aborted) throw cancelledError('image generation');
   const inputs = await resolveImageInputs(params.image, cwd, safeFetch, requestSignal);
   if (requestSignal.aborted) throw cancelledError('image generation');
-  if (draining.has(registry))
+  const route = `${model.provider}/${model.id}`;
+  if (draining.get(registry)?.has(route))
     throw new ImageGenError(
-      'A cancelled Pi image request is still pending. No new request was sent.',
+      'A cancelled request for this Pi image model is still pending. No new request was sent.',
       'Pi image request pending',
     );
   const request = registry.generateImages(
@@ -78,11 +79,14 @@ export async function generatePiImages(
     rejectAbort = reject;
   });
   const abort = () => {
-    draining.set(registry, (draining.get(registry) ?? 0) + 1);
+    const routes = draining.get(registry) ?? new Map<string, number>();
+    draining.set(registry, routes);
+    routes.set(route, (routes.get(route) ?? 0) + 1);
     const clear = () => {
-      const count = draining.get(registry) ?? 0;
-      if (count > 1) draining.set(registry, count - 1);
-      else draining.delete(registry);
+      const count = routes.get(route) ?? 0;
+      if (count > 1) routes.set(route, count - 1);
+      else routes.delete(route);
+      if (!routes.size) draining.delete(registry);
     };
     void request.then(clear, clear);
     rejectAbort(

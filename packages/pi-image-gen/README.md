@@ -105,7 +105,7 @@ For example, a service implementing the OpenRouter Images API could have this `m
 
 Pi handles authentication and endpoint selection for this route. The plugin keeps its output directory and file handling. Use `size` for resolution (e.g. `2K`) and `aspectRatio` for proportions (e.g. `16:9`) when supported. Reference images require image input support. The registry route omits `n`, `quality` and `imageSize`. Failed requests never switch providers.
 
-After editing `models.json`, open `/model` to refresh Pi's registry. Use `/image-gen reload` after changing plugin settings and `/image-gen list` to check the active route.
+After editing `models.json`, open `/model` to refresh Pi's registry, then run `/image-gen reload` to rebuild the tool parameters and editing guidance. Refreshing the registry alone can change where requests go while leaving the previous model's parameters in place. If you changed only plugin settings, run `/image-gen reload`. Use `/image-gen list` to check the active route.
 
 ### All settings fields
 
