@@ -179,6 +179,11 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
                 '- TinyFish returns one page of results, cut to maxResults. Queries must fit within 2000 characters; includeDomains and excludeDomains take hostnames only.',
               ]
             : []),
+          ...(searchResolved.id === 'searchapi'
+            ? [
+                '- SearchApi returns one page of Google results (at most 10), cut to maxResults, and ignores topic. includeDomains and excludeDomains take hostnames only. Some URLs are google.com/goto redirects that may not open the source page; their title ends with the source site, when known.',
+              ]
+            : []),
           ...(searchResolved.id === 'cloudflare'
             ? [
                 '- Cloudflare returns at most 10 results and ignores topic, timeRange, includeDomains, and excludeDomains.',

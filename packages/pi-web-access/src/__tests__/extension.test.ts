@@ -811,6 +811,42 @@ describe('piWebToolExtension - web_search output formatting', () => {
     expect(text).toContain('[https://example.com/](https://example.com/)');
   });
 
+  it('describes SearchApi limits and returns its failures in the shared error format', async () => {
+    mockLoadSettings.mockReturnValue({
+      search: { provider: 'searchapi' },
+      providers: { searchapi: { apiKey: 'fixture-key' } },
+    });
+    const actual = await vi.importActual<typeof import('../search.js')>('../search.js');
+    mockSearch.mockImplementationOnce(actual.search);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ error: 'Invalid API key.' }, { status: 401 })),
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pi = createMockPi();
+      piWebToolExtension(pi as any);
+      await pi.triggerSessionStart();
+      expect(pi.commands.has('web-search')).toBe(true);
+      const tool = pi.tools.find((item) => item.name === 'web_search') as any;
+      expect(tool.description).toContain('SearchApi returns one page of Google results');
+      const result = await tool.execute('id', { query: 'Pi' }, undefined, undefined, {});
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        httpStatus: 401,
+        error: {
+          code: 'http_error',
+          cause: { message: 'SearchApi API error 401: Invalid API key.' },
+        },
+      });
+      expect(result.content[0].text).toMatch(/^\[http_error\] /);
+      expect(JSON.stringify([result, log.mock.calls])).not.toContain('fixture-key');
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+    }
+  });
+
   it('preserves upstream HTTP error body text from DeepSeek search failures', async () => {
     mockLoadSettings.mockReturnValue({
       search: { provider: 'deepseek' },

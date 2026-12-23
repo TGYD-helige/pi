@@ -4,6 +4,7 @@ export type BuiltInProviderId =
   | 'parallel'
   | 'keenable'
   | 'tinyfish'
+  | 'searchapi'
   | 'tavily'
   | 'brave'
   | 'firecrawl'
