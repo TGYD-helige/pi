@@ -137,7 +137,7 @@ describe('DevToolsClient', () => {
         const require = createRequire(import.meta.url);
         const manifestPath = require.resolve('chrome-devtools-mcp/package.json');
         const manifest = require(manifestPath) as { bin: { 'chrome-devtools-mcp': string } };
-        expect(mockTransports[0]!.opts!.args?.[0]).toBe(
+        expect(mockTransports[0]!.opts!.args).toContain(
           resolve(dirname(manifestPath), manifest.bin['chrome-devtools-mcp']),
         );
         expect(mockTransports[0]!.opts!.args).not.toContain('chrome-devtools-mcp@latest');

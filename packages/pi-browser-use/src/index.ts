@@ -227,7 +227,12 @@ export class DevToolsClient {
           this.config.envAllowlist,
           this.config.envBlocklist,
         ) as Record<string, string>,
-        args: [resolveChromeDevToolsMcpEntrypoint(), ...args],
+        args: [
+          '--import',
+          new URL('../compat/preload.mjs', import.meta.url).href,
+          resolveChromeDevToolsMcpEntrypoint(),
+          ...args,
+        ],
         stderr: 'pipe',
       });
       transport.stderr?.on('data', (chunk) => {

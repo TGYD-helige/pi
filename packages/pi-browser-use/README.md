@@ -540,3 +540,7 @@ None. Previously excluded upstream tools (`lighthouse_audit`, performance traces
 Apache-2.0
 
 When native `tool_search` is active, the plugin hides its group-activation tool declaration and guidance from the model. Disabling `tool_search` restores that fallback. Group-activation tools are model-only management tools on native runtimes, so codemode scripts use native discovery instead. The corresponding slash command remains available in both cases; older runtimes keep the existing activation behavior.
+
+### Chromium 146 network emulation
+
+Chromium 146 requires the global `offline` flag for network emulation, including the network reset performed by `emulate` during viewport and color changes. The MCP subprocess copies that flag from Puppeteer's single catch-all rule. The compatibility hook leaves other commands and installed files unchanged. Recheck the bundled request when upgrading chrome-devtools-mcp and remove the hook once the supported browser versions accept the upstream request.

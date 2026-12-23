@@ -25,6 +25,7 @@
   },
   "files": [
     "dist",
+    "compat",
     "preview.png",
     "README.md"
   ],
