@@ -91,6 +91,7 @@ const PROVIDER_LABELS: Record<VideoApiStyle, string> = {
   openrouter: 'OpenRouter',
   newapi: 'NewAPI',
   minimax: 'MiniMax',
+  loopling: 'loopling',
 };
 
 export function providerLabel(style: VideoApiStyle): string {

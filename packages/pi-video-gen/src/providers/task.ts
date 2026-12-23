@@ -39,7 +39,7 @@ const DEFAULT_POLL_INTERVAL_MS = 2000;
 const DEFAULT_MAX_POLL_ATTEMPTS = 300;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -66,7 +66,8 @@ export class CancelledError extends VideoGenError {
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.
  * Defaults to a 2s interval, 300 attempts, and at most 5 consecutive
- * transport errors.
+ * transport errors. A status may slow the interval (`pollAfterMs`) and extend
+ * the budget to the provider's own deadline (`pollUntil`).
  */
 export async function pollTask(opts: {
   check: () => Promise<RemoteTaskStatus>;
@@ -76,12 +77,13 @@ export async function pollTask(opts: {
   maxConsecutiveErrors?: number | undefined;
   onTick?: ((attempt: number, phase: string) => void) | undefined;
 }): Promise<Extract<RemoteTaskStatus, { phase: 'succeeded' }>> {
-  const intervalMs = opts.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  let intervalMs = opts.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
   const maxConsecutiveErrors = opts.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_ERRORS;
 
   let consecutiveErrors = 0;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  let pollUntil = 0;
+  for (let attempt = 1; attempt <= maxAttempts || Date.now() < pollUntil; attempt++) {
     if (opts.signal?.aborted) throw new CancelledError();
 
     let status: RemoteTaskStatus;
@@ -115,6 +117,8 @@ export async function pollTask(opts: {
         sanitizeProviderMessage(status.message),
       );
     }
+    intervalMs = opts.intervalMs ?? status.pollAfterMs ?? intervalMs;
+    pollUntil = status.pollUntil ?? pollUntil;
     await sleep(intervalMs, opts.signal);
   }
 

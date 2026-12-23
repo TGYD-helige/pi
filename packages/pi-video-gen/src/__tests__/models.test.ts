@@ -75,7 +75,9 @@ describe('model registry', () => {
   it('contains only smoke-testable models (no placeholders)', () => {
     expect(BUILT_IN_VIDEO_MODELS.length).toBeGreaterThanOrEqual(9);
     for (const m of BUILT_IN_VIDEO_MODELS) {
-      expect(['ark', 'dashscope', 'kling', 'openrouter', 'minimax', 'sand']).toContain(m.provider);
+      expect(['ark', 'dashscope', 'kling', 'openrouter', 'minimax', 'sand', 'loopling']).toContain(
+        m.provider,
+      );
       expect(
         m.id === 'magi-2' ||
           m.id.startsWith('doubao-seedance-') ||
@@ -86,7 +88,8 @@ describe('model registry', () => {
           m.id.startsWith('happyhorse-') ||
           m.id.startsWith('kling-') ||
           m.id.startsWith('google/') ||
-          m.id.startsWith('MiniMax-'),
+          m.id.startsWith('MiniMax-') ||
+          m.id.startsWith('loopling/'),
       ).toBe(true);
       expect(m.capabilities.durations[0]).toBeLessThan(m.capabilities.durations[1]);
       expect(m.defaultResolution).toBeOneOf(m.capabilities.resolutions);
@@ -105,6 +108,24 @@ describe('model registry', () => {
     expect(h3.capabilities.durations).toEqual([4, 15]);
     expect(findBuiltInModel('MiniMax-H3')?.id).toBe('MiniMax-H3');
     expect(findBuiltInModel('h3')?.id).toBe('MiniMax-H3');
+  });
+
+  it('loopling entries: prefixed ids leave the vendor routes alone, frames per model', () => {
+    for (const id of ['happywan', 'kling-4.0', 'magi-2', 'seedance-2.5']) {
+      expect(findBuiltInModel(id)?.provider, id).not.toBe('loopling');
+      expect(findBuiltInModel(`loopling/${id}`)?.provider, id).toBe('loopling');
+    }
+    for (const [id, frames, resolution] of [
+      ['seedance-2.5', 2, '720p'],
+      ['pixverse-v7', 1, '720p'],
+      ['muse-video-2', 1, '720p'],
+      ['magi-2', 0, '1080p'],
+    ] as const) {
+      const model = findBuiltInModel(`loopling/${id}`);
+      expect(model?.capabilities.maxReferenceImages, id).toBe(frames);
+      expect(model?.capabilities.supportsFirstLastFrame, id).toBe(frames === 2);
+      expect(model?.defaultResolution, id).toBe(resolution);
+    }
   });
 
   it('aliases always carry a version marker (no vendor-name aliases)', () => {

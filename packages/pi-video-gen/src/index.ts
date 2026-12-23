@@ -66,6 +66,7 @@ import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt
 import { arkAdapter } from './providers/ark.js';
 import { dashscopeAdapter } from './providers/dashscope.js';
 import { klingAdapter } from './providers/kling.js';
+import { looplingAdapter } from './providers/loopling.js';
 import { minimaxAdapter } from './providers/minimax.js';
 import { newapiAdapter } from './providers/newapi.js';
 import { openrouterAdapter } from './providers/openrouter.js';
@@ -99,6 +100,7 @@ const ADAPTERS: Partial<Record<VideoApiStyle, VideoProviderAdapter>> = {
   sand: arkAdapter,
   dashscope: dashscopeAdapter,
   kling: klingAdapter,
+  loopling: looplingAdapter,
   minimax: minimaxAdapter,
   newapi: newapiAdapter,
   openrouter: openrouterAdapter,
@@ -109,6 +111,7 @@ const ENV_VAR_BY_STYLE: Record<VideoApiStyle, string> = {
   sand: 'SAND_API_KEY',
   dashscope: 'DASHSCOPE_API_KEY',
   kling: 'KLING_API_KEY',
+  loopling: 'LOOPLING_API_KEY',
   minimax: 'MINIMAX_API_KEY',
   newapi: 'NEWAPI_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
@@ -766,12 +769,16 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     try {
       onUpdate?.(okResult(`Task ${handle.taskId} submitted; polling…`));
       saveSingleJob(outputDir, { ...manifest, state: 'polling' });
+      const startedAt = Date.now();
+      let reports = 1;
       const succeeded = await pollTask({
         check: () => adapter.inspect(provider, handle, fetch, signal),
         signal,
-        onTick: (attempt, phase) => {
-          if (attempt % 15 === 0) {
-            onUpdate?.(okResult(`Still ${phase}… (${attempt * 2}s elapsed)`));
+        onTick: (_attempt, phase) => {
+          const elapsedMs = Date.now() - startedAt;
+          if (elapsedMs >= reports * 30_000) {
+            reports = Math.floor(elapsedMs / 30_000) + 1;
+            onUpdate?.(okResult(`Still ${phase}… (${Math.round(elapsedMs / 1000)}s elapsed)`));
           }
         },
       });

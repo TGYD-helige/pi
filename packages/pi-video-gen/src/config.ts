@@ -4,6 +4,7 @@ import { providerLabel, VideoGenError } from './errors.js';
 import { ARK_DEFAULT_BASE_URL, SAND_DEFAULT_BASE_URL } from './providers/ark.js';
 import { DASHSCOPE_DEFAULT_BASE_URL } from './providers/dashscope.js';
 import { KLING_DEFAULT_BASE_URL } from './providers/kling.js';
+import { LOOPLING_DEFAULT_BASE_URL } from './providers/loopling.js';
 import { MINIMAX_DEFAULT_BASE_URL } from './providers/minimax.js';
 import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './providers/models.js';
 import { OPENROUTER_DEFAULT_BASE_URL } from './providers/openrouter.js';
@@ -44,6 +45,7 @@ const PROVIDER_DEFAULT_BASE_URLS: Partial<Record<VideoApiStyle, string>> = {
   dashscope: DASHSCOPE_DEFAULT_BASE_URL,
   openrouter: OPENROUTER_DEFAULT_BASE_URL,
   minimax: MINIMAX_DEFAULT_BASE_URL,
+  loopling: LOOPLING_DEFAULT_BASE_URL,
 };
 
 /** Resolve the effective base URL, failing clearly when the style mandates one. */
@@ -63,6 +65,12 @@ function requireBaseUrl(
     throw new VideoGenError(
       `"${settingsPath}" must use HTTPS for Sand AI.`,
       'config: Sand AI requires HTTPS',
+    );
+  }
+  if (style === 'loopling' && baseUrl !== LOOPLING_DEFAULT_BASE_URL) {
+    throw new VideoGenError(
+      `Remove "${settingsPath}": the loopling API key is only sent to ${LOOPLING_DEFAULT_BASE_URL}.`,
+      'config: loopling endpoint is fixed',
     );
   }
   return baseUrl;
@@ -197,7 +205,16 @@ function validateCapabilities(value: unknown, path: string): void {
   }
 }
 
-const WIRE_FORMATS = ['ark', 'kling', 'dashscope', 'openrouter', 'newapi', 'minimax', 'sand'];
+const WIRE_FORMATS = [
+  'ark',
+  'kling',
+  'dashscope',
+  'openrouter',
+  'newapi',
+  'minimax',
+  'sand',
+  'loopling',
+];
 
 function validateCustomProviders(value: unknown): void {
   if (value === undefined) return;

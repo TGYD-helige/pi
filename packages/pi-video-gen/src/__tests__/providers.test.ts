@@ -534,6 +534,14 @@ describe('pollTask', () => {
     expect(result.phase).toBe('succeeded');
   });
 
+  it('keeps polling past the attempt budget until the deadline a status names', async () => {
+    const pollUntil = Date.now() + 40;
+    const running: RemoteTaskStatus = { phase: 'running', pollAfterMs: 60_000, pollUntil };
+    const poll = pollTask({ check: async () => running, intervalMs: 1, maxAttempts: 1 });
+    await expect(poll).rejects.toThrow(/did not finish within the polling budget/);
+    expect(Date.now()).toBeGreaterThanOrEqual(pollUntil);
+  });
+
   it('throws on provider-side failure (generic LLM message, reason in logSummary only)', async () => {
     const nasty = `fail see https://signed.example/t.mp4?token=secret123 ${'x'.repeat(400)}\nsecond line ignored`;
     try {
