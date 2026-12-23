@@ -14,6 +14,7 @@ import { OpenAIProvider } from './openai.js';
 import { OpenRouterProvider } from './openrouter.js';
 import { ParallelProvider } from './parallel.js';
 import { PerplexityProvider } from './perplexity.js';
+import { SearchApiProvider } from './searchapi.js';
 import { TavilyProvider } from './tavily.js';
 import { TinyFishProvider } from './tinyfish.js';
 import { UnsplashProvider } from './unsplash.js';
@@ -39,6 +40,7 @@ const providers: WebProvider[] = [
   new ParallelProvider(),
   new KeenableProvider(),
   new TinyFishProvider(),
+  new SearchApiProvider(),
   new TavilyProvider(),
   new BraveProvider(),
   new FirecrawlProvider(),

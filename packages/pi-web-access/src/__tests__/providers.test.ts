@@ -716,15 +716,20 @@ describe('search - all providers', () => {
       'openai',
       'openrouter',
       'perplexity',
+      'searchapi',
       'tavily',
       'tinyfish',
       'xai',
       'you',
       'zai',
     ];
+    const emptyReplies: Partial<Record<BuiltInProviderId, unknown>> = {
+      searchapi: { search_metadata: { status: 'Success' } },
+      tinyfish: { results: [] },
+    };
     for (const id of ids) {
       mockFetch.mockReset();
-      mockFetch.mockResolvedValueOnce(Response.json(id === 'tinyfish' ? { results: [] } : {}));
+      mockFetch.mockResolvedValueOnce(Response.json(emptyReplies[id] ?? {}));
       const settings: WebToolSettings = {
         search: { provider: id },
         providers: { [id]: { apiKey: 'key' } },
@@ -732,7 +737,7 @@ describe('search - all providers', () => {
 
       const caller = new AbortController();
       const pending = search({ query: 'test' }, settings, caller.signal);
-      if (id === 'tinyfish') await expect(pending).resolves.toMatchObject({ results: [] });
+      if (emptyReplies[id]) await expect(pending).resolves.toMatchObject({ results: [] });
       else await pending.catch(() => {});
       caller.abort();
 
