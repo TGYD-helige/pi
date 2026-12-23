@@ -146,15 +146,6 @@ describe('keenable search provider', () => {
     expect(JSON.parse(mockFetch.mock.calls[0]![1].body).max_results).toBe(expected);
   });
 
-  it('rejects oversized success bodies without a content-length header', async () => {
-    mockFetch.mockResolvedValueOnce(
-      Response.json({ results: [], padding: 'x'.repeat(2 * 1024 * 1024) }),
-    );
-    await expect(search({ query: 'q' }, { search: { provider: 'keenable' } })).rejects.toThrow(
-      /size ceiling/i,
-    );
-  });
-
   it('reports HTTP errors with the status', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,

@@ -206,6 +206,8 @@ TinyFish (`tinyfish`) is opt-in and supports search only (no `web_fetch` or imag
 
 SearchApi (`searchapi`) is opt-in and supports search only (no `web_fetch` or image search) through its [Google Search API](https://www.searchapi.io/docs/google). It needs `SEARCHAPI_API_KEY` or `providers.searchapi.apiKey`; a set key does not make it the automatic choice, so select it with `search.provider: "searchapi"`. Requests are `GET {baseUrl}/search?engine=google` with the key in an `Authorization: Bearer` header. `timeRange` maps to `time_period` (`last_day`, `last_week`, `last_month` or `last_year`). `includeDomains` and `excludeDomains` (hostnames only) become `site:` and `-site:` terms in the query, and results are then checked again so only the requested hosts and their subdomains remain. `topic` is ignored; use query terms to search for news. One page of results (at most 10) is requested and trimmed to `maxResults`. Location and language are left unset. Google returns some links as `google.com/goto` redirects, which may not open the source page: they are kept as they are, and the title shows the source site when SearchApi reports it, as in `Title (example.com)`. While a domain filter is active, redirects without a reported site are dropped. HTTP redirects of the API request and responses larger than 2 MiB are rejected. When selected, search queries leave the machine for `https://www.searchapi.io`.
 
+Keenable, TinyFish and SearchApi validate hostname filters before sending a request. Each checks direct links against the URL host, including its subdomains when matching a parent domain. Exclusions take precedence. Invalid links and filtered results do not count toward `maxResults`. A page with only filtered links is empty. A nonempty page without any usable HTTP(S) links fails with `invalid_response`. All three reject HTTP redirects and responses over 2 MiB.
+
 ## Architecture
 
 Each provider implements the `WebProvider` interface via `BaseProvider`:
@@ -229,6 +231,12 @@ export abstract class BaseProvider implements WebProvider {
 ```
 
 Providers only override methods they support. Provider-specific capabilities (like `XaiProvider.xsearch`) are exposed as additional methods on the class.
+
+### Adding a single-request JSON search provider
+
+Use [JsonSearchProvider](src/providers/json-search.ts) for adapters like Keenable, TinyFish and SearchApi. Implement `request()` to map normalized parameters and the validated key to the endpoint, headers and optional JSON request body. The shared implementation sends a GET or a POST with the body, applies the caller's cancellation signal and timeout, and bounds response reads.
+
+The default response is a `results` array with `url`, `title` and `snippet` fields. Override `rows()` for provider-specific response shapes and explicit empty responses. Set `linkField` for a different URL field. Override `source()` only for special link semantics such as opaque redirects. Add a response fixture to [the shared search tests](src/__tests__/json-search.test.ts) and cover the provider's request mapping and empty responses separately.
 
 ## Tool Registration Rules
 
@@ -254,4 +262,4 @@ pnpm test       # vitest run src
 
 ### Tool failures
 
-`web_search`, `web_fetch`, `x_search`, and `image_search` return `isError: true` with a safe `error` object containing `code` and `message`, plus `errorCategory`: `timeout` for request deadlines, `http_error` for recognized HTTP failures (with numeric `httpStatus`), `network_error` for recognized transport failures, `cancelled` for an upstream cancellation, `configuration_error` / `invalid_request` / `invalid_response` for vetted local validation failures, or `request_failed` for unclassified failures. Raw provider errors, response bodies, URLs, and credentials are excluded from these failure results and diagnostic logs. Caller cancellation propagates to the runtime. The `/web-search`, `/web-fetch`, `/x-search`, and `/image-search` commands use the same safe messages and log categories. A timeout does not imply invalid provider configuration.
+`web_search`, `web_fetch`, `x_search`, and `image_search` return `isError: true` with an `error` object containing `code` and `message`, plus `errorCategory`: `timeout` for request deadlines, `http_error` for recognized HTTP failures (with numeric `httpStatus`), `network_error` for recognized transport failures, `cancelled` for an upstream cancellation, `configuration_error` / `invalid_request` / `invalid_response` for vetted local validation failures, or `request_failed` for unclassified failures. When available, `error.cause.message` contains bounded upstream error text. Providers control that text, including any information they echo. Diagnostic logs include the category and HTTP status when available and omit upstream bodies and credentials. Caller cancellation propagates to the runtime. The `/web-search`, `/web-fetch`, `/x-search`, and `/image-search` commands use the same safe messages and log categories. A timeout does not imply invalid provider configuration.

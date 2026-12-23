@@ -217,13 +217,6 @@ describe('tinyfish search provider', () => {
     });
   });
 
-  it('rejects oversized success bodies', async () => {
-    mockFetch.mockResolvedValueOnce(
-      Response.json({ results: [], padding: 'x'.repeat(2 * 1024 * 1024) }),
-    );
-    await expect(search({ query: 'q' }, settings)).rejects.toThrow(/size ceiling/i);
-  });
-
   it('stays opt-in: a TinyFish key never makes it the automatic search provider', () => {
     process.env = { TINYFISH_API_KEY: 'env-key' };
     expect(resolveSearchProvider({})).toHaveProperty('error');
