@@ -32,9 +32,16 @@
   "files": [
     "dist",
     "skills",
+    "studio",
+    "roam",
     "README.md",
     "preview.png"
   ],
+  "chord": {
+    "plugins": [
+      "roam"
+    ]
+  },
   "pi": {
     "extensions": [
       "./dist/index.js"
@@ -53,8 +60,9 @@
     "directory": "packages/pi-video-gen"
   },
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc -b --pretty false",
+    "build": "tsc -b && tsc -p tsconfig.web.json --noEmit --pretty false && node scripts/build-roam-bundle.mjs",
+    "prepack": "pnpm build",
+    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.web.json --noEmit --pretty false",
     "test": "vitest run src"
   },
   "dependencies": {

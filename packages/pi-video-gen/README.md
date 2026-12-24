@@ -237,6 +237,10 @@ The example's image call requires the normal image-provider configuration and au
 
 Structured output is limited to 12 KiB and top-level lists to 100 complete records. `truncated: true` indicates omitted records; `total` retains the original count where available. Oversized records with an `id` retain that complete ID and small scalar metadata, omit large fields, and carry `truncated: true` both on the record and envelope; callers must check that flag before reusing content for an update. Oversized results without a record ID return a typed output-limit error instead of clipped paths or content. A write may already have completed when that happens: inspect saved state before retrying. Readable text and renderer details are independently bounded.
 
+## Visual Studio (`/video-gen studio`)
+
+Run `/video-gen studio [--port <n>]` to launch the loopback visual workflow canvas (`http://127.0.0.1:<port>/`, or `/?embed=1` for Pi Roam embedding) and `/video-gen studio --stop` to shut it down. The studio stores visual layout, review pins, and live-preview bindings in `<outputDir>/studio/workflow.canvas.json` without changing `render-input.json` or `manifest.json`. Executing a canvas compiles it into a new immutable `<outputDir>/studio-<stamp>/render-input.json`, reuses completed shots via `videoPath`, streams local MP4/audio with HTTP Range scrubbing, supports `/api/jobs/:jobId/recover` (`adopt`/`reset`) for ambiguous shots, and serves live HyperFrames/Remotion previews inside trusted projects.
+
 ## References
 
 - [huashu-motion skill](https://github.com/alchaincyf/huashu-motion/blob/52467f99c602b76ba86d511d37acdfe93fa1e16e/skills/huashu-motion/SKILL.md): reference for creative direction, motion rhythm, music and export review. pi-video-gen uses its own tools and composition workflows.

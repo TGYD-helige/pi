@@ -77,6 +77,7 @@ import {
 } from './providers/request.js';
 import { CancelledError, pollTask, RateLimiter } from './providers/task.js';
 import { parseRenderSpec, runRender } from './render.js';
+import { type StudioServerHandle, startStudioServer } from './studio/server.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import { videoCapabilitiesOutputSchema, videoJobOutputSchema } from './tool-output.js';
@@ -1234,14 +1235,22 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     });
   };
 
+  let studioServer: StudioServerHandle | undefined;
+
   pi.on('session_start', async (_event: unknown, ctx: ExtensionContext) => {
     reloadSettings(ctx);
     registerTools();
   });
 
+  pi.on('session_shutdown', async () => {
+    const running = studioServer;
+    studioServer = undefined;
+    if (running) await running.close().catch(() => {});
+  });
+
   pi.registerCommand('video-gen', {
     description:
-      'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|recover <jobId>|models|reload|doctor]',
+      'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|studio [--port N|--stop]|recover <jobId>|models|reload|doctor]',
     handler: async (args: string | undefined, ctx: ExtensionContext) => {
       const tokens = (args ?? '').trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0];
@@ -1513,6 +1522,89 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         return;
       }
 
+      if (sub === 'studio') {
+        if (tokens.includes('--stop')) {
+          if (!studioServer) {
+            ctx.ui.notify('Pi Video Studio is not running.', 'info');
+            return;
+          }
+          const running = studioServer;
+          studioServer = undefined;
+          await running.close().catch(() => {});
+          ctx.ui.notify('Pi Video Studio stopped.', 'info');
+          return;
+        }
+
+        let requestedPort: number | undefined;
+        const portIdx = tokens.indexOf('--port');
+        if (portIdx >= 0) {
+          const parsed = Number.parseInt(tokens[portIdx + 1] ?? '', 10);
+          if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+            ctx.ui.notify('Usage: /video-gen studio [--port <0-65535>] [--stop]', 'error');
+            return;
+          }
+          requestedPort = parsed;
+        }
+
+        if (studioServer && (requestedPort === undefined || studioServer.port === requestedPort)) {
+          ctx.ui.notify(
+            `Pi Video Studio is already running: ${studioServer.url}\nPi Roam embed URL: ${studioServer.url}?embed=1`,
+            'info',
+          );
+          return;
+        }
+
+        if (studioServer) {
+          const prev = studioServer;
+          studioServer = undefined;
+          await prev.close().catch(() => {});
+        }
+
+        try {
+          const outputDir = resolveOutputDir(settings, ctx.cwd);
+          const trusted = isProjectTrusted(ctx);
+          studioServer = await startStudioServer({
+            cwd: ctx.cwd,
+            outputDir,
+            activeJobs,
+            defaultModel: settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID,
+            projectTrusted: trusted,
+            port: requestedPort,
+            onExecuteRender: async ({ renderSpecPath, onUpdate, signal }) => {
+              const resolved = resolveModel(settings) ?? undefined;
+              const adapter = resolved ? ADAPTERS[resolved.provider.style] : undefined;
+              const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, signal);
+              if (!ffmpeg.runnable) {
+                throw new VideoGenError(
+                  `ffmpeg is not runnable (source: ${ffmpeg.source}).`,
+                  'studio: ffmpeg missing',
+                );
+              }
+              return runRender({
+                renderSpecPath,
+                settings,
+                cwd: ctx.cwd,
+                resolved,
+                adapter,
+                activeJobs,
+                rateLimiter,
+                ffmpegPath: ffmpeg.path,
+                trusted,
+                signal,
+                onUpdate,
+              });
+            },
+          });
+          ctx.ui.notify(
+            `Pi Video Studio ready: ${studioServer.url}\nPi Roam embed URL: ${studioServer.url}?embed=1\nRun "/video-gen studio --stop" to shut it down.`,
+            'info',
+          );
+        } catch (error) {
+          ctx.ui.notify(errorMessageForUser(error), 'error');
+        }
+        return;
+      }
+
       if (sub === 'doctor') {
         const result = await runDoctor(ctx);
         ctx.ui.notify(result.content[0]!.text, 'info');
@@ -1520,7 +1612,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       ctx.ui.notify(
-        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
+        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt)\n  /video-gen studio [--port N]  Launch visual workflow canvas & live HyperFrames/Remotion preview\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
     },

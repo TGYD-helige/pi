@@ -25,6 +25,8 @@
 # Build
 dist/
 *.tsbuildinfo
+packages/pi-video-gen/studio/index.html
+packages/pi-video-gen/roam/studio-bundle.js
 
 # Dependencies
 node_modules/

@@ -1,0 +1,15 @@
+{
+  "name": "amaster-video-studio",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    "./plugin": "./plugin.ts"
+  },
+  "engines": {
+    "node": ">=26.15.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/chord": "^1.0.0",
+    "@earendil-works/pi-roam": "^1.10.0"
+  }
+}

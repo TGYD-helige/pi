@@ -1,0 +1,7 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "amaster.video-studio",
+  "version": "0.1.0",
+  "title": "Video Studio",
+  "description": "Visual video workflow canvas with live HyperFrames and Remotion preview for pi-video-gen."
+}
