@@ -133,15 +133,16 @@ export const fullMatrix = [
     prompt: "Use image_generate to generate a test image with prompt 'a solid red square'. Report the generated file path.",
     assert_pattern: '(image|generated|.png|.jpg|.webp|pi-images)',
   },
-  {
-    extension: 'pi-image-gen',
-    provider: 'seedream-lite',
-    tools: 'image_generate',
-    prompt: "Call image_generate exactly once with prompt 'a solid red square'. Omit the size and model parameters so the configured Seedream defaults are used. Report the generated file path.",
-    assert_pattern: '(image|generated|.png|.jpg|.webp|pi-images)',
-    assert_tool: 'image_generate',
-    assert_tool_count: 1,
-  },
+  // Temporarily disabled until the integration gateway has a Seedream route again.
+  // {
+  //   extension: 'pi-image-gen',
+  //   provider: 'seedream-lite',
+  //   tools: 'image_generate',
+  //   prompt: "Call image_generate exactly once with prompt 'a solid red square'. Omit the size and model parameters so the configured Seedream defaults are used. Report the generated file path.",
+  //   assert_pattern: '(image|generated|.png|.jpg|.webp|pi-images)',
+  //   assert_tool: 'image_generate',
+  //   assert_tool_count: 1,
+  // },
   { ...videoGenE2E, scenario: 'linux' },
   { ...videoGenE2E, scenario: 'macos' },
   { ...videoGenE2E, scenario: 'windows' },
@@ -216,11 +217,8 @@ const testedExtensions = new Set(fullMatrix.map((entry) => entry.extension));
 
 export function selectIntegrationMatrix(changedFiles, { forceAll = false, browserSessionOnly = false } = {}) {
   if (browserSessionOnly) return fullMatrix.filter(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session');
-  if (forceAll) return fullMatrix;
-  if (changedFiles.some((file) => fullRunPaths.some((pattern) => pattern.test(file)))) {
-    // Keep the standard image smoke test. Run the extra paid model only for image-gen changes or full manual runs.
-    if (changedFiles.some(file => file.startsWith('packages/pi-image-gen/'))) return fullMatrix;
-    return fullMatrix.filter(entry => entry.provider !== 'seedream-lite');
+  if (forceAll || changedFiles.some((file) => fullRunPaths.some((pattern) => pattern.test(file)))) {
+    return fullMatrix;
   }
 
   const selected = new Set();

@@ -200,11 +200,10 @@ test('enables the local fetch fallback in the DeepSeek web-access scenario', asy
   assert.match(deepseek, /"fetch": \{\s*"summary": \{/);
 });
 
-test('selects every scenario for a changed extension', () => {
+test('keeps the standard image E2E when pi-image-gen changes', () => {
   const selected = selectIntegrationMatrix(['packages/pi-image-gen/src/index.ts']);
   assert.deepEqual(selected.map(({ extension, provider }) => [extension, provider]), [
     ['pi-image-gen', undefined],
-    ['pi-image-gen', 'seedream-lite'],
   ]);
 });
 
@@ -286,13 +285,10 @@ test('checks the exact expected macOS permission error from the tool rather than
   }
 });
 
-test('uses configured Seedream Pro defaults without inventing unsupported size or model parameters', async () => {
-  const scenario = fullMatrix.find(({ extension, provider }) => extension === 'pi-image-gen' && provider === 'seedream-lite');
-  const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /"seedream-lite" \]; then\s+IMAGE_GEN_MODEL="doubao-seedream-5-0-pro-260628"/);
-  assert.match(scenario.prompt, /omit.*size.*model/i);
-  assert.equal(scenario.assert_tool, 'image_generate');
-  assert.equal(scenario.assert_tool_count, 1);
+test('omits Seedream even from manual full runs while its route is unavailable', () => {
+  const manual = selectIntegrationMatrix([], { forceAll: true });
+  assert.equal(manual.some(entry => entry.provider === 'seedream-lite'), false);
+  assert.ok(manual.some(entry => entry.extension === 'pi-image-gen' && !entry.provider));
 });
 
 test('selects a separate Langfuse hierarchy scenario', () => {
@@ -324,8 +320,7 @@ test('routes companion packages and package-specific integration tests', () => {
   }
 });
 
-test('keeps the standard image case but skips the extra Seedream run for indirect changes', () => {
-  const withoutSeedream = fullMatrix.filter(entry => entry.provider !== 'seedream-lite');
+test('runs the full matrix for shared and integration infrastructure changes', () => {
   for (const file of [
     'packages/shared/src/settings.ts',
     '.github/workflows/integration.yml',
@@ -333,9 +328,8 @@ test('keeps the standard image case but skips the extra Seedream run for indirec
     '.github/scripts/integration-matrix.mjs',
     'pnpm-lock.yaml',
   ]) {
-    assert.deepEqual(selectIntegrationMatrix([file]), withoutSeedream, file);
+    assert.deepEqual(selectIntegrationMatrix([file]), fullMatrix, file);
   }
-  assert.deepEqual(selectIntegrationMatrix(['packages/shared/src/tool-errors.ts', 'packages/pi-image-gen/src/providers/ark.ts']), fullMatrix);
   assert.deepEqual(selectIntegrationMatrix([], { forceAll: true }), fullMatrix);
 });
 
