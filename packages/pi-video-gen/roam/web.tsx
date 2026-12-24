@@ -52,11 +52,18 @@ function VideoStudioApp() {
           win,
           boot,
           async (path: string, init?: RequestInit) => {
+            const curGen = String(
+              (win as unknown as { __PI_STUDIO_BOOT__?: { gen?: number } }).__PI_STUDIO_BOOT__
+                ?.gen ??
+                boot.gen ??
+                '',
+            );
             const raw = await hold.held.plain.request(
               {
                 path: String(path),
-                method: String(init?.method ?? "GET"),
-                body: typeof init?.body === "string" ? init.body : "",
+                method: String(init?.method ?? 'GET'),
+                body: typeof init?.body === 'string' ? init.body : '',
+                expectedGen: curGen,
               },
               BACKGROUND_CONTEXT,
             );
@@ -64,13 +71,34 @@ function VideoStudioApp() {
             return {
               ok: parsed.status >= 200 && parsed.status < 300,
               status: parsed.status,
-              json: async () => JSON.parse(parsed.body || "{}"),
-              text: async () => parsed.body || "",
+              json: async () => JSON.parse(parsed.body || '{}'),
+              text: async () => parsed.body || '',
             };
           },
           async (cwd: string) => {
             const raw = await hold.held.plain.setWorkspace({ cwd }, BACKGROUND_CONTEXT);
-            return JSON.parse(raw) as { ok?: boolean; cwd?: string; cwdName?: string; error?: string };
+            const parsed = JSON.parse(raw) as {
+              ok?: boolean;
+              cwd?: string;
+              cwdName?: string;
+              projectTrusted?: boolean;
+              gen?: number;
+              error?: string;
+            };
+            if (parsed.ok) {
+              const liveBoot = (
+                win as unknown as { __PI_STUDIO_BOOT__?: Record<string, unknown> }
+              ).__PI_STUDIO_BOOT__;
+              if (liveBoot) {
+                if (typeof parsed.projectTrusted === 'boolean') {
+                  liveBoot.projectTrusted = parsed.projectTrusted;
+                }
+                if (typeof parsed.gen === 'number') liveBoot.gen = parsed.gen;
+                if (parsed.cwd) liveBoot.cwd = parsed.cwd;
+                if (parsed.cwdName) liveBoot.cwdName = parsed.cwdName;
+              }
+            }
+            return parsed;
           },
         );
       }}

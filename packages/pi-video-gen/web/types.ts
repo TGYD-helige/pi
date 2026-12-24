@@ -62,8 +62,12 @@ export type StudioState = {
   projects: StudioProjectItem[];
   dirty: boolean;
   docRev: number;
+  docInstanceId: number;
   autosaveTimer: ReturnType<typeof setTimeout> | null;
   autosaveBlocked: boolean;
+  savesSuspended: boolean;
+  saveInFlight: Promise<boolean> | null;
+  runSubmitting: boolean;
   undoStack: string[];
   panX: number;
   panY: number;
@@ -85,6 +89,8 @@ export type WorkspaceSwitchResult = {
   ok?: boolean;
   cwd?: string;
   cwdName?: string;
+  projectTrusted?: boolean;
+  gen?: number;
   error?: string;
 };
 

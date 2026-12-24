@@ -16,6 +16,7 @@ export const StudioBridge = videoStudioPlugin.remote('bridge', {
         path: str({ max: 2048 }),
         method: str({ max: 8 }),
         body: str({ max: 1048576 }),
+        expectedGen: str({ max: 32 }),
       }),
       str(),
     ),

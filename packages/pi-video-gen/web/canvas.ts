@@ -1,5 +1,5 @@
 import { mountCodePreviewIframe } from './api.js';
-import { recoverAmbiguousNode, runSingleShot, updateHeaderStatus } from './main.js';
+import { recoverAmbiguousNode, resumeShotJob, runSingleShot, updateHeaderStatus } from './main.js';
 import {
   BOOT,
   byId,
@@ -387,9 +387,11 @@ export function renderBottomDock(): void {
       <input id="dkDur" type="number" min="2" max="30" step="1" value="${Number(n.durationSec) || 4}" title="时长(秒)" class="dock-in-num" />
       ${n.videoPath ? `<label class="dock-check"><input id="dkReuse" type="checkbox" ${n.reuseExisting !== false ? 'checked' : ''} /> 复用已有 MP4</label>` : ''}
       ${
-        n.status === 'ambiguous'
-          ? `<button id="dkRecover" type="button" class="btn btn-amber">接管 / 重置</button>`
-          : `<button id="dkRunShot" type="button" class="btn btn-cta-sm">${n.videoPath ? '重跑此镜' : '生成此镜'}</button>`
+        n.resumePending
+          ? `<button id="dkResume" type="button" class="btn btn-amber">恢复运行</button>`
+          : n.status === 'ambiguous'
+            ? `<button id="dkRecover" type="button" class="btn btn-amber">接管 / 重置</button>`
+            : `<button id="dkRunShot" type="button" class="btn btn-cta-sm">${n.videoPath ? '重跑此镜' : '生成此镜'}</button>`
       }
       ${delBtn}
     `;
@@ -414,7 +416,8 @@ export function renderBottomDock(): void {
     if (dkDur) {
       dkDur.onchange = () => {
         pushUndoSnapshot();
-        n.durationSec = Math.max(2, Number(dkDur.value) || 4);
+        n.durationSec = Math.max(2, Math.min(30, Math.round(Number(dkDur.value) || 4)));
+        dkDur.value = String(n.durationSec);
         markDirty();
       };
     }
@@ -426,6 +429,8 @@ export function renderBottomDock(): void {
         markDirty();
       };
     }
+    const resBtn = byId('dkResume');
+    if (resBtn) resBtn.onclick = () => void resumeShotJob(n);
     const rec = byId('dkRecover');
     if (rec) rec.onclick = () => void recoverAmbiguousNode(n);
     const rs = byId('dkRunShot');
@@ -1041,8 +1046,15 @@ export function spawnNode(kind: StudioNodeType): void {
       outputs: [{ id: 'out-aud', y: 32 }],
     };
   } else {
-    const shotNum = state.doc.nodes.filter((n) => n.type === 'video').length + 1;
-    const sid = `shot-${String(shotNum).padStart(2, '0')}`;
+    const usedIds = new Set(
+      state.doc.nodes.filter((n) => n.type === 'video').map((n) => n.shotId || n.id),
+    );
+    let shotNum = 1;
+    let sid = `shot-${String(shotNum).padStart(2, '0')}`;
+    while (usedIds.has(sid)) {
+      shotNum += 1;
+      sid = `shot-${String(shotNum).padStart(2, '0')}`;
+    }
     node = {
       id,
       type: 'video',

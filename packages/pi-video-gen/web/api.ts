@@ -25,15 +25,37 @@ export async function apiPost<T = Record<string, unknown>>(
   return data;
 }
 
-export async function saveCanvasQuiet(): Promise<void> {
-  if (!state.doc) return;
+export async function saveCanvasQuiet(): Promise<boolean> {
+  if (!state.doc || state.savesSuspended) return false;
   const rev = state.docRev;
+  const run = (async () => {
+    try {
+      await apiPost('/api/canvas/save', state.doc);
+      clearDirty(rev);
+      return true;
+    } catch {
+      // Keep dirty indicator on failure
+      return false;
+    }
+  })();
+  state.saveInFlight = run;
   try {
-    await apiPost('/api/canvas/save', state.doc);
-    clearDirty(rev);
-  } catch {
-    // Keep dirty indicator on failure
+    return await run;
+  } finally {
+    if (state.saveInFlight === run) state.saveInFlight = null;
   }
+}
+
+export async function flushPendingSave(): Promise<boolean> {
+  if (state.autosaveTimer !== null) {
+    clearTimeout(state.autosaveTimer);
+    state.autosaveTimer = null;
+  }
+  if (state.saveInFlight) {
+    await state.saveInFlight;
+  }
+  if (!state.dirty || !state.doc || state.autosaveBlocked) return true;
+  return saveCanvasQuiet();
 }
 
 export function previewPathForNode(node: StudioNode): string {

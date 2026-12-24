@@ -1,6 +1,6 @@
 import { apiPost, mountCodePreviewIframe } from './api.js';
 import { renderProjectOptions, spawnNode } from './canvas.js';
-import { recoverAmbiguousNode, runSingleShot } from './main.js';
+import { recoverAmbiguousNode, resumeShotJob, runSingleShot } from './main.js';
 import {
   byId,
   esc,
@@ -75,8 +75,15 @@ export function renderTimelineStage(forceReload = false): void {
   const hint = byId('tlStageHint');
   if (!frame || !hint) return;
   const { segs, totalDur } = getTimelineSegments();
-  const hfNode = (state.doc?.nodes || []).find((n) => n.type === 'hyperframes');
-  const remNode = (state.doc?.nodes || []).find((n) => n.type === 'remotion');
+  const selected = getNode(state.selectedId);
+  const hfNode =
+    selected?.type === 'hyperframes'
+      ? selected
+      : (state.doc?.nodes || []).find((n) => n.type === 'hyperframes');
+  const remNode =
+    selected?.type === 'remotion'
+      ? selected
+      : (state.doc?.nodes || []).find((n) => n.type === 'remotion');
 
   byId('tlSrcSeq')?.classList.toggle('active', state.tlSource === 'sequence');
   byId('tlSrcHf')?.classList.toggle('active', state.tlSource === 'hyperframes');
@@ -89,7 +96,7 @@ export function renderTimelineStage(forceReload = false): void {
       frame.innerHTML = `<div class="tile-code-placeholder"><div class="mono code-eyebrow">HYPERFRAMES 60FPS LIVE PREVIEW</div><div class="code-title">在右侧面板选择或填写 HyperFrames 工程</div><div class="mono code-dir">注入 window.videoGenAssets 后可在此 60fps 实时交互预览</div></div>`;
       return;
     }
-    const key = `hf:${hfNode.projectDir}:${hfNode.entryPoint || 'index.html'}`;
+    const key = `hf:${state.doc?.jobId || ''}:${hfNode.id}:${hfNode.projectDir}:${hfNode.entryPoint || 'index.html'}`;
     hint.textContent = `HyperFrames LIVE · ${hfNode.entryPoint || 'index.html'}`;
     if (forceReload || state.tlActiveStageKey !== key) {
       state.tlActiveStageKey = key;
@@ -108,7 +115,7 @@ export function renderTimelineStage(forceReload = false): void {
       frame.innerHTML = `<div class="tile-code-placeholder"><div class="mono code-eyebrow">REMOTION STUDIO LIVE PREVIEW</div><div class="code-title">在右侧面板选择 Remotion 工程或填写本地 Studio URL</div><div class="mono code-dir">支持实时素材桥接预览或内嵌 npx remotion studio</div></div>`;
       return;
     }
-    const key = `rem:${remNode.projectDir || ''}:${remNode.compositionId || ''}:${remNode.previewUrl || ''}`;
+    const key = `rem:${state.doc?.jobId || ''}:${remNode.id}:${remNode.projectDir || ''}:${remNode.compositionId || ''}:${remNode.previewUrl || ''}`;
     hint.textContent = `Remotion LIVE · ${remNode.compositionId || 'Main'}`;
     if (forceReload || state.tlActiveStageKey !== key) {
       state.tlActiveStageKey = key;
@@ -172,12 +179,17 @@ export function renderTimelineStage(forceReload = false): void {
         };
         vEl.ontimeupdate = () => {
           if (!state.tlPlaying) return;
-          state.tlPlayheadSec = activeSeg.start + vEl.currentTime;
-          syncTimelinePlayheadUI(totalDur);
+          const live = getTimelineSegments();
+          const curSeg = live.segs.find((s) => s.node.id === vNode.id);
+          if (!curSeg) return;
+          state.tlPlayheadSec = curSeg.start + vEl.currentTime;
+          syncTimelinePlayheadUI(live.totalDur);
         };
         vEl.onended = () => {
           if (!state.tlPlaying) return;
-          const nextSeg = segs[(segIdx >= 0 ? segIdx : 0) + 1];
+          const live = getTimelineSegments();
+          const curIdx = live.segs.findIndex((s) => s.node.id === vNode.id);
+          const nextSeg = live.segs[(curIdx >= 0 ? curIdx : 0) + 1];
           state.tlPlayheadSec = nextSeg ? nextSeg.start : 0;
           if (nextSeg) state.selectedId = nextSeg.node.id;
           renderTimelineView();
@@ -222,7 +234,10 @@ export function renderTimelineInspector(): void {
   let target = getNode(state.selectedId);
 
   if (state.tlSource === 'hyperframes') {
-    target = (state.doc?.nodes || []).find((n) => n.type === 'hyperframes') || null;
+    target =
+      target?.type === 'hyperframes'
+        ? target
+        : (state.doc?.nodes || []).find((n) => n.type === 'hyperframes') || null;
     if (!target) {
       box.innerHTML = `
         <div class="node-eyebrow">HYPERFRAMES PREVIEW</div>
@@ -239,7 +254,10 @@ export function renderTimelineInspector(): void {
       return;
     }
   } else if (state.tlSource === 'remotion') {
-    target = (state.doc?.nodes || []).find((n) => n.type === 'remotion') || null;
+    target =
+      target?.type === 'remotion'
+        ? target
+        : (state.doc?.nodes || []).find((n) => n.type === 'remotion') || null;
     if (!target) {
       box.innerHTML = `
         <div class="node-eyebrow">REMOTION PREVIEW</div>
@@ -353,6 +371,37 @@ export function renderTimelineInspector(): void {
   }
 
   const activeTarget = target;
+  if (activeTarget.type === 'audio') {
+    box.innerHTML = `
+      <div class="node-eyebrow">${esc(activeTarget.category)} · AUDIO TRACK</div>
+      <div class="tl-field"><label>音频文件路径 (audioPath)</label><input id="tliAudPath" type="text" value="${esc(activeTarget.audioPath || '')}" placeholder="工作区内 mp3/wav 或留空用 TTS" /></div>
+      <div class="tl-field"><label>旁白文案 (ttsLine)</label><input id="tliTtsLine" type="text" value="${esc(activeTarget.ttsLine || '')}" /></div>
+    `;
+    const audIn = byId<HTMLInputElement>('tliAudPath');
+    if (audIn) {
+      audIn.onchange = () => {
+        pushUndoSnapshot();
+        activeTarget.audioPath = audIn.value.trim() || undefined;
+        markDirty();
+        renderTimelineView();
+      };
+    }
+    const ttsIn = byId<HTMLInputElement>('tliTtsLine');
+    if (ttsIn) {
+      ttsIn.onchange = () => {
+        pushUndoSnapshot();
+        activeTarget.ttsLine = ttsIn.value;
+        markDirty();
+      };
+    }
+    return;
+  }
+
+  if (activeTarget.type !== 'video') {
+    box.innerHTML = `<div class="node-eyebrow">${esc(activeTarget.category)}</div><div class="tl-meta-box">请在工作流画布中编辑此节点属性。</div>`;
+    return;
+  }
+
   box.innerHTML = `
     <div class="node-eyebrow">${esc(activeTarget.category)} · ${esc((activeTarget.status || 'draft').toUpperCase())}</div>
     <div class="tl-field"><label>画面与运镜 (visuals)</label><input id="tliVis" type="text" value="${esc(activeTarget.prompt?.visuals || '')}" /></div>
@@ -360,9 +409,11 @@ export function renderTimelineInspector(): void {
     <div class="tl-field"><label>时长 (durationSec)</label><input id="tliDur" type="number" min="2" max="30" value="${Number(activeTarget.durationSec) || 4}" /></div>
     <div class="tl-btn-row">
       ${
-        activeTarget.status === 'ambiguous'
-          ? `<button id="tliRecover" type="button" class="btn btn-amber">接管 / 重置</button>`
-          : `<button id="tliRunShot" type="button" class="btn btn-cta-sm">${activeTarget.videoPath ? '重跑此镜' : '生成此镜'}</button>`
+        activeTarget.resumePending
+          ? `<button id="tliResume" type="button" class="btn btn-amber">恢复运行</button>`
+          : activeTarget.status === 'ambiguous'
+            ? `<button id="tliRecover" type="button" class="btn btn-amber">接管 / 重置</button>`
+            : `<button id="tliRunShot" type="button" class="btn btn-cta-sm">${activeTarget.videoPath ? '重跑此镜' : '生成此镜'}</button>`
       }
     </div>
     ${activeTarget.videoPath ? `<div class="tl-meta-box mono">${esc(activeTarget.videoPath)}</div>` : ''}
@@ -387,11 +438,14 @@ export function renderTimelineInspector(): void {
   if (durIn) {
     durIn.onchange = () => {
       pushUndoSnapshot();
-      activeTarget.durationSec = Math.max(2, Number(durIn.value) || 4);
+      activeTarget.durationSec = Math.max(2, Math.min(30, Math.round(Number(durIn.value) || 4)));
+      durIn.value = String(activeTarget.durationSec);
       markDirty();
       renderTimelineView();
     };
   }
+  const resBtn = byId('tliResume');
+  if (resBtn) resBtn.onclick = () => void resumeShotJob(activeTarget);
   const rec = byId('tliRecover');
   if (rec) rec.onclick = () => void recoverAmbiguousNode(activeTarget);
   const rs = byId('tliRunShot');
@@ -404,7 +458,7 @@ export function renderTimelineView(): void {
 
   const ruler = byId('tlRuler');
   if (ruler) {
-    const step = totalDur > 30 ? 5 : totalDur > 12 ? 2 : 1;
+    const step = Math.max(1, Math.ceil(totalDur / 20));
     let rulerHtml = '';
     for (let t = 0; t <= totalDur; t += step) {
       rulerHtml += `<div class="tl-tick mono" data-tick-t="${t}">${t}s</div>`;

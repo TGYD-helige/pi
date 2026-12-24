@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_VIDEO_MODEL_ID,
@@ -32,8 +33,19 @@ const args = process.argv.slice(2);
 const trustedFlag = args.includes('--trusted') || process.env.PI_STUDIO_TRUSTED === '1';
 const positional = args.filter((a) => !a.startsWith('--'));
 const cwd = resolve(positional[0] || process.cwd());
-const portArg = positional[1] ? Number.parseInt(positional[1], 10) : 0;
-const port = Number.isInteger(portArg) && portArg >= 0 && portArg <= 65535 ? portArg : 0;
+let port = 0;
+if (positional[1] !== undefined) {
+  if (!/^\d+$/.test(positional[1])) {
+    process.stderr.write(`Invalid port "${positional[1]}": expected integer 0-65535.\n`);
+    process.exit(1);
+  }
+  const parsedPort = Number(positional[1]);
+  if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+    process.stderr.write(`Invalid port "${positional[1]}": expected integer 0-65535.\n`);
+    process.exit(1);
+  }
+  port = parsedPort;
+}
 
 const settings = loadVideoGenSettings(cwd, trustedFlag);
 const outputDir = resolveOutputDir(settings, cwd);
@@ -54,8 +66,12 @@ const handle = await startStudioServer({
     // Lazy-load render.js (and its native sharp dependency) only when executing a render,
     // avoiding macOS Hardened Runtime Team-ID dlopen failures on Studio startup.
     const { runRender } = await import('../render.js');
-    const freshSettings = loadVideoGenSettings(cwd, trustedFlag);
-    const resolved = resolveModel(freshSettings) ?? undefined;
+    const freshSettings = { ...loadVideoGenSettings(cwd, trustedFlag), outputDir };
+    const rawSpec = JSON.parse(readFileSync(renderSpecPath, 'utf-8')) as {
+      shots?: Array<{ videoPath?: string }>;
+    };
+    const needsModel = (rawSpec.shots ?? []).some((s) => !s.videoPath);
+    const resolved = needsModel ? (resolveModel(freshSettings) ?? undefined) : undefined;
     const adapter = resolved ? ADAPTERS[resolved.provider.style] : undefined;
     const ffmpeg = await resolveFfmpeg(freshSettings.ffmpegPath, signal);
     if (!ffmpeg.runnable) {

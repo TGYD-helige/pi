@@ -597,6 +597,19 @@ function injectHyperframesRuntime(
     defaultTreeAdapter.appendChild(head, bridgeScript);
   }
 
+  // Also inject a path-based <base> so nested CSS url(...) and relative JS imports resolve through the contained route
+  if (projectDir) {
+    const dirToken = Buffer.from(projectDir, 'utf-8').toString('base64url');
+    const cleanRel =
+      entryRelDir && entryRelDir !== '.'
+        ? `${entryRelDir.split(sep).map(encodeURIComponent).join('/')}/`
+        : '';
+    const baseEl = defaultTreeAdapter.createElement('base', ns, [
+      { name: 'href', value: `/api/preview/hyperframes-asset/${dirToken}/${cleanRel}` },
+    ]);
+    defaultTreeAdapter.insertBefore(head, baseEl, bridgeScript);
+  }
+
   return serializeHtml(document);
 }
 
@@ -688,6 +701,7 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
   const runControllers = new Set<AbortController>();
   const inFlightRuns = new Set<Promise<void>>();
   const sockets = new Set<Socket>();
+  let closing = false;
   let cachedHtml: string | null = null;
   let projectsCache: { items: StudioDiscoveredProject[]; expiresAt: number } | null = null;
 
@@ -708,16 +722,28 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
     }
   };
 
-  const launchStudioRun = (params: {
-    jobId: string;
-    renderSpecPath: string;
-    initialMessage: string;
-  }): { ok: true } | { ok: false; status: number; error: string } => {
+  const checkRunAdmission = (
+    jobId?: string,
+  ): { ok: true } | { ok: false; status: number; error: string } => {
     if (!opts.onExecuteRender) {
       return {
         ok: false,
         status: 501,
         error: 'Render execution is not enabled in this studio session.',
+      };
+    }
+    if (closing) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Studio server is shutting down.',
+      };
+    }
+    if (jobId && runs.get(jobId)?.state === 'running') {
+      return {
+        ok: false,
+        status: 409,
+        error: `Job "${jobId}" is already running.`,
       };
     }
     if (runControllers.size >= MAX_CONCURRENT_RUNS) {
@@ -727,6 +753,44 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
         error: `Too many concurrent runs (limit: ${MAX_CONCURRENT_RUNS}). Wait for an active run to finish.`,
       };
     }
+    return { ok: true };
+  };
+
+  const findUnresolvedPaidShot = (
+    doc: StudioCanvasDocument,
+    targetNodes: StudioCanvasDocument['nodes'],
+  ): string | null => {
+    for (const vn of targetNodes) {
+      if (vn.type !== 'video') continue;
+      const willReuse = Boolean(vn.videoPath && vn.reuseExisting !== false);
+      if (willReuse) continue;
+      const owningJobId = vn.sourceJobId || doc.jobId;
+      const shotId = vn.shotId || vn.id;
+      if (!owningJobId || !shotId) continue;
+      try {
+        assertSafeId(owningJobId, 'job');
+        const manifest = loadRenderJob(join(opts.outputDir, owningJobId));
+        const existing = manifest?.shots[shotId];
+        if (existing?.state === 'ambiguous') {
+          return `Shot "${shotId}" in job "${owningJobId}" is ambiguous. Recover (adopt/reset) and resume it before starting a new job.`;
+        }
+        if (existing?.state === 'submitted' && existing.handle?.taskId) {
+          return `Shot "${shotId}" in job "${owningJobId}" already has an active remote task (${existing.handle.taskId}). Resume that job instead of submitting a duplicate paid task.`;
+        }
+      } catch {
+        // ignore missing or non-render jobId
+      }
+    }
+    return null;
+  };
+
+  const launchStudioRun = (params: {
+    jobId: string;
+    renderSpecPath: string;
+    initialMessage: string;
+  }): { ok: true } | { ok: false; status: number; error: string } => {
+    const admission = checkRunAdmission(params.jobId);
+    if (!admission.ok) return admission;
 
     const progress: StudioRunProgress = {
       jobId: params.jobId,
@@ -740,16 +804,15 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
     const controller = new AbortController();
     runControllers.add(controller);
 
-    const runPromise = opts
-      .onExecuteRender({
-        renderSpecPath: params.renderSpecPath,
-        signal: controller.signal,
-        onUpdate: (msg) => {
-          progress.messages.push(msg);
-          if (progress.messages.length > 80) progress.messages.shift();
-          progress.updatedAt = new Date().toISOString();
-        },
-      })
+    const runPromise = opts.onExecuteRender!({
+      renderSpecPath: params.renderSpecPath,
+      signal: controller.signal,
+      onUpdate: (msg) => {
+        progress.messages.push(msg);
+        if (progress.messages.length > 80) progress.messages.shift();
+        progress.updatedAt = new Date().toISOString();
+      },
+    })
       .then((result) => {
         progress.state = 'done';
         progress.finalVideoPath = result.finalVideoPath;
@@ -985,14 +1048,35 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
       return;
     }
 
-    // 6b. GET /api/preview/hyperframes-asset — contained sibling project assets (JS/CSS/images/fonts)
-    if (method === 'GET' && pathname === '/api/preview/hyperframes-asset') {
+    // 6b. GET /api/preview/hyperframes-asset (query or path-based) — contained sibling project assets (JS/CSS/images/fonts)
+    if (
+      method === 'GET' &&
+      (pathname === '/api/preview/hyperframes-asset' ||
+        pathname.startsWith('/api/preview/hyperframes-asset/'))
+    ) {
       if (!opts.projectTrusted) {
         sendJson(res, 403, { error: 'HyperFrames preview assets require a trusted project.' });
         return;
       }
-      const rawProjectDir = url.searchParams.get('projectDir') ?? '';
-      const rawFile = url.searchParams.get('file') ?? '';
+      let rawProjectDir = url.searchParams.get('projectDir') ?? '';
+      let rawFile = url.searchParams.get('file') ?? '';
+      if (pathname.startsWith('/api/preview/hyperframes-asset/')) {
+        const rest = pathname.slice('/api/preview/hyperframes-asset/'.length);
+        const slash = rest.indexOf('/');
+        if (slash > 0) {
+          try {
+            rawProjectDir = Buffer.from(rest.slice(0, slash), 'base64url').toString('utf-8');
+            rawFile = rest
+              .slice(slash + 1)
+              .split('/')
+              .map((seg) => decodeURIComponent(seg))
+              .join(sep);
+          } catch {
+            sendJson(res, 400, { error: 'Invalid preview asset path.' });
+            return;
+          }
+        }
+      }
       if (!rawProjectDir || !rawFile || isAbsolute(rawFile) || rawFile.includes('\0')) {
         sendJson(res, 400, { error: 'Invalid preview asset parameters.' });
         return;
@@ -1019,6 +1103,7 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
         sendJson(res, 404, { error: 'Preview asset not found.' });
         return;
       }
+      res.setHeader('Content-Security-Policy', 'sandbox');
       streamRangeFile(req, res, assetReal, st.size, mime);
       return;
     }
@@ -1325,8 +1410,9 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
 
       // 11b. POST /api/jobs/run-shot — generate ONLY the selected target shot without submitting sibling shots
       if (pathname === '/api/jobs/run-shot') {
-        if (!opts.onExecuteRender) {
-          sendJson(res, 501, { error: 'Render execution is not enabled in this studio session.' });
+        const admission = checkRunAdmission();
+        if (!admission.ok) {
+          sendJson(res, admission.status, { error: admission.error });
           return;
         }
         try {
@@ -1336,6 +1422,13 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
           const target = doc.nodes.find((n) => n.id === nodeId && n.type === 'video');
           if (!target) {
             sendJson(res, 404, { error: `Video node "${nodeId}" not found.` });
+            return;
+          }
+          const unresolvedErr = findUnresolvedPaidShot(doc, [
+            { ...target, reuseExisting: false, videoPath: undefined },
+          ]);
+          if (unresolvedErr) {
+            sendJson(res, 409, { error: unresolvedErr });
             return;
           }
           // Compile ONLY the target shot (plus its non-video upstream inputs) so sibling unfinished shots are never billed
@@ -1386,13 +1479,19 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
 
       // 11. POST /api/jobs/run — compile canvas into new immutable jobDir & run pi-video-gen
       if (pathname === '/api/jobs/run') {
-        if (!opts.onExecuteRender) {
-          sendJson(res, 501, { error: 'Render execution is not enabled in this studio session.' });
+        const admission = checkRunAdmission();
+        if (!admission.ok) {
+          sendJson(res, admission.status, { error: admission.error });
           return;
         }
         try {
           const body = await readJsonBody(req);
           const doc = validateCanvasDocument(body);
+          const unresolvedErr = findUnresolvedPaidShot(doc, doc.nodes);
+          if (unresolvedErr) {
+            sendJson(res, 409, { error: unresolvedErr });
+            return;
+          }
           const { spec, warnings } = compileCanvasToRenderSpec(doc);
 
           const jobId = newJobId('studio');
@@ -1400,12 +1499,6 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
           mkdirSync(jobDir, { recursive: true });
           const renderSpecPath = join(jobDir, 'render-input.json');
           writeJsonAtomic(renderSpecPath, spec);
-
-          // Persist updated canvas pointing to the new jobId
-          doc.jobId = jobId;
-          doc.updatedAt = new Date().toISOString();
-          mkdirSync(studioDir, { recursive: true });
-          writeJsonAtomic(canvasFilePath, doc);
 
           const launched = launchStudioRun({
             jobId,
@@ -1416,6 +1509,12 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
             sendJson(res, launched.status, { error: launched.error });
             return;
           }
+
+          // Persist updated canvas pointing to the new jobId ONLY after run admission succeeds
+          doc.jobId = jobId;
+          doc.updatedAt = new Date().toISOString();
+          mkdirSync(studioDir, { recursive: true });
+          writeJsonAtomic(canvasFilePath, doc);
 
           sendJson(res, 202, {
             ok: true,
@@ -1466,6 +1565,7 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
     port: addr.port,
     token,
     async close() {
+      closing = true;
       for (const ctrl of runControllers) ctrl.abort();
       runControllers.clear();
       if (inFlightRuns.size > 0) {

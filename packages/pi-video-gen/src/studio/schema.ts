@@ -1,6 +1,7 @@
 import { assertSafeId, type RenderJobManifest } from '../jobs/store.js';
 import type { RenderInput, RenderShotInput } from '../render.js';
-import type { ReferenceAsset, ShotPrompt } from '../types.js';
+import type { TimelineSpec } from '../timeline.js';
+import type { PromptCharacter, ReferenceAsset, ShotPrompt } from '../types.js';
 
 /**
  * Studio workflow canvas document (`workflow.canvas.json`).
@@ -64,6 +65,7 @@ export type StudioNode = {
   style?: string | undefined;
   consistency?: string | undefined;
   negative?: string | undefined;
+  characters?: PromptCharacter[] | undefined;
   copy?: string | undefined;
   tags?: string[] | undefined;
 
@@ -73,6 +75,8 @@ export type StudioNode = {
 
   // Video shot node fields
   shotId?: string | undefined;
+  sourceJobId?: string | undefined;
+  resumePending?: boolean | undefined;
   status?: StudioShotStatus | undefined;
   taskId?: string | undefined;
   videoPath?: string | undefined;
@@ -91,6 +95,7 @@ export type StudioNode = {
   compositionId?: string | undefined;
   previewUrl?: string | undefined;
   shotTimesSec?: Record<string, number> | undefined;
+  assets?: Record<string, string> | undefined;
   inputProps?: Record<string, unknown> | undefined;
 
   // Audio track node fields
@@ -116,6 +121,7 @@ export type StudioCanvasDocument = {
   jobId?: string | undefined;
   theme?: 'flora' | 'weave' | undefined;
   updatedAt: string;
+  timelineAssembly?: TimelineSpec | undefined;
   nodes: StudioNode[];
   edges: StudioEdge[];
 };
@@ -217,6 +223,27 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
           throw new Error(`Node "${n.id}" prompt.${key} must be a string.`);
         }
       }
+      if (
+        pr.visibleCharacters !== undefined &&
+        (!Array.isArray(pr.visibleCharacters) ||
+          !pr.visibleCharacters.every((c) => typeof c === 'string'))
+      ) {
+        throw new Error(`Node "${n.id}" prompt.visibleCharacters must be an array of strings.`);
+      }
+    }
+    if (n.characters !== undefined) {
+      if (!Array.isArray(n.characters)) {
+        throw new Error(`Node "${n.id}" characters must be an array.`);
+      }
+      for (const ch of n.characters) {
+        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) {
+          throw new Error(`Node "${n.id}" characters contains an invalid entry.`);
+        }
+        const c = ch as Record<string, unknown>;
+        if (typeof c.id !== 'string' || !c.id.trim() || typeof c.description !== 'string') {
+          throw new Error(`Node "${n.id}" character requires non-empty id and string description.`);
+        }
+      }
     }
     if (n.referenceAssets !== undefined) {
       if (!Array.isArray(n.referenceAssets)) {
@@ -227,8 +254,24 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
           throw new Error(`Node "${n.id}" referenceAssets contains an invalid entry.`);
         }
         const a = asset as Record<string, unknown>;
-        if (typeof a.id !== 'string' || typeof a.kind !== 'string') {
-          throw new Error(`Node "${n.id}" referenceAssets entry requires string id and kind.`);
+        if (
+          (a.modality !== 'image' && a.modality !== 'video' && a.modality !== 'audio') ||
+          typeof a.assetId !== 'string' ||
+          !a.assetId.trim()
+        ) {
+          throw new Error(
+            `Node "${n.id}" referenceAssets entry requires modality ("image"|"video"|"audio") and non-empty assetId.`,
+          );
+        }
+      }
+    }
+    if (n.assets !== undefined) {
+      if (!n.assets || typeof n.assets !== 'object' || Array.isArray(n.assets)) {
+        throw new Error(`Node "${n.id}" assets must be a record of string paths.`);
+      }
+      for (const [k, v] of Object.entries(n.assets as Record<string, unknown>)) {
+        if (typeof k !== 'string' || typeof v !== 'string') {
+          throw new Error(`Node "${n.id}" assets entries must map string keys to string paths.`);
         }
       }
     }
@@ -243,6 +286,7 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
       'imagePath',
       'caption',
       'shotId',
+      'sourceJobId',
       'taskId',
       'videoPath',
       'firstFramePath',
@@ -333,6 +377,11 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
       typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
         ? obj.updatedAt
         : new Date().toISOString(),
+    ...(obj.timelineAssembly &&
+    typeof obj.timelineAssembly === 'object' &&
+    !Array.isArray(obj.timelineAssembly)
+      ? { timelineAssembly: obj.timelineAssembly as TimelineSpec }
+      : {}),
     nodes,
     edges,
   };
@@ -375,9 +424,14 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
 
   for (let i = 0; i < videoNodes.length; i++) {
     const vn = videoNodes[i]!;
-    let sid = safeShotId(vn.shotId || vn.id, i);
+    const baseSid = safeShotId(vn.shotId || vn.id, i);
+    let sid = baseSid;
+    let dupCounter = 2;
     while (usedShotIds.has(sid)) {
-      sid = `${sid}-${i + 1}`;
+      const suffix = `-${dupCounter++}`;
+      const truncated = baseSid.slice(0, Math.max(1, 64 - suffix.length));
+      sid = `${truncated}${suffix}`;
+      assertSafeId(sid, 'shot');
     }
     usedShotIds.add(sid);
 
@@ -429,6 +483,9 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
         action,
         ...(vn.prompt?.effects ? { effects: vn.prompt.effects } : {}),
         ...(vn.prompt?.audio ? { audio: vn.prompt.audio } : {}),
+        ...(vn.prompt?.visibleCharacters?.length
+          ? { visibleCharacters: vn.prompt.visibleCharacters }
+          : {}),
       },
       ...(firstFramePath ? { firstFramePath } : {}),
       ...(lastFramePath ? { lastFramePath } : {}),
@@ -464,9 +521,14 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
         ...(codeNode.compositionId ? { compositionId: codeNode.compositionId } : {}),
         ...(Number.isFinite(totalDur) && totalDur > 0 ? { durationSec: totalDur } : {}),
         ...(codeNode.shotTimesSec ? { shotTimesSec: codeNode.shotTimesSec } : {}),
+        ...(codeNode.assets && Object.keys(codeNode.assets).length > 0
+          ? { assets: codeNode.assets }
+          : {}),
         ...(codeNode.inputProps ? { inputProps: codeNode.inputProps } : {}),
       };
     }
+  } else if (doc.timelineAssembly) {
+    assembly = { type: 'timeline', timeline: doc.timelineAssembly };
   }
 
   const spec: RenderInput = {
@@ -475,6 +537,7 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
     ...(style ? { style } : {}),
     ...(promptNode?.consistency?.trim() ? { consistency: promptNode.consistency.trim() } : {}),
     ...(promptNode?.negative?.trim() ? { negative: promptNode.negative.trim() } : {}),
+    ...(promptNode?.characters?.length ? { characters: promptNode.characters } : {}),
     shots,
     ...(assembly ? { assembly } : {}),
   };
@@ -523,6 +586,7 @@ export function importJobToCanvas(opts: {
     style: renderSpec?.style,
     consistency: renderSpec?.consistency,
     negative: renderSpec?.negative,
+    ...(renderSpec?.characters?.length ? { characters: renderSpec.characters } : {}),
     copy:
       shotSummaryLines.length > 0
         ? shotSummaryLines.join(' → ')
@@ -592,6 +656,7 @@ export function importJobToCanvas(opts: {
       w: 316,
       h: 178,
       shotId: sid,
+      sourceJobId: jobId,
       status,
       taskId: manShot?.handle?.taskId,
       videoPath,
@@ -654,6 +719,9 @@ export function importJobToCanvas(opts: {
       compositionId: assembly.compositionId,
       durationSec: assembly.durationSec ?? Math.max(4, shotIds.length * 4),
       shotTimesSec: assembly.shotTimesSec,
+      ...(assembly.assets && Object.keys(assembly.assets).length > 0
+        ? { assets: assembly.assets }
+        : {}),
       inputProps: assembly.inputProps,
       inputs: [{ id: 'in-shots', y: 97 }],
       outputs: [{ id: 'out-vid', y: 97 }],
@@ -720,6 +788,7 @@ export function importJobToCanvas(opts: {
     jobId,
     theme: 'weave',
     updatedAt: manifest?.updatedAt ?? new Date().toISOString(),
+    ...(assembly?.type === 'timeline' ? { timelineAssembly: assembly.timeline } : {}),
     nodes,
     edges,
   };
@@ -827,6 +896,7 @@ export function importProjectJobToCanvas(opts: {
     entryPoint: entryPoint ?? (kind === 'hyperframes' ? 'index.html' : undefined),
     compositionId,
     durationSec,
+    ...(assetEntries.length > 0 ? { assets } : {}),
     x: codeX,
     y: midY,
     w: 360,

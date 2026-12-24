@@ -23,8 +23,12 @@ export const state: StudioState = {
   projects: [],
   dirty: false,
   docRev: 0,
+  docInstanceId: 0,
   autosaveTimer: null,
   autosaveBlocked: false,
+  savesSuspended: false,
+  saveInFlight: null,
+  runSubmitting: false,
   undoStack: [],
   panX: 0,
   panY: 0,
@@ -86,10 +90,12 @@ export function markDirty(skipAutosave = false): void {
   state.docRev += 1;
   state.dirty = true;
   byId('dirtyDot')?.classList.remove('hidden');
-  if (skipAutosave || state.autosaveBlocked) return;
+  if (skipAutosave || state.autosaveBlocked || state.savesSuspended) return;
   if (state.autosaveTimer !== null) clearTimeout(state.autosaveTimer);
   state.autosaveTimer = setTimeout(() => {
-    if (state.dirty && state.doc && !state.autosaveBlocked) void saveCanvasQuiet();
+    if (state.dirty && state.doc && !state.autosaveBlocked && !state.savesSuspended) {
+      void saveCanvasQuiet();
+    }
   }, 1500);
 }
 

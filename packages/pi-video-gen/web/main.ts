@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from './api.js';
+import { apiGet, apiPost, flushPendingSave, saveCanvasQuiet } from './api.js';
 import {
   applyTransform,
   deleteNode,
@@ -109,32 +109,47 @@ function resetActiveRunState(): void {
     state.runPollTimer = null;
   }
   state.activeRunJobId = null;
+  state.runSubmitting = false;
   const runText = byId('runAllText');
   if (runText) runText.textContent = '运行工作流';
 }
 
-async function mergeJobResultsIntoCanvas(jobId: string, isSingleShot: boolean): Promise<void> {
-  if (!state.doc) return;
+async function mergeJobResultsIntoCanvas(opts: {
+  jobId: string;
+  isSingleShot: boolean;
+  targetNodeId?: string;
+  originDocId: number;
+  originCwd: string;
+}): Promise<void> {
+  const { jobId, isSingleShot, targetNodeId, originDocId, originCwd } = opts;
+  let merged = false;
   try {
     const bundle = await apiGet<{ canvas: StudioCanvasDocument }>(
       `/api/jobs/${encodeURIComponent(jobId)}`,
     );
+    // Abort merge if the user switched jobs or workspaces while the run was finishing
+    if (!state.doc || state.docInstanceId !== originDocId || state.cwd !== originCwd) return;
+
     const byShotId = new Map<string, StudioNode>();
     for (const bn of bundle.canvas.nodes) {
       if (bn.type === 'video' && bn.shotId) byShotId.set(bn.shotId, bn);
     }
     for (const cur of state.doc.nodes) {
       if (cur.type !== 'video') continue;
+      if (isSingleShot && targetNodeId && cur.id !== targetNodeId) continue;
       const key = cur.shotId || cur.id;
       const updated = byShotId.get(key);
       if (!updated) continue;
       cur.status = updated.status;
+      cur.sourceJobId = jobId;
+      cur.resumePending = false;
       if (updated.videoPath) cur.videoPath = updated.videoPath;
       cur.taskId = updated.taskId;
       cur.error = updated.error;
       if (updated.status === 'done' || updated.status === 'local') {
         cur.reuseExisting = true;
       }
+      merged = true;
     }
     if (!isSingleShot) {
       const updatedMaster = bundle.canvas.nodes.find((n) => n.type === 'master');
@@ -142,14 +157,21 @@ async function mergeJobResultsIntoCanvas(jobId: string, isSingleShot: boolean): 
       if (curMaster && updatedMaster?.finalVideoPath) {
         curMaster.finalVideoPath = updatedMaster.finalVideoPath;
         curMaster.meta = updatedMaster.meta;
+        merged = true;
       }
     }
   } catch {
     // ignore if job manifest was not written yet
   }
+  if (!state.doc || state.docInstanceId !== originDocId || state.cwd !== originCwd) return;
+
+  if (merged) {
+    markDirty(true);
+    void saveCanvasQuiet();
+  }
   try {
     const st = await apiGet<{ jobs?: StudioJobItem[] }>('/api/state');
-    state.jobs = st.jobs || [];
+    if (state.cwd === originCwd) state.jobs = st.jobs || [];
   } catch {
     // non-fatal
   }
@@ -159,12 +181,43 @@ async function mergeJobResultsIntoCanvas(jobId: string, isSingleShot: boolean): 
   else renderWires();
 }
 
+export async function resumeShotJob(n: StudioNode): Promise<void> {
+  const jobId = n.sourceJobId || state.doc?.jobId;
+  if (!jobId || !state.doc) {
+    toast('当前镜头没有可恢复的 jobId');
+    return;
+  }
+  if (state.activeRunJobId || state.runSubmitting) {
+    toast('已有任务正在执行，请稍后再试');
+    return;
+  }
+  state.runSubmitting = true;
+  try {
+    await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {});
+    n.resumePending = false;
+    const isSingle = Boolean(n.sourceJobId && n.sourceJobId !== state.doc.jobId);
+    startPollingRun({
+      jobId,
+      label: `恢复 ${n.shotId || n.id}`,
+      isSingleShot: isSingle,
+      ...(isSingle ? { targetNodeId: n.id } : {}),
+    });
+  } catch (err) {
+    n.resumePending = true;
+    renderNodes();
+    if (state.viewMode === 'timeline') renderTimelineView();
+    toast(err instanceof Error ? err.message : String(err));
+  } finally {
+    state.runSubmitting = false;
+  }
+}
+
 export async function recoverAmbiguousNode(n: StudioNode): Promise<void> {
-  if (!state.doc?.jobId) {
+  const jobId = n.sourceJobId || state.doc?.jobId;
+  if (!jobId || !state.doc) {
     toast('当前画布尚未关联已落盘的 jobId');
     return;
   }
-  const jobId = state.doc.jobId;
   const input = window.prompt(
     `镜头 ${n.shotId || n.id} 处于超时待核验状态。\n输入远端 taskId 以接管（adopt），或输入 "reset" 重置后重跑：`,
     n.taskId || '',
@@ -179,25 +232,34 @@ export async function recoverAmbiguousNode(n: StudioNode): Promise<void> {
       ...(action === 'adopt' ? { taskId: trimmed } : {}),
     });
     n.status = action === 'reset' ? 'pending' : 'submitted';
+    n.sourceJobId = jobId;
     if (action === 'adopt') n.taskId = trimmed;
+    n.resumePending = true;
     renderNodes();
     if (state.viewMode === 'timeline') renderTimelineView();
-    if (!state.activeRunJobId) {
-      await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {});
-      startPollingRun(
-        jobId,
-        action === 'reset' ? `重跑 ${n.shotId}` : `恢复接管 ${trimmed}`,
-        false,
-      );
+    if (!state.activeRunJobId && !state.runSubmitting) {
+      await resumeShotJob(n);
     } else {
-      toast(action === 'reset' ? `已重置镜头 ${n.shotId}` : `已接管远端任务 ${trimmed}`);
+      toast(
+        action === 'reset'
+          ? `已重置镜头 ${n.shotId}，点击「恢复运行」继续`
+          : `已接管远端任务 ${trimmed}，点击「恢复运行」继续`,
+      );
     }
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
   }
 }
 
-function startPollingRun(jobId: string, label: string, isSingleShot = false): void {
+function startPollingRun(opts: {
+  jobId: string;
+  label: string;
+  isSingleShot: boolean;
+  targetNodeId?: string;
+}): void {
+  const { jobId, label, isSingleShot, targetNodeId } = opts;
+  const originDocId = state.docInstanceId;
+  const originCwd = state.cwd;
   state.activeRunJobId = jobId;
   const runText = byId('runAllText');
   if (runText) runText.textContent = '执行中…';
@@ -220,7 +282,13 @@ function startPollingRun(jobId: string, label: string, isSingleShot = false): vo
       }
       if (p.state !== 'running') {
         resetActiveRunState();
-        await mergeJobResultsIntoCanvas(activeId, isSingleShot);
+        await mergeJobResultsIntoCanvas({
+          jobId: activeId,
+          isSingleShot,
+          ...(targetNodeId ? { targetNodeId } : {}),
+          originDocId,
+          originCwd,
+        });
         if (p.state === 'done') {
           toast(`执行完成: ${activeId}`);
         } else {
@@ -240,16 +308,32 @@ function startPollingRun(jobId: string, label: string, isSingleShot = false): vo
 }
 
 export async function runSingleShot(node: StudioNode): Promise<void> {
-  if (!state.doc || state.activeRunJobId) return;
+  if (!state.doc || state.activeRunJobId || state.runSubmitting) return;
+  state.runSubmitting = true;
   try {
     const res = await apiPost<{ jobId: string; shotId: string }>('/api/jobs/run-shot', {
       canvas: state.doc,
       nodeId: node.id,
     });
-    startPollingRun(res.jobId, `单镜 ${res.shotId}`, true);
+    node.sourceJobId = res.jobId;
+    startPollingRun({
+      jobId: res.jobId,
+      label: `单镜 ${res.shotId}`,
+      isSingleShot: true,
+      targetNodeId: node.id,
+    });
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
+  } finally {
+    state.runSubmitting = false;
   }
+}
+
+async function resolveDirtyBeforeSwitch(): Promise<boolean> {
+  if (!state.dirty) return true;
+  const saved = await flushPendingSave();
+  if (saved) return true;
+  return window.confirm('当前画布有未保存的修改且自动保存失败，确定放弃修改并切换吗？');
 }
 
 async function loadInitialState(): Promise<void> {
@@ -258,15 +342,20 @@ async function loadInitialState(): Promise<void> {
     resetActiveRunState();
     const data = await apiGet<{
       cwd?: string;
+      projectTrusted?: boolean;
       jobs?: StudioJobItem[];
       projects?: StudioProjectItem[];
       canvas: StudioCanvasDocument;
       canvasError?: string;
     }>('/api/state');
+    if (typeof data.projectTrusted === 'boolean') {
+      BOOT.projectTrusted = data.projectTrusted;
+    }
     state.cwd = data.cwd || BOOT.cwd || '';
     state.jobs = data.jobs || [];
     state.projects = data.projects || [];
     state.doc = data.canvas;
+    state.docInstanceId += 1;
     state.autosaveBlocked = Boolean(data.canvasError);
     state.undoStack = [];
     clearDirty();
@@ -300,17 +389,24 @@ if (btnWorkspace) {
     }
     const next = window.prompt('输入要打开的项目目录绝对路径：', state.cwd);
     if (!next || next.trim() === state.cwd) return;
+    if (!(await resolveDirtyBeforeSwitch())) return;
+    const prevSuspended = state.savesSuspended;
+    state.savesSuspended = true;
     try {
       resetActiveRunState();
       const res = await window.__PI_STUDIO_SET_WORKSPACE__(next.trim());
       if (res.error) {
+        state.savesSuspended = prevSuspended;
         toast(res.error);
         return;
       }
+      if (typeof res.projectTrusted === 'boolean') BOOT.projectTrusted = res.projectTrusted;
       toast(`已切换工作区至 ${res.cwdName}`);
       await loadInitialState();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
+    } finally {
+      state.savesSuspended = false;
     }
   };
 }
@@ -319,16 +415,22 @@ const jobSelect = byId<HTMLSelectElement>('jobSelect');
 if (jobSelect) {
   jobSelect.onchange = async () => {
     const jid = jobSelect.value;
+    if (!(await resolveDirtyBeforeSwitch())) {
+      jobSelect.value = state.doc?.jobId || '';
+      return;
+    }
     if (!jid) {
       await loadInitialState();
       return;
     }
     try {
       stopTimelinePlay();
+      resetActiveRunState();
       const bundle = await apiGet<{ canvas: StudioCanvasDocument }>(
         `/api/jobs/${encodeURIComponent(jid)}`,
       );
       state.doc = bundle.canvas;
+      state.docInstanceId += 1;
       state.selectedId = null;
       state.tlPlayheadSec = 0;
       state.tlActiveStageKey = '';
@@ -407,13 +509,16 @@ if (specModal) {
 const btnRunAll = byId('btnRunAll');
 if (btnRunAll) {
   btnRunAll.onclick = async () => {
-    if (!state.doc || state.activeRunJobId) return;
+    if (!state.doc || state.activeRunJobId || state.runSubmitting) return;
+    state.runSubmitting = true;
     try {
       const res = await apiPost<{ jobId: string }>('/api/jobs/run', state.doc);
       state.doc.jobId = res.jobId;
-      startPollingRun(res.jobId, '完整工作流');
+      startPollingRun({ jobId: res.jobId, label: '完整工作流', isSingleShot: false });
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
+    } finally {
+      state.runSubmitting = false;
     }
   };
 }
@@ -425,7 +530,10 @@ const bindClick = (id: string, fn: () => void) => {
 
 bindClick('btnViewCanvas', () => setViewMode('canvas'));
 bindClick('btnViewTimeline', () => setViewMode('timeline'));
-bindClick('btnThemeToggle', () => setTheme(state.doc?.theme === 'flora' ? 'weave' : 'flora'));
+bindClick('btnThemeToggle', () => {
+  setTheme(state.doc?.theme === 'flora' ? 'weave' : 'flora');
+  markDirty();
+});
 bindClick('tlSrcSeq', () => {
   state.tlSource = 'sequence';
   renderTimelineView();

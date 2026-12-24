@@ -695,25 +695,73 @@ describe('pi-video-gen studio', () => {
         resumeSpecPath,
         JSON.stringify({
           title: 'Resume Test',
+          characters: [{ id: 'hero', description: 'Athletic runner in navy jacket' }],
           shots: [
             {
               id: 's1',
-              prompt: { visuals: 'wide', action: 'pan' },
+              prompt: { visuals: 'wide', action: 'pan', visibleCharacters: ['hero'] },
               lastFramePath: join(cwd, 'end.png'),
-              referenceAssets: [{ id: 'asset-1', kind: 'image' }],
+              referenceAssets: [{ modality: 'image', assetId: 'asset-1' }],
             },
           ],
+          assembly: {
+            type: 'hyperframes',
+            projectDir: hfProj,
+            entryPoint: 'index.html',
+            assets: { logo: join(cwd, 'logo.png') },
+          },
         }),
       );
 
-      // Verify import + compile preserves lastFramePath and referenceAssets, and rejects invalid inputs
+      // Verify import + compile preserves characters, visibleCharacters, lastFramePath, referenceAssets, assembly.assets, timeline assembly, and 64-char duplicate shotId truncation
       const imported = importJobToCanvas({
         jobId: 'job-resume-1',
         renderSpec: JSON.parse(readFileSync(resumeSpecPath, 'utf-8')) as RenderInput,
       });
       const recompiled = compileCanvasToRenderSpec(imported);
+      expect(recompiled.spec.characters).toEqual([
+        { id: 'hero', description: 'Athletic runner in navy jacket' },
+      ]);
+      expect(recompiled.spec.shots[0]!.prompt?.visibleCharacters).toEqual(['hero']);
       expect(recompiled.spec.shots[0]!.lastFramePath).toBe(join(cwd, 'end.png'));
-      expect(recompiled.spec.shots[0]!.referenceAssets).toEqual([{ id: 'asset-1', kind: 'image' }]);
+      expect(recompiled.spec.shots[0]!.referenceAssets).toEqual([
+        { modality: 'image', assetId: 'asset-1' },
+      ]);
+      expect(
+        recompiled.spec.assembly &&
+          recompiled.spec.assembly.type === 'hyperframes' &&
+          recompiled.spec.assembly.assets,
+      ).toEqual({ logo: join(cwd, 'logo.png') });
+
+      // Timeline assembly round-trip preservation
+      const timelineImported = importJobToCanvas({
+        jobId: 'job-tl-1',
+        renderSpec: {
+          title: 'Timeline Job',
+          shots: [{ id: 's1', videoPath: clipPath }],
+          assembly: {
+            type: 'timeline',
+            timeline: { segments: [{ kind: 'video', src: clipPath }] } as never,
+          },
+        },
+      });
+      const timelineRecompiled = compileCanvasToRenderSpec(timelineImported);
+      expect(timelineRecompiled.spec.assembly?.type).toBe('timeline');
+
+      // Duplicate 64-char shotId reserves space for suffix
+      const longId = 'a'.repeat(64);
+      const dupCanvas = createStarterCanvas();
+      dupCanvas.nodes.find((n) => n.type === 'video')!.shotId = longId;
+      dupCanvas.nodes.push({
+        ...dupCanvas.nodes.find((n) => n.type === 'video')!,
+        id: 'vid-dup-2',
+        shotId: longId,
+      });
+      const dupCompiled = compileCanvasToRenderSpec(dupCanvas);
+      expect(dupCompiled.spec.shots[0]!.id.length).toBeLessThanOrEqual(64);
+      expect(dupCompiled.spec.shots[1]!.id.length).toBeLessThanOrEqual(64);
+      expect(dupCompiled.spec.shots[1]!.id).not.toBe(dupCompiled.spec.shots[0]!.id);
+
       expect(() =>
         validateCanvasDocument({
           ...imported,
@@ -749,12 +797,22 @@ describe('pi-video-gen studio', () => {
       expect(hfHtml).toContain('/api/preview/hyperframes-asset?');
       expect(hfHtml).toContain('hero');
 
-      // 2. Sibling preview asset route serves style.css and blocks traversal
+      // 2. Sibling preview asset route serves style.css with sandbox CSP (blocks SVG XSS) and supports path-based base URL
       const cssRes = await fetch(
         `${srv.url}api/preview/hyperframes-asset?projectDir=${encodeURIComponent(hfProj)}&file=style.css`,
       );
       expect(cssRes.status).toBe(200);
+      expect(cssRes.headers.get('content-security-policy')).toBe('sandbox');
       expect(await cssRes.text()).toBe('body{color:#fff}');
+
+      const dirToken = Buffer.from(hfProj, 'utf-8').toString('base64url');
+      const baseCssRes = await fetch(
+        `${srv.url}api/preview/hyperframes-asset/${dirToken}/style.css`,
+      );
+      expect(baseCssRes.status).toBe(200);
+      expect(baseCssRes.headers.get('content-security-policy')).toBe('sandbox');
+      expect(await baseCssRes.text()).toBe('body{color:#fff}');
+
       const badAsset = await fetch(
         `${srv.url}api/preview/hyperframes-asset?projectDir=${encodeURIComponent(hfProj)}&file=../hero.mp4`,
       );
@@ -798,6 +856,28 @@ describe('pi-video-gen studio', () => {
       expect(resResume.status).toBe(202);
       await new Promise((r) => setTimeout(r, 40));
       expect(resumedSpecPath).toBe(resumeSpecPath);
+
+      // 6. Unresolved ambiguous shot in owning job blocks creating a fresh duplicate paid job (409)
+      const ambJobDir = join(outputDir, 'job-amb-guard');
+      mkdirSync(ambJobDir, { recursive: true });
+      const ambManifest: RenderJobManifest = {
+        kind: 'render',
+        jobId: 'job-amb-guard',
+        specFingerprint: 'fp-amb',
+        frameHashes: {},
+        state: 'failed',
+        updatedAt: new Date().toISOString(),
+        shots: { 'shot-01': { state: 'ambiguous', attempt: 1, error: 'timeout' } },
+      };
+      saveRenderJob(ambJobDir, ambManifest);
+      const ambCanvas = createStarterCanvas();
+      ambCanvas.jobId = 'job-amb-guard';
+      const ambRunRes = await fetch(`${srv.url}api/jobs/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-Token': srv.token },
+        body: JSON.stringify(ambCanvas),
+      });
+      expect(ambRunRes.status).toBe(409);
     });
   });
 });

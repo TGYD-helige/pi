@@ -1236,6 +1236,26 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
   };
 
   let studioServer: StudioServerHandle | undefined;
+  let studioStartPromise: Promise<StudioServerHandle> | undefined;
+
+  const stopStudioServer = async (): Promise<boolean> => {
+    if (studioStartPromise) {
+      const pending = studioStartPromise;
+      try {
+        const started = await pending;
+        if (studioServer === started) studioServer = undefined;
+        await started.close().catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!studioServer) return false;
+    const running = studioServer;
+    studioServer = undefined;
+    await running.close().catch(() => {});
+    return true;
+  };
 
   pi.on('session_start', async (_event: unknown, ctx: ExtensionContext) => {
     reloadSettings(ctx);
@@ -1243,9 +1263,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
   });
 
   pi.on('session_shutdown', async () => {
-    const running = studioServer;
-    studioServer = undefined;
-    if (running) await running.close().catch(() => {});
+    await stopStudioServer();
   });
 
   pi.registerCommand('video-gen', {
@@ -1524,26 +1542,28 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
       if (sub === 'studio') {
         if (tokens.includes('--stop')) {
-          if (!studioServer) {
-            ctx.ui.notify('Pi Video Studio is not running.', 'info');
-            return;
-          }
-          const running = studioServer;
-          studioServer = undefined;
-          await running.close().catch(() => {});
-          ctx.ui.notify('Pi Video Studio stopped.', 'info');
+          const stopped = await stopStudioServer();
+          ctx.ui.notify(
+            stopped ? 'Pi Video Studio stopped.' : 'Pi Video Studio is not running.',
+            'info',
+          );
           return;
         }
 
         let requestedPort: number | undefined;
         const portIdx = tokens.indexOf('--port');
         if (portIdx >= 0) {
-          const parsed = Number.parseInt(tokens[portIdx + 1] ?? '', 10);
+          const rawPort = tokens[portIdx + 1] ?? '';
+          const parsed = /^\d+$/.test(rawPort) ? Number(rawPort) : Number.NaN;
           if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
             ctx.ui.notify('Usage: /video-gen studio [--port <0-65535>] [--stop]', 'error');
             return;
           }
           requestedPort = parsed;
+        }
+
+        if (studioStartPromise) {
+          await studioStartPromise.catch(() => {});
         }
 
         if (studioServer && (requestedPort === undefined || studioServer.port === requestedPort)) {
@@ -1555,15 +1575,13 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         }
 
         if (studioServer) {
-          const prev = studioServer;
-          studioServer = undefined;
-          await prev.close().catch(() => {});
+          await stopStudioServer();
         }
 
         try {
           const outputDir = resolveOutputDir(settings, ctx.cwd);
           const trusted = isProjectTrusted(ctx);
-          studioServer = await startStudioServer({
+          const startPromise = startStudioServer({
             cwd: ctx.cwd,
             outputDir,
             activeJobs,
@@ -1571,9 +1589,14 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
             projectTrusted: trusted,
             port: requestedPort,
             onExecuteRender: async ({ renderSpecPath, onUpdate, signal }) => {
-              const resolved = resolveModel(settings) ?? undefined;
+              const execSettings = { ...settings, outputDir };
+              const rawSpec = readJsonFile<{ shots?: Array<{ videoPath?: string }> }>(
+                renderSpecPath,
+              );
+              const needsModel = (rawSpec?.shots ?? []).some((s) => !s.videoPath);
+              const resolved = needsModel ? (resolveModel(execSettings) ?? undefined) : undefined;
               const adapter = resolved ? ADAPTERS[resolved.provider.style] : undefined;
-              const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, signal);
+              const ffmpeg = await resolveFfmpeg(execSettings.ffmpegPath, signal);
               if (!ffmpeg.runnable) {
                 throw new VideoGenError(
                   `ffmpeg is not runnable (source: ${ffmpeg.source}).`,
@@ -1582,7 +1605,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
               }
               return runRender({
                 renderSpecPath,
-                settings,
+                settings: execSettings,
                 cwd: ctx.cwd,
                 resolved,
                 adapter,
@@ -1595,6 +1618,13 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
               });
             },
           });
+          studioStartPromise = startPromise;
+          try {
+            const started = await startPromise;
+            studioServer = started;
+          } finally {
+            if (studioStartPromise === startPromise) studioStartPromise = undefined;
+          }
           ctx.ui.notify(
             `Pi Video Studio ready: ${studioServer.url}\nPi Roam embed URL: ${studioServer.url}?embed=1\nRun "/video-gen studio --stop" to shut it down.`,
             'info',

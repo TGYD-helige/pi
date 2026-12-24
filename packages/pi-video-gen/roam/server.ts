@@ -29,6 +29,7 @@ type LiveStudio = {
   cwd: string;
   outputDir: string;
   projectTrusted: boolean;
+  gen: number;
 };
 
 const MEDIA_ROUTE = videoStudioPlugin.route('media');
@@ -268,6 +269,7 @@ async function ensureStudioRunning(overrideCwd?: string): Promise<LiveStudio> {
             cwd,
             outputDir: info.outputDir || join(cwd, '.video-gen'),
             projectTrusted: Boolean(info.projectTrusted),
+            gen: myGen,
           };
           liveStudio = live;
           resolvePromise(live);
@@ -425,6 +427,7 @@ async function handlePreviewAssetRoute(request: HttpRequest): Promise<HttpRespon
     ranges: true,
     inline: true,
     download: basename(assetReal),
+    headers: { 'Content-Security-Policy': 'sandbox' },
     read: async (offset: number, length: number) => {
       const capped = Math.max(0, Math.min(length, MAX_READ_CHUNK_BYTES));
       const fh = await open(assetReal, 'r');
@@ -507,6 +510,7 @@ export default defineFacet((host) => {
             cwdName: basename(live.cwd) || 'workspace',
             defaultModel: 'seedance-2.6',
             projectTrusted: live.projectTrusted,
+            gen: live.gen,
             embed: true,
             mediaRoute: MEDIA_ROUTE,
             previewRoute: PREVIEW_ROUTE,
@@ -523,10 +527,20 @@ export default defineFacet((host) => {
             ok: true,
             cwd: live.cwd,
             cwdName: basename(live.cwd) || 'workspace',
+            projectTrusted: live.projectTrusted,
+            gen: live.gen,
           });
         },
-        async request({ path, method, body }) {
+        async request({ path, method, body, expectedGen }) {
           const live = await ensureStudioRunning();
+          if (expectedGen && String(live.gen) !== expectedGen) {
+            return JSON.stringify({
+              status: 409,
+              body: JSON.stringify({
+                error: 'Workspace changed in another tab. Reload to sync before saving or running.',
+              }),
+            });
+          }
           const safePath = path.startsWith('/') ? path : `/${path}`;
           const res = await fetch(`${live.origin}${safePath}`, {
             method: method || 'GET',
