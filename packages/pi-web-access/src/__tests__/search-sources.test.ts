@@ -114,6 +114,17 @@ describe.each(Object.keys(fixtures) as SingleSearch[])('%s search sources', (pro
       });
   });
 
+  it('matches underscore subdomains by the parsed URL host', async () => {
+    const url = 'https://foo_bar.example.org./page';
+    vi.stubGlobal('fetch', async () => Response.json(fixtures[provider]([url])));
+    const included = await search({ query: 'pi', includeDomains: ['example.org'] }, settings);
+    expect(included.results.map((item) => item.url)).toEqual([url]);
+    const unrelated = await search({ query: 'pi', excludeDomains: ['other.org'] }, settings);
+    expect(unrelated.results.map((item) => item.url)).toEqual([url]);
+    const excluded = await search({ query: 'pi', excludeDomains: ['example.org'] }, settings);
+    expect(excluded.results).toEqual([]);
+  });
+
   it('keeps direct IPv6 links when excluding an unrelated domain', async () => {
     const url = 'https://[2001:db8::1]/';
     vi.stubGlobal('fetch', async () => Response.json(fixtures[provider]([url])));
