@@ -69,7 +69,7 @@ export function boundText(text: string, maxBytes = MAX_BYTES): string {
 }
 
 export function searchOutput(response: SearchResponse) {
-  let truncated = response.results.length > 20;
+  let truncated = response.truncated === true || response.results.length > 20;
   const clip = (text: string, bytes: number) => {
     const value = boundText(text, bytes);
     truncated ||= value !== text;

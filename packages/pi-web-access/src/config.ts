@@ -6,62 +6,85 @@ const SETTINGS_KEY = 'pi-web-access';
 
 // ─── Built-in defaults ───────────────────────────────────────────────────────
 
-const DEFAULT_BASE_URL: Record<BuiltInProviderId, string> = {
-  cloudflare: 'https://api.cloudflare.com/client/v4',
-  parallel: 'https://search.parallel.ai/mcp',
-  keenable: 'https://api.keenable.ai',
-  tinyfish: 'https://api.search.tinyfish.ai',
-  searchapi: 'https://www.searchapi.io/api/v1',
-  tavily: 'https://api.tavily.com',
-  brave: 'https://api.search.brave.com',
-  firecrawl: 'https://api.firecrawl.dev',
-  kimi: 'https://api.moonshot.cn/v1',
-  mimo: 'https://api.xiaomimimo.com/v1',
-  zai: 'https://api.z.ai',
-  gemini: 'https://generativelanguage.googleapis.com/v1beta',
-  perplexity: 'https://api.perplexity.ai',
-  deepseek: 'https://api.deepseek.com',
-  openrouter: 'https://openrouter.ai/api/v1',
-  xai: 'https://api.x.ai/v1',
-  openai: 'https://api.openai.com/v1',
-  anthropic: 'https://api.anthropic.com/v1',
-  dashscope: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  unsplash: 'https://api.unsplash.com',
-  you: 'https://ydc-index.io',
+type ProviderDefaults = (
+  | { keyEnv: string; keyless?: false }
+  | { keyEnv?: string; keyless: true }
+) & {
+  baseUrl: string;
+  model?: string;
+  timeoutMs?: number;
 };
 
-const ENV_VARS: Partial<Record<BuiltInProviderId, string>> = {
-  cloudflare: 'CLOUDFLARE_API_TOKEN',
-  keenable: 'KEENABLE_API_KEY',
-  tinyfish: 'TINYFISH_API_KEY',
-  searchapi: 'SEARCHAPI_API_KEY',
-  tavily: 'TAVILY_API_KEY',
-  brave: 'BRAVE_API_KEY',
-  firecrawl: 'FIRECRAWL_API_KEY',
-  kimi: 'MOONSHOT_API_KEY',
-  mimo: 'MIMO_API_KEY',
-  zai: 'ZAI_API_KEY',
-  gemini: 'GEMINI_API_KEY',
-  perplexity: 'PERPLEXITY_API_KEY',
-  deepseek: 'DEEPSEEK_API_KEY',
-  openrouter: 'OPENROUTER_API_KEY',
-  xai: 'XAI_API_KEY',
-  openai: 'OPENAI_API_KEY',
-  anthropic: 'ANTHROPIC_API_KEY',
-  dashscope: 'DASHSCOPE_API_KEY',
-  unsplash: 'UNSPLASH_ACCESS_KEY',
-  you: 'YDC_API_KEY',
-};
-
-const DEFAULT_MODEL: Partial<Record<BuiltInProviderId, string>> = {
-  kimi: 'kimi-k3',
-  mimo: 'mimo-v2.5-pro',
-  gemini: 'gemini-2.5-flash',
-  perplexity: 'openai/gpt-5.5',
-  xai: 'grok-4.3',
-  openai: 'gpt-5.5',
-  anthropic: 'claude-sonnet-4-6',
-  dashscope: 'qwen3.8-flash',
+export const providerDefaults: Record<BuiltInProviderId, ProviderDefaults> = {
+  cloudflare: { baseUrl: 'https://api.cloudflare.com/client/v4', keyEnv: 'CLOUDFLARE_API_TOKEN' },
+  parallel: { baseUrl: 'https://search.parallel.ai/mcp', keyless: true },
+  keenable: { baseUrl: 'https://api.keenable.ai', keyEnv: 'KEENABLE_API_KEY', keyless: true },
+  tinyfish: { baseUrl: 'https://api.search.tinyfish.ai', keyEnv: 'TINYFISH_API_KEY' },
+  searchapi: { baseUrl: 'https://www.searchapi.io/api/v1', keyEnv: 'SEARCHAPI_API_KEY' },
+  tavily: { baseUrl: 'https://api.tavily.com', keyEnv: 'TAVILY_API_KEY' },
+  brave: { baseUrl: 'https://api.search.brave.com', keyEnv: 'BRAVE_API_KEY' },
+  firecrawl: {
+    baseUrl: 'https://api.firecrawl.dev',
+    keyEnv: 'FIRECRAWL_API_KEY',
+    timeoutMs: 60_000,
+  },
+  kimi: {
+    baseUrl: 'https://api.moonshot.cn/v1',
+    keyEnv: 'MOONSHOT_API_KEY',
+    model: 'kimi-k3',
+    timeoutMs: 60_000,
+  },
+  mimo: {
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    keyEnv: 'MIMO_API_KEY',
+    model: 'mimo-v2.5-pro',
+    timeoutMs: 60_000,
+  },
+  zai: { baseUrl: 'https://api.z.ai', keyEnv: 'ZAI_API_KEY' },
+  gemini: {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    keyEnv: 'GEMINI_API_KEY',
+    model: 'gemini-2.5-flash',
+    timeoutMs: 60_000,
+  },
+  perplexity: {
+    baseUrl: 'https://api.perplexity.ai',
+    keyEnv: 'PERPLEXITY_API_KEY',
+    model: 'openai/gpt-5.5',
+    timeoutMs: 60_000,
+  },
+  deepseek: { baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY' },
+  openrouter: {
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyEnv: 'OPENROUTER_API_KEY',
+    timeoutMs: 60_000,
+  },
+  xai: {
+    baseUrl: 'https://api.x.ai/v1',
+    keyEnv: 'XAI_API_KEY',
+    model: 'grok-4.3',
+    timeoutMs: 60_000,
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    keyEnv: 'OPENAI_API_KEY',
+    model: 'gpt-5.5',
+    timeoutMs: 60_000,
+  },
+  anthropic: {
+    baseUrl: 'https://api.anthropic.com/v1',
+    keyEnv: 'ANTHROPIC_API_KEY',
+    model: 'claude-sonnet-4-6',
+    timeoutMs: 60_000,
+  },
+  dashscope: {
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    keyEnv: 'DASHSCOPE_API_KEY',
+    model: 'qwen3.8-flash',
+    timeoutMs: 5 * 60_000,
+  },
+  unsplash: { baseUrl: 'https://api.unsplash.com', keyEnv: 'UNSPLASH_ACCESS_KEY' },
+  you: { baseUrl: 'https://ydc-index.io', keyEnv: 'YDC_API_KEY' },
 };
 
 // ─── Settings loading ────────────────────────────────────────────────────────
@@ -75,7 +98,7 @@ export function loadWebToolSettings(cwd: string, projectTrusted = false): WebToo
 
 // ─── Provider resolution ─────────────────────────────────────────────────────
 
-const PROVIDER_IDS = new Set<string>(Object.keys(DEFAULT_BASE_URL));
+const PROVIDER_IDS = new Set<string>(Object.keys(providerDefaults));
 
 function isBuiltInProviderId(value: string): value is BuiltInProviderId {
   return PROVIDER_IDS.has(value);
@@ -93,10 +116,11 @@ export function resolveProvider(
   }
 
   const config = settings.providers?.[requested] ?? {};
-  const environmentVariable = ENV_VARS[requested];
+  const defaults = providerDefaults[requested];
+  const environmentVariable = defaults.keyEnv;
   const apiKey =
     config.apiKey || (environmentVariable ? process.env[environmentVariable] : undefined);
-  const baseUrl = config.baseUrl || DEFAULT_BASE_URL[requested];
+  const baseUrl = config.baseUrl || defaults.baseUrl;
 
   const provider: ResolvedProvider = {
     id: requested,
@@ -110,7 +134,7 @@ export function resolveProvider(
   }
   if (apiKey) provider.apiKey = apiKey;
   if (config.headers) provider.headers = config.headers;
-  const model = config.model ?? DEFAULT_MODEL[requested];
+  const model = config.model ?? defaults.model;
   if (model) provider.model = model;
   if (settings.timeoutMs) provider.timeoutMs = settings.timeoutMs;
   return provider;

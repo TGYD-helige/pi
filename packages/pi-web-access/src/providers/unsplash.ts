@@ -1,8 +1,8 @@
-import { ValidationError } from '@amaster.ai/pi-shared';
 import type { ImageSearchParams, ResolvedProvider, SearchResponse, SearchResult } from './base.js';
-import { BaseProvider, timeoutSignal } from './base.js';
+import { BaseProvider } from './base.js';
+import { records, requestJson } from './http.js';
+import { cappedSources } from './search-results.js';
 
-const DEFAULT_TIMEOUT_MS = 30_000;
 const PER_PAGE = 10;
 
 interface UnsplashPhoto {
@@ -21,32 +21,17 @@ export class UnsplashProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<SearchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Unsplash API key not configured. Set UNSPLASH_ACCESS_KEY or configure settings.json.',
-        'configuration_error',
-      );
-    }
-
     const url = new URL(`${provider.baseUrl.replace(/\/$/, '')}/search/photos`);
     url.searchParams.set('query', params.query);
     url.searchParams.set('per_page', String(PER_PAGE));
 
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Client-ID ${provider.apiKey}`,
-        ...provider.headers,
-      },
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
+    const data = await requestJson<{ results?: UnsplashPhoto[] }>(provider, signal, {
+      name: 'Unsplash',
+      url,
+      headers: (key) => ({ Authorization: `Client-ID ${key}`, ...provider.headers }),
     });
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Unsplash API error ${response.status}: ${text.slice(0, 300)}`);
-    }
-
-    const data = (await response.json()) as { results?: UnsplashPhoto[] };
     const results: SearchResult[] = [];
-    for (const photo of data.results ?? []) {
+    for (const photo of records(data.results)) {
       const imageUrl = photo.urls?.regular;
       if (!imageUrl) continue;
       const attribution = [
@@ -62,6 +47,10 @@ export class UnsplashProvider extends BaseProvider {
       });
     }
 
-    return { provider: provider.id, query: params.query, results };
+    return {
+      provider: provider.id,
+      query: params.query,
+      ...cappedSources(results, PER_PAGE),
+    };
   }
 }

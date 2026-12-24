@@ -22,7 +22,7 @@ const KIMI_FORMULA_TOOLS = [
 ];
 
 function okJson(body: unknown) {
-  return { ok: true, json: async () => body };
+  return Response.json(body);
 }
 
 function kimiToolCalls(
@@ -67,16 +67,15 @@ describe('search', () => {
       search: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'tavily-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         query: 'test query',
         answer: 'test answer',
         results: [
           { title: 'Result 1', url: 'https://example.com', content: 'content 1', score: 0.9 },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test query' }, settings);
 
@@ -213,6 +212,24 @@ describe('search', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('checks every Kimi argument budget before executing the first request in a batch', async () => {
+    const calls = ['{}', 'x'.repeat(65537)].map((args, i) => ({
+      type: 'function' as const,
+      id: String(i),
+      function: { name: 'web_search', arguments: args },
+    }));
+    mockFetch
+      .mockResolvedValueOnce(okJson({ tools: KIMI_FORMULA_TOOLS }))
+      .mockResolvedValueOnce(kimiToolCalls(calls));
+    await expect(
+      search(
+        { query: 'pi' },
+        { search: { provider: 'kimi' }, providers: { kimi: { apiKey: 'fixture' } } },
+      ),
+    ).rejects.toThrow(/prompt-size budget/);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects accumulated Formula context that exceeds the prompt-size budget', async () => {
     const settings: WebToolSettings = {
       search: { provider: 'kimi' },
@@ -224,6 +241,23 @@ describe('search', () => {
       /prompt-size budget/i,
     );
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restart a configured Kimi timeout after loading Formula tools', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    mockFetch
+      .mockImplementationOnce(async () => {
+        clock.mockReturnValue(1051);
+        return okJson({ tools: KIMI_FORMULA_TOOLS });
+      })
+      .mockResolvedValueOnce(kimiAnswer('late'));
+    await expect(
+      search(
+        { query: 'Pi' },
+        { timeoutMs: 50, search: { provider: 'kimi' }, providers: { kimi: { apiKey: 'fixture' } } },
+      ),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(mockFetch).toHaveBeenCalledOnce();
   });
 
   it('stops before another request after the total elapsed-time budget', async () => {
@@ -328,14 +362,42 @@ describe('search', () => {
     );
   });
 
+  it.each([
+    { choices: [{}] },
+    { choices: [{ message: { content: {} } }] },
+    {
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            tool_calls: [
+              { id: 'one', type: 'function', function: { name: 'web_search', arguments: '{}' } },
+              {},
+            ],
+          },
+        },
+      ],
+    },
+  ])('rejects malformed Kimi messages before further billable requests (case %#)', async (body) => {
+    mockFetch
+      .mockResolvedValueOnce(okJson({ tools: KIMI_FORMULA_TOOLS }))
+      .mockResolvedValueOnce(okJson(body));
+    await expect(
+      search(
+        { query: 'pi' },
+        { search: { provider: 'kimi' }, providers: { kimi: { apiKey: 'fixture' } } },
+      ),
+    ).rejects.toMatchObject({ errorCategory: 'invalid_response' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('uses search.provider mimo and extracts annotations', async () => {
     const settings: WebToolSettings = {
       search: { provider: 'mimo' },
       providers: { mimo: { apiKey: 'mimo-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         choices: [
           {
             finish_reason: 'stop',
@@ -354,7 +416,7 @@ describe('search', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -369,9 +431,8 @@ describe('search', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'openai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'message',
@@ -387,7 +448,7 @@ describe('search', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test query' }, settings);
 
@@ -414,9 +475,8 @@ describe('search', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'openai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output: [
           { type: 'reasoning' },
@@ -442,7 +502,7 @@ describe('search', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'obscure research query' }, settings);
 
@@ -461,9 +521,8 @@ describe('search', () => {
       providers: { openai: { apiKey: 'openai-key' } },
     };
     // Realistic ordering: web_search_call items precede the message item.
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output: [
           {
@@ -482,7 +541,7 @@ describe('search', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -496,14 +555,13 @@ describe('search', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'openai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'failed',
         error: { message: 'internal error' },
         output: [],
       }),
-    });
+    );
 
     await expect(search({ query: 'test' }, settings)).rejects.toThrow(
       'OpenAI API response failed.',
@@ -517,14 +575,13 @@ describe('search', () => {
     'completed',
   ])('does not log raw %s response diagnostics', async (status) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status,
         incomplete_details: { reason: 'Bearer private-token' },
         output: [{ type: 'private-token' }],
       }),
-    });
+    );
     try {
       await search(
         { query: 'test' },
@@ -543,14 +600,13 @@ describe('search', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'openai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'incomplete',
         incomplete_details: { reason: 'max_output_tokens' },
         output: [{ type: 'reasoning' }],
       }),
-    });
+    );
 
     await expect(search({ query: 'test' }, settings)).rejects.toThrow(
       'OpenAI API response did not produce an answer (status: incomplete).',
@@ -564,9 +620,8 @@ describe('search', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'openai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output: [
           {
@@ -581,7 +636,7 @@ describe('search', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test', maxResults: 1 }, settings);
 
@@ -595,16 +650,15 @@ describe('search', () => {
       search: { provider: 'zai' },
       providers: { zai: { apiKey: 'zai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         id: 'task-1',
         created: 1700000000,
         search_result: [
           { title: 'Z Result', content: 'z content', link: 'https://z.example.com', refer: '1' },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 

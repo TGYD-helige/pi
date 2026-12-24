@@ -1,6 +1,7 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import type { ResolvedProvider, SearchParams } from './base.js';
-import { JsonSearchProvider, type NormalizedSearch } from './json-search.js';
+import { BaseProvider, type ResolvedProvider, type SearchParams } from './base.js';
+import { requestJson } from './http.js';
+import { type NormalizedSearch, type SearchPage, snippetResults } from './search-results.js';
 
 const CLIENT_NAME = 'pi-web-access';
 const MAX_QUERY_LENGTH = 2000;
@@ -16,13 +17,14 @@ const RECENCY_MINUTES: Record<NonNullable<SearchParams['timeRange']>, number> = 
  * TinySearch, TinyFish's web search API. Search only; one results page per call.
  * Opt-in: a set TINYFISH_API_KEY never makes it the automatic choice.
  */
-export class TinyFishProvider extends JsonSearchProvider {
+export class TinyFishProvider extends BaseProvider {
   readonly id = 'tinyfish' as const;
 
-  protected readonly service = 'TinySearch';
-  protected readonly requiredKeyEnv = 'TINYFISH_API_KEY';
-
-  protected request(params: NormalizedSearch, provider: ResolvedProvider, apiKey: string) {
+  protected override async runSearch(
+    params: NormalizedSearch,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+  ): Promise<SearchPage> {
     if (params.query.length > MAX_QUERY_LENGTH) {
       throw new ValidationError(
         `TinySearch queries are limited to ${MAX_QUERY_LENGTH} characters.`,
@@ -44,17 +46,17 @@ export class TinyFishProvider extends JsonSearchProvider {
     if (include.length) url.searchParams.set('include_domains', include.join(','));
     if (exclude.length) url.searchParams.set('exclude_domains', exclude.join(','));
 
-    return {
+    const data = await requestJson(provider, signal, {
+      name: 'TinySearch',
       url,
-      headers: {
+      headers: (key) => ({
         'X-TF-Client-Name': CLIENT_NAME,
         ...provider.headers,
-        'X-API-Key': apiKey,
-      },
+        'X-API-Key': key,
+      }),
+    });
+    return {
+      results: snippetResults(data.results === null ? [] : data.results),
     };
-  }
-
-  protected override rows(data: Record<string, unknown>) {
-    return data.results === null ? [] : data.results;
   }
 }

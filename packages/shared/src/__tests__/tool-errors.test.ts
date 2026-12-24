@@ -6,6 +6,7 @@ import {
   describeToolError,
   modelResponseError,
   SafeToolError,
+  UpstreamError,
   withAgentToolErrors,
 } from '../tool-errors.js';
 
@@ -51,6 +52,24 @@ describe('tool errors', () => {
       structuredContent: { error },
     });
     await expect(withAgentToolErrors(tool, {}, 'fixture')()).rejects.toThrow(text);
+  });
+
+  it('keeps provider metadata on thrown upstream errors across both hosts', async () => {
+    const cause = { source: 'Search', message: 'quota exhausted', code: 'QUOTA' };
+    const tool = {
+      name: 'fixture',
+      async execute(): Promise<never> {
+        throw new UpstreamError('Search failed.', cause, 429);
+      },
+    };
+    const run = withAgentToolErrors(tool, { registerMcpServer() {} }, 'fixture');
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      structuredContent: { httpStatus: 429, error: { code: 'http_error', cause } },
+    });
+    await expect(withAgentToolErrors(tool, {}, 'fixture')()).rejects.toThrow(
+      'Cause (Search): quota exhausted',
+    );
   });
 
   it('wraps thrown HTTP errors with upstream cause for both host versions and logs only the classification', async () => {

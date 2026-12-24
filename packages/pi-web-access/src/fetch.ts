@@ -5,10 +5,12 @@ import {
   readResponsePrefix,
   safeFetch,
   type TrustedHosts,
+  ValidationError,
 } from '@amaster.ai/pi-shared';
 import TurndownService from 'turndown';
 import { resolveFetchProvider } from './config.js';
 import { timeoutSignal } from './providers/base.js';
+import { providerTimeoutMs } from './providers/http.js';
 import type { FetchResponse } from './providers/index.js';
 import { getProvider } from './providers/index.js';
 import type { WebToolSettings } from './types.js';
@@ -133,12 +135,22 @@ export async function webFetch(
   const trustedHosts = trustedHostsFromSettings(settings);
   const resolved = resolveFetchProvider(settings);
   if (resolved) {
-    await assertPublicHttpUrl(params.url, { lookup, trustedHosts, signal });
+    const deadline = timeoutSignal(providerTimeoutMs(resolved), signal);
+    await assertPublicHttpUrl(params.url, { lookup, trustedHosts, signal: deadline });
     const provider = getProvider(resolved.id);
     if (!provider) {
       throw new Error(`Provider "${resolved.id}" is not registered.`);
     }
-    return provider.fetch(params.url, resolved, signal);
+    const page = await provider.fetch(params.url, resolved, deadline);
+    deadline.throwIfAborted();
+    if (
+      typeof page.url !== 'string' ||
+      typeof page.title !== 'string' ||
+      typeof page.content !== 'string'
+    ) {
+      throw new ValidationError('Provider returned an invalid page.', 'invalid_response');
+    }
+    return page;
   }
   return fetchWithFallback(params.url, timeoutMs, lookup, trustedHosts, signal);
 }

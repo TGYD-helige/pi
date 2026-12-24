@@ -1,5 +1,11 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
 import type { BuiltInProviderId, ProviderConfig } from '../types.js';
+import {
+  type NormalizedSearch,
+  normalizeSearch,
+  type SearchPage,
+  selectSources,
+} from './search-results.js';
 
 // ─── Shared constants for LLM-based providers ────────────────────────────────
 
@@ -10,6 +16,17 @@ export function getEnvironmentContext(): string {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const date = now.toISOString().split('T')[0];
   return `[Current date: ${date}, Timezone: ${tz}]`;
+}
+
+export function searchInput(query: string): string {
+  return `${getEnvironmentContext()}\n\n${query}`;
+}
+
+export function searchMessages(query: string) {
+  return [
+    { role: 'system' as const, content: SEARCH_SYSTEM_PROMPT },
+    { role: 'user' as const, content: searchInput(query) },
+  ];
 }
 
 /** Compose caller cancellation with a request timeout — either one aborts the request. */
@@ -43,6 +60,7 @@ export interface SearchResult {
 }
 
 export interface SearchResponse {
+  truncated?: boolean;
   provider: string;
   query: string;
   answer?: string | undefined;
@@ -80,7 +98,29 @@ export interface WebProvider {
 export abstract class BaseProvider implements WebProvider {
   abstract readonly id: BuiltInProviderId;
 
-  async search(_params: SearchParams, _provider: ResolvedProvider): Promise<SearchResponse> {
+  protected readonly resultCap: number = Infinity;
+
+  async search(
+    params: SearchParams,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+  ): Promise<SearchResponse> {
+    const normalized = normalizeSearch(params, this.resultCap);
+    const response = await this.runSearch(normalized, provider, signal);
+    signal?.throwIfAborted();
+    return {
+      provider: this.id,
+      query: response.query ?? params.query,
+      ...(response.answer !== undefined ? { answer: response.answer } : {}),
+      results: selectSources(response.results, normalized),
+    };
+  }
+
+  protected async runSearch(
+    _params: NormalizedSearch,
+    _provider: ResolvedProvider,
+    _signal?: AbortSignal,
+  ): Promise<SearchPage> {
     throw new ValidationError(`${this.id} does not support web_search.`, 'configuration_error');
   }
 

@@ -1,67 +1,62 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import {
-  BaseProvider,
-  getEnvironmentContext,
-  SEARCH_SYSTEM_PROMPT,
-  timeoutSignal,
-} from './base.js';
-import type { ResolvedProvider, SearchParams, SearchResponse, SearchResult } from './index.js';
-
-const DEFAULT_TIMEOUT_MS = 60_000;
+import { providerDefaults } from '../config.js';
+import type { ResolvedProvider } from './base.js';
+import { BaseProvider, SEARCH_SYSTEM_PROMPT, searchInput } from './base.js';
+import { records, requestJson } from './http.js';
+import { type NormalizedSearch, normalizeHost, type SearchPage } from './search-results.js';
 
 export class GeminiProvider extends BaseProvider {
   readonly id = 'gemini' as const;
 
-  override async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Gemini API key not configured. Set GEMINI_API_KEY env var or configure in settings.json.',
-        'configuration_error',
-      );
-    }
-
-    const model = provider.model ?? 'gemini-2.5-flash';
+  ): Promise<SearchPage> {
+    const model = provider.model ?? providerDefaults.gemini.model;
     const url = `${provider.baseUrl.replace(/\/$/, '')}/models/${model}:generateContent`;
     const body = {
       systemInstruction: { parts: [{ text: SEARCH_SYSTEM_PROMPT }] },
-      contents: [{ parts: [{ text: `${getEnvironmentContext()}\n\n${params.query}` }] }],
+      contents: [{ parts: [{ text: searchInput(params.query) }] }],
       tools: [{ google_search: {} }],
     };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': provider.apiKey,
-      ...provider.headers,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
-    });
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Gemini API error ${response.status}: ${text}`);
-    }
-
-    const data = (await response.json()) as {
+    const data = await requestJson<{
       candidates: Array<{
         content: { parts: Array<{ text: string }> };
         groundingMetadata?: { groundingChunks?: Array<{ web?: { uri: string; title: string } }> };
       }>;
-    };
-    const candidate = data.candidates[0];
-    if (!candidate) throw new Error('Gemini API returned empty response');
+    }>(provider, signal, {
+      name: 'Gemini',
+      url,
+      body,
+      headers: (key) => ({
+        'x-goog-api-key': key,
+        ...provider.headers,
+      }),
+    });
+    const candidate = records(data.candidates)[0];
+    if (!candidate?.content)
+      throw new ValidationError('Gemini API returned empty response', 'invalid_response');
 
-    const answer = candidate.content.parts.map((p) => p.text).join('');
-    const results: SearchResult[] = (candidate.groundingMetadata?.groundingChunks ?? [])
-      .filter((c) => c.web)
-      .map((c) => ({ title: c.web!.title, url: c.web!.uri, content: '' }));
+    const answer = records(candidate.content.parts)
+      .map((p) => p.text)
+      .join('');
+    const results = records(candidate.groundingMetadata?.groundingChunks ?? []).flatMap(
+      ({ web }) => {
+        if (!web) return [];
+        const source = { title: web.title, url: web.uri };
+        const url = typeof web.uri === 'string' ? URL.parse(web.uri) : null;
+        if (
+          url?.hostname === 'vertexaisearch.cloud.google.com' &&
+          url.pathname.startsWith('/grounding-api-redirect/')
+        ) {
+          const host = typeof web.title === 'string' ? normalizeHost(web.title) : '';
+          return [{ ...source, redirectHost: host }];
+        }
+        return [source];
+      },
+    );
 
-    return { provider: provider.id, query: params.query, answer, results };
+    return { answer, results };
   }
 }

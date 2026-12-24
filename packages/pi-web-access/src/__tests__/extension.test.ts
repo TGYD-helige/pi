@@ -99,7 +99,7 @@ describe('piWebToolExtension - tool registration', () => {
       'fetch',
       vi.fn(async (_url, options) => {
         requestSignal = options.signal;
-        return { ok: true, json: async () => ({ results: [] }) };
+        return Response.json({ results: [] });
       }),
     );
     const pi = createMockPi();
@@ -126,7 +126,10 @@ describe('piWebToolExtension - tool registration', () => {
       await pi.triggerSessionStart();
       const notify = vi.fn();
       await (pi.commands.get('image-search') as any).handler('Pi', { ui: { notify } });
-      expect(notify).toHaveBeenCalledWith(expect.stringContaining('image-search failed'), 'error');
+      expect(notify).toHaveBeenCalledWith(
+        expect.stringContaining('Unsplash request failed'),
+        'error',
+      );
       expect(JSON.stringify(notify.mock.calls)).not.toContain('private-token');
       expect(log).toHaveBeenCalledWith(expect.stringContaining('[pi-web-access]'));
       expect(JSON.stringify(log.mock.calls)).not.toContain('private-token');
@@ -350,13 +353,12 @@ describe('piWebToolExtension - tool registration', () => {
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      vi.fn().mockResolvedValue(
+        Response.json({
           results: [{ url: 'https://1.1.1.1/fixture', raw_content: 'fetch '.repeat(10000) }],
           failed_results: [],
         }),
-      }),
+      ),
     );
     const pi = createMockPi();
     piWebToolExtension(pi as any);
@@ -511,6 +513,9 @@ describe('piWebToolExtension - tool registration', () => {
     const command = pi.commands.get('web-search') as {
       handler: (args: string, ctx: any) => Promise<void>;
     };
+    expect(pi.tools.find((tool) => tool.name === 'web_search')?.description).toContain(
+      'Domain filters apply to source URLs',
+    );
     expect(command).toBeDefined();
     const notify = vi.fn();
     const signal = new AbortController().signal;
@@ -563,10 +568,9 @@ describe('piWebToolExtension - tool registration', () => {
       fetch: { provider: 'deepseek' },
       providers: { deepseek: { apiKey: 'fixture' } },
     });
-    const request = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ title: 'Page', content: 'Body'.repeat(20000) }),
-    });
+    const request = vi
+      .fn()
+      .mockResolvedValue(Response.json({ title: 'Page', content: 'Body'.repeat(20000) }));
     vi.stubGlobal('fetch', request);
     const pi = createMockPi();
     piWebToolExtension(pi as any);
@@ -658,6 +662,19 @@ describe('piWebToolExtension - tool registration', () => {
     await pi.triggerSessionStart();
 
     expect(pi.tools).toHaveLength(0);
+  });
+
+  it('marks X search as truncated when the provider returns 21 citations', async () => {
+    mockLoadSettings.mockReturnValue({ providers: { xai: { apiKey: 'fixture' } } });
+    const pi = createMockPi();
+    piWebToolExtension(pi as any);
+    await pi.triggerSessionStart();
+    const citations = Array.from({ length: 21 }, (_, i) => ({ url: `https://x.com/${i}` }));
+    vi.stubGlobal('fetch', async () => Response.json({ output: [], citations }));
+    const tool = pi.tools.find((t) => t.name === 'x_search') as any;
+    const result = await tool.execute('id', { query: 'pi' }, undefined, undefined, {});
+    expect(result.structuredContent.results).toHaveLength(20);
+    expect(result.structuredContent.truncated).toBe(true);
   });
 
   it('registers x_search when xai provider has key', async () => {
@@ -836,13 +853,80 @@ describe('piWebToolExtension - web_search output formatting', () => {
         httpStatus: 401,
         error: {
           code: 'http_error',
-          cause: { message: 'SearchApi API error 401: Invalid API key.' },
+          cause: { source: 'SearchApi', message: 'Invalid API key.' },
         },
       });
       expect(result.content[0].text).toMatch(/^\[http_error\] /);
       expect(JSON.stringify([result, log.mock.calls])).not.toContain('fixture-key');
     } finally {
       vi.unstubAllGlobals();
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    [
+      'cloudflare',
+      403,
+      { success: false, errors: [{ message: 'quota', code: 1001 }] },
+      'Cloudflare search',
+      '1001',
+    ],
+    [
+      'firecrawl',
+      200,
+      { success: false, error: 'quota', code: 'LIMIT' },
+      'Firecrawl Search',
+      'LIMIT',
+    ],
+    ['searchapi', 200, { error: 'quota', code: 'LIMIT' }, 'SearchApi', 'LIMIT'],
+    [
+      'keenable',
+      429,
+      { error: 'rate_limited', message: 'quota exhausted, retry in one hour', code: 'LIMIT' },
+      'Keenable',
+      'LIMIT',
+    ],
+    ['keenable', 429, { error: 'quota', code: 'EXHAUSTED' }, 'Keenable', 'EXHAUSTED'],
+    [
+      'openai',
+      200,
+      { status: 'failed', error: { message: 'quota', code: 'limit' } },
+      'OpenAI',
+      'limit',
+    ],
+    [
+      'cloudflare',
+      200,
+      { success: false, errors: [{ message: 'quota', code: 1001 }] },
+      'Cloudflare search',
+      '1001',
+    ],
+  ] as const)('preserves the %s upstream cause and code without logging it', async (provider, status, body, source, code) => {
+    mockLoadSettings.mockReturnValue({
+      search: { provider },
+      providers: { [provider]: { apiKey: 'fixture', accountId: 'fixture' } },
+    });
+    mockSearch.mockImplementationOnce(
+      (await vi.importActual<typeof import('../search.js')>('../search.js')).search,
+    );
+    vi.stubGlobal('fetch', async () => Response.json(body, { status }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pi = createMockPi();
+      piWebToolExtension(pi as any);
+      await pi.triggerSessionStart();
+      const tool = pi.tools.find((t) => t.name === 'web_search') as any;
+      const result = await tool.execute('id', { query: 'pi' }, undefined, undefined, {});
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent.error.cause).toMatchObject({
+        source,
+        code,
+        message: expect.stringContaining('quota'),
+      });
+      expect(result.content[0].text).toContain('quota');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('quota');
+    } finally {
       log.mockRestore();
     }
   });

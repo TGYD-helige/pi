@@ -139,6 +139,9 @@ describe('searchapi search provider', () => {
 
   it.each([
     ['includeDomains', 'a.com/path'],
+    ['includeDomains', 'a..com'],
+    ['excludeDomains', '-example.org'],
+    ['excludeDomains', 'example.org\nsite.com'],
     ['excludeDomains', 'a.com OR b.com'],
     ['includeDomains', ' '],
   ])('rejects an invalid hostname in %s before searching', async (filter, value) => {
@@ -228,6 +231,17 @@ describe('searchapi search provider', () => {
       '{"search_metadata":{"status":"Success"},"organic_results":null}',
     ],
     ['unsuccessful metadata', '{"search_metadata":{"status":"Error"}}'],
+    [
+      'error status with stale links',
+      JSON.stringify({
+        search_metadata: { status: 'Error' },
+        organic_results: [{ link: 'https://stale.example/' }],
+      }),
+    ],
+    [
+      'empty result error with stale links',
+      JSON.stringify({ ...reply, error: "Google didn't return any results." }),
+    ],
     ['empty metadata', '{"search_metadata":{}}'],
     ['no usable row', '{"search_metadata":{},"organic_results":[{"title":"No link"}]}'],
   ])('rejects a success body with %s as an invalid response', async (_name, body) => {

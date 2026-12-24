@@ -108,6 +108,7 @@ function simplifyContent(content: unknown): JsonValue | undefined {
 function toolEventDetails(
   result: unknown,
   isError: boolean,
+  capturePayloads: boolean,
 ): { details?: JsonObject; error?: string } {
   const rawDetails =
     result && typeof result === 'object' && !Array.isArray(result)
@@ -119,8 +120,12 @@ function toolEventDetails(
     details.output = output;
   }
   if (isError) {
-    // Tool owners sanitize errors at source; telemetry preserves that text for diagnostics.
-    return { error: typeof details.output === 'string' ? details.output : 'Tool execution failed' };
+    const error = typeof details.output === 'string' ? details.output : 'Tool execution failed';
+    // Older Pi versions only expose the formatted text. The Cause line can contain raw provider output.
+    if (!capturePayloads && /^\[[a-z0-9_]+\] [^\r\n]+\nCause(?: \(|:)/i.test(error)) {
+      return { error: error.slice(0, error.indexOf('\n')) };
+    }
+    return { error };
   }
   return Object.keys(details).length > 0 ? { details } : {};
 }
@@ -829,7 +834,9 @@ export default function telemetryExtension(
     if (!currentTraceId) return;
     toolStarts.delete(event.toolCallId);
     const resultDetails =
-      capturePayloads || event.isError ? toolEventDetails(event.result, event.isError) : {};
+      capturePayloads || event.isError
+        ? toolEventDetails(event.result, event.isError, capturePayloads)
+        : {};
 
     await exporter.publish({
       id: randomUUID(),

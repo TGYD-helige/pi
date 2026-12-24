@@ -35,7 +35,7 @@ export { BaseProvider, getEnvironmentContext, SEARCH_SYSTEM_PROMPT } from './bas
 
 // ─── Registry ────────────────────────────────────────────────────────────────
 
-const providers: WebProvider[] = [
+export const providers: readonly WebProvider[] = [
   new CloudflareProvider(),
   new ParallelProvider(),
   new KeenableProvider(),

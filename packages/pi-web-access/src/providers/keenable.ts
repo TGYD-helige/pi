@@ -1,5 +1,6 @@
-import type { ResolvedProvider, SearchParams } from './base.js';
-import { JsonSearchProvider, type NormalizedSearch } from './json-search.js';
+import { BaseProvider, type ResolvedProvider, type SearchParams } from './base.js';
+import { requestJson } from './http.js';
+import { type NormalizedSearch, type SearchPage, snippetResults } from './search-results.js';
 
 const APP_TITLE = 'pi-web-access';
 /** Keenable accepts 1 to 50 results per search. */
@@ -16,18 +17,20 @@ const PUBLISHED_AFTER: Record<NonNullable<SearchParams['timeRange']>, string> = 
  * (`/v1/search/public`), which Keenable asks clients to label with an app title;
  * with a key it uses `/v1/search`. Search only: Keenable fetch is not wired here.
  */
-export class KeenableProvider extends JsonSearchProvider {
+export class KeenableProvider extends BaseProvider {
   readonly id = 'keenable' as const;
 
-  protected readonly service = 'Keenable';
-  protected readonly requiredKeyEnv = undefined;
-  protected override readonly limit = MAX_RESULTS_LIMIT;
+  protected override readonly resultCap = MAX_RESULTS_LIMIT;
 
-  protected request(params: NormalizedSearch, provider: ResolvedProvider, apiKey: string) {
+  protected override async runSearch(
+    params: NormalizedSearch,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+  ): Promise<SearchPage> {
     const { includeDomains: domains, excludeDomains } = params;
     const body: Record<string, unknown> = {
       query: params.query,
-      max_results: params.maxResults,
+      max_results: params.limit,
       // Short-lived card URLs would go stale in stored results.
       disable_cards: true,
     };
@@ -38,18 +41,18 @@ export class KeenableProvider extends JsonSearchProvider {
     }
     if (excludeDomains.length) body.exclude_domains = excludeDomains;
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...provider.headers,
-    };
-    if (apiKey) headers['X-API-Key'] = apiKey;
-    else headers['X-Keenable-Title'] = APP_TITLE;
-
-    const path = apiKey ? '/v1/search' : '/v1/search/public';
-    return {
+    const path = provider.apiKey ? '/v1/search' : '/v1/search/public';
+    const data = await requestJson(provider, signal, {
+      name: 'Keenable',
       url: `${provider.baseUrl.replace(/\/$/, '')}${path}`,
-      headers,
-      body: JSON.stringify(body),
-    };
+      body,
+      headers: (key) => {
+        const headers: Record<string, string> = { ...provider.headers };
+        if (key) headers['X-API-Key'] = key;
+        else headers['X-Keenable-Title'] = APP_TITLE;
+        return headers;
+      },
+    });
+    return { results: snippetResults(data.results) };
   }
 }
