@@ -53,8 +53,14 @@ export async function exportTimeline(
   shots: Shot[],
   tracks: Tracks,
   signal: AbortSignal,
+  isCurrent?: () => Promise<boolean>,
 ) {
   signal.throwIfAborted();
+  const checkCurrent = async () => {
+    if (isCurrent && !(await isCurrent()))
+      throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
+  };
+  await checkCurrent();
   const parts: Blob[] = [];
   const zip = new Zip((error, chunk) => {
     if (error) throw error;
@@ -122,6 +128,8 @@ export async function exportTimeline(
     true,
   );
   zip.end();
+  signal.throwIfAborted();
+  await checkCurrent();
   signal.throwIfAborted();
   const link = document.createElement('a');
   link.download = `pi-video-${Date.now()}.zip`;

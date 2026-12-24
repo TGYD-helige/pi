@@ -32,6 +32,7 @@
   "files": [
     "dist",
     "roam/dist",
+    "roam/README.md",
     "skills",
     "README.md",
     "preview.png"

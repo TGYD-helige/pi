@@ -29,6 +29,7 @@ type PreviewProps = FilmProps & {
   onFallback: (failed: boolean) => void;
   onRunning: (running: boolean) => void;
   onReady: (ready: boolean) => void;
+  onSeeking: (seeking: boolean) => void;
 };
 
 const fps = 30;
@@ -138,11 +139,14 @@ function Playback({
   onFailure,
   onRunning,
   onReady,
+  onSeeking,
 }: PreviewProps & { onFailure: (reason: string) => void }) {
   const hyper = useRef<HyperframesPlayer>(null);
   const remotion = useRef<PlayerRef>(null);
   const remotionStage = useRef<HTMLDivElement>(null);
   const reported = useRef<number | null>(null);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const [ready, setReady] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const duration = shots.length * seconds;
@@ -277,15 +281,39 @@ function Playback({
       0,
       Math.min(duration * fps - 1, Math.round(time * fps)),
     );
+    let finished = false;
+    let raf = 0;
+    const complete = () => {
+      if (finished) return;
+      finished = true;
+      raf = requestAnimationFrame(() => onSeeking(false));
+    };
     if (!(player instanceof HyperframesPlayer)) {
+      const update: CallbackListener<'frameupdate'> = ({ detail }) => {
+        if (Math.round(detail.frame) === frame) complete();
+      };
+      player.addEventListener('frameupdate', update);
       player.seekTo(frame);
-      return;
+      return () => {
+        finished = true;
+        cancelAnimationFrame(raf);
+        player.removeEventListener('frameupdate', update);
+      };
     }
-    const seek = () => player.seek(frame / fps, { keepPlaying: playing });
-    if (player.ready) return seek();
-    player.addEventListener("ready", seek, { once: true });
-    return () => player.removeEventListener("ready", seek);
-  }, [duration, time, playing]);
+    const update = () => {
+      if (Math.abs(player.currentTime - frame / fps) <= 1 / (2 * fps)) complete();
+    };
+    player.addEventListener('timeupdate', update);
+    const seek = () => player.seek(frame / fps, { keepPlaying: playingRef.current });
+    if (player.ready) seek();
+    else player.addEventListener("ready", seek, { once: true });
+    return () => {
+      finished = true;
+      cancelAnimationFrame(raf);
+      player.removeEventListener("timeupdate", update);
+      player.removeEventListener("ready", seek);
+    };
+  }, [duration, time, onSeeking]);
 
   useLayoutEffect(() => {
     const player = hyper.current ?? remotion.current;

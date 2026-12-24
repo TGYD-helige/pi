@@ -569,6 +569,21 @@ h2 small {
 .line.selected > b {
   color: var(--lime);
 }
+.line .shotSelect {
+  display: block;
+  padding: 0;
+  color: var(--text);
+  font-weight: 600;
+  text-align: left;
+}
+.line .shotSelect:hover {
+  background: transparent;
+  color: var(--lime);
+}
+.line .shotSelect:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 3px;
+}
 .line button:has(img, video) {
   height: auto;
   aspect-ratio: 16/9;

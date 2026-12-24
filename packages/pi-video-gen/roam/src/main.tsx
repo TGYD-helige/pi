@@ -497,7 +497,18 @@ function Sheet() {
               <Play />
             </button>
             <div>
-              <b>{s.title}</b>
+              <button
+                type="button"
+                className="shotSelect"
+                aria-label={`选择镜头 ${pad(i + 1)}：${s.title}`}
+                aria-pressed={idx === i}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  choose(i);
+                }}
+              >
+                <b>{s.title}</b>
+              </button>
               <p>{s.note}</p>
               <small>
                 00:{pad(i * 4)} — 00:{pad(i * 4 + 4)}　 /　V{s.take + 1}
@@ -558,6 +569,7 @@ function Screening({
     [running, setRunning] = useState(false),
     [fallback, setFallback] = useState(false),
     [ready, setReady] = useState(false),
+    [seeking, setSeeking] = useState(false),
     movie = React.useMemo(
       () =>
         shots.map((s) => ({
@@ -572,21 +584,28 @@ function Screening({
     at = Math.floor(frame / (fps * 4)),
     jump = (v: number) => {
       play(false);
-      time(Math.min(Math.round(v * fps), seconds * fps - 1) / fps);
+      const target = Math.min(Math.round(v * fps), seconds * fps - 1) / fps;
+      if (target === t) {
+        if (!seeking) setSeeking(false);
+        return;
+      }
+      setSeeking(true);
+      time(target);
     };
   function step(delta: number) {
-    play(false);
-    time((previous) => {
-      const last = seconds * fps - 1;
-      const current = Math.min(last, Math.round(previous * fps));
-      return Math.max(0, Math.min(last, current + delta)) / fps;
-    });
+    const last = seconds * fps - 1;
+    const next = Math.max(0, Math.min(last, frame + delta));
+    if (next === frame) play(false);
+    else jump(next / fps);
   }
   useSound(mix.tracks, t, playing && running, seconds);
   function togglePlayback() {
     if (!playing) {
       unlock();
-      if (t >= seconds - 1 / fps) time(0);
+      if (t >= seconds - 1 / fps) {
+        setSeeking(true);
+        time(0);
+      }
     }
     play(!playing);
   }
@@ -652,6 +671,7 @@ function Screening({
             playing={playing}
             onTime={time}
             onReady={setReady}
+            onSeeking={setSeeking}
             onRunning={setRunning}
             onFallback={setFallback}
             onPlaying={play}
@@ -708,7 +728,7 @@ function Screening({
             <Btn
               icon={MessageSquareQuote}
               label="引用到对话"
-              disabled={fallback || !ready}
+              disabled={fallback || !ready || seeking}
               onClick={() => {
                 play(false);
                 window.parent.postMessage(
@@ -818,7 +838,11 @@ function ThemeButton() {
     />
   );
 }
-function App({ project, save }: Awaited<ReturnType<typeof load>>) {
+function App({
+  project,
+  save,
+  isCurrent: isCurrentProject,
+}: Awaited<ReturnType<typeof load>>) {
   const mix = useMix(project?.mix);
   const [compact, setCompact] = useState(inPane),
     [mode, setMode] = useState(inPane ? 2 : 0),
@@ -862,7 +886,13 @@ function App({ project, save }: Awaited<ReturnType<typeof load>>) {
       message("导出超时，已取消下载。请等待混音任务释放后重试。");
     }, 60000);
     try {
-      await exportTimeline(title, shots, mix.tracks, signal);
+      const isCurrent = async () => {
+        if (!(await isCurrentProject()))
+          throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
+        return true;
+      };
+      if (!(await isCurrent())) return;
+      await exportTimeline(title, shots, mix.tracks, signal, isCurrent);
       if (!signal.aborted)
         message("已请求下载合成包 · 解压后按 README.txt 操作");
     } catch (error) {

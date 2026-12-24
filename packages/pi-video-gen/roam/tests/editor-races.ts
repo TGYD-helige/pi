@@ -54,6 +54,14 @@ async function importing() {
   await page.getByText('已保存到本机').waitFor();
   await stale.getByLabel('保存到本机').click();
   await stale.getByText(/其他窗口已保存/).waitFor();
+  await stale.getByRole('status').click();
+  let downloaded = false;
+  stale.on('download', () => (downloaded = true));
+  await stale.getByLabel('审片', { exact: true }).click();
+  await stale.getByLabel('下载合成包').click();
+  await stale.getByText(/其他窗口已保存/).waitFor();
+  await stale.waitForTimeout(150);
+  assert.equal(downloaded, false, 'a stale preview must not export an old draft');
   await stale.reload();
   assert.equal(await stale.getByLabel('片头文字').inputValue(), 'Latest');
   await page.context().close();
@@ -278,6 +286,68 @@ async function stalledLeave() {
   );
   await p.close();
 }
+async function keyboardSelect() {
+  const p = await b.newPage();
+  await editor(p);
+  await p.getByLabel('分镜', { exact: true }).click();
+  const choose = p.getByRole('button', { name: '选择镜头 02：穿过浪壁', exact: true });
+  await choose.focus();
+  await p.keyboard.press('Enter');
+  assert.match(await p.locator('aside .row b').first().innerText(), /镜头 02/);
+  assert.equal(await choose.getAttribute('aria-pressed'), 'true');
+  await p.close();
+}
+async function seekGate(engine: 'HyperFrames' | 'Remotion') {
+  const p = await b.newPage();
+  await editor(p, true);
+  await p.locator('.audioClip').nth(1).waitFor();
+  if (engine === 'Remotion') {
+    await p.getByRole('button', { name: engine, exact: true }).click();
+    await p.locator('.stage img.roam-media').first().waitFor();
+  }
+  await p.getByLabel('引用到对话').waitFor();
+  await p.waitForFunction(
+    () => !document.querySelector<HTMLButtonElement>('[aria-label="引用到对话"]')!.disabled,
+  );
+  await p.evaluate(() => {
+    const pending: Array<FrameRequestCallback | null> = [];
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      pending.push(cb);
+      return pending.length;
+    };
+    window.cancelAnimationFrame = (id: number) => {
+      pending[id - 1] = null;
+    };
+    (window as unknown as { __pendingRafs: typeof pending }).__pendingRafs = pending;
+  });
+  const disabled = await p
+    .locator('.track button')
+    .nth(2)
+    .evaluate(async (button) => {
+      button.click();
+      await Promise.resolve();
+      await new Promise((ok) => setTimeout(ok, 0));
+      return document.querySelector<HTMLButtonElement>('[aria-label="引用到对话"]')!.disabled;
+    });
+  assert.equal(disabled, true, `${engine}: quote must pause while seeking`);
+  await p.waitForFunction(() =>
+    (window as unknown as { __pendingRafs: Array<FrameRequestCallback | null> }).__pendingRafs.some(
+      Boolean,
+    ),
+  );
+  assert.equal(await p.getByLabel('引用到对话').isDisabled(), true);
+  await p.evaluate(() => {
+    const pending = (window as unknown as { __pendingRafs: Array<FrameRequestCallback | null> })
+      .__pendingRafs;
+    for (let pass = 0; pass < 4; pass++) {
+      for (const cb of pending.splice(0)) cb?.(performance.now());
+    }
+  });
+  await p.waitForFunction(
+    () => !document.querySelector<HTMLButtonElement>('[aria-label="引用到对话"]')!.disabled,
+  );
+  await p.close();
+}
 try {
   for (const test of [
     importing,
@@ -296,6 +366,13 @@ try {
       await muted(true);
     },
     fallback,
+    keyboardSelect,
+    async function seekHyperFrames() {
+      await seekGate('HyperFrames');
+    },
+    async function seekRemotion() {
+      await seekGate('Remotion');
+    },
   ]) {
     try {
       await test();

@@ -990,6 +990,64 @@ describe('timeline pipeline (C1–C4)', () => {
     await expect(render('repeated', false)).rejects.toThrow(/NEW job/);
   }, 15_000);
 
+  it('loops the video stream continuously when container audio is longer', async () => {
+    const video = join(cwd, 'long-audio.mp4');
+    execFileSync(
+      ffmpegStaticBin,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=red:s=640x360:r=25:d=0.5',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:s=640x360:r=25:d=0.5',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=880:sample_rate=48000:duration=3',
+        '-filter_complex',
+        '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+        '-map',
+        '[v]',
+        '-map',
+        '2:a',
+        '-c:v',
+        'mpeg4',
+        '-q:v',
+        '4',
+        '-c:a',
+        'aac',
+        video,
+      ],
+      { stdio: 'ignore' },
+    );
+    const dir = join(cwd, '.video-gen', 'long-audio');
+    mkdirSync(dir, { recursive: true });
+    const timelineSpecPath = join(dir, 'timeline-input.json');
+    writeFileSync(
+      timelineSpecPath,
+      JSON.stringify({
+        output: { resolution: '640x360', fps: 25 },
+        segments: [{ id: 'clip', video, durationSec: 2, sourceAudio: { muted: true }, loop: true }],
+      }),
+    );
+    const result = await runTimeline({ timelineSpecPath, ...baseOpts(cwd) });
+    const frame = join(cwd, 'long-audio.png');
+    execFileSync(
+      ffmpegStaticBin,
+      ['-ss', '1.25', '-i', result.finalVideoPath, '-frames:v', '1', frame],
+      {
+        stdio: 'ignore',
+      },
+    );
+    // The second cycle starts red at 1.0s. A whole-container repeat would hold blue until 3s.
+    const stats = await sharp(frame).stats();
+    expect(stats.channels[0]!.mean).toBeGreaterThan(200);
+  }, 15_000);
+
   it('loops a streamed WebM without a duration tag', async (context) => {
     const probe = await resolveFfprobe();
     const formats = execFileSync(probe.path, ['-hide_banner', '-demuxers'], { encoding: 'utf8' });

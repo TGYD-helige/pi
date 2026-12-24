@@ -115,6 +115,13 @@ export async function load() {
       shot.pics = shot.pics.map((pic) => urls.get(pic) ?? url(Number(pic)));
   }
   let revision = project?.revision ?? 0;
+  function isCurrent() {
+    return new Promise<boolean>((ok, fail) => {
+      const r = db.transaction('projects').objectStore('projects').get(key);
+      r.onsuccess = () => ok((r.result?.revision ?? 0) === revision);
+      r.onerror = () => fail(r.error);
+    });
+  }
   function save(data: Omit<Project, 'revision' | 'files'>) {
     const assets = new Map<string, Blob>();
     const shots = data.shots.map((shot) => ({
@@ -153,5 +160,5 @@ export async function load() {
       };
     });
   }
-  return { project, save };
+  return { project, save, isCurrent };
 }
