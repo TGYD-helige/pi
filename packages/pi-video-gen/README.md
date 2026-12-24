@@ -2,6 +2,10 @@
 
 Pi extension for video creation. `video_generate` calls a video model directly for one clip; `video_compose` assembles existing media by lossless concat, FFmpeg timeline or a trusted HyperFrames/Remotion project; `video_render` executes a prepared batch script with generated and existing shots, persistent remote-task recovery and optional assembly. The `video-gen` skill explains how to choose per shot. `video_capabilities` and `/video-gen` provide model information and direct commands.
 
+For a local canvas, shot selection, HyperFrames and Remotion previews, and three-track audio in Pi Roam, see [Video Studio](roam/README.md). The npm package includes the companion under `roam/dist` and its version follows this package. It exports a timeline for `/video-gen compose`; installing the CLI extension alone does not install the Roam app into a running Pi Roam instance.
+
+In `timeline-input.json`, `bgmVolume` sets the linear gain of `bgm` from 0 to 1. Omit it for the original background level of 0.18. Use 1 for a pre-mixed soundtrack. A video segment can set `loop: true` to repeat its source to `durationSec`; the `loop` field requires `sourceAudio.muted: true` and a zero or omitted `trimStartSec`. Without looping, an overlong trim remains an error. Use a fresh job directory when changing either setting.
+
 ## Providers
 
 | Wire format | Models | Status |

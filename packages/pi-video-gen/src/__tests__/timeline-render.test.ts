@@ -930,6 +930,99 @@ describe('timeline pipeline (C1–C4)', () => {
     expect(toneAmplitude(result.finalVideoPath, 880)).toBeGreaterThan(0.09);
   }, 15_000);
 
+  it('applies BGM gain to the final audio and rejects gain edits on resume', async () => {
+    const bgm = makeAudio(cwd, 'mix.mp3', 220);
+    const video = makeVideo(cwd, 'muted.mp4');
+    const spec = {
+      output: { resolution: '640x360', fps: 25 },
+      bgm,
+      segments: [{ id: 'clip', video, durationSec: 1, sourceAudio: { muted: true } }],
+    };
+    const amplitudes: number[] = [];
+    for (const bgmVolume of [undefined, 0, 1]) {
+      const dir = join(cwd, '.video-gen', `gain-${bgmVolume ?? 'default'}`);
+      mkdirSync(dir, { recursive: true });
+      const timelineSpecPath = join(dir, 'timeline-input.json');
+      writeFileSync(timelineSpecPath, JSON.stringify({ ...spec, bgmVolume }));
+      const opts = { timelineSpecPath, ...baseOpts(cwd) };
+      const result = await runTimeline(opts);
+      amplitudes.push(toneAmplitude(result.finalVideoPath, 220));
+      writeFileSync(timelineSpecPath, JSON.stringify({ ...spec, bgmVolume: 0.5 }));
+      await expect(runTimeline(opts)).rejects.toThrow(/NEW job/);
+    }
+    expect(amplitudes[2]).toBeGreaterThan(0.09);
+    expect(amplitudes[0]! / amplitudes[2]!).toBeCloseTo(0.18, 2);
+    expect(amplitudes[1]).toBeLessThan(0.001);
+  }, 15_000);
+
+  it('loops muted video to its declared length only when requested and pins loop on resume', async () => {
+    const video = makeVideo(cwd, 'loop.mp4');
+    const render = (job: string, loop?: boolean) => {
+      const dir = join(cwd, '.video-gen', job);
+      mkdirSync(dir, { recursive: true });
+      const timelineSpecPath = join(dir, 'timeline-input.json');
+      writeFileSync(
+        timelineSpecPath,
+        JSON.stringify({
+          output: { resolution: '640x360', fps: 25 },
+          segments: [{ id: 'clip', video, durationSec: 4, sourceAudio: { muted: true }, loop }],
+        }),
+      );
+      return runTimeline({ timelineSpecPath, ...baseOpts(cwd) });
+    };
+    await expect(render('short')).rejects.toThrow(/beyond the 3\.00s source video/);
+    await expect(render('disabled', false)).rejects.toThrow(/beyond the 3\.00s source video/);
+    const result = await render('repeated', true);
+    const frame = join(cwd, 'repeated.png');
+    execFileSync(
+      ffmpegStaticBin,
+      ['-ss', '3.5', '-i', result.finalVideoPath, '-frames:v', '1', frame],
+      { stdio: 'ignore' },
+    );
+    // Source starts red and ends blue: a frozen tail would not be red.
+    const stats = await sharp(frame).stats();
+    expect(stats.channels[0]!.mean).toBeGreaterThan(200);
+    expect(toneAmplitude(result.finalVideoPath, 880)).toBeLessThan(0.001);
+    const probe = await resolveFfprobe();
+    expect(await probeDuration(probe.path, result.finalVideoPath)).toBeCloseTo(4, 1);
+    const hash = await hashFileSha256(result.finalVideoPath);
+    expect(await hashFileSha256((await render('repeated', true)).finalVideoPath)).toBe(hash);
+    await expect(render('repeated', false)).rejects.toThrow(/NEW job/);
+  }, 15_000);
+
+  it('loops a streamed WebM without a duration tag', async (context) => {
+    const probe = await resolveFfprobe();
+    const formats = execFileSync(probe.path, ['-hide_banner', '-demuxers'], { encoding: 'utf8' });
+    if (!formats.includes('matroska')) context.skip('The selected FFmpeg build lacks WebM support');
+    const video = join(cwd, 'capture.webm');
+    const bytes = execFileSync(ffmpegStaticBin, [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=160x90:rate=15:duration=1',
+      '-c:v',
+      'libvpx',
+      '-f',
+      'webm',
+      'pipe:1',
+    ]);
+    writeFileSync(video, bytes);
+    const dir = join(cwd, '.video-gen', 'capture');
+    mkdirSync(dir, { recursive: true });
+    const timelineSpecPath = join(dir, 'timeline-input.json');
+    writeFileSync(
+      timelineSpecPath,
+      JSON.stringify({
+        output: { resolution: '640x360', fps: 25 },
+        segments: [{ id: 'clip', video, durationSec: 2, sourceAudio: { muted: true }, loop: true }],
+      }),
+    );
+    const result = await runTimeline({ timelineSpecPath, ...baseOpts(cwd) });
+    expect(result.durationSec).toBeCloseTo(2, 1);
+  }, 15_000);
+
   it('rejects a video trim window beyond the source duration', async () => {
     const video = makeVideo(cwd, 'short.mp4');
     const jobDir = join(cwd, '.video-gen', 'trim-overflow');

@@ -1,0 +1,28 @@
+{
+  "name": "pi-video-roam-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "dev": "vite --host 127.0.0.1",
+    "build": "npm run typecheck && vite build && node scripts/sync-version.mjs && node tests/manifest-version.ts"
+  },
+  "devDependencies": {
+    "@hyperframes/core": "0.10.68",
+    "@hyperframes/player": "0.10.68",
+    "@remotion/player": "4.0.551",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@xyflow/react": "13.1.0",
+    "fflate": "0.8.4",
+    "gsap": "3.15.1",
+    "lucide-react": "1.96.0",
+    "playwright-core": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

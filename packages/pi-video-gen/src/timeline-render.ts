@@ -255,6 +255,8 @@ function specFingerprint(opts: {
   codec?: string | undefined;
   bgm?: string | null | undefined;
   bgmHash?: string | undefined;
+  bgmVolume?: number | undefined;
+  loopVideo?: true | undefined;
 }): string {
   return sha256hex(JSON.stringify(opts));
 }
@@ -469,6 +471,9 @@ export async function runTimeline(opts: {
         codec: spec.output?.codec,
         bgm: bgmSource ?? null,
         bgmHash,
+        // Older builds ignored unknown options even though specRaw included them.
+        bgmVolume: spec.bgmVolume,
+        loopVideo: spec.segments.some((segment) => segment.loop) || undefined,
       });
       if (existing && existing.fingerprint !== fingerprint) {
         throw new VideoGenError(
@@ -616,10 +621,11 @@ export async function runTimeline(opts: {
       if (seg.video) {
         const sourcePath = mediaSnaps[seg.id]!;
         const [sourceDurationSec, streams] = await Promise.all([
-          probeVideoDuration(mediaProbe.path, sourcePath, opts.signal),
+          // Streamed WebM may not carry a duration. Loops use the output window only.
+          seg.loop ? undefined : probeVideoDuration(mediaProbe.path, sourcePath, opts.signal),
           probeStreams(mediaProbe.path, sourcePath, opts.signal),
         ]);
-        out.sourceDurationSec = sourceDurationSec;
+        if (sourceDurationSec !== undefined) out.sourceDurationSec = sourceDurationSec;
         out.sourceHasAudio = streams.audioLayout !== 'none';
       }
 
@@ -730,6 +736,7 @@ export async function runTimeline(opts: {
       }
       if (
         seg.video &&
+        !seg.loop &&
         (seg.trimStartSec ?? 0) + out.resolvedDurationSec > (out.sourceDurationSec ?? 0) + 0.05
       ) {
         throw new VideoGenError(
@@ -814,6 +821,7 @@ export async function runTimeline(opts: {
       const motion = motionFilter(seg.motion, frames, width, height, fps, seg.fit);
       const inputs: string[] = seg.video
         ? [
+            ...(seg.loop ? ['-stream_loop', '-1'] : []),
             '-ss',
             (seg.trimStartSec ?? 0).toFixed(2),
             '-t',
@@ -1131,7 +1139,7 @@ export async function runTimeline(opts: {
               '-i',
               bgmSnapshotPath,
               '-filter_complex',
-              '[0:a]volume=1.0[a1];[1:a]volume=0.18[a2];[a1][a2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=false[aout]',
+              `[0:a]volume=1.0[a1];[1:a]volume=${spec.bgmVolume ?? 0.18}[a2];[a1][a2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=false[aout]`,
               '-map',
               '[aout]',
               '-c:a',

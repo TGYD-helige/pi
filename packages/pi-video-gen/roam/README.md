@@ -1,0 +1,41 @@
+# Pi Video Studio for Pi Roam
+
+Build the companion separately from the CLI extension. From this folder with Node 22.18+ and npm:
+
+```sh
+npm ci --ignore-scripts
+npm run build
+pi-roam plugin check "$PWD/dist"
+pi-roam plugin install "$PWD/dist"
+```
+
+The generated `dist/plugin.json` and `dist/package.json` versions are read from the parent `packages/pi-video-gen/package.json`; do not maintain a separate Roam version. The parent package's `prepack` script installs these build dependencies with `npm ci`, builds the companion, and packs only `roam/dist` through `chord.plugins`.
+
+Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep it in place or copy the complete build to a stable directory first. Check `pi-roam plugin sources` for an old `amaster.video-studio` before installing. Remove only its old source if necessary. For a linked build, rebuild and run `pi-roam apply` to update. The Roam SDK is supplied by the host. The plugin check may warn about the hyphenated legacy name and the absence of a development SDK in the distribution.
+
+As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `npm run dev`.
+
+In the pane, **引用到对话** becomes available after the active engine renders, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
+
+## Workflow
+
+1. Change the opening text or clear it. Move canvas nodes freely. The fixed connections are a visual overview; use the shot list for sequencing, adding or removing shots. There are 1–12 slots of 4 seconds each, with up to 12 takes per shot. New slots start with a sample still.
+2. Load local JPG, PNG, WebP, MP4 or WebM files (64 MiB per file, 256 MiB total for imported visual media). The preview mutes clip audio. It uses a built-in composition in either engine, not arbitrary code from a project directory. WebM export requires FFmpeg and FFprobe with Matroska/WebM support. If the bundled tools lack it, configure `pi-video-gen.ffmpegPath` to a compatible FFmpeg with FFprobe alongside it or convert to H.264 MP4 first.
+3. Import mono or stereo audio (up to 16 MiB and 120 seconds per track), set levels and mute tracks, and align a custom track to the playhead. Audio is tied to absolute project time, not reordered with the shots. Switch between system, light and dark with the theme button. Wait for media imports to finish before saving or exporting.
+4. Save explicitly with the Save button or Cmd/Ctrl+S before leaving. Each workspace has one draft in this browser profile's IndexedDB, including imported media. Profiles and devices do not sync. Clearing site data removes drafts. Another tab cannot silently overwrite a newer revision.
+5. In review, use Left/Right for one frame (30 fps), Shift+Left/Right for one second. Download the composition ZIP. Extract it into an empty folder, start Pi there and run `/video-gen compose .video-gen/studio/timeline-input.json` with the default output directory. Use a new folder for each render.
+Switching views or closing the pane cancels an unfinished export. If native browser mixing stalls, the UI reports the timeout after 60 seconds and keeps the export locked until that work settles.
+
+Studio 0.2.1 and later use `bgmVolume: 1` for `media/mix.wav` and loop muted clips to fill their shots. Older CLI builds may attenuate the entire mix or reject short videos. To use a local build without changing installed extensions, build the parent package with `pnpm build` there, then start `pi -ne -e /absolute/path/to/packages/pi-video-gen/dist/index.js` in the extracted folder. This disables other extensions for that process. The FFmpeg timeline recreates the edit, not a pixel-identical capture of the players.
+
+## Verification
+
+After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
+
+Run `node tests/chat-pane.ts <local-coding-session-url> <storage-state>` against a disposable Chinese Pi Roam session to check the menu and composer entries, right-hand placement, draft insertion, pause on tab switch and saved-project round trip with the standalone app.
+
+`npm run build` checks the TypeScript editor and emits the standalone Roam plugin. Check the host entry with `pi-roam plugin check dist`. For a disposable Pi only, install the build there, supply a fresh owner Playwright storage state from that isolated instance, and run `node tests/roam-smoke.ts <port> <storage-state> <mp4-fixture>` with Chrome installed. The test opens the actual app, exercises the themes and the two playback engines, imports video and audio, reopens the saved project and checks the downloaded archive. Never supply a personal browser profile or commit login state.
+
+Sample photos: Unsplash [0](https://images.unsplash.com/photo-1502680390469-be75c86b636f), [1](https://images.unsplash.com/photo-1455729552865-3658a5d39692), [2](https://images.unsplash.com/photo-1509914398892-963f53e6e2f1), [3](https://images.unsplash.com/photo-1500375592092-40eb2168fd21), [5](https://images.unsplash.com/photo-1518837695005-2083093ee35b), [6](https://images.unsplash.com/photo-1473116763249-2faaef81ccda). Both sample audio tracks are locally synthesized. Check [Remotion licensing](https://www.remotion.dev/docs/license/faq) before distribution.
+
+For the full export regression, build the parent package first, put FFmpeg on PATH and append `--render` to the smoke command. With a two-second fixture it checks short-clip looping, four-shot duration and the decoded stereo RMS level against the WAV (less than 1 dB difference).

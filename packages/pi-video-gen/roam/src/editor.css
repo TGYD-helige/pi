@@ -1,0 +1,202 @@
+.shotName {
+  background: var(--field);
+  border: var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  color: var(--text);
+  width: 100%;
+  margin-top: 12px;
+}
+.right {
+  gap: 8px;
+}
+.notice {
+  position: fixed;
+  z-index: 20;
+  right: 20px;
+  top: calc(var(--header-height) + 12px);
+  background: var(--raised);
+  box-shadow: 0 6px 20px var(--shadow);
+  border: var(--border);
+  color: var(--text);
+}
+.track button {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.track button video {
+  position: absolute;
+  inset: 0;
+}
+.track span {
+  white-space: nowrap;
+  max-width: 95%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.poster strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  font-size: 32px;
+}
+.tile label,
+.brief b {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.line p {
+  overflow-wrap: anywhere;
+  max-height: 5em;
+  overflow: auto;
+}
+.line > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet h2 button {
+  font-size: 14px;
+  margin-left: 10px;
+}
+.react-flow__attribution {
+  opacity: 0.75;
+}
+.review:fullscreen {
+  height: 100dvh;
+}
+@media (max-width: 900px) {
+  header .right button {
+    font-size: 0;
+    gap: 0;
+    padding: 9px;
+  }
+  .right {
+    gap: 4px;
+  }
+}
+
+.outputActions {
+  display: flex;
+  gap: 4px;
+}
+@media (max-width: 600px) {
+  .outputActions button {
+    font-size: 0;
+    gap: 0;
+  }
+}
+
+/* The session panel can be narrower than the editor's two-row header. */
+.paneHeader {
+  height: 56px;
+  flex-wrap: nowrap;
+  padding: 0 12px;
+}
+.paneHeader strong,
+.activeShot {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paneHeader .right {
+  margin-left: auto;
+}
+header .right .paneToggle {
+  font-size: 12px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.paneHeader + .notice {
+  top: 60px;
+}
+.panePreview {
+  height: calc(100dvh - 56px);
+}
+.panePreview .review {
+  padding: 10px 12px 14px;
+  gap: 10px;
+}
+.panePreview .review:not(:fullscreen) .stage {
+  flex: none;
+  aspect-ratio: 16/9;
+  max-height: max(140px, 100dvh - 440px);
+  background: #050505;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.panePreview .transport {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  row-gap: 6px;
+  font-size: 12px;
+}
+.panePreview .activeShot {
+  grid-column: 1 / 3;
+  margin-right: 8px;
+}
+.panePreview .transport code {
+  grid-column: 3;
+  white-space: nowrap;
+  justify-self: end;
+}
+.panePreview .transport small {
+  display: inline;
+}
+.panePreview .transport .frameCount {
+  display: block;
+  position: absolute;
+  bottom: 10px;
+  left: 0;
+  margin: 0;
+  font-size: 10px;
+}
+.panePreview .transport > div {
+  grid-column: 2;
+  position: static;
+  transform: none;
+  gap: 2px;
+}
+.panePreview .outputActions {
+  justify-self: end;
+}
+.panePreview .transport > div > button:is(:first-child, :last-child) {
+  display: inline-flex;
+}
+.panePreview .edit {
+  --rail: clamp(132px, 32vw, 206px);
+}
+.panePreview .strip input[type="range"] {
+  min-width: 0;
+  flex: 1;
+}
+.panePreview .strip {
+  white-space: nowrap;
+  padding-right: 4px;
+}
+.panePreview .mixer:before {
+  display: block;
+  font-size: 12px;
+}
+.panePreview .track span {
+  max-width: calc(100% - 6px);
+  left: 3px;
+  padding-inline: 4px;
+}
+@media (max-width: 480px) {
+  .panePreview .transport {
+    grid-template-columns: 0 auto 1fr;
+  }
+  .panePreview .transport > div {
+    grid-column: 1 / 3;
+  }
+  .panePreview .transport .frameCount {
+    display: none;
+  }
+  .panePreview .audioClip span {
+    display: none;
+  }
+}
