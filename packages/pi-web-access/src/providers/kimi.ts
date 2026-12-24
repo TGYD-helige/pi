@@ -1,9 +1,14 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
 import { providerDefaults } from '../config.js';
-import type { ResolvedProvider } from './base.js';
+import type { FetchResponse, ResolvedProvider } from './base.js';
 import { BaseProvider, searchMessages } from './base.js';
-import { providerError, records, requestJson } from './http.js';
-import type { NormalizedSearch, SearchPage } from './search-results.js';
+import { providerError, providerTimeoutMs, records, requestJson, v1ToolUrl } from './http.js';
+import {
+  type NormalizedSearch,
+  type SearchPage,
+  searchTimeWindow,
+  snippetResults,
+} from './search-results.js';
 
 const MAX_TOOL_ROUNDS = 8;
 const MAX_TOOL_CALLS_PER_ROUND = 4;
@@ -73,13 +78,93 @@ function encodeCalls(calls: NonNullable<KimiMessage['tool_calls']>, tools: KimiT
 
 export class KimiProvider extends BaseProvider {
   readonly id = 'kimi' as const;
+  protected override readonly resultCap = 20;
 
   protected override async runSearch(
     params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<SearchPage> {
-    const messages: KimiMessage[] = searchMessages(params.query);
+    const mode = provider.searchMode ?? 'basic';
+    if (mode === 'formula') return this.formulaSearch(params.query, provider, signal);
+    if (mode !== 'basic' && mode !== 'pro') {
+      throw new ValidationError(
+        'Kimi searchMode must be basic, pro or formula.',
+        'configuration_error',
+      );
+    }
+    if (!params.query.trim()) throw new ValidationError('Kimi requires a nonempty query.');
+    const body: Record<string, unknown> = {
+      text_query: params.query,
+      limit: params.limit,
+      timeout_seconds: Math.min(60, Math.max(1, Math.ceil(providerTimeoutMs(provider) / 1000))),
+    };
+    if (mode === 'basic') {
+      body.include_content = false;
+    } else {
+      const sites = [...new Set(params.includeDomains)];
+      if (sites.length && sites.length <= 5) body.sites = sites;
+      if (params.timeRange) body.time_window = searchTimeWindow(params.timeRange);
+    }
+    const data = await requestJson<{
+      search_results: Array<{
+        title: string;
+        url: string;
+        snippet: string;
+        chunks?: Array<{ text: string; score: number }>;
+      }>;
+    }>(provider, signal, {
+      name: 'Kimi',
+      url: v1ToolUrl(provider.baseUrl, mode === 'pro' ? 'search_pro' : 'search'),
+      body,
+    });
+    if (mode === 'basic') return { results: snippetResults(data.search_results) };
+    return {
+      results: records(data.search_results).map(({ title, url, snippet, chunks = [] }) => {
+        const parts = records(chunks);
+        if (parts.some((part) => typeof part.text !== 'string' || !Number.isFinite(part.score))) {
+          throw new ValidationError('Kimi returned an invalid search chunk.', 'invalid_response');
+        }
+        return {
+          title,
+          url,
+          content:
+            parts
+              .map((part) => part.text)
+              .join('\n\n')
+              .trim() || snippet,
+          score: parts[0]?.score,
+        };
+      }),
+    };
+  }
+
+  override async fetch(
+    url: string,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+  ): Promise<FetchResponse> {
+    const page = await requestJson(provider, signal, {
+      name: 'Kimi Fetch',
+      url: v1ToolUrl(provider.baseUrl, 'fetch'),
+      body: { url },
+    });
+    if (typeof page.markdown !== 'string' || !page.markdown.trim()) {
+      throw new ValidationError('Kimi returned no Markdown content.', 'invalid_response');
+    }
+    return {
+      url,
+      title: typeof page.title === 'string' && page.title ? page.title : url,
+      content: page.markdown,
+    };
+  }
+
+  private async formulaSearch(
+    query: string,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+  ): Promise<SearchPage> {
+    const messages: KimiMessage[] = searchMessages(query);
 
     const deadline = Date.now() + MAX_TOTAL_ELAPSED_MS;
     const tools = await this.loadTools(provider, deadline, signal);

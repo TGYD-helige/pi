@@ -32,9 +32,10 @@ function responses(urls: string[]) {
   };
 }
 
-// Kimi returns only an answer. Parallel uses a multi-message MCP exchange.
-type SingleSearch = Exclude<BuiltInProviderId, 'kimi' | 'parallel' | 'unsplash'>;
+// Parallel uses a multi-message MCP exchange.
+type SingleSearch = Exclude<BuiltInProviderId, 'parallel' | 'unsplash'>;
 const fixtures: Record<SingleSearch, (urls: string[]) => unknown> = {
+  kimi: (urls) => ({ search_results: links(urls) }),
   keenable: (urls) => ({ results: links(urls) }),
   tinyfish: (urls) => ({ results: links(urls) }),
   searchapi: (urls) => ({

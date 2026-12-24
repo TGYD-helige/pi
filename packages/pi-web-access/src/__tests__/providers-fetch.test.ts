@@ -35,6 +35,7 @@ describe('webFetch - all providers', () => {
     'zai',
     'dashscope',
     'deepseek',
+    'kimi',
     'you',
     'openrouter',
     'firecrawl',
@@ -305,14 +306,22 @@ describe('webFetch - all providers', () => {
     expect(url).toBe('https://my-proxy.com/v1/chat/completions');
   });
 
-  it('unsupported fetch provider (kimi) throws error', async () => {
+  it('fetches Markdown from Kimi in a single request', async () => {
     const settings: WebToolSettings = {
       fetch: { provider: 'kimi' },
       providers: { kimi: { apiKey: 'key' } },
     };
-
-    await expect(webFetch({ url: 'https://example.com' }, settings, publicLookup)).rejects.toThrow(
-      'does not support web_fetch',
+    const url = 'https://example.com/';
+    mockFetch.mockResolvedValueOnce(Response.json({ url, title: 'Title', markdown: '# Page' }));
+    await expect(webFetch({ url }, settings, publicLookup)).resolves.toEqual({
+      url,
+      title: 'Title',
+      content: '# Page',
+    });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://api.moonshot.cn/v1/tools/fetch',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ url }) }),
     );
   });
 });

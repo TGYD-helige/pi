@@ -37,6 +37,15 @@ export function normalizeSearch(params: SearchParams, cap: number) {
 
 export type NormalizedSearch = ReturnType<typeof normalizeSearch>;
 
+export function searchTimeWindow(range: NonNullable<SearchParams['timeRange']>) {
+  const now = Date.now();
+  const days = { day: 1, week: 7, month: 30, year: 365 }[range];
+  return {
+    start: new Date(now - days * 86_400_000).toISOString().slice(0, 10),
+    end: new Date(now).toISOString().slice(0, 10),
+  };
+}
+
 function belongsTo(host: string, domains: string[]): boolean {
   return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }

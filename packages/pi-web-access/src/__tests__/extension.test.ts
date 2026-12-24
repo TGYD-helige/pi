@@ -487,17 +487,26 @@ describe('piWebToolExtension - tool registration', () => {
     });
   });
 
-  it('registers web_search when search.provider is configured with key', async () => {
+  it.each([
+    'basic',
+    'pro',
+    'formula',
+  ] as const)('describes Kimi %s at registration', async (searchMode) => {
     mockLoadSettings.mockReturnValue({
       search: { provider: 'kimi' },
-      providers: { kimi: { apiKey: 'key' } },
+      providers: { kimi: { apiKey: 'key', searchMode } },
     });
-
     const pi = createMockPi();
     piWebToolExtension(pi as any);
     await pi.triggerSessionStart();
-
-    expect(pi.tools.map((t) => t.name)).toContain('web_search');
+    const tool = pi.tools.find((t) => t.name === 'web_search');
+    expect(tool?.description).toContain(
+      {
+        basic: 'Kimi Basic returns snippets',
+        pro: 'Kimi Pro returns relevant passages',
+        formula: 'Kimi Formula returns an answer',
+      }[searchMode],
+    );
   });
 
   it('enables Cloudflare search and a matching slash command', async () => {

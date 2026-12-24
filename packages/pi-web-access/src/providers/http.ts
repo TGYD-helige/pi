@@ -103,6 +103,11 @@ export async function requestProvider(
   }
 }
 
+// DeepSeek and Kimi accept the API root with or without the version suffix.
+export function v1ToolUrl(baseUrl: string, tool: 'search' | 'search_pro' | 'fetch'): string {
+  return `${baseUrl.replace(/\/$/, '').replace(/\/v1$/, '')}/v1/tools/${tool}`;
+}
+
 interface JsonRequest {
   name: string;
   url: URL | string;

@@ -126,6 +126,7 @@ export function resolveProvider(
     id: requested,
     baseUrl,
   };
+  if (requested === 'kimi') provider.searchMode = config.searchMode ?? 'basic';
   if (requested === 'cloudflare') {
     provider.accountId = config.accountId || process.env.CLOUDFLARE_ACCOUNT_ID || '';
     provider.gatewayId = config.gatewayId ?? 'default';

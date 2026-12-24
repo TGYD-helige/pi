@@ -32,7 +32,7 @@ describe('LLM providers include system prompt and environment context', () => {
   it('kimi: sends system prompt and env context in user message', async () => {
     const settings: WebToolSettings = {
       search: { provider: 'kimi' },
-      providers: { kimi: { apiKey: 'kimi-key' } },
+      providers: { kimi: { apiKey: 'kimi-key', searchMode: 'formula' } },
     };
     mockFetch
       .mockResolvedValueOnce(

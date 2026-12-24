@@ -172,7 +172,14 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           '- Returns search results with titles, URLs, and content snippets, or a synthesized answer',
           '- Domain filters apply to source URLs by hostname, including subdomains. Exclusions win. They do not constrain generated answers.',
           ...(searchResolved.id === 'kimi'
-            ? ['- Kimi returns an answer without a filterable source list.']
+            ? [
+                {
+                  basic:
+                    '- Kimi Basic returns snippets and links. Domain filters run locally. It ignores topic and timeRange.',
+                  pro: '- Kimi Pro returns relevant passages and links. It supports timeRange and up to five upstream site filters. It ignores topic.',
+                  formula: '- Kimi Formula returns an answer without a filterable source list.',
+                }[searchResolved.searchMode ?? 'basic'],
+              ]
             : []),
           ...(searchResolved.id === 'deepseek'
             ? [

@@ -1,8 +1,8 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
 import type { FetchResponse, ResolvedProvider } from './base.js';
 import { BaseProvider } from './base.js';
-import { requestJson } from './http.js';
-import type { NormalizedSearch, SearchPage } from './search-results.js';
+import { requestJson, v1ToolUrl } from './http.js';
+import { type NormalizedSearch, type SearchPage, searchTimeWindow } from './search-results.js';
 
 export class DeepSeekProvider extends BaseProvider {
   readonly id = 'deepseek' as const;
@@ -13,7 +13,7 @@ export class DeepSeekProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<T> {
-    const url = `${provider.baseUrl.replace(/\/$/, '').replace(/\/v1$/, '')}/v1/tools/${endpoint}`;
+    const url = v1ToolUrl(provider.baseUrl, endpoint);
     return requestJson<T>(provider, signal, { name: `DeepSeek ${endpoint}`, url, body });
   }
 
@@ -29,10 +29,7 @@ export class DeepSeekProvider extends BaseProvider {
     if (params.excludeDomains.length) {
       query += ` ${params.excludeDomains.map((domain) => `-site:${domain}`).join(' ')}`;
     }
-    if (params.timeRange) {
-      const days = { day: 1, week: 7, month: 30, year: 365 }[params.timeRange];
-      query += ` after:${new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)}`;
-    }
+    if (params.timeRange) query += ` after:${searchTimeWindow(params.timeRange).start}`;
     if (!params.query.trim() || Array.from(query).length > 128) {
       throw new ValidationError(
         'DeepSeek search query must contain 1–128 Unicode characters, including filters.',

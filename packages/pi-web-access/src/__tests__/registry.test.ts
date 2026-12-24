@@ -55,7 +55,6 @@ describe('getProvider registry', () => {
       'parallel',
       'searchapi',
       'tinyfish',
-      'kimi',
       'mimo',
       'gemini',
       'xai',

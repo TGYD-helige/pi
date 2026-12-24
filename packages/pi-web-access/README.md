@@ -66,7 +66,7 @@ Results are bounded and `truncated` indicates shortened text or omitted sources;
 | `tavily` | ✓ | ✓ | ✗ | ✗ | `https://api.tavily.com` | `TAVILY_API_KEY` | - |
 | `brave` | ✓ | ✗ | ✗ | ✗ | `https://api.search.brave.com` | `BRAVE_API_KEY` | - |
 | `firecrawl` | ✓ | ✓ | ✗ | ✗ | `https://api.firecrawl.dev` | `FIRECRAWL_API_KEY` | - |
-| `kimi` | ✓ | ✗ | ✗ | ✗ | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k3` |
+| `kimi` | ✓ | ✓ | ✗ | ✗ | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k3` (Formula only) |
 | `mimo` | ✓ | ✗ | ✗ | ✗ | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | `mimo-v2.5-pro` |
 | `zai` | ✓ | ✓ | ✗ | ✗ | `https://api.z.ai` | `ZAI_API_KEY` | - |
 | `gemini` | ✓ | ✗ | ✗ | ✗ | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
@@ -79,6 +79,18 @@ Results are bounded and `truncated` indicates shortened text or omitted sources;
 | `dashscope` | ✓ | ✓ | ✗ | ✓ | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen3.8-flash` |
 | `unsplash` | ✗ | ✗ | ✗ | ✓ | `https://api.unsplash.com` | `UNSPLASH_ACCESS_KEY` | - |
 | `you` | ✓ | ✓ | ✗ | ✗ | `https://ydc-index.io` | `YDC_API_KEY` | - |
+
+### Kimi Search and Fetch
+
+Set `search.provider` or `fetch.provider` to `"kimi"` and supply `MOONSHOT_API_KEY` or `providers.kimi.apiKey`. Choose the [search API](https://platform.kimi.com/docs/guide/best-practices-for-web-search) with `providers.kimi.searchMode`. Existing configurations without this setting now use Basic, including when Pi selects Kimi automatically. Set it to `"formula"` to keep the previous answer format or use a gateway that only supports [Formula tools](https://platform.kimi.com/docs/guide/use-official-tools).
+
+| `searchMode` | What `web_search` returns | Filters |
+|---|---|---|
+| `basic` (default) | Titles, links and snippets from `/v1/tools/search` with `include_content=false` | Local domain filters. Ignores `timeRange`. |
+| `pro` | Relevant passages and links from `/v1/tools/search_pro`, with the snippet as a fallback | Sends up to five distinct included sites and a UTC date window for `timeRange`. With more sites Pi applies the full list locally. |
+| `formula` | A model-generated answer using `/v1/formulas/*` and `/v1/chat/completions` | No separate source list or domain and date filtering. Only this mode uses `model`. |
+
+Basic and Pro request up to 20 results (default 5). Pi checks all returned links against both domain lists. Kimi ignores `topic`. Filters and errors never switch the selected mode. With `fetch.provider` set to `"kimi"`, `web_fetch` requests Markdown from [`/v1/tools/fetch`](https://platform.kimi.com/docs/api/tools-fetch) independently of the search mode. These REST endpoints accept a configured API root with or without `/v1`.
 
 ### DeepSeek Search and Fetch
 
@@ -119,8 +131,6 @@ Cloudflare-only provider settings:
 
 Requests use `POST {baseUrl}/accounts/{accountId}/ai/websearch/`. Queries must contain 1–1024 characters. `maxResults` defaults to 5 and is capped at 10. Cloudflare ignores `topic` and `timeRange`. Pi applies domain filters locally. Results contain titles, URLs, and description snippets, without a synthesized answer; large snippets are truncated. Cloudflare supports search only.
 
-Custom Kimi base URLs must support both `/chat/completions` and `/formulas/*`.
-
 You.com search returns web and news results in one call; `topic: "news"` prefers news results and applies a one-week freshness window. The Contents API (`/v1/contents`) returns clean Markdown for `web_fetch`. Get a key at [you.com/platform/api-keys](https://you.com/platform/api-keys).
 
 Custom DashScope base URLs must point to an OpenAI-compatible Responses API root — `${baseUrl}/responses` is called for all capabilities. For the international site or a dedicated workspace endpoint, use e.g. `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. DashScope fetch uses the `web_extractor` tool and image search uses `web_search_image`; both are agent-style tools and can take minutes per call (default timeout 5 min, tune via `timeoutMs`). DashScope supports basic web search. Pi applies domain filters locally to its source URLs.
@@ -148,8 +158,8 @@ Project `.pi/settings.json` values are loaded only after project trust is accept
     },
     "providers": {
       "kimi": {
-        "apiKey": "AMASTER_API_KEY",
-        "baseUrl": "https://credits.amaster.ai/v1"
+        "apiKey": "${MOONSHOT_API_KEY}",
+        "searchMode": "basic"
       },
       "zai": {
         "apiKey": "${ZAI_API_KEY}"
@@ -210,15 +220,15 @@ SearchApi (`searchapi`) is opt-in and supports search only (no `web_fetch` or im
 
 `includeDomains` and `excludeDomains` take hostnames. A hostname matches itself and its subdomains. Exclusions take precedence. Pi sends filters to providers where supported and checks returned HTTP(S) links locally before applying `maxResults` (default 5). A filtered page can have fewer results, including none. Pi does not request extra pages to fill the limit. URLs over 8 KiB when encoded as JSON are skipped to leave room in the tool result. Cloudflare retains its 2,048-byte URL limit. For Google SearchApi and Gemini grounding redirects, Pi checks the reported source hostname and drops unidentified redirects when a filter is active. A nonempty source list with no usable links produces `invalid_response`.
 
-Domain filters constrain the source list only. A provider may consult other sites or mention them in a generated answer. Kimi returns an answer without a separate source list. For domain-restricted research, verify the claims against the returned sources.
+Domain filters constrain the source list only. A provider may consult other sites or mention them in a generated answer. Kimi Formula returns an answer without a separate source list. For domain-restricted research, verify the claims against the returned sources.
 
-Provider API requests reject HTTP redirects and limit each successful response to 2 MiB before parsing. HTTP errors retain the status and up to 4 KiB of upstream diagnostics. Set `timeoutMs` to override the provider default. Kimi applies `timeoutMs` to each request (60 seconds by default) and limits the entire search to two minutes. For provider-backed `web_fetch`, destination DNS checks count toward this timeout.
+Provider API requests reject HTTP redirects and limit each successful response to 2 MiB before parsing. HTTP errors retain the status and up to 4 KiB of upstream diagnostics. Set `timeoutMs` to override the provider default. Kimi applies `timeoutMs` to each request (60 seconds by default). Its Formula mode also limits the entire search to two minutes. For provider-backed `web_fetch`, destination DNS checks count toward this timeout.
 
 ## Adding a provider
 
 1. Add the ID to [BuiltInProviderId](src/types.ts), set its endpoint, credentials and defaults in [providerDefaults](src/config.ts), and register it in the [provider registry](src/providers/index.ts). Add it to an automatic selection list only when intended.
 2. Extend [BaseProvider](src/providers/base.ts). Implement `runSearch` for web searches, `fetch` for page extraction or `imageSearch` for images. The public `search` method validates domains and selects sources. Use `params.limit` for the outgoing count, set `resultCap` for a lower provider maximum and use the original `params.maxResults` for strict validation when required.
-3. Use [requestJson](src/providers/http.ts) for JSON requests and pass the caller signal. Keep protocol details in the adapter. For example, Kimi shares a deadline across Formula calls and Parallel uses the lower-level HTTP helpers for MCP sessions and event streams.
+3. Use [requestJson](src/providers/http.ts) for JSON requests and pass the caller signal. Keep protocol details in the adapter. For example, Kimi Formula shares a deadline across calls and Parallel uses the lower-level HTTP helpers for MCP sessions and event streams.
 4. Map provider fields into search results, preserving answers and scores where available. [mapSources](src/providers/search-results.ts) handles common result arrays. Keep explicit empty responses and opaque redirects in the adapter. Return the full candidate list so filters run before the limit.
 5. Add a fixture to the [source tests](src/__tests__/search-sources.test.ts) and cover request mapping and valid empty responses. The [HTTP tests](src/__tests__/provider-http.test.ts) run against every registered provider.
 
