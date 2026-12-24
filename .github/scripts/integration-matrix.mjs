@@ -216,8 +216,11 @@ const testedExtensions = new Set(fullMatrix.map((entry) => entry.extension));
 
 export function selectIntegrationMatrix(changedFiles, { forceAll = false, browserSessionOnly = false } = {}) {
   if (browserSessionOnly) return fullMatrix.filter(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session');
-  if (forceAll || changedFiles.some((file) => fullRunPaths.some((pattern) => pattern.test(file)))) {
-    return fullMatrix;
+  if (forceAll) return fullMatrix;
+  if (changedFiles.some((file) => fullRunPaths.some((pattern) => pattern.test(file)))) {
+    // Keep the standard image smoke test. Run the extra paid model only for image-gen changes or full manual runs.
+    if (changedFiles.some(file => file.startsWith('packages/pi-image-gen/'))) return fullMatrix;
+    return fullMatrix.filter(entry => entry.provider !== 'seedream-lite');
   }
 
   const selected = new Set();

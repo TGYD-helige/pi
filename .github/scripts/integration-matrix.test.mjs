@@ -324,16 +324,19 @@ test('routes companion packages and package-specific integration tests', () => {
   }
 });
 
-test('runs the full matrix for shared and integration infrastructure changes', () => {
+test('keeps the standard image case but skips the extra Seedream run for indirect changes', () => {
+  const withoutSeedream = fullMatrix.filter(entry => entry.provider !== 'seedream-lite');
   for (const file of [
     'packages/shared/src/settings.ts',
     '.github/workflows/integration.yml',
     '.github/actions/setup-pi-build/action.yml',
+    '.github/scripts/integration-matrix.mjs',
     'pnpm-lock.yaml',
   ]) {
-    assert.equal(selectIntegrationMatrix([file]).length, fullMatrix.length, file);
+    assert.deepEqual(selectIntegrationMatrix([file]), withoutSeedream, file);
   }
-  assert.equal(selectIntegrationMatrix([], { forceAll: true }).length, fullMatrix.length);
+  assert.deepEqual(selectIntegrationMatrix(['packages/shared/src/tool-errors.ts', 'packages/pi-image-gen/src/providers/ark.ts']), fullMatrix);
+  assert.deepEqual(selectIntegrationMatrix([], { forceAll: true }), fullMatrix);
 });
 
 test('skips Stage C when no tested extension changed', () => {
