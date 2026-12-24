@@ -49,7 +49,7 @@ describe('Cloudflare search', () => {
     mockFetch.mockResolvedValue(
       new Response(
         JSON.stringify({
-          items: Array.from({ length: 20 }, () => ({
+          items: Array.from({ length: 16 }, () => ({
             title: '标题'.repeat(5000),
             url: 'https://example.com',
             description: '内容\n'.repeat(10000),
@@ -114,39 +114,47 @@ describe('Cloudflare search', () => {
 
   it.each(['request', 'body'])('preserves the timeout reason during %s', async (phase) => {
     const reason = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(reason));
+    const timer = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal);
     mockFetch.mockImplementation(async (_url, options) => {
-      if (phase === 'request') options.signal.throwIfAborted();
-      return {
-        ok: true,
-        json: async () => {
-          options.signal.throwIfAborted();
-        },
-      };
+      if (phase === 'request') {
+        timer.abort(reason);
+        options.signal.throwIfAborted();
+      }
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            timer.abort(reason);
+            controller.error(reason);
+          },
+        }),
+      );
     });
     await expect(search({ query: 'test' }, settings)).rejects.toBe(reason);
   });
 
   it('preserves body transport failures without exposing provider text', async () => {
     mockFetch.mockResolvedValueOnce(
-      Object.assign(new Response('{}'), {
-        json: async () => {
-          throw Object.assign(new Error('secret response'), { code: 'ECONNRESET' });
-        },
-      }),
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(Object.assign(new Error('secret response'), { code: 'ECONNRESET' }));
+          },
+        }),
+      ),
     );
     await expect(search({ query: 'test' }, settings)).rejects.toMatchObject({
       errorCategory: 'network_error',
     });
   });
 
-  it('sanitizes HTTP and network errors', async () => {
+  it('keeps HTTP causes out of diagnostic logs', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockFetch.mockResolvedValueOnce(new Response('secret-token upstream-body', { status: 403 }));
     await expect(search({ query: 'test' }, settings)).rejects.toThrow(
-      'Cloudflare Web Search API error (HTTP 403).',
+      'Cloudflare search API error 403: secret-token upstream-body',
     );
-    expect(log).toHaveBeenCalledWith('[pi-web-access] Cloudflare Web Search API error (HTTP 403)');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('secret-token');
     mockFetch.mockRejectedValueOnce(new Error('secret-token network details'));
     await expect(search({ query: 'test' }, settings)).rejects.toThrow(
       'Cloudflare search request failed.',
@@ -179,7 +187,6 @@ describe('Cloudflare search', () => {
   });
 
   it.each([
-    null,
     { items: [{}] },
     { success: false },
     { items: [{ title: 'A', url: 'https://example.com', description: null }] },

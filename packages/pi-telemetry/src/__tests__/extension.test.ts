@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentToolErrorResult } from '@amaster.ai/pi-shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeTelemetryEvent } from '../index.js';
 
@@ -1204,6 +1205,40 @@ describe('telemetryExtension', () => {
       outputSuppressed: true,
       reason: 'sensitive',
     });
+  });
+
+  it.each([
+    { includePayloads: false, legacy: false },
+    { includePayloads: false, legacy: true },
+    { includePayloads: true, legacy: false },
+  ])('gates upstream tool causes on payload capture ($includePayloads, legacy=$legacy)', async ({
+    includePayloads,
+    legacy,
+  }) => {
+    vi.mocked(loadConfigFromFile).mockReturnValueOnce({ includePayloads });
+    telemetryExtension(mockPi as any);
+    await fireEvent('session_start', {});
+    await fireEvent('turn_start', { timestamp: Date.now() });
+    const failure = agentToolErrorResult({
+      code: 'rate_limited',
+      message: 'Search failed (HTTP 429).',
+      cause: { ...(legacy ? {} : { source: 'SearchApi' }), message: 'echoed upstream payload' },
+    });
+    await fireEvent('tool_execution_end', {
+      toolCallId: 'call-1',
+      toolName: 'web_search',
+      result: legacy ? { content: failure.content } : failure,
+      isError: true,
+    });
+
+    const events = getPublishedEvents();
+    expect(events.find((event) => 'toolCallId' in event)).toMatchObject({
+      status: 'failed',
+      error: includePayloads
+        ? failure.content[0]!.text
+        : '[rate_limited] Search failed (HTTP 429).',
+    });
+    if (!includePayloads) expect(JSON.stringify(events)).not.toContain('echoed upstream payload');
   });
 
   it('publishes the original tool failure for exporter-level payload handling', async () => {

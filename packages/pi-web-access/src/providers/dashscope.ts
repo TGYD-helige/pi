@@ -5,7 +5,9 @@ import type {
   SearchResponse,
   SearchResult,
 } from './base.js';
+import { records } from './http.js';
 import { OpenAIProvider, type ResponsesApiStatus } from './openai.js';
+import { cappedSources } from './search-results.js';
 
 // web_search_image returns a model-generated list; cap it as cheap insurance.
 const MAX_IMAGE_RESULTS = 20;
@@ -15,10 +17,12 @@ interface ResponsesApiResult extends ResponsesApiStatus {
   output?: Array<{ type: string; output?: unknown }>;
 }
 
-export class DashscopeProvider extends OpenAIProvider {
-  // web_extractor / web_search_image are agent-style tools and can take minutes per call.
-  protected readonly defaultTimeoutMs = 5 * 60_000;
+function responseItems(data: ResponsesApiResult) {
+  if (data.output === undefined && typeof data.output_text === 'string') return [];
+  return records(data.output);
+}
 
+export class DashscopeProvider extends OpenAIProvider {
   constructor() {
     super('dashscope');
   }
@@ -39,7 +43,7 @@ export class DashscopeProvider extends OpenAIProvider {
     );
 
     const extracted: string[] = [];
-    for (const item of data.output ?? []) {
+    for (const item of responseItems(data)) {
       if (item.type === 'web_extractor_call' && typeof item.output === 'string' && item.output) {
         extracted.push(item.output);
       }
@@ -68,7 +72,7 @@ export class DashscopeProvider extends OpenAIProvider {
     );
 
     const results: SearchResult[] = [];
-    for (const item of data.output ?? []) {
+    for (const item of responseItems(data)) {
       if (item.type !== 'web_search_image_call' || typeof item.output !== 'string') continue;
       try {
         const images = JSON.parse(item.output) as Array<{ title?: string; url?: string }>;
@@ -86,7 +90,7 @@ export class DashscopeProvider extends OpenAIProvider {
       provider: provider.id,
       query: params.query,
       answer: data.output_text || undefined,
-      results: results.slice(0, MAX_IMAGE_RESULTS),
+      ...cappedSources(results, MAX_IMAGE_RESULTS),
     };
   }
 }

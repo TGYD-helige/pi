@@ -1,17 +1,12 @@
-import { ValidationError } from '@amaster.ai/pi-shared';
-import {
-  BaseProvider,
-  getEnvironmentContext,
-  SEARCH_SYSTEM_PROMPT,
-  timeoutSignal,
-} from './base.js';
-import type { ResolvedProvider, SearchParams, SearchResponse, SearchResult } from './index.js';
-
-const DEFAULT_TIMEOUT_MS = 60_000;
+import { providerDefaults } from '../config.js';
+import type { ResolvedProvider, SearchResult } from './base.js';
+import { BaseProvider, SEARCH_SYSTEM_PROMPT, searchInput } from './base.js';
+import { providerError, records, requestJson } from './http.js';
+import type { NormalizedSearch, SearchPage } from './search-results.js';
 
 const VARIANTS = {
-  openai: { name: 'OpenAI', envVar: 'OPENAI_API_KEY', model: 'gpt-5.5' },
-  dashscope: { name: 'DashScope', envVar: 'DASHSCOPE_API_KEY', model: 'qwen3.8-flash' },
+  openai: 'OpenAI',
+  dashscope: 'DashScope',
 } as const;
 
 export interface ResponsesApiStatus {
@@ -20,14 +15,12 @@ export interface ResponsesApiStatus {
 }
 
 export class OpenAIProvider extends BaseProvider {
-  protected readonly defaultTimeoutMs: number = DEFAULT_TIMEOUT_MS;
-
   constructor(readonly id: keyof typeof VARIANTS = 'openai') {
     super();
   }
 
-  protected get defaultModel(): string {
-    return VARIANTS[this.id].model;
+  protected get defaultModel() {
+    return providerDefaults[this.id].model;
   }
 
   /** POST the Responses API with shared auth, HTTP-error, and failed-status handling. */
@@ -36,57 +29,29 @@ export class OpenAIProvider extends BaseProvider {
     body: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
-    const variant = VARIANTS[this.id];
-    const name = variant.name;
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        `${name} API key not configured. Set ${variant.envVar} or configure settings.json.`,
-        'configuration_error',
-      );
-    }
-
+    const name = VARIANTS[this.id];
     const url = `${provider.baseUrl.replace(/\/$/, '')}/responses`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-      ...provider.headers,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? this.defaultTimeoutMs, signal),
-    });
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`${name} API error ${response.status}: ${text.slice(0, 300)}`);
-    }
-
-    const data = (await response.json()) as T;
+    const data = await requestJson<T>(provider, signal, { name, url, body });
     if (data.status === 'failed') {
       console.error(`[pi-web-access] ${name} response failed`);
-      throw new Error(`${name} API response failed.`);
+      throw providerError(name, `${name} API response failed.`, data.error);
     }
     return data;
   }
 
-  override async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    const name = VARIANTS[this.id].name;
+  ): Promise<SearchPage> {
+    const name = VARIANTS[this.id];
 
     const tool: Record<string, unknown> = { type: 'web_search' };
     // DashScope's Responses API supports only basic web_search; domain filters are unsupported.
-    if (
-      this.id !== 'dashscope' &&
-      (params.includeDomains?.length || params.excludeDomains?.length)
-    ) {
+    if (this.id !== 'dashscope' && (params.includeDomains.length || params.excludeDomains.length)) {
       const filters: Record<string, unknown> = {};
-      if (params.includeDomains?.length) filters.allowed_domains = params.includeDomains;
-      if (params.excludeDomains?.length) filters.blocked_domains = params.excludeDomains;
+      if (params.includeDomains.length) filters.allowed_domains = params.includeDomains;
+      if (params.excludeDomains.length) filters.blocked_domains = params.excludeDomains;
       tool.filters = filters;
     }
 
@@ -109,7 +74,7 @@ export class OpenAIProvider extends BaseProvider {
       {
         model: provider.model ?? this.defaultModel,
         instructions: SEARCH_SYSTEM_PROMPT,
-        input: `${getEnvironmentContext()}\n\n${params.query}`,
+        input: searchInput(params.query),
         tools: [tool],
       },
       signal,
@@ -130,15 +95,15 @@ export class OpenAIProvider extends BaseProvider {
       results.push(result);
     };
 
-    for (const item of data.output ?? []) {
+    for (const item of records(data.output)) {
       if (item.type === 'message' && item.content) {
-        for (const block of item.content) {
+        for (const block of records(item.content)) {
           if (block.type === 'output_text') {
             answer += block.text;
             if (block.annotations) {
-              for (const ann of block.annotations) {
-                if (ann.type === 'url_citation' && ann.url)
-                  addResult(ann.title ?? ann.url, ann.url);
+              for (const ann of records(block.annotations)) {
+                if (ann.type === 'url_citation')
+                  addResult(ann.title ?? ann.url ?? '', ann.url ?? '');
               }
             }
           }
@@ -149,7 +114,7 @@ export class OpenAIProvider extends BaseProvider {
         item.type === 'web_search_call' &&
         item.status !== 'failed' &&
         item.action?.type === 'open_page' &&
-        item.action.url
+        typeof item.action.url === 'string'
       ) {
         const url = item.action.url.split('#ws_call_id=')[0]!;
         addResult(url, url);
@@ -172,10 +137,8 @@ export class OpenAIProvider extends BaseProvider {
     }
 
     return {
-      provider: provider.id,
-      query: params.query,
       answer: answer || undefined,
-      results: results.slice(0, params.maxResults ?? 5),
+      results,
     };
   }
 }

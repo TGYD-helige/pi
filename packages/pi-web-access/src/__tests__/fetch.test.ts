@@ -63,6 +63,26 @@ describe('webFetch', () => {
     expect(safeFetchMock).not.toHaveBeenCalled();
   });
 
+  it('includes destination DNS in the configured provider deadline', async () => {
+    const clock = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(clock.signal);
+    const lookup = vi.fn(() => new Promise<Array<{ address: string; family: number }>>(() => {}));
+    const pending = webFetch(
+      { url: 'https://example.com' },
+      {
+        timeoutMs: 123,
+        fetch: { provider: 'deepseek' },
+        providers: { deepseek: { apiKey: 'fixture' } },
+      },
+      lookup,
+    );
+    expect(timeout).toHaveBeenCalledWith(123);
+    clock.abort(new DOMException('deadline', 'TimeoutError'));
+    await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     'caller',
     'deadline',
@@ -132,9 +152,8 @@ describe('webFetch', () => {
       fetch: { provider: 'zai' },
       providers: { zai: { apiKey: 'zai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         reader_result: {
           content: '# Hello\nWorld',
           description: 'A test page',
@@ -142,7 +161,7 @@ describe('webFetch', () => {
           url: 'https://example.com',
         },
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -159,13 +178,12 @@ describe('webFetch', () => {
       fetch: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'tavily-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: [{ url: 'https://example.com', raw_content: '# Extracted content' }],
         failed_results: [],
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -183,9 +201,8 @@ describe('webFetch', () => {
         tavily: { apiKey: 'tavily-key' },
       },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         reader_result: {
           content: 'zai wins',
           description: '',
@@ -193,7 +210,7 @@ describe('webFetch', () => {
           url: 'https://example.com',
         },
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
     expect(result.content).toBe('zai wins');
@@ -204,13 +221,12 @@ describe('webFetch', () => {
       fetch: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'tavily-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: [{ url: 'https://example.com', raw_content: 'tavily content' }],
         failed_results: [],
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
     expect(result.content).toBe('tavily content');
@@ -295,13 +311,12 @@ describe('webFetch', () => {
       fetch: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: [],
         failed_results: [{ url: 'https://example.com', error: 'timeout' }],
       }),
-    });
+    );
 
     await expect(webFetch({ url: 'https://example.com' }, settings, publicLookup)).rejects.toThrow(
       'Tavily failed to extract',
@@ -313,12 +328,11 @@ describe('webFetch', () => {
       fetch: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => [
+    mockFetch.mockResolvedValueOnce(
+      Response.json([
         { url: 'https://example.com', title: 'Example Page', markdown: '# Extracted content' },
-      ],
-    });
+      ]),
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -338,10 +352,9 @@ describe('webFetch', () => {
       fetch: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => [{ url: 'https://example.com', title: 'T', markdown: null }],
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json([{ url: 'https://example.com', title: 'T', markdown: null }]),
+    );
 
     await expect(webFetch({ url: 'https://example.com' }, settings, publicLookup)).rejects.toThrow(
       'You.com failed to extract',
@@ -353,12 +366,11 @@ describe('webFetch', () => {
       fetch: { provider: 'zai' },
       providers: { zai: { apiKey: 'key', baseUrl: 'https://my-proxy.com' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         reader_result: { content: 'ok', description: '', title: 'T', url: 'https://example.com' },
       }),
-    });
+    );
 
     await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 

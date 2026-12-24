@@ -188,7 +188,7 @@ const phoenixOnly = createPhoenixExporter(config);
 
 ## Privacy
 
-Runtime events omit user prompts, assistant responses, tool arguments, tool outputs, and model inputs/outputs by default. Error messages are always exported. Set `includePayloads: true` to include payloads. For finer control, construct an exporter directly and pass `redactEvent`.
+Runtime events omit user prompts, assistant responses, tool arguments, tool outputs, and model inputs/outputs by default. Error messages are exported by default. For Pi tool errors with an upstream cause, the extension exports only the first line with the error code and summary. Set `includePayloads: true` to include payloads and full tool errors, which may contain sensitive text echoed by an upstream service. For finer control, construct an exporter directly and pass `redactEvent`.
 
 
 ## Observation details

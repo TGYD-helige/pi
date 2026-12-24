@@ -139,6 +139,9 @@ describe('searchapi search provider', () => {
 
   it.each([
     ['includeDomains', 'a.com/path'],
+    ['includeDomains', 'a..com'],
+    ['excludeDomains', '-example.org'],
+    ['excludeDomains', 'example.org\nsite.com'],
     ['excludeDomains', 'a.com OR b.com'],
     ['includeDomains', ' '],
   ])('rejects an invalid hostname in %s before searching', async (filter, value) => {
@@ -159,7 +162,7 @@ describe('searchapi search provider', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         ...metadata,
-        organic_results: Array.from({ length: 10 }, (_, i) => ({
+        organic_results: Array.from({ length: 12 }, (_, i) => ({
           title: `Result ${i}`,
           link: `https://example.com/${i}`,
         })),
@@ -202,7 +205,7 @@ describe('searchapi search provider', () => {
     });
   });
 
-  it('fails on any other error in a success body, without the key or the payload', async () => {
+  it('preserves bounded upstream error text without adjoining response fields', async () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         ...reply,
@@ -211,7 +214,7 @@ describe('searchapi search provider', () => {
       }),
     );
     const error = (await search({ query: 'q' }, settings).catch((caught) => caught)) as Error;
-    expect(error.message).toMatch(/^SearchApi search failed: Search failed for \[redacted\] x+$/);
+    expect(error.message).toMatch(/^SearchApi search failed: Search failed\nfor env-key x+$/);
     expect(error.message.length).toBeLessThan(600);
     expect(error.message).not.toContain('private payload');
   });
@@ -223,6 +226,23 @@ describe('searchapi search provider', () => {
     ['neither results nor metadata', '{}'],
     ['an empty list without metadata', '{"organic_results":[]}'],
     ['results that are not a list', '{"search_metadata":{},"organic_results":{}}'],
+    [
+      'null results with metadata',
+      '{"search_metadata":{"status":"Success"},"organic_results":null}',
+    ],
+    ['unsuccessful metadata', '{"search_metadata":{"status":"Error"}}'],
+    [
+      'error status with stale links',
+      JSON.stringify({
+        search_metadata: { status: 'Error' },
+        organic_results: [{ link: 'https://stale.example/' }],
+      }),
+    ],
+    [
+      'empty result error with stale links',
+      JSON.stringify({ ...reply, error: "Google didn't return any results." }),
+    ],
+    ['empty metadata', '{"search_metadata":{}}'],
     ['no usable row', '{"search_metadata":{},"organic_results":[{"title":"No link"}]}'],
   ])('rejects a success body with %s as an invalid response', async (_name, body) => {
     mockFetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
@@ -231,29 +251,22 @@ describe('searchapi search provider', () => {
     expect(error.message).not.toContain('oops');
   });
 
-  it('reports an HTTP error with its status and message, without the key', async () => {
+  it('preserves the original HTTP error message and status', async () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({ error: 'Invalid API key: env-key', debug: 'private' }, { status: 401 }),
     );
     await expect(search({ query: 'q' }, settings)).rejects.toMatchObject({
       status: 401,
-      message: 'SearchApi API error 401: Invalid API key: [redacted]',
+      message: 'SearchApi API error 401: Invalid API key: env-key',
     });
   });
 
-  it('leaves an HTTP error body that is not JSON out of the message', async () => {
+  it('preserves a non-JSON gateway error', async () => {
     mockFetch.mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }));
     await expect(search({ query: 'q' }, settings)).rejects.toMatchObject({
       status: 502,
-      message: 'SearchApi API error 502.',
+      message: 'SearchApi API error 502: <html>bad gateway</html>',
     });
-  });
-
-  it('rejects oversized success bodies', async () => {
-    mockFetch.mockResolvedValueOnce(
-      Response.json({ ...reply, padding: 'x'.repeat(2 * 1024 * 1024) }),
-    );
-    await expect(search({ query: 'q' }, settings)).rejects.toThrow(/size ceiling/i);
   });
 
   it.each([undefined, '  ', 12345])('requires a key (%s)', async (key) => {

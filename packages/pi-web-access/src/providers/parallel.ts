@@ -1,7 +1,16 @@
 import { createRequire } from 'node:module';
-import { readErrorBodyText } from '@amaster.ai/pi-shared';
-import type { ResolvedProvider, SearchParams, SearchResponse } from './base.js';
+import { ValidationError } from '@amaster.ai/pi-shared';
+import type { ResolvedProvider } from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
+import {
+  isRecord,
+  parseJson,
+  providerError,
+  providerTimeoutMs,
+  readProviderText,
+  requestProvider,
+} from './http.js';
+import { mapSources, type NormalizedSearch, type SearchPage } from './search-results.js';
 
 const version = (createRequire(import.meta.url)('../../package.json') as { version: string })
   .version;
@@ -18,19 +27,26 @@ const forbiddenHeaders = new Set([
 
 interface RpcResponse {
   id?: number;
-  result?: any;
+  result?: unknown;
   error?: { message?: string };
+}
+
+function parseMessage(text: string): RpcResponse {
+  const value = parseJson(text);
+  if (!isRecord(value))
+    throw new ValidationError('Parallel returned an invalid MCP response.', 'invalid_response');
+  return value;
 }
 
 export class ParallelProvider extends BaseProvider {
   readonly id = 'parallel' as const;
 
-  async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    const requestSignal = timeoutSignal(provider.timeoutMs ?? 30_000, signal);
+  ): Promise<SearchPage> {
+    const requestSignal = timeoutSignal(providerTimeoutMs(provider), signal);
     const headers = new Headers({
       Accept: 'application/json, text/event-stream',
       'Content-Type': 'application/json',
@@ -45,43 +61,38 @@ export class ParallelProvider extends BaseProvider {
       method: string,
       parameters?: unknown,
       notification = false,
-    ): Promise<any> => {
+    ): Promise<Record<string, unknown>> => {
       const body: Record<string, unknown> = { jsonrpc: '2.0', method };
       if (!notification) body.id = nextId++;
       if (parameters !== undefined) body.params = parameters;
       const currentHeaders = new Headers(headers);
       if (sessionId) currentHeaders.set('Mcp-Session-Id', sessionId);
-      const response = await fetch(provider.baseUrl, {
+      const response = await requestProvider('Parallel MCP', provider.baseUrl, {
         method: 'POST',
         headers: currentHeaders,
         body: JSON.stringify(body),
         signal: requestSignal,
       });
       if (!sessionId) sessionId = response.headers.get('Mcp-Session-Id') ?? undefined;
-      if (!response.ok) {
-        const bodyText = await readErrorBodyText(response, 4096);
-        throw Object.assign(
-          new Error(
-            bodyText
-              ? `Parallel MCP request failed (${response.status}): ${bodyText}`
-              : `Parallel MCP request failed (${response.status}).`,
-          ),
-          { status: response.status },
-        );
+      if (notification && response.status === 202) {
+        await response.body?.cancel().catch(() => undefined);
+        requestSignal.throwIfAborted();
+        return {};
       }
-      if (notification && response.status === 202) return undefined;
-      const text = await response.text();
-      if (notification && !text.trim()) return undefined;
+      const text = await readProviderText(response, 'Parallel MCP', requestSignal);
+      if (notification && !text.trim()) return {};
       const messages = response.headers.get('content-type')?.includes('text/event-stream')
         ? text
             .split(/\r?\n/)
             .filter((line) => line.startsWith('data:'))
-            .map((line) => JSON.parse(line.slice(5).trim()) as RpcResponse)
-        : [JSON.parse(text) as RpcResponse];
-      const message = messages.find((item) => item.id === body.id) ?? messages.at(-1);
+            .map((line) => parseMessage(line.slice(5).trim()))
+        : [parseMessage(text)];
+      const message = messages.find((item) => item.id === body.id);
       if (message?.error)
-        throw new Error(message.error.message ?? 'Parallel MCP returned an error.');
-      return message?.result;
+        throw providerError('Parallel MCP', 'Parallel MCP returned an error.', message.error);
+      if (!isRecord(message?.result))
+        throw new ValidationError('Parallel returned an invalid MCP result.', 'invalid_response');
+      return message.result;
     };
     try {
       await request('initialize', {
@@ -91,41 +102,36 @@ export class ParallelProvider extends BaseProvider {
       });
       await request('notifications/initialized', undefined, true);
       const listed = await request('tools/list');
-      if (!listed?.tools?.some((tool: { name?: string }) => tool.name === 'web_search'))
+      if (!Array.isArray(listed.tools) || !listed.tools.some((tool) => tool?.name === 'web_search'))
         throw new Error('Parallel MCP web_search tool is unavailable.');
       const called = await request('tools/call', {
         name: 'web_search',
         arguments: { objective: params.query, search_queries: [params.query] },
       });
-      const structured =
-        called?.structuredContent ??
-        called?.content
-          ?.map((item: { text?: string }) => item.text)
-          .filter(Boolean)
-          .map((text: string) => JSON.parse(text))[0];
-      const results = Array.isArray(structured?.results)
-        ? structured.results.slice(0, params.maxResults ?? 5)
-        : [];
-      return {
-        provider: this.id,
-        query: params.query,
-        results: results.map(
-          (item: { title?: string | null; url: string; excerpts?: string[] }) => ({
-            title: item.title ?? item.url,
-            url: item.url,
-            content: (item.excerpts ?? []).join('\n'),
-          }),
-        ),
-      };
+      const text = Array.isArray(called.content)
+        ? called.content.find((item) => typeof item?.text === 'string')?.text
+        : undefined;
+      if (called.isError) throw providerError('Parallel MCP', 'Parallel MCP search failed.', text);
+      const structured = called.structuredContent ?? (text && parseJson(text));
+      const results = mapSources(isRecord(structured) ? structured.results : undefined, (row) => ({
+        title: row.title,
+        url: row.url,
+        content: Array.isArray(row.excerpts)
+          ? row.excerpts.filter((s) => typeof s === 'string').join('\n')
+          : '',
+      }));
+      return { results };
     } finally {
       if (sessionId) {
         const cleanupHeaders = new Headers(headers);
         cleanupHeaders.set('Mcp-Session-Id', sessionId);
-        await fetch(provider.baseUrl, {
+        await requestProvider('Parallel MCP', provider.baseUrl, {
           method: 'DELETE',
           headers: cleanupHeaders,
           signal: requestSignal,
-        }).catch(() => undefined);
+        })
+          .then((response) => response.body?.cancel())
+          .catch(() => undefined);
       }
     }
   }

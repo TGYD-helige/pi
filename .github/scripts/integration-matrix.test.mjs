@@ -200,11 +200,10 @@ test('enables the local fetch fallback in the DeepSeek web-access scenario', asy
   assert.match(deepseek, /"fetch": \{\s*"summary": \{/);
 });
 
-test('selects every scenario for a changed extension', () => {
+test('keeps the standard image E2E when pi-image-gen changes', () => {
   const selected = selectIntegrationMatrix(['packages/pi-image-gen/src/index.ts']);
   assert.deepEqual(selected.map(({ extension, provider }) => [extension, provider]), [
     ['pi-image-gen', undefined],
-    ['pi-image-gen', 'seedream-lite'],
   ]);
 });
 
@@ -286,13 +285,10 @@ test('checks the exact expected macOS permission error from the tool rather than
   }
 });
 
-test('uses configured Seedream Pro defaults without inventing unsupported size or model parameters', async () => {
-  const scenario = fullMatrix.find(({ extension, provider }) => extension === 'pi-image-gen' && provider === 'seedream-lite');
-  const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /"seedream-lite" \]; then\s+IMAGE_GEN_MODEL="doubao-seedream-5-0-pro-260628"/);
-  assert.match(scenario.prompt, /omit.*size.*model/i);
-  assert.equal(scenario.assert_tool, 'image_generate');
-  assert.equal(scenario.assert_tool_count, 1);
+test('omits Seedream even from manual full runs while its route is unavailable', () => {
+  const manual = selectIntegrationMatrix([], { forceAll: true });
+  assert.equal(manual.some(entry => entry.provider === 'seedream-lite'), false);
+  assert.ok(manual.some(entry => entry.extension === 'pi-image-gen' && !entry.provider));
 });
 
 test('selects a separate Langfuse hierarchy scenario', () => {
@@ -329,11 +325,12 @@ test('runs the full matrix for shared and integration infrastructure changes', (
     'packages/shared/src/settings.ts',
     '.github/workflows/integration.yml',
     '.github/actions/setup-pi-build/action.yml',
+    '.github/scripts/integration-matrix.mjs',
     'pnpm-lock.yaml',
   ]) {
-    assert.equal(selectIntegrationMatrix([file]).length, fullMatrix.length, file);
+    assert.deepEqual(selectIntegrationMatrix([file]), fullMatrix, file);
   }
-  assert.equal(selectIntegrationMatrix([], { forceAll: true }).length, fullMatrix.length);
+  assert.deepEqual(selectIntegrationMatrix([], { forceAll: true }), fullMatrix);
 });
 
 test('skips Stage C when no tested extension changed', () => {
