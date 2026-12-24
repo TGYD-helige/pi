@@ -103,11 +103,68 @@ function performUndo(): void {
   }
 }
 
+function resetActiveRunState(): void {
+  if (state.runPollTimer !== null) {
+    clearTimeout(state.runPollTimer);
+    state.runPollTimer = null;
+  }
+  state.activeRunJobId = null;
+  const runText = byId('runAllText');
+  if (runText) runText.textContent = '运行工作流';
+}
+
+async function mergeJobResultsIntoCanvas(jobId: string, isSingleShot: boolean): Promise<void> {
+  if (!state.doc) return;
+  try {
+    const bundle = await apiGet<{ canvas: StudioCanvasDocument }>(
+      `/api/jobs/${encodeURIComponent(jobId)}`,
+    );
+    const byShotId = new Map<string, StudioNode>();
+    for (const bn of bundle.canvas.nodes) {
+      if (bn.type === 'video' && bn.shotId) byShotId.set(bn.shotId, bn);
+    }
+    for (const cur of state.doc.nodes) {
+      if (cur.type !== 'video') continue;
+      const key = cur.shotId || cur.id;
+      const updated = byShotId.get(key);
+      if (!updated) continue;
+      cur.status = updated.status;
+      if (updated.videoPath) cur.videoPath = updated.videoPath;
+      cur.taskId = updated.taskId;
+      cur.error = updated.error;
+      if (updated.status === 'done' || updated.status === 'local') {
+        cur.reuseExisting = true;
+      }
+    }
+    if (!isSingleShot) {
+      const updatedMaster = bundle.canvas.nodes.find((n) => n.type === 'master');
+      const curMaster = state.doc.nodes.find((n) => n.type === 'master');
+      if (curMaster && updatedMaster?.finalVideoPath) {
+        curMaster.finalVideoPath = updatedMaster.finalVideoPath;
+        curMaster.meta = updatedMaster.meta;
+      }
+    }
+  } catch {
+    // ignore if job manifest was not written yet
+  }
+  try {
+    const st = await apiGet<{ jobs?: StudioJobItem[] }>('/api/state');
+    state.jobs = st.jobs || [];
+  } catch {
+    // non-fatal
+  }
+  renderJobSelector();
+  renderNodes();
+  if (state.viewMode === 'timeline') renderTimelineView();
+  else renderWires();
+}
+
 export async function recoverAmbiguousNode(n: StudioNode): Promise<void> {
   if (!state.doc?.jobId) {
     toast('当前画布尚未关联已落盘的 jobId');
     return;
   }
+  const jobId = state.doc.jobId;
   const input = window.prompt(
     `镜头 ${n.shotId || n.id} 处于超时待核验状态。\n输入远端 taskId 以接管（adopt），或输入 "reset" 重置后重跑：`,
     n.taskId || '',
@@ -116,7 +173,7 @@ export async function recoverAmbiguousNode(n: StudioNode): Promise<void> {
   const trimmed = input.trim();
   const action = trimmed.toLowerCase() === 'reset' ? 'reset' : 'adopt';
   try {
-    await apiPost(`/api/jobs/${encodeURIComponent(state.doc.jobId)}/recover`, {
+    await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/recover`, {
       shotId: n.shotId || n.id,
       action,
       ...(action === 'adopt' ? { taskId: trimmed } : {}),
@@ -125,13 +182,22 @@ export async function recoverAmbiguousNode(n: StudioNode): Promise<void> {
     if (action === 'adopt') n.taskId = trimmed;
     renderNodes();
     if (state.viewMode === 'timeline') renderTimelineView();
-    toast(action === 'reset' ? `已重置镜头 ${n.shotId}` : `已接管远端任务 ${trimmed}`);
+    if (!state.activeRunJobId) {
+      await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {});
+      startPollingRun(
+        jobId,
+        action === 'reset' ? `重跑 ${n.shotId}` : `恢复接管 ${trimmed}`,
+        false,
+      );
+    } else {
+      toast(action === 'reset' ? `已重置镜头 ${n.shotId}` : `已接管远端任务 ${trimmed}`);
+    }
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
   }
 }
 
-function startPollingRun(jobId: string, label: string): void {
+function startPollingRun(jobId: string, label: string, isSingleShot = false): void {
   state.activeRunJobId = jobId;
   const runText = byId('runAllText');
   if (runText) runText.textContent = '执行中…';
@@ -153,22 +219,10 @@ function startPollingRun(jobId: string, label: string): void {
         if (sumEl) sumEl.textContent = last.slice(0, 28);
       }
       if (p.state !== 'running') {
-        state.activeRunJobId = null;
-        state.runPollTimer = null;
-        if (runText) runText.textContent = '运行工作流';
-        renderWires();
+        resetActiveRunState();
+        await mergeJobResultsIntoCanvas(activeId, isSingleShot);
         if (p.state === 'done') {
           toast(`执行完成: ${activeId}`);
-          const bundle = await apiGet<{ canvas: StudioCanvasDocument }>(
-            `/api/jobs/${encodeURIComponent(activeId)}`,
-          );
-          state.doc = bundle.canvas;
-          const st = await apiGet<{ jobs?: StudioJobItem[] }>('/api/state');
-          state.jobs = st.jobs || [];
-          renderJobSelector();
-          renderNodes();
-          if (state.viewMode === 'timeline') renderTimelineView();
-          else renderWires();
         } else {
           updateHeaderStatus();
           toast(`执行结束 (${p.state}): ${p.error || ''}`);
@@ -192,7 +246,7 @@ export async function runSingleShot(node: StudioNode): Promise<void> {
       canvas: state.doc,
       nodeId: node.id,
     });
-    startPollingRun(res.jobId, `单镜 ${res.shotId}`);
+    startPollingRun(res.jobId, `单镜 ${res.shotId}`, true);
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
   }
@@ -201,6 +255,7 @@ export async function runSingleShot(node: StudioNode): Promise<void> {
 async function loadInitialState(): Promise<void> {
   try {
     stopTimelinePlay();
+    resetActiveRunState();
     const data = await apiGet<{
       cwd?: string;
       jobs?: StudioJobItem[];
@@ -246,6 +301,7 @@ if (btnWorkspace) {
     const next = window.prompt('输入要打开的项目目录绝对路径：', state.cwd);
     if (!next || next.trim() === state.cwd) return;
     try {
+      resetActiveRunState();
       const res = await window.__PI_STUDIO_SET_WORKSPACE__(next.trim());
       if (res.error) {
         toast(res.error);
@@ -299,10 +355,11 @@ const btnSave = byId('btnSaveCanvas');
 if (btnSave) {
   btnSave.onclick = async () => {
     if (!state.doc) return;
+    const rev = state.docRev;
     try {
       const res = await apiPost<{ path: string }>('/api/canvas/save', state.doc);
       state.autosaveBlocked = false;
-      clearDirty();
+      clearDirty(rev);
       toast(`已保存至 ${res.path}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));

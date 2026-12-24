@@ -1,6 +1,6 @@
 import { assertSafeId, type RenderJobManifest } from '../jobs/store.js';
 import type { RenderInput, RenderShotInput } from '../render.js';
-import type { ShotPrompt } from '../types.js';
+import type { ReferenceAsset, ShotPrompt } from '../types.js';
 
 /**
  * Studio workflow canvas document (`workflow.canvas.json`).
@@ -62,6 +62,8 @@ export type StudioNode = {
   // Prompt node fields
   heading?: string | undefined;
   style?: string | undefined;
+  consistency?: string | undefined;
+  negative?: string | undefined;
   copy?: string | undefined;
   tags?: string[] | undefined;
 
@@ -74,6 +76,9 @@ export type StudioNode = {
   status?: StudioShotStatus | undefined;
   taskId?: string | undefined;
   videoPath?: string | undefined;
+  firstFramePath?: string | undefined;
+  lastFramePath?: string | undefined;
+  referenceAssets?: ReferenceAsset[] | undefined;
   reuseExisting?: boolean | undefined;
   durationSec?: number | undefined;
   camera?: string | undefined;
@@ -170,6 +175,92 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
     ) {
       throw new Error(`Node "${n.id}" has invalid numeric geometry.`);
     }
+    const validatePorts = (rawPorts: unknown, field: string): StudioPort[] => {
+      if (rawPorts === undefined) return [];
+      if (!Array.isArray(rawPorts)) {
+        throw new Error(`Node "${n.id}" ${field} must be an array.`);
+      }
+      const out: StudioPort[] = [];
+      for (const itemPort of rawPorts) {
+        if (!itemPort || typeof itemPort !== 'object' || Array.isArray(itemPort)) {
+          throw new Error(`Node "${n.id}" ${field} contains an invalid port.`);
+        }
+        const p = itemPort as Record<string, unknown>;
+        if (
+          typeof p.id !== 'string' ||
+          !p.id.trim() ||
+          typeof p.y !== 'number' ||
+          !Number.isFinite(p.y)
+        ) {
+          throw new Error(`Node "${n.id}" ${field} contains a malformed port.`);
+        }
+        out.push({ id: p.id, y: p.y });
+      }
+      return out;
+    };
+
+    const validatedInputs = validatePorts(n.inputs, 'inputs');
+    const validatedOutputs = validatePorts(n.outputs, 'outputs');
+
+    if (n.tags !== undefined) {
+      if (!Array.isArray(n.tags) || !n.tags.every((t) => typeof t === 'string')) {
+        throw new Error(`Node "${n.id}" tags must be an array of strings.`);
+      }
+    }
+    if (n.prompt !== undefined) {
+      if (!n.prompt || typeof n.prompt !== 'object' || Array.isArray(n.prompt)) {
+        throw new Error(`Node "${n.id}" prompt must be an object.`);
+      }
+      const pr = n.prompt as Record<string, unknown>;
+      for (const key of ['scene', 'visuals', 'action', 'effects', 'audio']) {
+        if (pr[key] !== undefined && typeof pr[key] !== 'string') {
+          throw new Error(`Node "${n.id}" prompt.${key} must be a string.`);
+        }
+      }
+    }
+    if (n.referenceAssets !== undefined) {
+      if (!Array.isArray(n.referenceAssets)) {
+        throw new Error(`Node "${n.id}" referenceAssets must be an array.`);
+      }
+      for (const asset of n.referenceAssets) {
+        if (!asset || typeof asset !== 'object' || Array.isArray(asset)) {
+          throw new Error(`Node "${n.id}" referenceAssets contains an invalid entry.`);
+        }
+        const a = asset as Record<string, unknown>;
+        if (typeof a.id !== 'string' || typeof a.kind !== 'string') {
+          throw new Error(`Node "${n.id}" referenceAssets entry requires string id and kind.`);
+        }
+      }
+    }
+    for (const strField of [
+      'category',
+      'meta',
+      'heading',
+      'style',
+      'consistency',
+      'negative',
+      'copy',
+      'imagePath',
+      'caption',
+      'shotId',
+      'taskId',
+      'videoPath',
+      'firstFramePath',
+      'lastFramePath',
+      'camera',
+      'error',
+      'projectDir',
+      'entryPoint',
+      'compositionId',
+      'previewUrl',
+      'audioPath',
+      'ttsLine',
+      'finalVideoPath',
+    ]) {
+      if (n[strField] !== undefined && typeof n[strField] !== 'string') {
+        throw new Error(`Node "${n.id}" field "${strField}" must be a string.`);
+      }
+    }
     if (
       n.durationSec !== undefined &&
       (typeof n.durationSec !== 'number' || !Number.isFinite(n.durationSec) || n.durationSec <= 0)
@@ -201,7 +292,13 @@ export function validateCanvasDocument(raw: unknown): StudioCanvasDocument {
         }
       }
     }
-    nodes.push(item as StudioNode);
+    nodes.push({
+      ...(item as StudioNode),
+      category: typeof n.category === 'string' ? n.category : n.type.toUpperCase(),
+      meta: typeof n.meta === 'string' ? n.meta : '',
+      inputs: validatedInputs,
+      outputs: validatedOutputs,
+    });
   }
 
   const edges: StudioEdge[] = [];
@@ -285,8 +382,8 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
     usedShotIds.add(sid);
 
     const incoming = doc.edges.filter((e) => e.to === vn.id);
-    let firstFramePath: string | undefined;
-    let lastFramePath: string | undefined;
+    let firstFramePath: string | undefined = vn.firstFramePath;
+    let lastFramePath: string | undefined = vn.lastFramePath;
     let upstreamPromptText: string | undefined;
 
     for (const edge of incoming) {
@@ -295,7 +392,7 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
       if (src.type === 'image' && src.imagePath) {
         if (edge.toPort === 'in-last') {
           lastFramePath = src.imagePath;
-        } else if (!firstFramePath) {
+        } else {
           firstFramePath = src.imagePath;
         }
       } else if (src.type === 'prompt' && src.copy) {
@@ -335,6 +432,7 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
       },
       ...(firstFramePath ? { firstFramePath } : {}),
       ...(lastFramePath ? { lastFramePath } : {}),
+      ...(vn.referenceAssets?.length ? { referenceAssets: vn.referenceAssets } : {}),
       ...(vn.durationSec && Number.isFinite(vn.durationSec) ? { durationSec: vn.durationSec } : {}),
     };
     shots.push(shot);
@@ -375,6 +473,8 @@ export function compileCanvasToRenderSpec(doc: StudioCanvasDocument): CompileCan
     title: doc.title,
     aspectRatio: doc.aspectRatio,
     ...(style ? { style } : {}),
+    ...(promptNode?.consistency?.trim() ? { consistency: promptNode.consistency.trim() } : {}),
+    ...(promptNode?.negative?.trim() ? { negative: promptNode.negative.trim() } : {}),
     shots,
     ...(assembly ? { assembly } : {}),
   };
@@ -421,6 +521,8 @@ export function importJobToCanvas(opts: {
     h: 210,
     heading: title,
     style: renderSpec?.style,
+    consistency: renderSpec?.consistency,
+    negative: renderSpec?.negative,
     copy:
       shotSummaryLines.length > 0
         ? shotSummaryLines.join(' → ')
@@ -493,6 +595,9 @@ export function importJobToCanvas(opts: {
       status,
       taskId: manShot?.handle?.taskId,
       videoPath,
+      ...(specShot?.firstFramePath ? { firstFramePath: specShot.firstFramePath } : {}),
+      ...(specShot?.lastFramePath ? { lastFramePath: specShot.lastFramePath } : {}),
+      ...(specShot?.referenceAssets?.length ? { referenceAssets: specShot.referenceAssets } : {}),
       reuseExisting: status === 'done' || status === 'local',
       durationSec: specShot?.durationSec ?? 4,
       prompt: specShot?.prompt,

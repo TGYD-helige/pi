@@ -375,14 +375,12 @@ describe('pi-video-gen studio', () => {
 
       const canvas = createStarterCanvas();
       canvas.nodes.push({
-        id: 'vid-done-2',
+        id: 'vid-unfinished-2',
         type: 'video',
         category: 'VIDEO · SHOT 02',
-        meta: 'LOCAL',
+        meta: 'DRAFT',
         shotId: 'shot-02',
-        status: 'done',
-        videoPath: '/tmp/existing-shot-2.mp4',
-        reuseExisting: true,
+        status: 'pending',
         x: 452,
         y: 340,
         w: 316,
@@ -399,8 +397,10 @@ describe('pi-video-gen studio', () => {
       expect(shotRes.status).toBe(202);
       await new Promise((r) => setTimeout(r, 40));
       const spec = JSON.parse(readFileSync(singleShotSpecPath, 'utf-8')) as RenderInput;
+      // Single-shot run must compile ONLY the selected shot, never sibling unfinished shots
+      expect(spec.shots).toHaveLength(1);
+      expect(spec.shots[0]!.id).toBe('shot-01');
       expect(spec.shots[0]!.videoPath).toBeUndefined();
-      expect(spec.shots[1]).toEqual({ id: 'shot-02', videoPath: '/tmp/existing-shot-2.mp4' });
     });
 
     it('auto-discovers and mounts standalone Remotion and HyperFrames video_compose jobs', async () => {
@@ -659,6 +659,145 @@ describe('pi-video-gen studio', () => {
         await fn();
       }
       await expect(fetch(`${urlMatch![0]}api/state`)).rejects.toThrow();
+    });
+
+    it('sandboxes previews, serves relative HyperFrames assets, injects compose assets, avoids overwriting starter edits, resumes adopted jobs, and preserves shot inputs', async () => {
+      const cwd = makeTempDir();
+      const outputDir = join(cwd, '.video-gen');
+      const hfProj = join(cwd, 'hf-assets');
+      mkdirSync(hfProj, { recursive: true });
+      writeFileSync(
+        join(hfProj, 'index.html'),
+        '<html><head><link rel="stylesheet" href="style.css"><script src="./main.js"></script></head><body>ok</body></html>',
+      );
+      writeFileSync(join(hfProj, 'style.css'), 'body{color:#fff}');
+      writeFileSync(join(hfProj, 'main.js'), 'console.log(1);');
+
+      // Standalone compose job with assets
+      const composeJobDir = join(outputDir, 'hf-compose-1');
+      mkdirSync(composeJobDir, { recursive: true });
+      const clipPath = join(cwd, 'hero.mp4');
+      writeFileSync(clipPath, Buffer.from('0000002066747970', 'hex'));
+      writeFileSync(
+        join(composeJobDir, 'hyperframes-input.json'),
+        JSON.stringify({
+          projectDir: hfProj,
+          entryPoint: 'index.html',
+          assets: { hero: clipPath },
+        }),
+      );
+
+      // Existing render job for /resume test
+      const resumeJobDir = join(outputDir, 'job-resume-1');
+      mkdirSync(resumeJobDir, { recursive: true });
+      const resumeSpecPath = join(resumeJobDir, 'render-input.json');
+      writeFileSync(
+        resumeSpecPath,
+        JSON.stringify({
+          title: 'Resume Test',
+          shots: [
+            {
+              id: 's1',
+              prompt: { visuals: 'wide', action: 'pan' },
+              lastFramePath: join(cwd, 'end.png'),
+              referenceAssets: [{ id: 'asset-1', kind: 'image' }],
+            },
+          ],
+        }),
+      );
+
+      // Verify import + compile preserves lastFramePath and referenceAssets, and rejects invalid inputs
+      const imported = importJobToCanvas({
+        jobId: 'job-resume-1',
+        renderSpec: JSON.parse(readFileSync(resumeSpecPath, 'utf-8')) as RenderInput,
+      });
+      const recompiled = compileCanvasToRenderSpec(imported);
+      expect(recompiled.spec.shots[0]!.lastFramePath).toBe(join(cwd, 'end.png'));
+      expect(recompiled.spec.shots[0]!.referenceAssets).toEqual([{ id: 'asset-1', kind: 'image' }]);
+      expect(() =>
+        validateCanvasDocument({
+          ...imported,
+          nodes: [{ ...imported.nodes[0]!, inputs: {} }],
+        }),
+      ).toThrow(/inputs must be an array/);
+
+      let resumedSpecPath = '';
+      const srv = await startStudioServer({
+        cwd,
+        outputDir,
+        activeJobs: new ActiveJobs(),
+        defaultModel: 'seedance-2.6',
+        projectTrusted: true,
+        onExecuteRender: async ({ renderSpecPath }) => {
+          resumedSpecPath = renderSpecPath;
+          return {
+            jobId: 'job-resume-1',
+            finalVideoPath: join(resumeJobDir, 'final_video.mp4'),
+            shotsDone: 1,
+          };
+        },
+      });
+      servers.push(srv);
+
+      // 1. HyperFrames preview has response-level sandbox CSP, rewrites relative assets, and injects compose assets
+      const hfRes = await fetch(
+        `${srv.url}api/preview/hyperframes?projectDir=${encodeURIComponent(hfProj)}&entry=index.html&jobId=hf-compose-1`,
+      );
+      expect(hfRes.status).toBe(200);
+      expect(hfRes.headers.get('content-security-policy')).toContain('sandbox allow-scripts;');
+      const hfHtml = await hfRes.text();
+      expect(hfHtml).toContain('/api/preview/hyperframes-asset?');
+      expect(hfHtml).toContain('hero');
+
+      // 2. Sibling preview asset route serves style.css and blocks traversal
+      const cssRes = await fetch(
+        `${srv.url}api/preview/hyperframes-asset?projectDir=${encodeURIComponent(hfProj)}&file=style.css`,
+      );
+      expect(cssRes.status).toBe(200);
+      expect(await cssRes.text()).toBe('body{color:#fff}');
+      const badAsset = await fetch(
+        `${srv.url}api/preview/hyperframes-asset?projectDir=${encodeURIComponent(hfProj)}&file=../hero.mp4`,
+      );
+      expect(badAsset.status).toBe(404);
+
+      // 3. Remotion preview with loopback previewUrl allows frame-src for that origin with default-src 'none'
+      const remRes = await fetch(
+        `${srv.url}api/preview/remotion?compositionId=Main&previewUrl=${encodeURIComponent('http://127.0.0.1:3000')}`,
+      );
+      expect(remRes.status).toBe(200);
+      const remCsp = remRes.headers.get('content-security-policy') ?? '';
+      expect(remCsp).toContain("default-src 'none'");
+      expect(remCsp).toContain('frame-src http://127.0.0.1:3000');
+
+      // 4. POST /api/projects/init twice does not overwrite edits in the first starter project
+      const init1 = await fetch(`${srv.url}api/projects/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-Token': srv.token },
+        body: JSON.stringify({ title: 'First' }),
+      });
+      const init1Json = (await init1.json()) as { project: { projectDir: string } };
+      writeFileSync(join(init1Json.project.projectDir, 'index.html'), '<html>CUSTOM_EDIT</html>');
+
+      const init2 = await fetch(`${srv.url}api/projects/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-Token': srv.token },
+        body: JSON.stringify({ title: 'Second' }),
+      });
+      const init2Json = (await init2.json()) as { project: { projectDir: string } };
+      expect(init2Json.project.projectDir).not.toBe(init1Json.project.projectDir);
+      expect(readFileSync(join(init1Json.project.projectDir, 'index.html'), 'utf-8')).toBe(
+        '<html>CUSTOM_EDIT</html>',
+      );
+
+      // 5. POST /api/jobs/:jobId/resume runs the existing job's unchanged render-input.json
+      const resResume = await fetch(`${srv.url}api/jobs/job-resume-1/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-Token': srv.token },
+        body: '{}',
+      });
+      expect(resResume.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(resumedSpecPath).toBe(resumeSpecPath);
     });
   });
 });

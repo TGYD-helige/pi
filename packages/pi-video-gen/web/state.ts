@@ -22,6 +22,7 @@ export const state: StudioState = {
   jobs: [],
   projects: [],
   dirty: false,
+  docRev: 0,
   autosaveTimer: null,
   autosaveBlocked: false,
   undoStack: [],
@@ -82,6 +83,7 @@ export function pushUndoSnapshot(): void {
 }
 
 export function markDirty(skipAutosave = false): void {
+  state.docRev += 1;
   state.dirty = true;
   byId('dirtyDot')?.classList.remove('hidden');
   if (skipAutosave || state.autosaveBlocked) return;
@@ -91,7 +93,8 @@ export function markDirty(skipAutosave = false): void {
   }, 1500);
 }
 
-export function clearDirty(): void {
+export function clearDirty(expectedRev?: number): void {
+  if (expectedRev !== undefined && state.docRev !== expectedRev) return;
   state.dirty = false;
   if (state.autosaveTimer !== null) clearTimeout(state.autosaveTimer);
   state.autosaveTimer = null;

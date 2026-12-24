@@ -115,6 +115,35 @@ function mediaMimeFor(filePath: string): string | undefined {
   return MEDIA_MIME_TYPES[extname(filePath).toLowerCase()];
 }
 
+// Static web assets allowed for contained HyperFrames preview projects (served with sandbox CSP)
+const PREVIEW_ASSET_MIME_TYPES: Record<string, string> = {
+  ...MEDIA_MIME_TYPES,
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+};
+
+function previewAssetMimeFor(filePath: string): string | undefined {
+  return PREVIEW_ASSET_MIME_TYPES[extname(filePath).toLowerCase()];
+}
+
+function loopbackOriginFor(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 function defaultStudioHtmlPath(): string {
   const here = fileURLToPath(import.meta.url);
   // dist/studio/server.js -> ../../studio/index.html (or src/studio/server.ts -> ../../studio/index.html)
@@ -494,20 +523,53 @@ function streamRangeFile(
   stream.pipe(res);
 }
 
-function injectHyperframesRuntime(htmlSource: string, assetsMap: Record<string, string>): string {
+function isRelativeAssetRef(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('/')) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  return true;
+}
+
+function injectHyperframesRuntime(
+  htmlSource: string,
+  assetsMap: Record<string, string>,
+  projectDir?: string,
+  entryRelDir?: string,
+): string {
   const document = parseHtml(htmlSource);
   const ns = parse5Html.NS.HTML;
   let head: ReturnType<typeof defaultTreeAdapter.createElement> | undefined;
+  const assetAttrByTag: Record<string, string> = {
+    script: 'src',
+    link: 'href',
+    img: 'src',
+    video: 'src',
+    audio: 'src',
+    source: 'src',
+  };
+
   const stack: unknown[] = [document];
   while (stack.length > 0) {
     const node = stack.pop() as {
       namespaceURI?: string;
       tagName?: string;
+      attrs?: Array<{ name: string; value: string }>;
       childNodes?: unknown[];
     };
-    if (node.namespaceURI === ns && node.tagName === 'head') {
+    if (node.namespaceURI === ns && node.tagName === 'head' && !head) {
       head = node as ReturnType<typeof defaultTreeAdapter.createElement>;
-      break;
+    }
+    if (projectDir && node.namespaceURI === ns && node.tagName && Array.isArray(node.attrs)) {
+      const attrName = assetAttrByTag[node.tagName];
+      if (attrName) {
+        const attr = node.attrs.find((a) => a.name === attrName);
+        if (attr && isRelativeAssetRef(attr.value)) {
+          const cleanRef = attr.value.split(/[?#]/)[0] ?? '';
+          const relTarget =
+            entryRelDir && entryRelDir !== '.' ? join(entryRelDir, cleanRef) : cleanRef;
+          attr.value = `/api/preview/hyperframes-asset?projectDir=${encodeURIComponent(projectDir)}&file=${encodeURIComponent(relTarget)}`;
+        }
+      }
     }
     if (Array.isArray(node.childNodes)) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
@@ -709,22 +771,46 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
     return { ok: true };
   };
 
-  const buildJobAssetsMap = (jobId: string | null): Record<string, string> => {
+  const buildJobAssetsMap = async (jobId: string | null): Promise<Record<string, string>> => {
     if (!jobId) return {};
-    let manifest: RenderJobManifest | undefined;
     try {
       assertSafeId(jobId, 'job');
-      manifest = loadRenderJob(join(opts.outputDir, jobId));
     } catch {
       return {};
     }
-    if (!manifest) return {};
+    const jobDir = join(opts.outputDir, jobId);
     const out: Record<string, string> = {};
-    for (const [shotId, shot] of Object.entries(manifest.shots)) {
-      if (shot.videoPath) {
-        out[shotId] = `/api/media?path=${encodeURIComponent(shot.videoPath)}`;
+
+    let manifest: RenderJobManifest | undefined;
+    try {
+      manifest = loadRenderJob(jobDir);
+    } catch {
+      manifest = undefined;
+    }
+    if (manifest) {
+      for (const [shotId, shot] of Object.entries(manifest.shots)) {
+        if (shot.videoPath) {
+          out[shotId] = `/api/media?path=${encodeURIComponent(shot.videoPath)}`;
+        }
       }
     }
+
+    // Also include assets from standalone video_compose specs (hyperframes-input.json / remotion-input.json)
+    for (const specName of ['hyperframes-input.json', 'remotion-input.json']) {
+      const composeSpec = await readJsonFileAsync<{ assets?: Record<string, string> }>(
+        join(jobDir, specName),
+      );
+      if (composeSpec?.assets && typeof composeSpec.assets === 'object') {
+        for (const [key, rawAssetPath] of Object.entries(composeSpec.assets)) {
+          if (typeof rawAssetPath !== 'string' || out[key]) continue;
+          const safe = await resolveContainedFile(rawAssetPath, opts.cwd, allowedRoots);
+          if (safe && mediaMimeFor(safe)) {
+            out[key] = `/api/media?path=${encodeURIComponent(safe)}`;
+          }
+        }
+      }
+    }
+
     return out;
   };
 
@@ -885,15 +971,55 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
         return;
       }
       const rawHtml = await readFile(entryReal, 'utf-8');
-      const assetsMap = buildJobAssetsMap(jobId);
-      const injectedHtml = injectHyperframesRuntime(rawHtml, assetsMap);
+      const assetsMap = await buildJobAssetsMap(jobId);
+      const entryRelDir = relative(projReal, resolve(entryReal, '..'));
+      const injectedHtml = injectHyperframesRuntime(rawHtml, assetsMap, projReal, entryRelDir);
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy':
-          "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:;",
+          "sandbox allow-scripts; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:;",
       });
       res.end(injectedHtml);
+      return;
+    }
+
+    // 6b. GET /api/preview/hyperframes-asset — contained sibling project assets (JS/CSS/images/fonts)
+    if (method === 'GET' && pathname === '/api/preview/hyperframes-asset') {
+      if (!opts.projectTrusted) {
+        sendJson(res, 403, { error: 'HyperFrames preview assets require a trusted project.' });
+        return;
+      }
+      const rawProjectDir = url.searchParams.get('projectDir') ?? '';
+      const rawFile = url.searchParams.get('file') ?? '';
+      if (!rawProjectDir || !rawFile || isAbsolute(rawFile) || rawFile.includes('\0')) {
+        sendJson(res, 400, { error: 'Invalid preview asset parameters.' });
+        return;
+      }
+      const projReal = await realpath(
+        isAbsolute(rawProjectDir) ? rawProjectDir : resolve(opts.cwd, rawProjectDir),
+      ).catch(() => null);
+      if (!projReal || !allowedRoots.some((root) => isContained(projReal, root))) {
+        sendJson(res, 403, { error: 'Preview projectDir must reside inside workspace.' });
+        return;
+      }
+      const assetReal = await realpath(join(projReal, rawFile)).catch(() => null);
+      if (!assetReal || !isContained(assetReal, projReal)) {
+        sendJson(res, 404, { error: 'Preview asset not found.' });
+        return;
+      }
+      const mime = previewAssetMimeFor(assetReal);
+      if (!mime) {
+        sendJson(res, 403, { error: 'Unsupported preview asset extension.' });
+        return;
+      }
+      const st = await stat(assetReal).catch(() => null);
+      if (!st?.isFile()) {
+        sendJson(res, 404, { error: 'Preview asset not found.' });
+        return;
+      }
+      streamRangeFile(req, res, assetReal, st.size, mime);
       return;
     }
 
@@ -919,16 +1045,22 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
         sendJson(res, 403, { error: 'Remotion projectDir must reside inside workspace.' });
         return;
       }
-      const assetsMap = buildJobAssetsMap(jobId);
+      const assetsMap = await buildJobAssetsMap(jobId);
       const html = buildRemotionPreviewHtml({
         compositionId,
         projectDir: projReal ?? opts.cwd,
         previewUrl,
         assetsMap,
       });
+      const previewOrigin = loopbackOriginFor(previewUrl);
+      const csp = previewOrigin
+        ? `default-src 'none'; style-src 'unsafe-inline'; frame-src ${previewOrigin};`
+        : "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:;";
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': csp,
       });
       res.end(html);
       return;
@@ -954,7 +1086,20 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
             typeof body.title === 'string' && body.title.trim()
               ? body.title.trim()
               : 'Pi Video Studio';
-          const projDir = join(studioDir, 'hyperframes-live');
+          let projDir = join(studioDir, 'hyperframes-live');
+          if (await fileExists(join(projDir, 'index.html'))) {
+            let suffix = 2;
+            while (
+              suffix <= 99 &&
+              (await fileExists(join(studioDir, `hyperframes-live-${suffix}`, 'index.html')))
+            ) {
+              suffix += 1;
+            }
+            projDir =
+              suffix <= 99
+                ? join(studioDir, `hyperframes-live-${suffix}`)
+                : join(studioDir, `hyperframes-live-${randomBytes(3).toString('hex')}`);
+          }
           mkdirSync(projDir, { recursive: true });
           const entryPath = join(projDir, 'index.html');
           const safeTitle = title
@@ -1140,7 +1285,45 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
         return;
       }
 
-      // 11b. POST /api/jobs/run-shot — rerun or generate one target shot while reusing all other completed shots
+      // 10b. POST /api/jobs/:jobId/resume — resume an existing job's unchanged render-input.json (e.g. after adopt/reset)
+      const resumeMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/resume$/);
+      if (resumeMatch) {
+        if (!opts.onExecuteRender) {
+          sendJson(res, 501, { error: 'Render execution is not enabled in this studio session.' });
+          return;
+        }
+        const jobId = decodeURIComponent(resumeMatch[1]!);
+        try {
+          assertSafeId(jobId, 'job');
+          const jobDir = join(opts.outputDir, jobId);
+          const renderSpecPath = join(jobDir, 'render-input.json');
+          if (!(await fileExists(renderSpecPath))) {
+            sendJson(res, 404, { error: `Job "${jobId}" has no render-input.json to resume.` });
+            return;
+          }
+          const launched = launchStudioRun({
+            jobId,
+            renderSpecPath,
+            initialMessage: `Resuming job ${jobId} from saved manifest…`,
+          });
+          if (!launched.ok) {
+            sendJson(res, launched.status, { error: launched.error });
+            return;
+          }
+          sendJson(res, 202, {
+            ok: true,
+            jobId,
+            renderSpecPath: relative(opts.cwd, renderSpecPath),
+          });
+        } catch (error) {
+          sendJson(res, 400, {
+            error: error instanceof Error ? error.message : 'Failed to resume job.',
+          });
+        }
+        return;
+      }
+
+      // 11b. POST /api/jobs/run-shot — generate ONLY the selected target shot without submitting sibling shots
       if (pathname === '/api/jobs/run-shot') {
         if (!opts.onExecuteRender) {
           sendJson(res, 501, { error: 'Render execution is not enabled in this studio session.' });
@@ -1155,16 +1338,19 @@ export async function startStudioServer(opts: StudioServerOptions): Promise<Stud
             sendJson(res, 404, { error: `Video node "${nodeId}" not found.` });
             return;
           }
-          // Force target shot to regenerate; preserve all other done shots by videoPath
+          // Compile ONLY the target shot (plus its non-video upstream inputs) so sibling unfinished shots are never billed
+          const keptNodes = doc.nodes
+            .filter((n) => n.type !== 'video' || n.id === nodeId)
+            .map((n) =>
+              n.id === nodeId
+                ? { ...n, reuseExisting: false, videoPath: undefined, status: 'pending' as const }
+                : n,
+            );
+          const keptIds = new Set(keptNodes.map((n) => n.id));
           const singleShotDoc: StudioCanvasDocument = {
             ...doc,
-            nodes: doc.nodes.map((n) => {
-              if (n.type !== 'video') return n;
-              if (n.id === nodeId) {
-                return { ...n, reuseExisting: false, videoPath: undefined, status: 'pending' };
-              }
-              return n.videoPath ? { ...n, reuseExisting: true } : n;
-            }),
+            nodes: keptNodes,
+            edges: doc.edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to)),
           };
           const { spec, warnings } = compileCanvasToRenderSpec(singleShotDoc);
           const jobId = newJobId('studio-shot');

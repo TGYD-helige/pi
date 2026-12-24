@@ -27,9 +27,10 @@ export async function apiPost<T = Record<string, unknown>>(
 
 export async function saveCanvasQuiet(): Promise<void> {
   if (!state.doc) return;
+  const rev = state.docRev;
   try {
     await apiPost('/api/canvas/save', state.doc);
-    clearDirty();
+    clearDirty(rev);
   } catch {
     // Keep dirty indicator on failure
   }

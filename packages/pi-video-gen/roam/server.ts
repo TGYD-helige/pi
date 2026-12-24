@@ -33,6 +33,7 @@ type LiveStudio = {
 
 const MEDIA_ROUTE = videoStudioPlugin.route('media');
 const PREVIEW_ROUTE = videoStudioPlugin.route('preview');
+const PREVIEW_ASSET_ROUTE = videoStudioPlugin.route('preview-asset');
 const MAX_BUFFER_CHARS = 16 * 1024;
 const MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
@@ -365,6 +366,79 @@ async function handleMediaRoute(request: HttpRequest): Promise<HttpResponse> {
   };
 }
 
+function loopbackOriginFor(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+const PREVIEW_ASSET_MIME_MAP: Record<string, string> = {
+  ...MEDIA_MIME_MAP,
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+};
+
+async function handlePreviewAssetRoute(request: HttpRequest): Promise<HttpResponse> {
+  const projectDir = queryParam(request, 'projectDir');
+  const file = queryParam(request, 'file');
+  if (!projectDir || !file || isAbsolute(file) || file.includes('\0')) {
+    return { kind: 'error', status: 400 };
+  }
+  const live = await ensureStudioRunning();
+  if (!live.projectTrusted) return { kind: 'error', status: 403 };
+  const realCwd = await realpath(live.cwd).catch(() => null);
+  const realOut = await realpath(live.outputDir).catch(() => null);
+  const roots = [realCwd, realOut].filter((r): r is string => Boolean(r));
+  if (roots.length === 0) return { kind: 'error', status: 500 };
+
+  const projReal = await realpath(
+    isAbsolute(projectDir) ? projectDir : resolve(roots[0]!, projectDir),
+  ).catch(() => null);
+  if (!projReal || !isContainedInAny(projReal, roots)) return { kind: 'error', status: 403 };
+
+  const assetReal = await realpath(join(projReal, file)).catch(() => null);
+  if (!assetReal || !isContainedInAny(assetReal, [projReal])) {
+    return { kind: 'error', status: 404 };
+  }
+  const mime = PREVIEW_ASSET_MIME_MAP[extname(assetReal).toLowerCase()];
+  if (!mime) return { kind: 'error', status: 403 };
+
+  const st = await stat(assetReal).catch(() => null);
+  if (!st?.isFile()) return { kind: 'error', status: 404 };
+
+  return {
+    kind: 'bytes',
+    mime,
+    size: st.size,
+    ranges: true,
+    inline: true,
+    download: basename(assetReal),
+    read: async (offset: number, length: number) => {
+      const capped = Math.max(0, Math.min(length, MAX_READ_CHUNK_BYTES));
+      const fh = await open(assetReal, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(capped);
+        const { bytesRead } = await fh.read(buf, 0, capped, offset);
+        return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+      } finally {
+        await fh.close();
+      }
+    },
+  };
+}
+
 async function handlePreviewRoute(request: HttpRequest): Promise<HttpResponse> {
   const kind = queryParam(request, 'kind') === 'remotion' ? 'remotion' : 'hyperframes';
   const projectDir = queryParam(request, 'projectDir');
@@ -384,9 +458,16 @@ async function handlePreviewRoute(request: HttpRequest): Promise<HttpResponse> {
   });
   if (!res.ok) return { kind: 'error', status: res.status };
   const rawHtml = await res.text();
-  const rewritten = rawHtml.split('/api/media?path=').join(`${MEDIA_ROUTE}?path=`);
-  const cspBase =
-    "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:";
+  const rewritten = rawHtml
+    .split('/api/media?path=')
+    .join(`${MEDIA_ROUTE}?path=`)
+    .split('/api/preview/hyperframes-asset?')
+    .join(`${PREVIEW_ASSET_ROUTE}?`);
+
+  const remotionOrigin = kind === 'remotion' ? loopbackOriginFor(previewUrl) : null;
+  const cspBase = remotionOrigin
+    ? `default-src 'none'; style-src 'unsafe-inline'; frame-src ${remotionOrigin}`
+    : "sandbox allow-scripts; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:";
   const framer = (request as { framer?: string }).framer;
   const headers: Record<string, string> = framer
     ? { 'Content-Security-Policy': `${cspBase}; frame-ancestors 'self' ${framer}` }
@@ -408,6 +489,7 @@ export default defineFacet((host) => {
       routes: {
         [`GET ${MEDIA_ROUTE}`]: { handler: (request) => handleMediaRoute(request) },
         [`GET ${PREVIEW_ROUTE}`]: { handler: (request) => handlePreviewRoute(request) },
+        [`GET ${PREVIEW_ASSET_ROUTE}`]: { handler: (request) => handlePreviewAssetRoute(request) },
       },
     });
   });

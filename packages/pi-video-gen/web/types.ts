@@ -61,6 +61,7 @@ export type StudioState = {
   jobs: StudioJobItem[];
   projects: StudioProjectItem[];
   dirty: boolean;
+  docRev: number;
   autosaveTimer: ReturnType<typeof setTimeout> | null;
   autosaveBlocked: boolean;
   undoStack: string[];
