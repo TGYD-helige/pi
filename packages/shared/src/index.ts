@@ -520,6 +520,7 @@ export {
   modelResponseError,
   SafeToolError,
   truncateUtf8Bytes,
+  UpstreamError,
   ValidationError,
   withAgentToolErrors,
 } from './tool-errors.js';

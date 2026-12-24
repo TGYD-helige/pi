@@ -25,6 +25,7 @@ import {
   resolveImageInputs,
   sniffMime,
 } from './image-input.js';
+import { generatePiImages, type ImageRegistry } from './pi-model.js';
 import { getAdapter } from './providers/index.js';
 import type {
   GeneratedImage,
@@ -38,6 +39,7 @@ import type {
 export type GenerateImageOptions = {
   cwd: string;
   settings: ImageGenSettings;
+  registry?: ImageRegistry | undefined;
   fetchImpl?: typeof fetch;
   /** Cancellation signal — propagated to fetches, provider polling, and file writes. */
   signal?: AbortSignal;
@@ -57,7 +59,6 @@ export async function generateImage(
   params: GenerateImageParams,
   options: GenerateImageOptions,
 ): Promise<ImageGenResult> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => new Date());
 
   const requested = (options.settings.defaultModel ?? '').trim();
@@ -70,7 +71,91 @@ export async function generateImage(
     );
   }
 
-  const resolved = resolveModel(requested, options.settings);
+  const { raws, provider, baseUrl } = await requestImages(requested, params, options);
+  if (raws.length > MAX_GENERATED_IMAGES) {
+    throw new ImageGenError(
+      `Provider returned too many images (maximum ${MAX_GENERATED_IMAGES}).`,
+      'provider returned too many images',
+    );
+  }
+
+  if (options.signal?.aborted) throw cancelledError('image generation');
+
+  const outDir = resolveOutputDir(params.outputDir ?? options.settings.outputDir, options.cwd);
+  try {
+    await mkdir(outDir, { recursive: true });
+  } catch (error) {
+    // The raw fs error embeds the absolute outDir + errno — classify it into a
+    // path-free, actionable hint instead of letting it reach a sink verbatim.
+    throw describeWriteError('create the output directory', error);
+  }
+
+  const stamp = formatStamp(now());
+  const baseFilename = sanitizeFilename(params.filename ?? `${requested}-${stamp}`);
+  const images: GeneratedImage[] = [];
+  try {
+    for (let i = 0; i < raws.length; i++) {
+      // Re-check before each write: a base64 result never touches fetch, so the
+      // signal has no other cancellation point here — without this an abort during
+      // multi-image materialize/write would keep writing files and return success.
+      if (options.signal?.aborted) throw cancelledError('image generation');
+      const raw = raws[i]!;
+      // Trust provider-returned DNS media hosts for fake-ip proxies; IP literals keep SSRF checks.
+      const mediaUrl = raw.data.kind === 'url' ? raw.data.url : undefined;
+      const mediaHost = hostFromUrl(mediaUrl);
+      const trustedHosts = trustedHostsFromUrls(
+        baseUrl,
+        mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, '')) ? mediaUrl : undefined,
+      );
+      const fetched = await materialize(raw, options.signal, trustedHosts);
+      if (options.signal?.aborted) throw cancelledError('image generation');
+      const ext = MIME_TO_EXT[fetched.mimeType] ?? 'png';
+      const suffix = raws.length > 1 ? `-${i + 1}` : '';
+      const path = await writeUnique(
+        outDir,
+        `${baseFilename}${suffix}`,
+        ext,
+        fetched.bytes,
+        options.signal,
+      );
+      const image: GeneratedImage = { path, mimeType: fetched.mimeType };
+      if (raw.revisedPrompt) image.revisedPrompt = raw.revisedPrompt;
+      images.push(image);
+    }
+  } catch (error) {
+    try {
+      await Promise.all(
+        images.map(async ({ path }) => {
+          try {
+            await unlink(path);
+          } catch (cleanupError) {
+            if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') throw cleanupError;
+          }
+        }),
+      );
+    } catch (cleanupError) {
+      logCleanupFailure('remove an incomplete image batch', cleanupError);
+    }
+    throw error;
+  }
+
+  return {
+    model: requested,
+    provider,
+    images,
+  };
+}
+
+async function requestImages(
+  requested: string,
+  params: GenerateImageParams,
+  options: GenerateImageOptions,
+) {
+  const resolved = resolveModel(requested, options.settings, options.registry);
+  if ('registry' in resolved) {
+    const raws = await generatePiImages(resolved, params, options.cwd, options.signal);
+    return { raws, provider: resolved.model.provider, baseUrl: undefined };
+  }
   if ('error' in resolved) throw new ImageGenError(resolved.error, 'model did not resolve');
 
   if (
@@ -119,82 +204,11 @@ export async function generateImage(
     resolved.provider,
     resolved.remoteId,
     params,
-    fetchImpl,
+    options.fetchImpl ?? fetch,
     options.signal,
     inputs,
   );
-  if (raws.length > MAX_GENERATED_IMAGES) {
-    throw new ImageGenError(
-      `Provider returned too many images (maximum ${MAX_GENERATED_IMAGES}).`,
-      'provider returned too many images',
-    );
-  }
-
-  if (options.signal?.aborted) throw cancelledError('image generation');
-
-  const outDir = resolveOutputDir(params.outputDir ?? options.settings.outputDir, options.cwd);
-  try {
-    await mkdir(outDir, { recursive: true });
-  } catch (error) {
-    // The raw fs error embeds the absolute outDir + errno — classify it into a
-    // path-free, actionable hint instead of letting it reach a sink verbatim.
-    throw describeWriteError('create the output directory', error);
-  }
-
-  const stamp = formatStamp(now());
-  const baseFilename = sanitizeFilename(params.filename ?? `${resolved.requestedId}-${stamp}`);
-  const images: GeneratedImage[] = [];
-  try {
-    for (let i = 0; i < raws.length; i++) {
-      // Re-check before each write: a base64 result never touches fetch, so the
-      // signal has no other cancellation point here — without this an abort during
-      // multi-image materialize/write would keep writing files and return success.
-      if (options.signal?.aborted) throw cancelledError('image generation');
-      const raw = raws[i]!;
-      // Trust provider-returned DNS media hosts for fake-ip proxies; IP literals keep SSRF checks.
-      const mediaUrl = raw.data.kind === 'url' ? raw.data.url : undefined;
-      const mediaHost = hostFromUrl(mediaUrl);
-      const trustedHosts = trustedHostsFromUrls(
-        resolved.provider.baseUrl,
-        mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, '')) ? mediaUrl : undefined,
-      );
-      const fetched = await materialize(raw, options.signal, trustedHosts);
-      if (options.signal?.aborted) throw cancelledError('image generation');
-      const ext = MIME_TO_EXT[fetched.mimeType] ?? 'png';
-      const suffix = raws.length > 1 ? `-${i + 1}` : '';
-      const path = await writeUnique(
-        outDir,
-        `${baseFilename}${suffix}`,
-        ext,
-        fetched.bytes,
-        options.signal,
-      );
-      const image: GeneratedImage = { path, mimeType: fetched.mimeType };
-      if (raw.revisedPrompt) image.revisedPrompt = raw.revisedPrompt;
-      images.push(image);
-    }
-  } catch (error) {
-    try {
-      await Promise.all(
-        images.map(async ({ path }) => {
-          try {
-            await unlink(path);
-          } catch (cleanupError) {
-            if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') throw cleanupError;
-          }
-        }),
-      );
-    } catch (cleanupError) {
-      logCleanupFailure('remove an incomplete image batch', cleanupError);
-    }
-    throw error;
-  }
-
-  return {
-    model: resolved.requestedId,
-    provider: providerLabel(resolved.provider),
-    images,
-  };
+  return { raws, provider: providerLabel(resolved.provider), baseUrl: resolved.provider.baseUrl };
 }
 
 function providerLabel(provider: ResolvedProvider): string {

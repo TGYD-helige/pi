@@ -32,12 +32,11 @@ describe('LLM providers include system prompt and environment context', () => {
   it('kimi: sends system prompt and env context in user message', async () => {
     const settings: WebToolSettings = {
       search: { provider: 'kimi' },
-      providers: { kimi: { apiKey: 'kimi-key' } },
+      providers: { kimi: { apiKey: 'kimi-key', searchMode: 'formula' } },
     };
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
+      .mockResolvedValueOnce(
+        Response.json({
           tools: [
             {
               type: 'function',
@@ -48,13 +47,12 @@ describe('LLM providers include system prompt and environment context', () => {
             },
           ],
         }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
+      )
+      .mockResolvedValueOnce(
+        Response.json({
           choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'answer' } }],
         }),
-      });
+      );
 
     await search({ query: 'test query' }, settings);
 
@@ -71,12 +69,11 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'mimo' },
       providers: { mimo: { apiKey: 'mimo-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         choices: [{ message: { content: 'answer', annotations: [] } }],
       }),
-    });
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -93,12 +90,11 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'gemini' },
       providers: { gemini: { apiKey: 'gemini-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         candidates: [{ content: { parts: [{ text: 'answer' }], role: 'model' } }],
       }),
-    });
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -113,12 +109,11 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'oai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] }],
       }),
-    });
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -133,10 +128,7 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'xai' },
       providers: { xai: { apiKey: 'xai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ output: [], citations: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ output: [], citations: [] }));
 
     await search({ query: 'test query' }, settings);
 
@@ -153,10 +145,7 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'anthropic' },
       providers: { anthropic: { apiKey: 'ant-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ content: [{ type: 'text', text: 'answer' }] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'answer' }] }));
 
     await search({ query: 'test query' }, settings);
 
@@ -172,10 +161,9 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'openrouter' },
       providers: { openrouter: { apiKey: 'or-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: 'answer' } }] }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: 'answer' } }] }),
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -192,12 +180,11 @@ describe('LLM providers include system prompt and environment context', () => {
       search: { provider: 'perplexity' },
       providers: { perplexity: { apiKey: 'pplx-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] }],
       }),
-    });
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -225,10 +212,9 @@ describe('Pure API providers do NOT include system prompt', () => {
       search: { provider: 'tavily' },
       providers: { tavily: { apiKey: 'tv-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ query: 'test', answer: 'answer', results: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ query: 'test', answer: 'answer', results: [] }),
+    );
 
     await search({ query: 'test query' }, settings);
 
@@ -244,10 +230,7 @@ describe('Pure API providers do NOT include system prompt', () => {
       search: { provider: 'zai' },
       providers: { zai: { apiKey: 'zai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ search_result: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ search_result: [] }));
 
     await search({ query: 'test query' }, settings);
 

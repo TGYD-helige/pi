@@ -1,73 +1,39 @@
-import { ValidationError } from '@amaster.ai/pi-shared';
-import type {
-  FetchResponse,
-  ResolvedProvider,
-  SearchParams,
-  SearchResponse,
-  SearchResult,
-} from './base.js';
-import { BaseProvider, timeoutSignal } from './base.js';
-
-const DEFAULT_TIMEOUT_MS = 30_000;
+import type { FetchResponse, ResolvedProvider } from './base.js';
+import { BaseProvider } from './base.js';
+import { providerError, records, requestJson } from './http.js';
+import { mapSources, type NormalizedSearch, type SearchPage } from './search-results.js';
 
 export class TavilyProvider extends BaseProvider {
   readonly id = 'tavily' as const;
 
-  override async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Tavily API key not configured. Set TAVILY_API_KEY env var or configure in settings.json.',
-        'configuration_error',
-      );
-    }
-
+  ): Promise<SearchPage> {
     const body: Record<string, unknown> = {
       query: params.query,
-      max_results: params.maxResults ?? 5,
+      max_results: params.limit,
       include_answer: true,
     };
     if (params.topic) body.topic = params.topic;
     if (params.timeRange) body.time_range = params.timeRange;
-    if (params.includeDomains?.length) body.include_domains = params.includeDomains;
-    if (params.excludeDomains?.length) body.exclude_domains = params.excludeDomains;
+    if (params.includeDomains.length) body.include_domains = params.includeDomains;
+    if (params.excludeDomains.length) body.exclude_domains = params.excludeDomains;
 
     const url = `${provider.baseUrl.replace(/\/$/, '')}/search`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-      ...provider.headers,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Tavily API error ${response.status}: ${text}`);
-    }
-
-    const data = (await response.json()) as {
-      query: string;
-      answer?: string;
-      results: Array<{ title: string; url: string; content: string; score: number }>;
-    };
-
-    const results: SearchResult[] = data.results.map((r) => ({
-      title: r.title,
-      url: r.url,
-      content: r.content,
-      score: r.score,
+    const data = await requestJson(provider, signal, { name: 'Tavily', url, body });
+    const results = mapSources(data.results, (row) => ({
+      title: row.title,
+      url: row.url,
+      content: row.content,
+      score: row.score,
     }));
-
-    return { provider: provider.id, query: data.query, answer: data.answer, results };
+    return {
+      query: typeof data.query === 'string' ? data.query : params.query,
+      answer: typeof data.answer === 'string' ? data.answer : undefined,
+      results,
+    };
   }
 
   override async fetch(
@@ -75,44 +41,19 @@ export class TavilyProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<FetchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Tavily API key not configured. Set TAVILY_API_KEY env var or configure in settings.json.',
-        'configuration_error',
-      );
-    }
-
     const endpoint = `${provider.baseUrl.replace(/\/$/, '')}/extract`;
     const body = { urls: [url], format: 'markdown' };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-      ...provider.headers,
-    };
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Tavily Extract API error ${response.status}: ${text}`);
-    }
-
-    const data = (await response.json()) as {
+    const data = await requestJson<{
       results: Array<{ url: string; raw_content: string }>;
       failed_results: Array<{ url: string; error: string }>;
-    };
+    }>(provider, signal, { name: 'Tavily Extract', url: endpoint, body });
 
-    if (data.failed_results.length > 0) {
-      const err = data.failed_results[0]!;
-      throw new Error(`Tavily failed to extract ${err.url}: ${err.error}`);
+    const err = records(data.failed_results ?? [])[0];
+    if (err) {
+      throw providerError('Tavily Extract', 'Tavily failed to extract the page.', err);
     }
 
-    const result = data.results[0];
+    const result = records(data.results)[0];
     if (!result) throw new Error('Tavily Extract returned no results');
 
     return { url: result.url, title: url, content: result.raw_content };

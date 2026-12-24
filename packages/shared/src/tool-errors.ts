@@ -501,6 +501,18 @@ export type AgentToolError = {
   recovery?: string;
 };
 
+/** Preserve provider-supplied details separately from the operation's diagnostic. */
+export class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly upstream: NonNullable<AgentToolError['cause']>,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'UpstreamError';
+  }
+}
+
 export const agentToolErrorSchema = {
   type: 'object',
   required: ['code', 'message'],
@@ -590,13 +602,19 @@ export function withAgentToolErrors<Args extends unknown[], Result extends ToolR
       console.error(
         `[${packageName}] ${tool.name} failed (category=${failure.errorCategory}${status})`,
       );
+      const cause =
+        error instanceof UpstreamError
+          ? error.upstream
+          : failure.cause
+            ? { message: failure.cause }
+            : undefined;
       const formatted = agentToolErrorResult({
         code:
           failure.errorCategory === 'request_failed'
             ? `${tool.name}_failed`
             : failure.errorCategory,
         message: failure.error,
-        ...(failure.cause ? { cause: { message: failure.cause } } : {}),
+        ...(cause ? { cause } : {}),
       });
       result = {
         ...formatted,

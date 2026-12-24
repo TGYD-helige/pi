@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BaseProvider, getProvider } from '../providers/index.js';
+import { providerDefaults } from '../config.js';
+import { BaseProvider, getProvider, providers } from '../providers/index.js';
 import type { BuiltInProviderId } from '../types.js';
 
 describe('BaseProvider', () => {
@@ -30,24 +31,10 @@ describe('BaseProvider', () => {
 });
 
 describe('getProvider registry', () => {
-  const allIds: BuiltInProviderId[] = [
-    'cloudflare',
-    'tavily',
-    'kimi',
-    'mimo',
-    'zai',
-    'gemini',
-    'perplexity',
-    'deepseek',
-    'openrouter',
-    'xai',
-    'openai',
-    'anthropic',
-    'dashscope',
-    'unsplash',
-  ];
+  const allIds = Object.keys(providerDefaults) as BuiltInProviderId[];
 
   it('returns a provider for every registered id', () => {
+    expect(providers).toHaveLength(allIds.length);
     for (const id of allIds) {
       const provider = getProvider(id);
       expect(provider).toBeDefined();
@@ -63,7 +50,11 @@ describe('getProvider registry', () => {
   it('providers without fetch support throw on fetch', async () => {
     const fetchUnsupported: BuiltInProviderId[] = [
       'cloudflare',
-      'kimi',
+      'brave',
+      'keenable',
+      'parallel',
+      'searchapi',
+      'tinyfish',
       'mimo',
       'gemini',
       'xai',
@@ -75,30 +66,6 @@ describe('getProvider registry', () => {
       await expect(provider.fetch('https://example.com', { id, baseUrl: '' })).rejects.toThrow(
         'does not support web_fetch',
       );
-    }
-  });
-
-  it('all providers have search method', () => {
-    for (const id of allIds) {
-      const provider = getProvider(id)!;
-      expect(typeof provider.search).toBe('function');
-    }
-  });
-
-  it('fetch-capable providers have overridden fetch', () => {
-    const fetchCapable: BuiltInProviderId[] = [
-      'tavily',
-      'zai',
-      'perplexity',
-      'openrouter',
-      'anthropic',
-      'dashscope',
-    ];
-    for (const id of fetchCapable) {
-      const provider = getProvider(id)!;
-      expect(typeof provider.fetch).toBe('function');
-      // Verify it's not the BaseProvider default (which would throw immediately without apiKey check)
-      // We can't easily test this without mocking fetch, but we verify the method exists
     }
   });
 });

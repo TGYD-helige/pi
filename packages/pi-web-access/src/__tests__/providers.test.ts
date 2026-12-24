@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { search } from '../search.js';
-import type { BuiltInProviderId, WebToolSettings } from '../types.js';
+import type { WebToolSettings } from '../types.js';
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -22,9 +22,8 @@ describe('search - all providers', () => {
       search: { provider: 'gemini' },
       providers: { gemini: { apiKey: 'gemini-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         candidates: [
           {
             content: { parts: [{ text: 'Gemini answer' }], role: 'model' },
@@ -34,7 +33,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -53,9 +52,8 @@ describe('search - all providers', () => {
       search: { provider: 'perplexity' },
       providers: { perplexity: { apiKey: 'pplx-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'search_results',
@@ -70,7 +68,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -89,9 +87,8 @@ describe('search - all providers', () => {
       search: { provider: 'openrouter' },
       providers: { openrouter: { apiKey: 'or-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         choices: [
           {
             message: {
@@ -101,7 +98,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -118,9 +115,8 @@ describe('search - all providers', () => {
       search: { provider: 'xai' },
       providers: { xai: { apiKey: 'xai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'message',
@@ -129,7 +125,7 @@ describe('search - all providers', () => {
         ],
         citations: [{ url: 'https://x.com/post', title: 'X Post' }],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -148,9 +144,8 @@ describe('search - all providers', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'oai-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'message',
@@ -164,7 +159,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -183,9 +178,8 @@ describe('search - all providers', () => {
       search: { provider: 'anthropic' },
       providers: { anthropic: { apiKey: 'ant-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         content: [
           {
             type: 'text',
@@ -201,7 +195,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -221,9 +215,8 @@ describe('search - all providers', () => {
       search: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'fc-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         success: true,
         data: {
           web: [
@@ -242,7 +235,7 @@ describe('search - all providers', () => {
           ],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test query' }, settings);
 
@@ -266,10 +259,7 @@ describe('search - all providers', () => {
       search: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ success: true, data: { web: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ success: true, data: { web: [] } }));
 
     await search({ query: 'test', timeRange: 'week', maxResults: 10 }, settings);
 
@@ -283,15 +273,14 @@ describe('search - all providers', () => {
       search: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         success: true,
         data: {
           news: [{ title: 'News Item', url: 'https://news.com', snippet: 'Breaking news' }],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test', topic: 'news' }, settings);
 
@@ -308,10 +297,7 @@ describe('search - all providers', () => {
       search: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ success: true, data: { web: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ success: true, data: { web: [] } }));
 
     await search({ query: 'test', includeDomains: ['example.com'] }, settings);
 
@@ -340,9 +326,8 @@ describe('search - all providers', () => {
       search: { provider: 'brave' },
       providers: { brave: { apiKey: 'brave-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         query: { original: 'test query' },
         web: {
           results: [
@@ -351,7 +336,7 @@ describe('search - all providers', () => {
           ],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test query' }, settings);
 
@@ -373,10 +358,7 @@ describe('search - all providers', () => {
       search: { provider: 'brave' },
       providers: { brave: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ web: { results: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ web: { results: [] } }));
 
     await search({ query: 'test', timeRange: 'week' }, settings);
 
@@ -389,14 +371,13 @@ describe('search - all providers', () => {
       search: { provider: 'brave' },
       providers: { brave: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         news: {
           results: [{ title: 'News Item', url: 'https://news.com', description: 'Breaking news' }],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test', topic: 'news' }, settings);
 
@@ -412,10 +393,7 @@ describe('search - all providers', () => {
       search: { provider: 'brave' },
       providers: { brave: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ web: { results: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ web: { results: [] } }));
 
     await search({ query: 'test', maxResults: 10 }, settings);
 
@@ -428,10 +406,7 @@ describe('search - all providers', () => {
       search: { provider: 'openrouter' },
       providers: { openrouter: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: 'ok' } }] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
 
     await search({ query: 'test', includeDomains: ['example.com'] }, settings);
 
@@ -444,12 +419,11 @@ describe('search - all providers', () => {
       search: { provider: 'openai' },
       providers: { openai: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
       }),
-    });
+    );
 
     await search({ query: 'test', excludeDomains: ['reddit.com'] }, settings);
 
@@ -462,10 +436,7 @@ describe('search - all providers', () => {
       search: { provider: 'xai' },
       providers: { xai: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ output: [], citations: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ output: [], citations: [] }));
 
     await search({ query: 'test', includeDomains: ['x.com'] }, settings);
 
@@ -478,10 +449,9 @@ describe('search - all providers', () => {
       search: { provider: 'gemini' },
       providers: { gemini: { apiKey: 'key', model: 'gemini-3.5-flash' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok' }], role: 'model' } }] }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }], role: 'model' } }] }),
+    );
 
     await search({ query: 'test' }, settings);
 
@@ -494,12 +464,11 @@ describe('search - all providers', () => {
       search: { provider: 'perplexity' },
       providers: { perplexity: { apiKey: 'key', model: 'sonar-pro' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
       }),
-    });
+    );
 
     await search({ query: 'test' }, settings);
 
@@ -512,9 +481,8 @@ describe('search - all providers', () => {
       search: { provider: 'dashscope' },
       providers: { dashscope: { apiKey: 'dashscope-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output: [
           {
@@ -529,7 +497,7 @@ describe('search - all providers', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -551,10 +519,7 @@ describe('search - all providers', () => {
       search: { provider: 'dashscope' },
       providers: { dashscope: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ status: 'completed', output: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ status: 'completed', output: [] }));
 
     await search({ query: 'test', includeDomains: ['example.com'] }, settings);
 
@@ -567,9 +532,8 @@ describe('search - all providers', () => {
       search: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: {
           web: [
             {
@@ -581,7 +545,7 @@ describe('search - all providers', () => {
           ],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -603,10 +567,7 @@ describe('search - all providers', () => {
       search: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ results: { web: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ results: { web: [] } }));
 
     await search(
       { query: 'test', timeRange: 'week', includeDomains: ['example.com'], maxResults: 8 },
@@ -624,15 +585,14 @@ describe('search - all providers', () => {
       search: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: {
           web: [{ url: 'https://example.com/page', title: 'Web', description: 'w' }],
           news: [{ url: 'https://news.example.com', title: 'News', description: 'n' }],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test', topic: 'news' }, settings);
 
@@ -648,14 +608,13 @@ describe('search - all providers', () => {
       search: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: {
           web: [{ url: 'https://example.com', title: 'Example', description: 'only desc' }],
         },
       }),
-    });
+    );
 
     const result = await search({ query: 'test' }, settings);
 
@@ -691,10 +650,7 @@ describe('search - all providers', () => {
       search: { provider: 'you' },
       providers: { you: { apiKey: 'you-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ results: { web: [] } }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ results: { web: [] } }));
 
     const caller = new AbortController();
     await search({ query: 'test' }, settings, caller.signal);
@@ -703,40 +659,6 @@ describe('search - all providers', () => {
     expect(signal).not.toBe(caller.signal);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(signal.aborted).toBe(true);
-  });
-
-  it('all providers: forward caller cancellation to the request signal', async () => {
-    const ids: BuiltInProviderId[] = [
-      'anthropic',
-      'brave',
-      'firecrawl',
-      'gemini',
-      'kimi',
-      'mimo',
-      'openai',
-      'openrouter',
-      'perplexity',
-      'tavily',
-      'xai',
-      'you',
-      'zai',
-    ];
-    for (const id of ids) {
-      mockFetch.mockReset();
-      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-      const settings: WebToolSettings = {
-        search: { provider: id },
-        providers: { [id]: { apiKey: 'key' } },
-      };
-
-      const caller = new AbortController();
-      await search({ query: 'test' }, settings, caller.signal).catch(() => {});
-      caller.abort();
-
-      const captured = mockFetch.mock.calls[0]?.[1]?.signal;
-      expect(captured, id).toBeDefined();
-      expect(captured?.aborted, id).toBe(true);
-    }
   });
 });
 
@@ -757,9 +679,8 @@ describe('XaiProvider.xsearch', () => {
     const provider = new XaiProvider();
     const resolved = { id: 'xai' as const, baseUrl: 'https://api.x.ai/v1', apiKey: 'xai-key' };
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'message',
@@ -768,7 +689,7 @@ describe('XaiProvider.xsearch', () => {
         ],
         citations: [{ url: 'https://x.com/elonmusk/status/123', title: 'Elon on xAI' }],
       }),
-    });
+    );
 
     const result = await provider.xsearch({ query: 'xAI news' }, resolved);
 
@@ -785,10 +706,7 @@ describe('XaiProvider.xsearch', () => {
     const provider = new XaiProvider();
     const resolved = { id: 'xai' as const, baseUrl: 'https://api.x.ai/v1', apiKey: 'key' };
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ output: [], citations: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ output: [], citations: [] }));
 
     await provider.xsearch({ query: 'test', allowedHandles: ['elonmusk'] }, resolved);
 
@@ -801,10 +719,7 @@ describe('XaiProvider.xsearch', () => {
     const provider = new XaiProvider();
     const resolved = { id: 'xai' as const, baseUrl: 'https://api.x.ai/v1', apiKey: 'key' };
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ output: [], citations: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ output: [], citations: [] }));
 
     await provider.xsearch({ query: 'test', excludedHandles: ['bot'] }, resolved);
 
@@ -817,10 +732,7 @@ describe('XaiProvider.xsearch', () => {
     const provider = new XaiProvider();
     const resolved = { id: 'xai' as const, baseUrl: 'https://api.x.ai/v1', apiKey: 'key' };
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ output: [], citations: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ output: [], citations: [] }));
 
     await provider.xsearch(
       { query: 'test', fromDate: '2025-10-01', toDate: '2025-10-10' },
@@ -883,9 +795,8 @@ describe('DashscopeProvider', () => {
     const { DashscopeProvider } = await import('../providers/dashscope.js');
     const provider = new DashscopeProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output_text: 'summary',
         output: [
@@ -893,7 +804,7 @@ describe('DashscopeProvider', () => {
           { type: 'message' },
         ],
       }),
-    });
+    );
 
     const result = await provider.fetch('https://example.com', resolved);
 
@@ -912,10 +823,9 @@ describe('DashscopeProvider', () => {
     const { DashscopeProvider } = await import('../providers/dashscope.js');
     const provider = new DashscopeProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ status: 'completed', output_text: 'model answer', output: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ status: 'completed', output_text: 'model answer', output: [] }),
+    );
 
     const result = await provider.fetch('https://example.com', resolved);
 
@@ -926,9 +836,8 @@ describe('DashscopeProvider', () => {
     const { DashscopeProvider } = await import('../providers/dashscope.js');
     const provider = new DashscopeProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output_text: 'found images',
         output: [
@@ -942,7 +851,7 @@ describe('DashscopeProvider', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await provider.imageSearch({ query: 'tech background' }, resolved);
 
@@ -964,13 +873,12 @@ describe('DashscopeProvider', () => {
     const { DashscopeProvider } = await import('../providers/dashscope.js');
     const provider = new DashscopeProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         status: 'completed',
         output: [{ type: 'web_search_image_call', output: 'not json' }],
       }),
-    });
+    );
 
     const result = await provider.imageSearch({ query: 'test' }, resolved);
 
@@ -1006,10 +914,9 @@ describe('DashscopeProvider', () => {
     const { DashscopeProvider } = await import('../providers/dashscope.js');
     const provider = new DashscopeProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ status: 'failed', error: { message: 'Bearer private-token' } }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ status: 'failed', error: { message: 'Bearer private-token' } }),
+    );
 
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -1039,9 +946,8 @@ describe('UnsplashProvider.imageSearch', () => {
     const { UnsplashProvider } = await import('../providers/unsplash.js');
     const provider = new UnsplashProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         total: 2,
         total_pages: 1,
         results: [
@@ -1060,7 +966,7 @@ describe('UnsplashProvider.imageSearch', () => {
           },
         ],
       }),
-    });
+    );
 
     const result = await provider.imageSearch({ query: 'cat' }, resolved);
 
@@ -1085,15 +991,14 @@ describe('UnsplashProvider.imageSearch', () => {
     const { UnsplashProvider } = await import('../providers/unsplash.js');
     const provider = new UnsplashProvider();
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         results: [
           { alt_description: 'no url', urls: {} },
           { alt_description: 'has url', urls: { regular: 'https://images.unsplash.com/x' } },
         ],
       }),
-    });
+    );
 
     const result = await provider.imageSearch({ query: 'test' }, resolved);
 

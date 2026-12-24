@@ -1,14 +1,8 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import type {
-  FetchResponse,
-  ResolvedProvider,
-  SearchParams,
-  SearchResponse,
-  SearchResult,
-} from './base.js';
-import { BaseProvider, timeoutSignal } from './base.js';
-
-const DEFAULT_TIMEOUT_MS = 60_000;
+import type { FetchResponse, ResolvedProvider } from './base.js';
+import { BaseProvider } from './base.js';
+import { isRecord, providerError, requestJson } from './http.js';
+import { mapSources, type NormalizedSearch, type SearchPage } from './search-results.js';
 
 // Map SearchParams.timeRange → Firecrawl `tbs` (query-date-range) value.
 const TBS_MAP: Record<string, string> = {
@@ -17,13 +11,6 @@ const TBS_MAP: Record<string, string> = {
   month: 'qdr:m',
   year: 'qdr:y',
 };
-
-interface FirecrawlWebResult {
-  url: string;
-  title?: string;
-  description?: string;
-  position?: number;
-}
 
 /**
  * Firecrawl provider — https://docs.firecrawl.dev
@@ -34,75 +21,33 @@ interface FirecrawlWebResult {
 export class FirecrawlProvider extends BaseProvider {
   readonly id = 'firecrawl' as const;
 
-  override async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Firecrawl API key not configured. Set FIRECRAWL_API_KEY env var or configure in settings.json.',
-        'configuration_error',
-      );
-    }
-
+  ): Promise<SearchPage> {
     const body: Record<string, unknown> = {
       query: params.query,
-      limit: params.maxResults ?? 5,
+      limit: params.limit,
       sources: [params.topic === 'news' ? 'news' : 'web'],
     };
     if (params.timeRange) body.tbs = TBS_MAP[params.timeRange];
-    if (params.includeDomains?.length) body.includeDomains = params.includeDomains;
-    if (params.excludeDomains?.length) body.excludeDomains = params.excludeDomains;
+    if (params.includeDomains.length) body.includeDomains = params.includeDomains;
+    if (params.excludeDomains.length) body.excludeDomains = params.excludeDomains;
 
     const url = `${provider.baseUrl.replace(/\/$/, '')}/v2/search`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-      ...provider.headers,
-    };
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Firecrawl Search API error ${response.status}: ${text}`);
-    }
-
-    const data = (await response.json()) as {
-      success?: boolean;
-      error?: string;
-      data?: {
-        web?: FirecrawlWebResult[];
-        news?: Array<{ url: string; title?: string; snippet?: string }>;
-      };
-    };
-
+    const data = await requestJson(provider, signal, { name: 'Firecrawl Search', url, body });
     if (data.success === false) {
-      throw new Error(`Firecrawl Search failed: ${data.error ?? 'unknown error'}`);
+      throw providerError('Firecrawl Search', 'Firecrawl Search failed.', data);
     }
-
-    let results: SearchResult[];
-    if (params.topic === 'news') {
-      results = (data.data?.news ?? []).map((r) => ({
-        title: r.title ?? r.url,
-        url: r.url,
-        content: r.snippet ?? '',
-      }));
-    } else {
-      results = (data.data?.web ?? []).map((r) => ({
-        title: r.title ?? r.url,
-        url: r.url,
-        content: r.description ?? '',
-      }));
-    }
-
-    return { provider: provider.id, query: params.query, results };
+    const news = params.topic === 'news';
+    const group = isRecord(data.data) ? data.data : undefined;
+    const results = mapSources(group && (group[news ? 'news' : 'web'] ?? []), (row) => ({
+      title: row.title,
+      url: row.url,
+      content: news ? row.snippet : row.description,
+    }));
+    return { results };
   }
 
   override async fetch(
@@ -110,44 +55,24 @@ export class FirecrawlProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<FetchResponse> {
-    if (!provider.apiKey) {
-      throw new ValidationError(
-        'Firecrawl API key not configured. Set FIRECRAWL_API_KEY env var or configure in settings.json.',
-        'configuration_error',
-      );
-    }
-
     const endpoint = `${provider.baseUrl.replace(/\/$/, '')}/v2/scrape`;
     const body = { url, formats: ['markdown'], onlyMainContent: true };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-      ...provider.headers,
-    };
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: timeoutSignal(provider.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal),
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Firecrawl Scrape API error ${response.status}: ${text}`);
-    }
-
-    const data = (await response.json()) as {
+    const data = await requestJson<{
       success?: boolean;
       error?: string;
       data?: {
         markdown?: string;
         metadata?: { title?: string; sourceURL?: string };
       };
-    };
+    }>(provider, signal, { name: 'Firecrawl Scrape', url: endpoint, body });
 
+    if (data.success !== false && !isRecord(data.data))
+      throw new ValidationError(
+        'Firecrawl Scrape returned an invalid response.',
+        'invalid_response',
+      );
     if (data.success === false || !data.data) {
-      throw new Error(`Firecrawl Scrape failed: ${data.error ?? 'no content returned'}`);
+      throw providerError('Firecrawl Scrape', 'Firecrawl Scrape failed.', data);
     }
 
     const title = data.data.metadata?.title ?? url;

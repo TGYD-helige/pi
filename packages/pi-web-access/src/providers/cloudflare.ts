@@ -1,16 +1,19 @@
-import { SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
+import { ValidationError } from '@amaster.ai/pi-shared';
 import { truncateHead, truncateLine } from '@earendil-works/pi-coding-agent';
-import type { ResolvedProvider, SearchParams, SearchResponse } from './base.js';
-import { BaseProvider, timeoutSignal } from './base.js';
+import type { ResolvedProvider } from './base.js';
+import { BaseProvider } from './base.js';
+import { providerError, requestJson } from './http.js';
+import type { NormalizedSearch, SearchPage } from './search-results.js';
 
 export class CloudflareProvider extends BaseProvider {
   readonly id = 'cloudflare' as const;
+  protected override readonly resultCap = 10;
 
-  override async search(
-    params: SearchParams,
+  protected override async runSearch(
+    params: NormalizedSearch,
     provider: ResolvedProvider,
     signal?: AbortSignal,
-  ): Promise<SearchResponse> {
+  ): Promise<SearchPage> {
     if (typeof provider.apiKey !== 'string' || !provider.apiKey.trim()) {
       throw new ValidationError(
         'Cloudflare API token not configured. Set CLOUDFLARE_API_TOKEN or providers.cloudflare.apiKey.',
@@ -40,7 +43,7 @@ export class CloudflareProvider extends BaseProvider {
         'invalid_request',
       );
     }
-    const limit = Math.min(maxResults, 10);
+    const limit = params.limit;
     const searchProvider = provider.searchProvider ?? 'ceramic';
     if (!['ceramic', 'exa', 'linkup'].includes(searchProvider)) {
       throw new ValidationError(
@@ -61,59 +64,22 @@ export class CloudflareProvider extends BaseProvider {
       );
     }
 
-    const requestSignal = timeoutSignal(provider.timeoutMs ?? 30_000, signal);
-    let response: Response;
-    try {
-      response = await fetch(
-        `${provider.baseUrl.replace(/\/$/, '')}/accounts/${encodeURIComponent(provider.accountId)}/ai/websearch/`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${provider.apiKey}`,
-            ...provider.headers,
-          },
-          body: JSON.stringify({
-            query: params.query,
-            provider: searchProvider,
-            limit,
-            options: { gateway: { id: gatewayId } },
-            ...(provider.byokAlias === undefined ? {} : { byokAlias: provider.byokAlias }),
-          }),
-          signal: requestSignal,
-        },
-      );
-    } catch (error) {
-      requestSignal.throwIfAborted();
-      console.error('[pi-web-access] Cloudflare search request failed or was cancelled');
-      throw new SafeToolError('Cloudflare search request', error);
-    }
-    if (!response.ok) {
-      console.error(`[pi-web-access] Cloudflare Web Search API error (HTTP ${response.status})`);
-      throw new Error(`Cloudflare Web Search API error (HTTP ${response.status}).`);
-    }
-
-    let data: {
+    const data = await requestJson<{
       items?: Array<{ title: string; url: string; description?: string }>;
       success?: boolean;
       errors?: unknown[];
-    };
-    try {
-      data = (await response.json()) as typeof data;
-    } catch (error) {
-      requestSignal.throwIfAborted();
-      if (!(error instanceof SyntaxError))
-        throw new SafeToolError('Read Cloudflare search response', error);
-      console.error('[pi-web-access] Cloudflare returned invalid JSON');
-      throw new ValidationError(
-        'Cloudflare returned an invalid search response.',
-        'invalid_response',
-      );
-    }
+    }>(provider, signal, {
+      name: 'Cloudflare search',
+      url: `${provider.baseUrl.replace(/\/$/, '')}/accounts/${encodeURIComponent(provider.accountId)}/ai/websearch/`,
+      body: {
+        query: params.query,
+        provider: searchProvider,
+        limit,
+        options: { gateway: { id: gatewayId } },
+        ...(provider.byokAlias === undefined ? {} : { byokAlias: provider.byokAlias }),
+      },
+    });
     if (
-      !data ||
-      typeof data !== 'object' ||
-      Array.isArray(data) ||
       data.success === false ||
       (Array.isArray(data.errors) && data.errors.length > 0) ||
       (data.items !== undefined &&
@@ -127,23 +93,31 @@ export class CloudflareProvider extends BaseProvider {
           )))
     ) {
       console.error('[pi-web-access] Cloudflare returned an invalid search response');
-      throw new Error('Cloudflare returned an invalid search response.');
+      if (Array.isArray(data.errors) && data.errors.length) {
+        throw Object.assign(
+          providerError(
+            'Cloudflare search',
+            'Cloudflare returned an invalid search response.',
+            data,
+          ),
+          { errorCategory: 'invalid_response' },
+        );
+      }
+      throw new ValidationError(
+        'Cloudflare returned an invalid search response.',
+        'invalid_response',
+      );
     }
     return {
-      provider: provider.id,
-      query: params.query,
-      results: (data.items ?? [])
-        .slice(0, limit)
-        .filter((item) => Buffer.byteLength(item.url) <= 2048 && !/[\r\n]/.test(item.url))
-        .map((item) => ({
-          title: truncateHead(truncateLine(item.title, 80).text, { maxBytes: 256, maxLines: 1 })
-            .content,
-          url: item.url,
-          content: truncateHead(truncateLine(item.description ?? '', 600).text, {
-            maxBytes: 2000,
-            maxLines: 40,
-          }).content,
-        })),
+      results: (data.items ?? []).map((item) => ({
+        title: truncateHead(truncateLine(item.title, 80).text, { maxBytes: 256, maxLines: 1 })
+          .content,
+        url: Buffer.byteLength(item.url) <= 2048 ? item.url : undefined,
+        content: truncateHead(truncateLine(item.description ?? '', 600).text, {
+          maxBytes: 2000,
+          maxLines: 40,
+        }).content,
+      })),
     };
   }
 }

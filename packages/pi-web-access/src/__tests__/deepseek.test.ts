@@ -19,9 +19,8 @@ describe('DeepSeek Search and Fetch', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('returns ranked sources and summaries without invoking a model', async () => {
-    request.mockResolvedValue({
-      ok: true,
-      json: async () => ({
+    request.mockResolvedValue(
+      Response.json({
         results: [
           {
             title: 'Example',
@@ -32,7 +31,7 @@ describe('DeepSeek Search and Fetch', () => {
           },
         ],
       }),
-    });
+    );
     expect(await search({ query: 'DeepSeek', maxResults: 3 }, settings)).toEqual({
       provider: 'deepseek',
       query: 'DeepSeek',
@@ -46,10 +45,7 @@ describe('DeepSeek Search and Fetch', () => {
     expect(JSON.parse(options.body)).toEqual({ query: 'DeepSeek', count: 3, need_content: false });
   });
   it('fetches Markdown through the configured endpoint and forwards cancellation', async () => {
-    request.mockResolvedValue({
-      ok: true,
-      json: async () => ({ title: 'Page', content: '# Page\nBody' }),
-    });
+    request.mockResolvedValue(Response.json({ title: 'Page', content: '# Page\nBody' }));
     const controller = new AbortController();
     expect(
       await webFetch(
@@ -79,7 +75,7 @@ describe('DeepSeek Search and Fetch', () => {
 
   it('maps domain and date filters to search syntax', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-17T12:00:00Z'));
-    request.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) });
+    request.mockResolvedValue(Response.json({ results: [] }));
     try {
       const result = await search(
         {
@@ -100,7 +96,7 @@ describe('DeepSeek Search and Fetch', () => {
   });
 
   it('accepts Unicode code points and rejects overlong queries including filters', async () => {
-    request.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) });
+    request.mockResolvedValue(Response.json({ results: [] }));
     await search({ query: '😀'.repeat(128) }, settings);
     request.mockClear();
     await expect(
@@ -138,9 +134,9 @@ describe('DeepSeek Search and Fetch', () => {
     expect(request).not.toHaveBeenCalled();
   });
   it('rejects malformed search results and empty fetch bodies', async () => {
-    request.mockResolvedValueOnce({ ok: true, json: async () => ({ results: [null] }) });
+    request.mockResolvedValueOnce(Response.json({ results: [null] }));
     await expect(search({ query: 'Pi' }, settings)).rejects.toThrow('invalid response');
-    request.mockResolvedValueOnce({ ok: true, json: async () => ({ title: '', content: '' }) });
+    request.mockResolvedValueOnce(Response.json({ title: '', content: '' }));
     await expect(webFetch({ url: 'https://example.com' }, settings, lookup)).rejects.toThrow(
       'no page content',
     );
@@ -169,9 +165,8 @@ describe('DeepSeek Search and Fetch', () => {
   });
 
   it('uses snippets as fallback and caps results at the requested count', async () => {
-    request.mockResolvedValue({
-      ok: true,
-      json: async () => ({
+    request.mockResolvedValue(
+      Response.json({
         results: [
           {
             title: 'First',
@@ -189,17 +184,14 @@ describe('DeepSeek Search and Fetch', () => {
           },
         ],
       }),
-    });
+    );
     const result = await search({ query: 'Pi', maxResults: 1 }, settings);
     expect(result.results).toEqual([
       { title: 'First', url: 'https://example.com', content: 'Short summary', score: 1.5 },
     ]);
   });
   it('uses the source URL when a fetch response has a malformed title', async () => {
-    request.mockResolvedValue({
-      ok: true,
-      json: async () => ({ title: { invalid: true }, content: 'Body' }),
-    });
+    request.mockResolvedValue(Response.json({ title: { invalid: true }, content: 'Body' }));
     expect(await webFetch({ url: 'https://example.com' }, settings, lookup)).toEqual({
       url: 'https://example.com',
       title: 'https://example.com',

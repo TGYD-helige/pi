@@ -29,14 +29,72 @@ describe('webFetch - all providers', () => {
     process.env = originalEnv;
   });
 
+  it.each([
+    'anthropic',
+    'tavily',
+    'zai',
+    'dashscope',
+    'deepseek',
+    'kimi',
+    'you',
+    'openrouter',
+    'firecrawl',
+    'perplexity',
+  ] as const)('reports a malformed %s fetch response consistently', async (provider) => {
+    mockFetch.mockResolvedValueOnce(Response.json({}));
+    await expect(
+      webFetch(
+        { url: 'https://example.com' },
+        { fetch: { provider }, providers: { [provider]: { apiKey: 'fixture' } } },
+        publicLookup,
+      ),
+    ).rejects.toMatchObject({ errorCategory: 'invalid_response' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['tavily', { results: [{ url: 'https://example.org/', raw_content: {} }] }],
+    ['zai', { reader_result: { title: 42, content: 'Pi' } }],
+    ['you', [{ url: 'https://example.org/', markdown: [] }]],
+    ['firecrawl', { success: true, data: { markdown: {} } }],
+    ['perplexity', { output: [{ type: 'fetch_url_results', contents: [null] }] }],
+    ['dashscope', { output_text: 123 }],
+  ] as const)('rejects invalid %s page fields at the public entry point', async (provider, body) => {
+    mockFetch.mockResolvedValueOnce(Response.json(body));
+    await expect(
+      webFetch(
+        { url: 'https://example.org/' },
+        { fetch: { provider }, providers: { [provider]: { apiKey: 'fixture' } } },
+        publicLookup,
+      ),
+    ).rejects.toMatchObject({ errorCategory: 'invalid_response' });
+  });
+
+  it.each([
+    [
+      'tavily',
+      { failed_results: [{ error: 'quota', code: 'LIMIT', url: 'https://example.org/' }] },
+      'Tavily Extract',
+    ],
+    ['firecrawl', { success: false, error: 'quota', code: 'LIMIT' }, 'Firecrawl Scrape'],
+  ] as const)('keeps the %s application failure code', async (provider, body, source) => {
+    mockFetch.mockResolvedValueOnce(Response.json(body));
+    await expect(
+      webFetch(
+        { url: 'https://example.org/' },
+        { fetch: { provider }, providers: { [provider]: { apiKey: 'fixture' } } },
+        publicLookup,
+      ),
+    ).rejects.toMatchObject({ upstream: { source, code: 'LIMIT', message: 'quota' } });
+  });
+
   it('perplexity: fetches via agent API with fetch_url tool', async () => {
     const settings: WebToolSettings = {
       fetch: { provider: 'perplexity' },
       providers: { perplexity: { apiKey: 'pplx-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         output: [
           {
             type: 'fetch_url_results',
@@ -45,7 +103,7 @@ describe('webFetch - all providers', () => {
           { type: 'message', content: [{ type: 'output_text', text: 'Summarized content' }] },
         ],
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -59,16 +117,15 @@ describe('webFetch - all providers', () => {
       fetch: { provider: 'openrouter' },
       providers: { openrouter: { apiKey: 'or-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         choices: [
           {
             message: { content: 'Fetched page content from OpenRouter' },
           },
         ],
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -82,12 +139,11 @@ describe('webFetch - all providers', () => {
       fetch: { provider: 'anthropic' },
       providers: { anthropic: { apiKey: 'ant-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         content: [{ type: 'text', text: 'Full article content from Anthropic' }],
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -181,16 +237,15 @@ describe('webFetch - all providers', () => {
       fetch: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'fc-key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         success: true,
         data: {
           markdown: '# Firecrawl\n\nScraped content',
           metadata: { title: 'Firecrawl Home', sourceURL: 'https://firecrawl.dev/' },
         },
       }),
-    });
+    );
 
     const result = await webFetch({ url: 'https://firecrawl.dev' }, settings, publicLookup);
 
@@ -228,10 +283,9 @@ describe('webFetch - all providers', () => {
       fetch: { provider: 'firecrawl' },
       providers: { firecrawl: { apiKey: 'key' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ success: true, data: { markdown: 'private' } }),
-    });
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ success: true, data: { markdown: 'private' } }),
+    );
 
     await expect(
       webFetch({ url: 'http://169.254.169.254/latest/meta-data' }, settings, publicLookup),
@@ -244,10 +298,7 @@ describe('webFetch - all providers', () => {
       fetch: { provider: 'openrouter' },
       providers: { openrouter: { apiKey: 'key', baseUrl: 'https://my-proxy.com/v1' } },
     };
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: 'ok' } }] }),
-    });
+    mockFetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
 
     await webFetch({ url: 'https://example.com' }, settings, publicLookup);
 
@@ -255,14 +306,22 @@ describe('webFetch - all providers', () => {
     expect(url).toBe('https://my-proxy.com/v1/chat/completions');
   });
 
-  it('unsupported fetch provider (kimi) throws error', async () => {
+  it('fetches Markdown from Kimi in a single request', async () => {
     const settings: WebToolSettings = {
       fetch: { provider: 'kimi' },
       providers: { kimi: { apiKey: 'key' } },
     };
-
-    await expect(webFetch({ url: 'https://example.com' }, settings, publicLookup)).rejects.toThrow(
-      'does not support web_fetch',
+    const url = 'https://example.com/';
+    mockFetch.mockResolvedValueOnce(Response.json({ url, title: 'Title', markdown: '# Page' }));
+    await expect(webFetch({ url }, settings, publicLookup)).resolves.toEqual({
+      url,
+      title: 'Title',
+      content: '# Page',
+    });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://api.moonshot.cn/v1/tools/fetch',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ url }) }),
     );
   });
 });

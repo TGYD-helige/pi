@@ -12,6 +12,7 @@ import type {
 import { type TSchema, Type } from 'typebox';
 import {
   loadWebToolSettings,
+  providerDefaults,
   resolveImageSearchProvider,
   resolveProvider,
   resolveSearchProvider,
@@ -108,7 +109,7 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
     const hasSearch =
       !('error' in searchResolved) &&
       (Boolean(searchResolved.apiKey) ||
-        ((searchResolved.id === 'parallel' || searchResolved.id === 'keenable') &&
+        (providerDefaults[searchResolved.id].keyless &&
           settings.search?.provider === searchResolved.id));
     const hasFetch = Boolean(settings.fetch?.provider) || Boolean(settings.fetch?.summary);
 
@@ -160,23 +161,44 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
         name: 'web_search',
         outputSchema: searchOutputSchema,
         label: 'WebSearch',
-        promptSnippet: 'Search the web for current information and source URLs.',
+        promptSnippet: 'Search the web for current information and filter source URLs by hostname.',
         promptGuidelines: [
-          'Use web_search for current information; cite relevant source URLs in the answer.',
+          'Use web_search for current information and cite relevant source URLs.',
+          'For domain-restricted web_search requests, verify claims against the returned sources. Provider-generated answers can use other sites.',
         ],
         description: [
           '- Searches the web and returns results to inform responses',
           '- Provides up-to-date information for current events and recent data',
           '- Returns search results with titles, URLs, and content snippets, or a synthesized answer',
-          '- Use this tool for accessing information beyond your knowledge cutoff',
+          '- Domain filters apply to source URLs by hostname, including subdomains. Exclusions win. They do not constrain generated answers.',
+          ...(searchResolved.id === 'kimi'
+            ? [
+                {
+                  basic:
+                    '- Kimi Basic returns snippets and links. Domain filters run locally. It ignores topic and timeRange.',
+                  pro: '- Kimi Pro returns relevant passages and links. It supports timeRange and up to five upstream site filters. It ignores topic.',
+                  formula: '- Kimi Formula returns an answer without a filterable source list.',
+                }[searchResolved.searchMode ?? 'basic'],
+              ]
+            : []),
           ...(searchResolved.id === 'deepseek'
             ? [
                 '- DeepSeek queries, including domain and date filters, must fit within 128 Unicode characters. Returns sources without a synthesized answer; topic is ignored.',
               ]
             : []),
+          ...(searchResolved.id === 'tinyfish'
+            ? [
+                '- TinyFish returns one page of results, cut to maxResults. Queries must fit within 2000 characters; includeDomains and excludeDomains take hostnames only.',
+              ]
+            : []),
+          ...(searchResolved.id === 'searchapi'
+            ? [
+                '- SearchApi returns one page of Google results (at most 10), cut to maxResults, and ignores topic. includeDomains and excludeDomains take hostnames only. Some URLs are google.com/goto redirects that may not open the source page; their title ends with the source site, when known.',
+              ]
+            : []),
           ...(searchResolved.id === 'cloudflare'
             ? [
-                '- Cloudflare returns at most 10 results and ignores topic, timeRange, includeDomains, and excludeDomains.',
+                '- Cloudflare returns at most 10 results and ignores topic and timeRange. Domain filters run locally.',
               ]
             : []),
           '',
@@ -208,12 +230,12 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           ),
           includeDomains: Type.Optional(
             Type.Array(Type.String(), {
-              description: 'Only include results from these domains.',
+              description: 'Include only these hostnames and their subdomains.',
             }),
           ),
           excludeDomains: Type.Optional(
             Type.Array(Type.String(), {
-              description: 'Exclude results from these domains.',
+              description: 'Exclude these hostnames and their subdomains.',
             }),
           ),
         }),

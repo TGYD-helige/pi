@@ -14,7 +14,9 @@ import { OpenAIProvider } from './openai.js';
 import { OpenRouterProvider } from './openrouter.js';
 import { ParallelProvider } from './parallel.js';
 import { PerplexityProvider } from './perplexity.js';
+import { SearchApiProvider } from './searchapi.js';
 import { TavilyProvider } from './tavily.js';
+import { TinyFishProvider } from './tinyfish.js';
 import { UnsplashProvider } from './unsplash.js';
 import { XaiProvider } from './xai.js';
 import { YouProvider } from './you.js';
@@ -33,10 +35,12 @@ export { BaseProvider, getEnvironmentContext, SEARCH_SYSTEM_PROMPT } from './bas
 
 // ─── Registry ────────────────────────────────────────────────────────────────
 
-const providers: WebProvider[] = [
+export const providers: readonly WebProvider[] = [
   new CloudflareProvider(),
   new ParallelProvider(),
   new KeenableProvider(),
+  new TinyFishProvider(),
+  new SearchApiProvider(),
   new TavilyProvider(),
   new BraveProvider(),
   new FirecrawlProvider(),

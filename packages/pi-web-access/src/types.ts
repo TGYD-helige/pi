@@ -3,6 +3,8 @@ export type BuiltInProviderId =
   | 'cloudflare'
   | 'parallel'
   | 'keenable'
+  | 'tinyfish'
+  | 'searchapi'
   | 'tavily'
   | 'brave'
   | 'firecrawl'
@@ -23,6 +25,8 @@ export type BuiltInProviderId =
 // ─── Settings ────────────────────────────────────────────────────────────────
 
 export interface ProviderConfig {
+  /** Kimi search API. Formula is available for legacy gateways. */
+  searchMode?: 'basic' | 'pro' | 'formula';
   accountId?: string;
   gatewayId?: string;
   searchProvider?: 'ceramic' | 'exa' | 'linkup';
