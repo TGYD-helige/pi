@@ -76,7 +76,10 @@ export function selectSources(
     if (!parsed) continue;
     usable = true;
     if (includeDomains.length || excludeDomains.length) {
-      const host = row.redirectHost ?? normalizeHost(parsed.hostname);
+      // URL.parse already validates and canonicalizes bracketed IPv6 literals.
+      const host =
+        row.redirectHost ??
+        (parsed.hostname.startsWith('[') ? parsed.hostname : normalizeHost(parsed.hostname));
       if (!host || belongsTo(host, excludeDomains)) continue;
       if (includeDomains.length && !belongsTo(host, includeDomains)) continue;
     }

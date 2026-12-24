@@ -81,8 +81,7 @@ export class KimiProvider extends BaseProvider {
   ): Promise<SearchPage> {
     const messages: KimiMessage[] = searchMessages(params.query);
 
-    const deadline =
-      Date.now() + Math.min(provider.timeoutMs ?? MAX_TOTAL_ELAPSED_MS, MAX_TOTAL_ELAPSED_MS);
+    const deadline = Date.now() + MAX_TOTAL_ELAPSED_MS;
     const tools = await this.loadTools(provider, deadline, signal);
     let totalToolCalls = 0;
     let accumulatedOutputBytes = 0;

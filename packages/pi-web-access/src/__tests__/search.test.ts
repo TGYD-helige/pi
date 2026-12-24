@@ -243,21 +243,32 @@ describe('search', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('does not restart a configured Kimi timeout after loading Formula tools', async () => {
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
-    mockFetch
-      .mockImplementationOnce(async () => {
-        clock.mockReturnValue(1051);
-        return okJson({ tools: KIMI_FORMULA_TOOLS });
-      })
-      .mockResolvedValueOnce(kimiAnswer('late'));
+  it('applies the configured Kimi timeout per request through the final answer', async () => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const responses = [
+      okJson({ tools: KIMI_FORMULA_TOOLS }),
+      kimiToolCalls([
+        { id: 'call_1', type: 'function', function: { name: 'web_search', arguments: '{}' } },
+      ]),
+      okJson({ status: 'succeeded', context: { encrypted_output: 'result' } }),
+      kimiAnswer('Kimi answer'),
+    ];
+    mockFetch.mockImplementation(async () => {
+      now += 20_000;
+      return responses.shift();
+    });
     await expect(
       search(
         { query: 'Pi' },
-        { timeoutMs: 50, search: { provider: 'kimi' }, providers: { kimi: { apiKey: 'fixture' } } },
+        {
+          timeoutMs: 60_000,
+          search: { provider: 'kimi' },
+          providers: { kimi: { apiKey: 'fixture' } },
+        },
       ),
-    ).rejects.toMatchObject({ name: 'TimeoutError' });
-    expect(mockFetch).toHaveBeenCalledOnce();
+    ).resolves.toMatchObject({ answer: 'Kimi answer' });
+    expect(mockFetch).toHaveBeenCalledTimes(4);
   });
 
   it('stops before another request after the total elapsed-time budget', async () => {

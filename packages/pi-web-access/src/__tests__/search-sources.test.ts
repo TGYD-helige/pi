@@ -86,6 +86,7 @@ describe.each(Object.keys(fixtures) as SingleSearch[])('%s search sources', (pro
 
   it('selects usable links by direct host before limiting and keeps provider fields', async () => {
     const urls = [
+      'https://[2001:db8::1]/',
       'https://notexample.org/',
       'https://blog.example.org/news',
       'https://%',
@@ -110,6 +111,13 @@ describe.each(Object.keys(fixtures) as SingleSearch[])('%s search sources', (pro
         answer: 'Answer',
         results: [{ content: 'Text', score: 0.85 }],
       });
+  });
+
+  it('keeps direct IPv6 links when excluding an unrelated domain', async () => {
+    const url = 'https://[2001:db8::1]/';
+    vi.stubGlobal('fetch', async () => Response.json(fixtures[provider]([url])));
+    const result = await search({ query: 'pi', excludeDomains: ['example.org'] }, settings);
+    expect(result.results.map((item) => item.url)).toEqual([url]);
   });
 
   it('does not spend the result limit on a URL too large to return', async () => {

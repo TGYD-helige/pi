@@ -212,7 +212,7 @@ SearchApi (`searchapi`) is opt-in and supports search only (no `web_fetch` or im
 
 Domain filters constrain the source list only. A provider may consult other sites or mention them in a generated answer. Kimi returns an answer without a separate source list. For domain-restricted research, verify the claims against the returned sources.
 
-Provider API requests reject HTTP redirects and limit each successful response to 2 MiB before parsing. HTTP errors retain the status and up to 4 KiB of upstream diagnostics. Set `timeoutMs` to override the provider default. Kimi applies the configured timeout across Formula calls, with a two-minute ceiling. For provider-backed `web_fetch`, destination DNS checks count toward this timeout.
+Provider API requests reject HTTP redirects and limit each successful response to 2 MiB before parsing. HTTP errors retain the status and up to 4 KiB of upstream diagnostics. Set `timeoutMs` to override the provider default. Kimi applies `timeoutMs` to each request (60 seconds by default) and limits the entire search to two minutes. For provider-backed `web_fetch`, destination DNS checks count toward this timeout.
 
 ## Adding a provider
 
