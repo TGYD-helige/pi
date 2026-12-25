@@ -175,14 +175,49 @@ export async function load(
     throw error;
   }
   let revision = project?.revision ?? 0;
+  // Array keys belong to job drafts. The workspace board has a string key.
+  function draftKeys() {
+    return new Promise<string[]>((ok, fail) => {
+      const range = IDBKeyRange.bound([workspace], [workspace, []], false, true);
+      const r = db.transaction('projects').objectStore('projects').getAllKeys(range);
+      r.onsuccess = () =>
+        ok(r.result.flatMap((k) => (Array.isArray(k) && typeof k[1] === 'string' ? [k[1]] : [])));
+      r.onerror = () => fail(r.error);
+    });
+  }
+  async function prepareDelete(target: string) {
+    if (!target || target === job) throw Error('请先切换到其他任务');
+    const draftKey = [workspace, target];
+    const expected = await readRevision(draftKey);
+    if (!expected) throw Error('草稿已被删除，请重新打开任务列表');
+    return () =>
+      new Promise<void>((ok, fail) => {
+        const tx = db.transaction('projects', 'readwrite');
+        const store = tx.objectStore('projects');
+        const r = store.get(draftKey);
+        tx.oncomplete = () => ok();
+        tx.onabort = () => fail(Error('删除失败，请重新打开任务列表'));
+        r.onsuccess = () => {
+          if (r.result?.revision !== expected) {
+            fail(Error('草稿已变化，请重新确认删除'));
+            tx.abort();
+            return;
+          }
+          store.delete(draftKey);
+        };
+      });
+  }
+  function readRevision(target: IDBValidKey) {
+    return new Promise<number>((ok, fail) => {
+      const r = db.transaction('projects').objectStore('projects').get(target);
+      r.onsuccess = () => ok(r.result?.revision ?? 0);
+      r.onerror = () => fail(r.error);
+    });
+  }
   function snapshotCheck() {
     const expected = revision;
     return async (): Promise<'current' | 'local' | 'external'> => {
-      const stored = await new Promise<number>((ok, fail) => {
-        const r = db.transaction('projects').objectStore('projects').get(key);
-        r.onsuccess = () => ok(r.result?.revision ?? 0);
-        r.onerror = () => fail(r.error);
-      });
+      const stored = await readRevision(key);
       if (stored !== revision) return 'external';
       return revision === expected ? 'current' : 'local';
     };
@@ -202,12 +237,14 @@ export async function load(
     const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
     const shots = data.shots.map((shot) => ({ ...shot, pics: shot.pics.map(encode) }));
     return new Promise<void>((ok, fail) => {
+      // Recreating a deleted job must not reuse the old tab's revision.
+      const nextRevision = job ? Math.max(Date.now(), revision + 1) : revision + 1;
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
         r = store.get(key);
       tx.onabort = () => fail(Error('无法写入本地存储，请检查可用空间'));
       tx.oncomplete = () => {
-        revision++;
+        revision = nextRevision;
         ok();
       };
       r.onsuccess = () => {
@@ -217,12 +254,19 @@ export async function load(
           return;
         }
         try {
-          store.put({ ...data, references, revision: revision + 1, shots, files: assets }, key);
+          store.put({ ...data, references, revision: nextRevision, shots, files: assets }, key);
         } catch {
           tx.abort();
         }
       };
     });
   }
-  return { job, project, save, snapshotCheck, close: () => db.close() };
+  return {
+    job,
+    project,
+    save,
+    snapshotCheck,
+    drafts: { draftKeys, prepareDelete },
+    close: () => db.close(),
+  };
 }

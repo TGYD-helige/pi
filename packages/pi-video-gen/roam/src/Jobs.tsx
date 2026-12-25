@@ -39,12 +39,38 @@ type Job = { key: string; single: boolean; modified: number };
 export function Jobs({
   disabled,
   current,
+  drafts,
   open,
 }: {
   disabled: boolean;
   current: string;
+  drafts: Awaited<ReturnType<typeof load>>["drafts"];
   open: (session: Awaited<ReturnType<typeof load>>) => void;
 }) {
+  const [keys, setKeys] = useState<string[] | null>(null);
+  const [confirmation, confirm] = useState<{
+    key: string;
+    remove: () => Promise<void>;
+  } | null>(null);
+  async function manage(target?: string) {
+    setBusy(true);
+    setStatus("");
+    try {
+      if (!target) setKeys(await drafts.draftKeys());
+      else if (confirmation?.key === target) {
+        await confirmation.remove();
+        setKeys((old) => old?.filter((k) => k !== target) ?? null);
+        confirm(null);
+        setStatus("已删除本地草稿");
+      } else
+        confirm({ key: target, remove: await drafts.prepareDelete(target) });
+    } catch (e) {
+      confirm(null);
+      setStatus((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const pending = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState("");
@@ -57,6 +83,8 @@ export function Jobs({
     dialog.current?.showModal();
     setBusy(true);
     setStatus("正在读取工作目录…");
+    setKeys(null);
+    confirm(null);
     setJobs([]);
     setScope("");
     setPath("");
@@ -133,53 +161,116 @@ export function Jobs({
             <X size={16} />
           </button>
         </div>
-        <p>任务单独保存。切换会丢失未保存的编辑。</p>
-        {current && (
-          <button disabled={busy} onClick={() => select("")}>
-            返回工作区草稿
-          </button>
-        )}
-        {scope && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy && path && jobKey(scope, path) !== current)
-                void select(path);
-            }}
-          >
-            <input
-              aria-label="任务相对目录"
-              placeholder=".video-gen 下的目录，如 single/gen-…"
-              maxLength={512}
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-            />
+        {keys ? (
+          <>
             <button
-              type="submit"
-              disabled={!path || busy || jobKey(scope, path) === current}
+              disabled={busy}
+              onClick={() => {
+                setKeys(null);
+                confirm(null);
+                setStatus("");
+              }}
             >
-              打开
+              ‹ 返回任务列表
             </button>
-          </form>
+            <p>
+              仅删除本机副本，原始视频不受影响。请先切换任务再删除当前草稿。
+            </p>
+            {!keys.length && !status && <p>本工作区暂无任务草稿</p>}
+            {status && <p role="status">{status}</p>}
+            {keys.map((key) => {
+              const [source, name] = JSON.parse(key);
+              const [machine, folder] = JSON.parse(source);
+              return (
+                <div className="draftRow" key={key}>
+                  <span>
+                    {name}
+                    <small>
+                      {folder} · {machine.slice(0, 8)}
+                    </small>
+                  </span>
+                  {key === current ? (
+                    <small>当前</small>
+                  ) : confirmation?.key === key ? (
+                    <>
+                      <button disabled={busy} onClick={() => confirm(null)}>
+                        取消
+                      </button>
+                      <button
+                        className="deleteDraft"
+                        disabled={busy}
+                        onClick={() => manage(key)}
+                      >
+                        确认删除
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      disabled={busy}
+                      aria-label={`删除本地草稿 ${name}`}
+                      onClick={() => manage(key)}
+                    >
+                      删除
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <p>任务单独保存。切换会丢失未保存的编辑。</p>
+            <button disabled={busy} onClick={() => manage()}>
+              管理本地草稿
+            </button>
+            {current && (
+              <button disabled={busy} onClick={() => select("")}>
+                返回工作区草稿
+              </button>
+            )}
+            {scope && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!busy && path && jobKey(scope, path) !== current)
+                    void select(path);
+                }}
+              >
+                <input
+                  aria-label="任务相对目录"
+                  placeholder=".video-gen 下的目录，如 single/gen-…"
+                  maxLength={512}
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  disabled={!path || busy || jobKey(scope, path) === current}
+                >
+                  打开
+                </button>
+              </form>
+            )}
+            {status && <p role="status">{status}</p>}
+            {jobs.map((j) => (
+              <button
+                key={j.key}
+                disabled={busy || current === jobKey(scope, j.key)}
+                onClick={() => select(j.key)}
+              >
+                <span title={j.key}>{j.key.split("/").at(-1)}</span>
+                <small>
+                  {current === jobKey(scope, j.key)
+                    ? "当前"
+                    : j.single
+                      ? "单镜"
+                      : "分镜"}{" "}
+                  · {new Date(j.modified).toLocaleDateString()}
+                </small>
+              </button>
+            ))}
+          </>
         )}
-        {status && <p role="status">{status}</p>}
-        {jobs.map((j) => (
-          <button
-            key={j.key}
-            disabled={busy || current === jobKey(scope, j.key)}
-            onClick={() => select(j.key)}
-          >
-            <span title={j.key}>{j.key.split("/").at(-1)}</span>
-            <small>
-              {current === jobKey(scope, j.key)
-                ? "当前"
-                : j.single
-                  ? "单镜"
-                  : "分镜"}{" "}
-              · {new Date(j.modified).toLocaleDateString()}
-            </small>
-          </button>
-        ))}
       </dialog>
     </>
   );

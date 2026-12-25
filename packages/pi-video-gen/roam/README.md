@@ -34,6 +34,10 @@ In the pane, **引用到对话** becomes available after the active engine has r
 
 In a Coding session or project with a working folder, choose **任务** (folder icon) in the preview pane or Studio. Select a completed `video_generate` job for one shot or a `video_render` job for the ordered shots from `render-input.json`. Studio reads the saved MP4s through Roam Files on the active machine. It uses the existing four-second preview slots with muted audio. Opening a job leaves its inputs and recovery records untouched.
 
+On first import, Studio verifies each recorded batch shot SHA-256 digest against the downloaded clip. Use localhost or HTTPS for this check. Single clips and older generated shots without a recorded digest still undergo size and decode checks. A saved draft reopens its own copy even if the source later changes.
+
+Choose **任务 → 管理本地草稿** to delete an obsolete job draft in this workspace, including copies whose source folder has moved. Switch away from the active job first. Confirming deletion removes only that local copy. To reimport a repaired source, delete its old draft and open the job again.
+
 Save before switching. Each workspace, machine, folder and job has its own local draft. Reopening a listed job restores the saved copy. Choose **返回工作区草稿** to return to the original board.
 
 Discovery checks up to 40 candidate folders each in `.video-gen/` and `.video-gen/single/` from the first Roam Files page, prioritizing recently modified directories. For nested or unlisted jobs, enter the exact directory relative to `.video-gen`, such as `campaign/demo` or `single/gen-123` (up to 12 components and 512 characters). Custom output directories still require manual import. Job metadata files are limited to 1 MiB each. A board supports 1–12 shots, up to 64 MiB per clip and 256 MiB in total.

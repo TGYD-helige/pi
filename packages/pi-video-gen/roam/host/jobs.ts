@@ -16,6 +16,7 @@ async function directory(api: Access, folder: string, name: string, ctx: Context
   if (e?.kind !== 'directory') throw Error('找不到任务目录');
   return e.path;
 }
+export class ShotIntegrityError extends Error {}
 class SkipJob extends Error {}
 async function json(api: Access, folder: string, name: string, ctx: Context) {
   const e = await child(api, folder, name, ctx);
@@ -90,7 +91,7 @@ export async function readJob(api: Access, folder: string, key: string, ctx: Con
   let dir = await directory(api, folder, '.video-gen', ctx);
   for (const part of parts) dir = await directory(api, dir, part, ctx);
   const { states, single } = await inspect(api, dir, key, ctx);
-  if (single) return { dir, shots: [name], single };
+  if (single) return { dir, shots: [name], single, hashes: undefined };
   const { value } = await json(api, dir, 'render-input.json', ctx);
   const shots: string[] = Array.isArray(value?.shots)
     ? value.shots.map((s: { id: string }) => s.id)
@@ -102,10 +103,19 @@ export async function readJob(api: Access, folder: string, key: string, ctx: Con
     shots.some((s) => typeof s !== 'string' || !id.test(s) || states?.[s]?.state !== 'done')
   )
     throw Error('仅支持包含 1–12 个完整镜头的任务');
-  return { dir, shots, single };
+  for (const shot of shots) {
+    if (states[shot].source === 'local' && states[shot].videoHash === undefined)
+      throw new ShotIntegrityError(`镜头 ${shot} 缺少本地视频校验记录，请检查任务文件。`);
+  }
+  return {
+    dir,
+    shots,
+    single,
+    hashes: new Map<string, unknown>(shots.map((s) => [s, states[s].videoHash])),
+  };
 }
 export async function clips(api: Access, folder: string, key: string, ctx: Context) {
-  const { dir, shots, single } = await readJob(api, folder, key, ctx);
+  const { dir, shots, single, hashes } = await readJob(api, folder, key, ctx);
   const base = single ? dir : await directory(api, dir, 'shots', ctx);
   let total = 0;
   const result: File[] = [];
@@ -132,6 +142,17 @@ export async function clips(api: Access, folder: string, key: string, ctx: Conte
       await reader.cancel();
     }
     if (offset !== bytes.length) throw Error('镜头文件已变化');
+    const expected = hashes?.get(shot);
+    if (expected !== undefined) {
+      if (!crypto.subtle) throw new ShotIntegrityError('校验镜头需要 HTTPS 或本机连接');
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      ctx.abortSignal?.throwIfAborted();
+      const actual = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      if (actual !== expected)
+        throw new ShotIntegrityError(`镜头 ${shot} 与渲染记录不符，请恢复原始视频后重试。`);
+    }
     result.push(new File([bytes], shot, { type: 'video/mp4' }));
   }
   return result;

@@ -31,7 +31,7 @@ import {
   useNearestDefaults,
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { clips, listJobs } from "./jobs.ts";
+import { clips, listJobs, ShotIntegrityError } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
 import { Editor, studio } from "./plugin.ts";
 const messages = studio.messages({
@@ -252,9 +252,12 @@ function EditorFrame({
               };
         signal.throwIfAborted();
         port.postMessage({ data });
-      } catch {
+      } catch (error) {
         port.postMessage({
-          error: "无法读取任务，请检查文件权限、镜头数量和素材大小",
+          error:
+            error instanceof ShotIntegrityError
+              ? error.message
+              : "无法读取任务，请检查文件权限、镜头数量和素材大小",
         });
       } finally {
         busy = false;

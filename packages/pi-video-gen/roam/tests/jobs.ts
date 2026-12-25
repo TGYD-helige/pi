@@ -126,3 +126,31 @@ size = 10;
 assert.equal((await clips(files, '/work', 'single/clip', ctx))[0].size, 10);
 const stopped = { abortSignal: AbortSignal.abort() } as never;
 await assert.rejects(listJobs(files, '/work', stopped, listing), { name: 'AbortError' });
+
+for (const path of ['shots', 'shots/x']) entries.set(`${root}/campaign/demo/${path}`, null);
+entries.set(`${root}/campaign/demo/shots/x/video.mp4`, 'clip');
+const expected = '84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882';
+for (const videoHash of ['0'.repeat(64), 'bad', null, expected, undefined]) {
+  entries.set(
+    `${root}/campaign/demo/manifest.json`,
+    JSON.stringify({
+      kind: 'render',
+      jobId: 'demo',
+      state: 'done',
+      shots: { x: { state: 'done', videoHash } },
+    }),
+  );
+  const result = clips(files, '/work', 'campaign/demo', ctx);
+  if (videoHash === expected || videoHash === undefined) assert.equal((await result)[0].name, 'x');
+  else await assert.rejects(result, /镜头 x/);
+}
+entries.set(
+  `${root}/campaign/demo/manifest.json`,
+  JSON.stringify({
+    kind: 'render',
+    jobId: 'demo',
+    state: 'done',
+    shots: { x: { state: 'done', source: 'local' } },
+  }),
+);
+await assert.rejects(clips(files, '/work', 'campaign/demo', ctx), /缺少本地视频校验记录/);

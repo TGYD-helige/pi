@@ -1075,6 +1075,7 @@ function ThemeButton() {
 }
 function App({
   close,
+  drafts,
   job,
   project,
   save,
@@ -1382,6 +1383,7 @@ function App({
         <div className="right">
           {window.parent !== window && (
             <Jobs
+              drafts={drafts}
               current={job}
               disabled={saving || importing !== null || exporting || mix.pending}
               open={openProject}

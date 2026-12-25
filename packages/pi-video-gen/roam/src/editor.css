@@ -221,3 +221,9 @@ header .right .jobs small { display: inline; flex: none; margin-left: 8px; font-
 
 .jobs form { display: flex; gap: 6px; margin: 8px 0; }
 .jobs form input { min-width: 0; flex: 1; font-size: 12px; border: var(--border); border-radius: 6px; padding: 6px; background: var(--field); color: var(--text); }
+
+.jobs .draftRow { border-top: var(--border); padding: 8px 0; }
+.jobs .draftRow span { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+header .right .jobs .draftRow span small { display: block; margin: 3px 0 0; }
+.jobs .draftRow button { flex: none; }
+.jobs .deleteDraft { color: light-dark(#ae2323, #ff9999); }
