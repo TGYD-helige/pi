@@ -28,7 +28,19 @@ Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep i
 
 As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `npm run dev`.
 
-In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
+In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. Job references include the relative task name and label the time as **预览时间** because the four-second preview slots can differ from the source timecode. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
+
+## Open generated shots
+
+In a Coding session or project with a working folder, choose **任务** (folder icon) in the preview pane or Studio. Select a completed `video_generate` job for one shot or a `video_render` job for the ordered shots from `render-input.json`. Studio reads the saved MP4s through Roam Files on the active machine. It uses the existing four-second preview slots with muted audio. Opening a job leaves its inputs and recovery records untouched.
+
+On first import, Studio verifies each recorded batch shot SHA-256 digest against the downloaded clip. Use localhost or HTTPS for this check. Single clips and older generated shots without a recorded digest still undergo size and decode checks. A saved draft reopens its own copy even if the source later changes.
+
+Choose **任务 → 管理本地草稿** to delete an obsolete job draft in this workspace, including copies whose source folder has moved. Switch away from the active job first. Confirming deletion removes the local media and edits. A revision number remains so older windows cannot save or export stale clips. To reimport a repaired source, delete its old draft and open the job again.
+
+Save before switching. Each workspace, machine, folder and job has its own local draft. Reopening a listed job restores the saved copy. Choose **返回工作区草稿** to return to the original board.
+
+Discovery checks up to 40 candidate folders each in `.video-gen/` and `.video-gen/single/` from the first Roam Files page, prioritizing recently modified directories. For nested or unlisted jobs, enter the exact directory relative to `.video-gen`, such as `campaign/demo` or `single/gen-123` (up to 12 components and 512 characters). Custom output directories still require manual import. Job metadata files are limited to 1 MiB each. A board supports 1–12 shots, up to 64 MiB per clip and 256 MiB in total.
 
 ## Workflow
 
@@ -44,6 +56,8 @@ Switching views or closing the pane cancels an unfinished export. If native brow
 Studio exports `bgmVolume: 1` for `media/mix.wav` and loops muted clips to fill their shots. Use the CLI from the same `pi-video-gen` package version, which supports both options. Older CLI builds may attenuate the entire mix or reject short videos. To use a local build without changing installed extensions, build the parent package with `pnpm build` there, then start `pi -ne -e /absolute/path/to/packages/pi-video-gen/dist/index.js` in the extracted folder. This disables other extensions for that process. The FFmpeg timeline recreates the edit, not a pixel-identical capture of the players.
 
 ## Verification
+
+Run `node tests/jobs.ts` for offline manifest and path checks and `node tests/draft-revisions.ts` for concurrent saves and deletion in Chrome. For `node tests/job-pane.ts <local-coding-session-url> <storage-state>`, use a disposable session with a completed two-shot render named `demo` (shot IDs `b`, then `a`) a copy of that render at `campaign/demo`, a completed single named `clip` and a copy named `broken` with matching job ID and an undecodable MP4. The test checks shot order, preview readiness and draft isolation across both views.
 
 After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. The engine-switch test uses FFmpeg with libx264 on PATH to generate a short local video. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
 

@@ -1,3 +1,4 @@
+import { Jobs } from "./Jobs";
 import React, { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -768,10 +769,12 @@ function Sheet() {
 const inPane = location.hash.endsWith("&pane");
 
 function Screening({
+  jobName,
   start,
   auto,
   compact,
 }: {
+  jobName: string;
   start: number;
   auto: boolean;
   compact: boolean;
@@ -968,6 +971,7 @@ function Screening({
                 window.parent.postMessage(
                   {
                     type: "pi-video:quote",
+                    jobName,
                     shot: at + 1,
                     take: shots[at].take + 1,
                     frame: frame + 1,
@@ -1073,10 +1077,15 @@ function ThemeButton() {
   );
 }
 function App({
+  close,
+  drafts,
+  job,
+  jobName,
   project,
   save,
   snapshotCheck,
 }: Awaited<ReturnType<typeof load>>) {
+  useEffect(() => close, [close]);
   const mix = useMix(project?.mix);
   const [compact, setCompact] = useState(inPane),
     [mode, setMode] = useState(inPane ? 2 : 0),
@@ -1376,6 +1385,14 @@ function App({
           </>
         )}
         <div className="right">
+          {window.parent !== window && (
+            <Jobs
+              drafts={drafts}
+              current={job}
+              disabled={saving || importing !== null || exporting || mix.pending}
+              open={openProject}
+            />
+          )}
           <ThemeButton />
           <Btn
             icon={Save}
@@ -1430,15 +1447,23 @@ function App({
         ) : mode === 1 ? (
           <Sheet />
         ) : (
-          <Screening start={start[0]} auto={start[1]} compact={compact} />
+          <Screening
+            jobName={jobName}
+            start={start[0]}
+            auto={start[1]}
+            compact={compact}
+          />
         )}
       </main>
     </Context.Provider>
   );
 }
 const root = createRoot(document.querySelector("#root")!);
+function openProject(session: Awaited<ReturnType<typeof load>>) {
+  root.render(<App key={session.job} {...session} />);
+}
 load()
-  .then((session) => root.render(<App {...session} />))
+  .then(openProject)
   .catch(() =>
     root.render(
       <p role="alert">
