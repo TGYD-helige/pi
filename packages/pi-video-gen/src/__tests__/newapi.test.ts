@@ -214,6 +214,7 @@ describe('newapiAdapter task-framework envelope', () => {
 
   it('maps uppercase framework statuses', async () => {
     const cases: [string, unknown][] = [
+      ['NOT_START', { phase: 'pending' }],
       ['SUBMITTED', { phase: 'pending' }],
       ['QUEUED', { phase: 'pending' }],
       ['IN_PROGRESS', { phase: 'running' }],
