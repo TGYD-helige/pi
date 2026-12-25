@@ -13,6 +13,102 @@ async function editor(p: Page, pane = false) {
   await p.goto(origin + '/editor#qa' + (pane ? '&pane' : ''));
   await p.getByLabel('保存到本机').waitFor();
 }
+async function shotFlow() {
+  const page = await b.newPage({ reducedMotion: 'no-preference' });
+  await editor(page);
+  const flow = page.locator('.shot-flow');
+  const output = page.locator('.react-flow__node[data-id="out"]');
+  await output.hover();
+  assert.equal(await flow.count(), 0);
+  await output.click({ position: { x: 25, y: 50 } });
+  await page.mouse.move(10, 10);
+  // A vertical SVG stroke has zero bounding-box width even when painted.
+  const audio = flow.nth(3).locator('path').first();
+  await audio.waitFor({ state: 'attached' });
+  assert.ok(
+    await audio.evaluate(
+      (p: SVGPathElement) => p.getTotalLength() > 0 && getComputedStyle(p).stroke !== 'none',
+    ),
+  );
+  assert.equal(await flow.count(), 4);
+  await page.locator('.react-flow__node[data-id="1"]').click({ position: { x: 25, y: 50 } });
+  assert.equal(await page.locator('aside').count(), 0);
+  await page.mouse.move(10, 10);
+  await flow.nth(2).waitFor({ state: 'detached' });
+  assert.equal(await flow.count(), 2);
+  const pulse = flow.first().locator('path').first();
+  const offset = () => pulse.evaluate((el) => getComputedStyle(el).strokeDashoffset);
+  const before = await offset();
+  await page.waitForFunction(
+    (v) => getComputedStyle(document.querySelector('.shot-flow path')!).strokeDashoffset !== v,
+    before,
+  );
+  // Drag the last shot below the references so the middle shot blocks its way to the output.
+  await page.getByLabel('画布设置').click();
+  await page.getByLabel('连线', { exact: true }).selectOption({ label: '绕开节点' });
+  const node = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
+  const last = await node('2').boundingBox();
+  const reference = await node('ref').boundingBox();
+  assert.ok(last && reference);
+  await page.mouse.move(last.x + 34, last.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(reference.x + 34, reference.y + reference.height + 26, { steps: 12 });
+  await page.mouse.up();
+  const obstacle = await node('1').boundingBox();
+  const moved = await node('2').boundingBox();
+  assert.ok(obstacle && moved && moved.x + moved.width < obstacle.x);
+  const clear = await page
+    .locator('.react-flow__edge[data-id="2:out"] path')
+    .first()
+    .evaluate((path: SVGPathElement, box) => {
+      const matrix = path.getScreenCTM()!;
+      for (let i = 0; i < path.getTotalLength(); i += 2) {
+        const { x, y } = path.getPointAtLength(i).matrixTransform(matrix);
+        if (x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height) return false;
+      }
+      return true;
+    }, obstacle);
+  assert.ok(clear);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await flow.first().locator('path').first().waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await flow.first().waitFor({ state: 'detached' });
+  await page.close();
+}
+
+async function references() {
+  const page = await b.newPage({ viewport: { width: 484, height: 820 } });
+  await editor(page);
+  const tab = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await tab('分镜');
+  await page.locator('.sources summary').click();
+  await page.getByLabel('导入参考', { exact: true }).setInputFiles('assets/1.jpg');
+  const ref = page.getByRole('checkbox', { name: /角色.*1.jpg/ });
+  await ref.waitFor();
+  assert.ok(await ref.isChecked());
+  await tab('选择镜头 02：穿过浪壁');
+  await page.locator('.sources summary').click();
+  await ref.check();
+  await page.getByLabel('上移', { exact: true }).nth(1).click();
+  await tab('保存到本机');
+  await page.getByText('已保存到本机').waitFor();
+  await page.reload();
+  const asset = page.locator('.react-flow__node').filter({ hasText: '1.jpg' });
+  await asset.click();
+  await page.locator('.shot-flow').nth(1).waitFor();
+  assert.equal(await page.locator('.shot-flow').count(), 2);
+  assert.ok(await asset.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth > 0));
+  await tab('画布小地图');
+  await page.locator('.react-flow__minimap').waitFor();
+  await page.getByLabel('画布设置').click();
+  await page.getByLabel('连线', { exact: true }).click({ trial: true });
+  for (const mode of ['合并', '绕开节点', '隐藏', '默认']) {
+    await page.getByLabel('连线', { exact: true }).selectOption({ label: mode });
+    assert.equal(await page.locator('.shot-flow').count(), mode === '隐藏' ? 0 : 2);
+  }
+  await page.close();
+}
+
 async function importing() {
   const context = await b.newContext();
   const page = await context.newPage();
@@ -28,7 +124,7 @@ async function importing() {
       });
     };
   });
-  await page.locator('aside input[type=file]').setInputFiles('assets/0.jpg');
+  await page.getByLabel('导入候选版本').setInputFiles('assets/0.jpg');
   await page.locator('[data-decoding=yes]').waitFor();
   await page.getByLabel('镜头名称').fill('导入时修改');
   const blocked = await page.getByLabel('保存到本机').isDisabled();
@@ -241,7 +337,7 @@ async function fallback() {
   await p.locator('hyperframes-player').dispatchEvent('error');
   await p.getByRole('alert').waitFor();
   assert.ok(await p.getByLabel('引用到对话').isDisabled(), 'must not quote an unrendered frame');
-  await p.getByRole('button', { name: 'Remotion', exact: true }).click();
+  await p.getByLabel('预览引擎').selectOption('Remotion');
   await p.locator('.stage img.roam-media').first().waitFor();
   assert.ok(
     await p.getByLabel('引用到对话').isEnabled(),
@@ -302,7 +398,7 @@ async function seekGate(engine: 'HyperFrames' | 'Remotion') {
   await editor(p, true);
   await p.locator('.audioClip').nth(1).waitFor();
   if (engine === 'Remotion') {
-    await p.getByRole('button', { name: engine, exact: true }).click();
+    await p.getByLabel('预览引擎').selectOption(engine);
     await p.locator('.stage img.roam-media').first().waitFor();
   }
   await p.getByLabel('引用到对话').waitFor();
@@ -350,6 +446,8 @@ async function seekGate(engine: 'HyperFrames' | 'Remotion') {
 }
 try {
   for (const test of [
+    shotFlow,
+    references,
     importing,
     boundary,
     staleDownload,

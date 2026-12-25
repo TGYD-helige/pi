@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ReactFlow,
+  MiniMap,
   Background,
   Handle,
   Position,
@@ -29,9 +30,10 @@ import {
   Text,
   Film,
   Check,
-  LayoutGrid,
+  Map as MapIcon,
+  Settings2,
+  ChevronDown,
   Network,
-  MonitorPlay,
   Import,
   MousePointer2,
   Hand,
@@ -50,16 +52,18 @@ import {
   MessageSquareQuote,
 } from "lucide-react";
 import { exportTimeline } from "./export";
+import { edgeTypes, links, type WireMode } from "./Wires";
 import Preview from "./Preview";
 import "./style.css";
 
-import type { Node, Edge, OnNodesChange } from "@xyflow/react";
+import type { Node, OnNodesChange } from "@xyflow/react";
 import {
   load,
   url,
   importFile,
   isVideo,
   removeUnused,
+  type Reference,
   type View,
   type Shot,
   type Theme,
@@ -85,51 +89,57 @@ const initial: Shot[] = [
     pics: [6, 3, 5],
     note: "镜头拉远，留在空旷的沙滩，等最后一道浪退去。",
   },
-].map((s, i) => ({ ...s, id: i, pics: s.pics.map(url), take: 0 }));
-const modes = ["画布", "分镜", "审片"],
-  icons = [Network, LayoutGrid, MonitorPlay];
-function layout(count: number): Node[] {
+].map((s, i) => ({
+  ...s,
+  sources: [i === 0 ? "brief" : "ref"],
+  id: i,
+  pics: s.pics.map(url),
+  take: 0,
+}));
+const modes = ["画布", "分镜", "审片"];
+function layout(count: number, references: Reference[]): Node[] {
   return [
     { id: "brief", position: { x: 0, y: 95 } },
     { id: "ref", position: { x: 0, y: 316 } },
     { id: "out", position: { x: 724, y: 44 } },
     { id: "sound", position: { x: 724, y: 426 } },
+    ...references.map(({ id }, i) => ({
+      id,
+      position: { x: 0, y: 550 + i * 200 },
+    })),
     ...Array.from({ length: count }, (_, i) => ({
       id: String(i),
       position: { x: 345, y: i * 216 },
     })),
   ].map((n) => ({ ...n, type: "tile", data: {} }));
 }
-function links(count: number): Edge[] {
-  const edges: Edge[] = [];
-  for (let i = 0; i < count; i++) {
-    const source = i === 0 ? "brief" : "ref";
-    edges.push(
-      {
-        id: source + i,
-        source,
-        target: String(i),
-        style: { stroke: "var(--muted)" },
-      },
-      {
-        id: "output" + i,
-        source: String(i),
-        target: "out",
-        style: { stroke: "var(--muted)" },
-      },
-    );
-  }
-  edges.push({
-    id: "audio",
-    source: "sound",
-    target: "out",
-    targetHandle: "mix",
-    type: "straight",
-    style: { stroke: "#6cd9bc", strokeWidth: 1.5 },
-  });
-  return edges;
+const labels: Record<string, string> = {
+  brief: "创意简报",
+  ref: "色彩参考",
+  out: "合成预览",
+  sound: "声音设计",
+};
+function describeNode(id: string, shots: Shot[], references: Reference[]) {
+  const shot = shots[Number(id)];
+  const ref = references.find((r) => r.id === id);
+  if (ref) return ref.kind + " · " + ref.name;
+  if (!shot) return labels[id];
+  const names = shot.sources?.map(
+    (source) => labels[source] ?? references.find((r) => r.id === source)?.name,
+  );
+  return (
+    `镜头 ${Number(id) + 1} · V${shot.take + 1} · ${shot.title}` +
+    (names?.length ? " · 参考 " + names.join("、") : "")
+  );
 }
 type Editor = {
+  references: Reference[];
+  addReference: (
+    shot: Shot,
+    file: File,
+    kind: Reference["kind"],
+  ) => Promise<void>;
+  removeReference: (id: string) => void;
   importing: number | null;
   addTake: (shot: Shot, file: File) => Promise<void>;
   exporting: boolean;
@@ -141,6 +151,7 @@ type Editor = {
   title: string;
   idx: number | null;
   choose: (i: number | null) => void;
+  editShot: (i: number) => void;
   screen: (i: number, auto?: boolean) => void;
   brief: string;
   setBrief: (v: string) => void;
@@ -185,14 +196,37 @@ function Btn({
   );
 }
 function Tile({ id }: { id: string }) {
-  const { shots, choose, screen, brief, setBrief, engine, mix, title } =
-      useEditor(),
+  const {
+      shots,
+      references,
+      editShot,
+      screen,
+      brief,
+      setBrief,
+      engine,
+      mix,
+      title,
+    } = useEditor(),
     i = Number(id),
     s = shots[i],
     output = id === "out",
     ref = id === "ref",
     text = id === "brief",
     Icon = output ? Clapperboard : ref ? Photo : text ? Text : Film;
+  const asset = references.find((r) => r.id === id);
+  if (asset)
+    return (
+      <div className="tile ref">
+        <label>
+          <Photo />
+          {asset.kind} · {asset.name}
+        </label>
+        <Handle type="source" position={Position.Right} />
+        <section>
+          <Media className="asset" src={asset.src} />
+        </section>
+      </div>
+    );
   if (id === "sound")
     return (
       <>
@@ -257,7 +291,7 @@ function Tile({ id }: { id: string }) {
         <section>
           <div
             className="poster"
-            onDoubleClick={() => (s ? choose(i) : screen(0))}
+            onDoubleClick={() => (s ? editShot(i) : screen(0))}
           >
             <Media src={s ? s.pics[s.take] : shots[0].pics[shots[0].take]} />
             {output && <strong>{title}</strong>}
@@ -273,7 +307,7 @@ function Tile({ id }: { id: string }) {
                 className="versions nodrag"
                 icon={Layers}
                 label={"切换镜头 " + (i + 1) + " 版本"}
-                onClick={() => choose(i)}
+                onClick={() => editShot(i)}
               >
                 {s.pics.length}
               </Btn>
@@ -310,32 +344,76 @@ function Board({
   save: (v: View) => void;
 }) {
   const [hand, set] = useState(false),
-    { fitView, zoomIn, zoomOut } = useReactFlow(),
+    { fitView, zoomIn, zoomOut, setNodes } = useReactFlow(),
     { zoom } = useViewport(),
-    { choose } = useEditor();
-  const edges = React.useMemo(() => links(nodes.length - 4), [nodes.length]);
+    { shots, references, brief, title } = useEditor();
+  useEffect(() => {
+    let timer: number;
+    function resize() {
+      clearTimeout(timer);
+      timer = window.setTimeout(
+        () => void fitView({ padding: 0.12, maxZoom: 1.5 }),
+        120,
+      );
+    }
+    window.addEventListener("resize", resize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", resize);
+    };
+  }, [fitView]);
+  const [map, showMap] = useState(false);
+  const [wire, setWire] = useState<WireMode>("默认");
+  const [trackpad, setTrackpad] = useState(false);
+  const [grid, setGrid] = useState(true);
+  const focus = nodes.find((n) => n.selected)?.id;
+  const edges = React.useMemo(
+    () => links(shots, focus, wire, nodes),
+    [shots, focus, wire, nodes],
+  );
+  useEffect(() => {
+    function clear(e: KeyboardEvent) {
+      if (e.key === "Escape")
+        setNodes((old) => old.map((n) => ({ ...n, selected: false })));
+    }
+    window.addEventListener("keydown", clear);
+    return () => window.removeEventListener("keydown", clear);
+  }, [setNodes]);
   return (
     <>
       <ReactFlow
         nodes={nodes}
         edges={edges}
+        edgeTypes={edgeTypes}
+        elementsSelectable={!hand}
+        multiSelectionKeyCode={null}
+        selectionKeyCode={null}
+        panOnScroll={trackpad}
+        zoomOnScroll={!trackpad}
+        zoomOnDoubleClick={false}
+        edgesFocusable={false}
         onNodesChange={onChange}
         nodeTypes={types}
         fitView={!view || view.width !== innerWidth}
         defaultViewport={view?.width === innerWidth ? view : undefined}
         onMoveEnd={(_, v) => save({ ...v, width: innerWidth })}
         fitViewOptions={{ padding: 0.12, maxZoom: 1.5 }}
-        minZoom={0.2}
+        minZoom={0.06}
         maxZoom={3}
         nodesConnectable={false}
         nodesDraggable={!hand}
         deleteKeyCode={null}
-        onNodeClick={(_, n) => {
-          if (!hand && Number.isInteger(+n.id)) choose(+n.id);
-        }}
-        onPaneClick={() => choose(null)}
       >
-        <Background color="var(--grid)" gap={21} size={1} />
+        {grid && <Background color="var(--grid)" gap={21} size={1} />}
+        {map && (
+          <MiniMap
+            pannable
+            zoomable
+            position="top-right"
+            style={{ width: 148, height: 96 }}
+            nodeColor={(n) => (n.selected ? "#348bff" : "#909aa6")}
+          />
+        )}
       </ReactFlow>
       <div className="tools float">
         <Btn
@@ -357,6 +435,78 @@ function Board({
           onClick={() => fitView({ padding: 0.12, duration: 250 })}
         />
       </div>
+      <div className="canvas-options float">
+        <small>{nodes.length} 节点</small>
+        <Btn
+          icon={MapIcon}
+          label="画布小地图"
+          aria-pressed={map}
+          onClick={() => showMap(!map)}
+        />
+        <details>
+          <summary title="画布设置" aria-label="画布设置">
+            <Settings2 />
+          </summary>
+          <section>
+            <label>
+              连线
+              <select
+                aria-label="连线"
+                value={wire}
+                onChange={(e) => setWire(e.target.value as WireMode)}
+              >
+                {["默认", "合并", "绕开节点", "隐藏"].map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              触摸板平移
+              <input
+                type="checkbox"
+                checked={trackpad}
+                onChange={(e) => setTrackpad(e.target.checked)}
+              />
+            </label>
+            <label>
+              点阵背景
+              <input
+                type="checkbox"
+                checked={grid}
+                onChange={(e) => setGrid(e.target.checked)}
+              />
+            </label>
+          </section>
+        </details>
+      </div>
+      {focus && inPane && (
+        <Btn
+          className="quote-node float"
+          label="引用到对话"
+          icon={MessageSquareQuote}
+          onClick={() => {
+            window.parent.postMessage(
+              {
+                type: "pi-video:node",
+                text: [
+                  describeNode(focus, shots, references),
+                  focus === "brief"
+                    ? brief
+                    : focus === "out"
+                      ? title
+                      : shots[Number(focus)]?.note,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+                  .slice(0, 480),
+              },
+              location.origin,
+            );
+          }}
+        >
+          引用到对话
+        </Btn>
+      )}
       <div className="zoom float">
         <Btn icon={Minus} label="缩小" onClick={() => zoomOut()} />
         {Math.round(zoom * 100)}%
@@ -365,7 +515,80 @@ function Board({
     </>
   );
 }
-function Takes({ i, close }: { i: number; close?: () => void }) {
+function Sources({ shot }: { shot: Shot }) {
+  const { references, addReference, removeReference, patch, shots, importing } =
+    useEditor();
+  const [kind, setKind] = useState<Reference["kind"]>("角色");
+  const sources = shot.sources ?? [];
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <details className="sources">
+      <summary>参考素材 · {sources.length}</summary>
+      {[
+        { id: "brief", name: labels.brief },
+        { id: "ref", name: labels.ref },
+        ...references,
+      ].map((r) => (
+        <div key={r.id} className="row">
+          <label>
+            <input
+              type="checkbox"
+              checked={sources.includes(r.id)}
+              onChange={(e) =>
+                patch(shot.id, {
+                  sources: e.target.checked
+                    ? [...sources, r.id]
+                    : sources.filter((id) => id !== r.id),
+                })
+              }
+            />
+            {"kind" in r ? r.kind + " · " : ""}
+            {r.name}
+          </label>
+          {"kind" in r && !shots.some((s) => s.sources?.includes(r.id)) && (
+            <Btn
+              label={"移除素材 " + r.name}
+              icon={Trash2}
+              onClick={() => removeReference(r.id)}
+            />
+          )}
+        </div>
+      ))}
+      <div className="row">
+        <select
+          aria-label="素材类型"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as Reference["kind"])}
+        >
+          <option>角色</option>
+          <option>场景</option>
+          <option>道具</option>
+        </select>
+        <Btn
+          label="导入参考素材"
+          disabled={importing !== null || references.length >= 24}
+          onClick={() => input.current?.click()}
+        >
+          {references.length >= 24 ? "已达 24 个素材" : "＋ 导入参考"}
+        </Btn>
+        <input
+          ref={input}
+          aria-label="导入参考"
+          hidden
+          type="file"
+          disabled={importing !== null || references.length >= 24}
+          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void addReference(shot, file, kind);
+          }}
+        />
+      </div>
+    </details>
+  );
+}
+function Takes({ i }: { i: number }) {
   const { shots, patch, screen, remove, importing, addTake } = useEditor(),
     s = shots[i],
     busy = importing === s.id,
@@ -374,7 +597,6 @@ function Takes({ i, close }: { i: number; close?: () => void }) {
     <aside>
       <div className="row">
         <b>镜头 {pad(i + 1)}</b>
-        {close && <Btn icon={X} label="关闭" onClick={close} />}
       </div>
       <input
         className="shotName"
@@ -398,6 +620,7 @@ function Takes({ i, close }: { i: number; close?: () => void }) {
       <input
         hidden
         ref={input}
+        aria-label="导入候选版本"
         type="file"
         accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
         onChange={(e) => {
@@ -435,6 +658,7 @@ function Takes({ i, close }: { i: number; close?: () => void }) {
           移除版本
         </Btn>
       </div>
+      <Sources shot={s} />
       运镜笔记
       <textarea
         value={s.note}
@@ -628,7 +852,7 @@ function Screening({
       if (e.altKey || e.metaKey || e.ctrlKey || e.defaultPrevented) return;
       if (
         e.target instanceof HTMLElement &&
-        e.target.matches("textarea, [contenteditable], input:not(.playhead)")
+        e.target.matches("select, textarea, [contenteditable], input:not(.playhead)")
       )
         return;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -652,20 +876,6 @@ function Screening({
   }, []);
   return (
     <div className="review" ref={stage}>
-      <div className="engines">
-        {(["HyperFrames", "Remotion"] as const).map((x) => (
-          <button
-            key={x}
-            className={engine === x ? "active" : ""}
-            onClick={() => {
-              play(false);
-              setEngine(x);
-            }}
-          >
-            {x}
-          </button>
-        ))}
-      </div>
       <div className="stage">
         <div>
           <Preview
@@ -730,6 +940,22 @@ function Screening({
           />
         </div>
         <section className="outputActions">
+          <label className="enginePicker" title={`预览引擎 · ${engine}`}>
+            <span>{engine}</span>
+            <ChevronDown />
+            <Settings2 />
+            <select
+              aria-label="预览引擎"
+              value={engine}
+              onChange={(e) => {
+                play(false);
+                setEngine(e.target.value as Engine);
+              }}
+            >
+              <option>HyperFrames</option>
+              <option>Remotion</option>
+            </select>
+          </label>
           {compact ? (
             <Btn
               icon={MessageSquareQuote}
@@ -852,6 +1078,9 @@ function App({
   const mix = useMix(project?.mix);
   const [compact, setCompact] = useState(inPane),
     [mode, setMode] = useState(inPane ? 2 : 0),
+    [references, setReferences] = useState<Reference[]>(
+      project?.references ?? [],
+    ),
     [shots, setShots] = useState(project?.shots ?? initial),
     [idx, choose] = useState<number | null>(null),
     [engine, setEngine] = useState<Engine>(project?.engine ?? "HyperFrames"),
@@ -863,7 +1092,7 @@ function App({
     [start, cue] = useState<[number, boolean]>([0, false]),
     [view, setView] = useState<View | undefined>(project?.view),
     [nodes, setNodes, onChange] = useNodesState<Node>(
-      layout(shots.length).map((n) => ({
+      layout(shots.length, references).map((n) => ({
         ...n,
         position: project?.positions[n.id] ?? n.position,
       })),
@@ -895,10 +1124,10 @@ function App({
       const checkSnapshot = snapshotCheck();
       const isCurrent = async () => {
         const state = await checkSnapshot();
-        if (state === 'external')
-          throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
-        if (state === 'local')
-          throw Error('导出期间已保存更新版本，请重新导出');
+        if (state === "external")
+          throw Error("其他窗口已保存更新版本，请重新打开视频工作台后再导出");
+        if (state === "local")
+          throw Error("导出期间已保存更新版本，请重新导出");
         return true;
       };
       if (!(await isCurrent())) return;
@@ -913,6 +1142,47 @@ function App({
       operation.current = null;
       setExporting(false);
     }
+  }
+  async function addReference(shot: Shot, file: File, kind: Reference["kind"]) {
+    if (importing !== null || references.length >= 24) return;
+    setImporting(shot.id);
+    try {
+      const src = await importFile(file);
+      const id = crypto.randomUUID();
+      const ref = { id, kind, name: file.name.slice(0, 32), src };
+      setReferences((old) => [...old, ref]);
+      setShots((old) =>
+        old.map((s) =>
+          s.id === shot.id ? { ...s, sources: [...(s.sources ?? []), id] } : s,
+        ),
+      );
+      setNodes((old) => [
+        ...old,
+        {
+          id,
+          type: "tile",
+          data: {},
+          position: {
+            x: 0,
+            y: Math.max(
+              550,
+              ...old
+                .filter((n) => n.position.x < 280)
+                .map((n) => n.position.y + 220),
+            ),
+          },
+        },
+      ]);
+      setView(undefined);
+    } catch (error) {
+      message(error instanceof Error ? error.message : "导入失败");
+    } finally {
+      setImporting(null);
+    }
+  }
+  function removeReference(id: string) {
+    setReferences((old) => old.filter((r) => r.id !== id));
+    setNodes((old) => old.filter((n) => n.id !== id));
   }
   async function addTake(shot: Shot, file: File) {
     if (importing !== null || shot.pics.length >= 12) return;
@@ -937,7 +1207,16 @@ function App({
   useEffect(() => {
     version.current++;
     message("");
-  }, [brief, title, engine, shots, mix.saved, view, JSON.stringify(positions)]);
+  }, [
+    brief,
+    title,
+    engine,
+    shots,
+    references,
+    mix.saved,
+    view,
+    JSON.stringify(positions),
+  ]);
   async function store() {
     if (saving || importing !== null || mix.pending) return;
     setSaving(true);
@@ -948,6 +1227,7 @@ function App({
         title,
         engine,
         shots,
+        references,
         mix: mix.saved,
         view,
         positions,
@@ -983,7 +1263,7 @@ function App({
     const previous = new Map(shots.map((s, i) => [s.id, positions[String(i)]]));
     const bottom = Math.max(-216, ...Array.from(previous.values(), (p) => p.y));
     setNodes(
-      layout(next.length).map((n) => {
+      layout(next.length, references).map((n) => {
         const shot = next[Number(n.id)];
         const position = shot
           ? (previous.get(shot.id) ?? { x: 345, y: bottom + 216 })
@@ -1001,6 +1281,7 @@ function App({
         ...shots,
         {
           id: Date.now(),
+          sources: [],
           title: `新镜头 ${pad(i + 1)}`,
           note: "",
           pics: [url(5)],
@@ -1017,11 +1298,10 @@ function App({
     );
   }
   useEffect(() => {
-    if (importing === null) removeUnused(shots);
-  }, [shots, importing]);
+    if (importing === null) removeUnused(shots, references);
+  }, [shots, references, importing]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !mode) choose(null);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void store();
@@ -1035,12 +1315,19 @@ function App({
       value={{
         importing,
         addTake,
+        references,
+        addReference,
+        removeReference,
         exporting,
         download,
         mix,
         shots,
         idx,
         choose,
+        editShot(i) {
+          setMode(1);
+          choose(i);
+        },
         patch,
         move,
         engine,
@@ -1076,7 +1363,7 @@ function App({
                 <Btn
                   key={m}
                   label={m}
-                  icon={icons[i]}
+                  aria-current={mode === i ? "page" : undefined}
                   className={mode === i ? "active" : ""}
                   onClick={() => go(i)}
                 >
@@ -1137,9 +1424,6 @@ function App({
                 save={setView}
               />
             </ReactFlowProvider>
-            {idx !== null && (
-              <Takes key={shots[idx].id} i={idx} close={() => choose(null)} />
-            )}
           </>
         ) : mode === 1 ? (
           <Sheet />

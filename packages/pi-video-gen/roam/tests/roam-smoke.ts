@@ -34,7 +34,7 @@ try {
   await click('浅色 · 切换深色');
   await click('分镜');
   await click('添加镜头');
-  await editor.locator('aside input[type=file]').setInputFiles(clip);
+  await editor.getByLabel('导入候选版本').setInputFiles(clip);
   await editor.locator('aside video.still').waitFor();
   await editor.getByLabel('上移', { exact: true }).nth(1).click();
   await click('审片');
@@ -55,7 +55,7 @@ try {
   await editor.getByText('对齐播放头').waitFor();
   await editor.locator('code').filter({ hasText: '00:13.' }).waitFor();
   await click('暂停');
-  await click('Remotion');
+  await editor.getByLabel('预览引擎').selectOption('Remotion');
   await click('播放');
   await editor.locator('code').filter({ hasText: '00:14.' }).waitFor();
   await click('暂停');

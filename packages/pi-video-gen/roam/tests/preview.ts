@@ -41,7 +41,7 @@ try {
       return canvas.toDataURL();
     }, color);
     const count = await page.locator('.takes button').count();
-    await page.locator('aside input[type=file]').setInputFiles({
+    await page.getByLabel('导入候选版本').setInputFiles({
       name: 'marker.png',
       mimeType: 'image/png',
       buffer: Buffer.from(png.split(',')[1], 'base64'),
@@ -95,7 +95,7 @@ try {
     assert.deepEqual(pixel, expected);
   }
   for (const engine of ['HyperFrames', 'Remotion']) {
-    await click(engine);
+    await page.getByLabel('预览引擎').selectOption(engine);
     await (engine === 'HyperFrames' ? hyper : stage.locator('img.roam-media').first()).waitFor();
     for (const [index, color] of [
       [255, 0, 0],
@@ -107,7 +107,7 @@ try {
       assert.equal(await stage.getByRole('alert').count(), 0);
     }
   }
-  await click('HyperFrames');
+  await page.getByLabel('预览引擎').selectOption('HyperFrames');
   await click('上一镜');
   await marker([255, 255, 0]);
   await click('播放');
@@ -121,7 +121,7 @@ try {
   await click('重试');
   await hyper.waitFor();
   await marker([0, 0, 255]);
-  await click('Remotion');
+  await page.getByLabel('预览引擎').selectOption('Remotion');
   await page.clock.install();
   // Simulate a player that never acknowledges initialization.
   await page.evaluate(() =>
@@ -134,11 +134,11 @@ try {
       true,
     ),
   );
-  await click('HyperFrames');
+  await page.getByLabel('预览引擎').selectOption('HyperFrames');
   await hyper.waitFor();
   await page.clock.fastForward(11000);
   await page.getByRole('alert').filter({ hasText: '初始化超时' }).waitFor();
-  await click('Remotion');
+  await page.getByLabel('预览引擎').selectOption('Remotion');
   await stage.locator('img.roam-media').first().waitFor();
   await marker([0, 0, 255]);
   await page.clock.fastForward(11000);

@@ -139,9 +139,18 @@ function EditorFrame({
         event.origin !== location.origin ||
         !frame?.contentWindow ||
         event.source !== frame.contentWindow ||
-        event.data?.type !== "pi-video:quote"
+        !["pi-video:quote", "pi-video:node"].includes(event.data?.type)
       )
         return;
+      const draft = drafts.get(draftKey);
+      if (!draft) return;
+      if (event.data.type === "pi-video:node") {
+        const { text } = event.data;
+        if (typeof text !== "string" || !text.trim() || text.length > 480) return;
+        draft.insert(`【画布 · ${text.replace(/[\r\n【】]/g, " ")}】`);
+        draft.focus();
+        return;
+      }
       const { shot, take, frame: number } = event.data;
       if (
         ![shot, take, number].every((n) => Number.isSafeInteger(n) && n >= 1) ||
@@ -150,8 +159,6 @@ function EditorFrame({
         number > 1440
       )
         return;
-      const draft = drafts.get(draftKey);
-      if (!draft) return;
       draft.insert(
         `【视频 · 镜头 ${shot} · V${take} · 第 ${number} 帧 · ${((number - 1) / 30).toFixed(3)}s】`,
       );

@@ -16,6 +16,7 @@ html[data-theme="dark"] {
   --on-lime: #151a0e;
   --shadow: #0003;
   --grid: #363839;
+  --wire: #60676e;
 }
 html[data-theme="light"] {
   color-scheme: light;
@@ -33,6 +34,7 @@ html[data-theme="light"] {
   --on-lime: #fff;
   --shadow: #1a281417;
   --grid: #c2cbc2;
+  --wire: #b7bfc9;
 }
 :root {
   --border: 1px solid var(--line);
@@ -132,7 +134,6 @@ nav,
 .row,
 .transport,
 .transport div,
-.engines,
 footer,
 label,
 .palette {
@@ -140,6 +141,7 @@ label,
   align-items: center;
 }
 header {
+  position: relative;
   height: var(--header-height);
   background: var(--surface);
   border-bottom: var(--border);
@@ -196,21 +198,60 @@ header small {
 }
 nav {
   position: absolute;
+  inset-block: 0;
   left: 50%;
   transform: translateX(-50%);
+  gap: 24px;
+  align-self: stretch;
+  justify-content: center;
 }
-nav,
-.engines {
-  background: var(--field);
-  border: var(--border);
-  padding: 4px;
-  border-radius: 11px;
-  gap: 2px;
+nav button {
+  position: relative;
+  height: 100%;
+  font-size: 14px;
+  font-weight: 450;
+  padding: 0 6px;
+  color: var(--muted);
 }
-nav button,
-.engines button {
-  padding: 8px 18px;
-  font-size: 13px;
+nav button.active,
+nav button:hover {
+  background: transparent;
+  color: var(--text);
+}
+nav button.active {
+  font-weight: 650;
+}
+nav button.active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 24px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.enginePicker {
+  position: relative;
+  padding: 8px;
+  gap: 4px;
+  color: var(--subtle);
+  font-size: 12px;
+  border-radius: 6px;
+}
+.enginePicker:hover { background: var(--hover); }
+.enginePicker:focus-within { outline: 2px solid var(--lime); }
+.enginePicker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.enginePicker svg:last-of-type { display: none; }
+@media (max-width: 960px) {
+  .enginePicker span, .enginePicker svg:first-of-type { display: none; }
+  .enginePicker svg:last-of-type { display: block; }
 }
 .right {
   margin-left: auto;
@@ -275,11 +316,6 @@ aside {
   border-radius: 13px;
   box-shadow: 0 7px 22px var(--shadow);
   overflow: hidden;
-}
-.selected .tile section,
-.tile:hover section {
-  outline: 1.5px solid var(--lime);
-  outline-offset: 2px;
 }
 .react-flow__handle {
   top: 56%;
@@ -461,14 +497,6 @@ aside {
   padding: 22px;
   overflow: auto;
   font-size: 13px;
-}
-main > aside {
-  position: absolute;
-  right: 18px;
-  top: 20px;
-  max-height: calc(100% - 40px);
-  z-index: 6;
-  box-shadow: 0 12px 65px var(--shadow);
 }
 aside b {
   font-size: 16px;
@@ -783,18 +811,15 @@ h2 small {
   .track button {
     height: 52px;
   }
-  main > aside {
-    max-width: calc(100% - 24px);
-    right: 12px;
-  }
 }
 @media (max-width: 580px) {
   :root {
-    --header-height: 118px;
+    --header-height: 98px;
   }
   header {
     flex-wrap: wrap;
-    padding-block: 6px;
+    padding-block: 4px 0;
+    row-gap: 0;
   }
   .projectName {
     flex: 1;
@@ -803,9 +828,11 @@ h2 small {
   nav {
     order: 1;
     flex-basis: 100%;
+    height: 44px;
+    align-self: flex-end;
   }
   nav button {
-    flex: 1;
+    padding-inline: 8px;
   }
   .tools,
   .zoom {
@@ -850,5 +877,116 @@ h2 small {
 @media (prefers-reduced-motion: reduce) {
   button {
     transition: none;
+  }
+}
+
+.shot-flow path {
+  animation: shot-flow 1.71s linear infinite both;
+}
+@keyframes shot-flow {
+  from {
+    stroke-dashoffset: 44;
+  }
+  to {
+    stroke-dashoffset: -146;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shot-flow {
+    display: none;
+  }
+  .shot-flow path {
+    animation: none;
+  }
+}
+.react-flow__node:hover {
+  outline: 1px solid var(--muted);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.react-flow__node.selected {
+  outline: 2px solid #2787ff;
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.asset {
+  width: 100%;
+  height: 138px;
+  object-fit: contain;
+}
+.canvas-options {
+  overflow: visible;
+  right: 14px;
+  bottom: 17px;
+  font-size: 12px;
+}
+.canvas-options small {
+  margin: 0 6px;
+  color: var(--muted);
+}
+.canvas-options summary {
+  list-style: none;
+  display: flex;
+  padding: 9px;
+  cursor: pointer;
+}
+.canvas-options section {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  padding: 12px 16px;
+  background: var(--raised);
+  border: var(--border);
+  border-radius: 12px;
+  width: 190px;
+  box-shadow: 0 5px 22px var(--shadow);
+}
+.canvas-options label {
+  justify-content: space-between;
+  height: 36px;
+}
+.canvas-options button[aria-pressed="true"] {
+  background: var(--hover);
+}
+.canvas-options select,
+.sources select {
+  background: var(--field);
+  border: var(--border);
+  border-radius: 6px;
+  padding: 5px;
+  color: var(--text);
+}
+button.quote-node {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 18px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.sources {
+  margin: 14px 0;
+  border-block: var(--border);
+  padding: 12px 0;
+}
+.sources summary,
+.sources label {
+  cursor: pointer;
+}
+.sources .row {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.sources label {
+  gap: 6px;
+}
+@media (max-width: 580px) {
+  .canvas-options {
+    right: 8px;
+    bottom: 64px;
+  }
+  button.quote-node {
+    bottom: 64px;
+    left: 8px;
+    transform: none;
   }
 }

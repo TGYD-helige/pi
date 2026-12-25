@@ -2,7 +2,9 @@ import type { Viewport, XYPosition } from '@xyflow/react';
 import type { SavedMix } from './Audio';
 export type Engine = 'HyperFrames' | 'Remotion';
 export type Theme = 'light' | 'dark' | 'system';
+export type Reference = { id: string; kind: '角色' | '场景' | '道具'; name: string; src: string };
 export type Shot = {
+  sources?: string[];
   id: number;
   title: string;
   note: string;
@@ -11,6 +13,7 @@ export type Shot = {
 };
 export type View = Viewport & { width: number };
 export type Project = {
+  references?: Reference[];
   revision: number;
   title: string;
   brief: string;
@@ -43,8 +46,9 @@ function addFile(f: Blob) {
   files.set(src, f);
   return src;
 }
-export function removeUnused(shots: Shot[]) {
+export function removeUnused(shots: Shot[], references: Reference[]) {
   const used = new Set(shots.flatMap((s) => s.pics));
+  for (const ref of references) used.add(ref.src);
   for (const key of files.keys())
     if (!used.has(key)) {
       URL.revokeObjectURL(key);
@@ -111,8 +115,12 @@ export async function load() {
   });
   if (project) {
     const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
-    for (const shot of project.shots)
-      shot.pics = shot.pics.map((pic) => urls.get(pic) ?? url(Number(pic)));
+    const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
+    project.shots.forEach((shot, i) => {
+      shot.pics = shot.pics.map(resolve);
+      shot.sources ??= [i === 0 ? 'brief' : 'ref'];
+    });
+    for (const ref of project.references ?? []) ref.src = resolve(ref.src);
   }
   let revision = project?.revision ?? 0;
   function snapshotCheck() {
@@ -129,19 +137,18 @@ export async function load() {
   }
   function save(data: Omit<Project, 'revision' | 'files'>) {
     const assets = new Map<string, Blob>();
-    const shots = data.shots.map((shot) => ({
-      ...shot,
-      pics: shot.pics.map((p) => {
-        const file = files.get(p);
-        if (file) {
-          assets.set(p, file);
-          return p;
-        }
-        const sample = sampleIds.get(p);
-        if (sample === undefined) throw Error('素材已失效，未覆盖原存档。请重新导入素材。');
-        return sample;
-      }),
-    }));
+    function encode(p: string) {
+      const file = files.get(p);
+      if (file) {
+        assets.set(p, file);
+        return p;
+      }
+      const sample = sampleIds.get(p);
+      if (sample === undefined) throw Error('素材已失效，未覆盖原存档。请重新导入素材。');
+      return sample;
+    }
+    const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
+    const shots = data.shots.map((shot) => ({ ...shot, pics: shot.pics.map(encode) }));
     return new Promise<void>((ok, fail) => {
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
@@ -158,7 +165,7 @@ export async function load() {
           return;
         }
         try {
-          store.put({ ...data, revision: revision + 1, shots, files: assets }, key);
+          store.put({ ...data, references, revision: revision + 1, shots, files: assets }, key);
         } catch {
           tx.abort();
         }

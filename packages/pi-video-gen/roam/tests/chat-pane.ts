@@ -13,6 +13,7 @@ const b = await chromium.launch({ channel: 'chrome' });
 try {
   const page = await b.newPage({
     storageState,
+    locale: 'zh-CN',
     viewport: { width: 1500, height: 900 },
   });
   page.setDefaultTimeout(6500);
@@ -40,6 +41,13 @@ try {
   await page.keyboard.insertText('这里的转场再慢一点，保留海浪声。');
   if (screenshot) await page.screenshot({ path: screenshot, quality: 93 });
   await button('展开工作台').click();
+  await button('画布').click();
+  await preview.locator('.react-flow__node[data-id="1"]').click();
+  assert.doesNotMatch(await composer.innerText(), /画布 ·/);
+  await button('引用到对话').click();
+  await composer.filter({ hasText: '画布 · 镜头 2 · V1 · 穿过浪壁 · 参考 色彩参考' }).waitFor();
+  assert.match(await composer.innerText(), /这里的转场再慢一点/);
+  assert.equal(await composer.evaluate((e) => e === document.activeElement), true);
   await preview.getByLabel('片头文字').fill('SIDE');
   await button('返回预览').click();
   await preview.getByText('SIDE', { exact: true }).first().waitFor();
