@@ -263,6 +263,7 @@ export async function load(
   }
   return {
     job,
+    jobName: name,
     project,
     save,
     snapshotCheck,

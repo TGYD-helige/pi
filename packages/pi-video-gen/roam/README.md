@@ -28,7 +28,7 @@ Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep i
 
 As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `npm run dev`.
 
-In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
+In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. Job references include the relative task name and label the time as **预览时间** because the four-second preview slots can differ from the source timecode. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
 
 ## Open generated shots
 

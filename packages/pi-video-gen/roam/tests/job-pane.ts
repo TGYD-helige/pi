@@ -27,11 +27,21 @@ try {
   await pane.getByText('demo', { exact: true }).click();
   await pane.getByText('01 · b', { exact: true }).waitFor();
   await pane.locator('button[aria-label="引用到对话"]:enabled').waitFor();
+  const composer = page.locator('[data-message]');
+  const quote = pane.getByLabel('引用到对话', { exact: true });
+  await quote.click();
+  const first = '任务 demo · 镜头 1 · V1 · 第 1 帧 · 预览时间 0.000s';
+  await composer.filter({ hasText: first }).waitFor();
   await pane.getByLabel('下一镜', { exact: true }).click();
   await pane.getByText('02 · a', { exact: true }).waitFor();
   await pane.getByLabel('打开生成任务').click();
   await pane.getByText('clip', { exact: true }).click();
   await pane.getByText('01 · clip', { exact: true }).waitFor();
+  await quote.click();
+  await composer
+    .filter({ hasText: '任务 single/clip · 镜头 1 · V1 · 第 1 帧 · 预览时间 0.000s' })
+    .waitFor();
+  assert.ok((await composer.innerText()).includes(first));
   await pane.getByLabel('展开工作台').click();
   await pane.getByLabel('片头文字').fill('SavedClip');
   await pane.getByLabel('保存到本机').click();

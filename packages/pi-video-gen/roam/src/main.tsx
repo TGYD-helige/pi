@@ -769,10 +769,12 @@ function Sheet() {
 const inPane = location.hash.endsWith("&pane");
 
 function Screening({
+  jobName,
   start,
   auto,
   compact,
 }: {
+  jobName: string;
   start: number;
   auto: boolean;
   compact: boolean;
@@ -969,6 +971,7 @@ function Screening({
                 window.parent.postMessage(
                   {
                     type: "pi-video:quote",
+                    jobName,
                     shot: at + 1,
                     take: shots[at].take + 1,
                     frame: frame + 1,
@@ -1077,6 +1080,7 @@ function App({
   close,
   drafts,
   job,
+  jobName,
   project,
   save,
   snapshotCheck,
@@ -1443,7 +1447,12 @@ function App({
         ) : mode === 1 ? (
           <Sheet />
         ) : (
-          <Screening start={start[0]} auto={start[1]} compact={compact} />
+          <Screening
+            jobName={jobName}
+            start={start[0]}
+            auto={start[1]}
+            compact={compact}
+          />
         )}
       </main>
     </Context.Provider>

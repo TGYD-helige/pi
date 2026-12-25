@@ -304,16 +304,23 @@ function EditorFrame({
         draft.focus();
         return;
       }
-      const { shot, take, frame: number } = event.data;
+      const { shot, take, frame: number, jobName = "" } = event.data;
       if (
+        typeof jobName !== "string" ||
+        jobName.length > 512 ||
         ![shot, take, number].every((n) => Number.isSafeInteger(n) && n >= 1) ||
         shot > 12 ||
         take > 12 ||
         number > 1440
       )
         return;
+      const name = jobName.replace(/[^\p{L}\p{N}._/-]/gu, "_");
+      const label =
+        name.length > 64 ? name.slice(0, 18) + "…" + name.slice(-45) : name;
+      const task = label ? `任务 ${label} · ` : "";
+      const time = ((number - 1) / 30).toFixed(3);
       draft.insert(
-        `【视频 · 镜头 ${shot} · V${take} · 第 ${number} 帧 · ${((number - 1) / 30).toFixed(3)}s】`,
+        `【视频 · ${task}镜头 ${shot} · V${take} · 第 ${number} 帧 · ${label ? "预览时间 " : ""}${time}s】`,
       );
       draft.focus();
     };
