@@ -213,6 +213,8 @@ export const newapiAdapter: VideoProviderAdapter = {
     };
     // Case-insensitive: flat form uses lowercase, the task framework UPPERCASE.
     switch (rec.status?.toUpperCase()) {
+      // The framework stores every new task as NOT_START until its poller first runs (every 15 s).
+      case 'NOT_START':
       case 'QUEUED':
       case 'SUBMITTED':
         return { phase: 'pending' };
