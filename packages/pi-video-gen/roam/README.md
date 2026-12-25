@@ -36,7 +36,7 @@ In a Coding session or project with a working folder, choose **任务** (folder 
 
 On first import, Studio verifies each recorded batch shot SHA-256 digest against the downloaded clip. Use localhost or HTTPS for this check. Single clips and older generated shots without a recorded digest still undergo size and decode checks. A saved draft reopens its own copy even if the source later changes.
 
-Choose **任务 → 管理本地草稿** to delete an obsolete job draft in this workspace, including copies whose source folder has moved. Switch away from the active job first. Confirming deletion removes only that local copy. To reimport a repaired source, delete its old draft and open the job again.
+Choose **任务 → 管理本地草稿** to delete an obsolete job draft in this workspace, including copies whose source folder has moved. Switch away from the active job first. Confirming deletion removes the local media and edits. A revision number remains so older windows cannot save or export stale clips. To reimport a repaired source, delete its old draft and open the job again.
 
 Save before switching. Each workspace, machine, folder and job has its own local draft. Reopening a listed job restores the saved copy. Choose **返回工作区草稿** to return to the original board.
 
@@ -57,7 +57,7 @@ Studio exports `bgmVolume: 1` for `media/mix.wav` and loops muted clips to fill 
 
 ## Verification
 
-Run `node tests/jobs.ts` for offline manifest and path checks. For `node tests/job-pane.ts <local-coding-session-url> <storage-state>`, use a disposable session with a completed two-shot render named `demo` (shot IDs `b`, then `a`) a copy of that render at `campaign/demo`, a completed single named `clip` and a copy named `broken` with matching job ID and an undecodable MP4. The test checks shot order, preview readiness and draft isolation across both views.
+Run `node tests/jobs.ts` for offline manifest and path checks and `node tests/draft-revisions.ts` for concurrent saves and deletion in Chrome. For `node tests/job-pane.ts <local-coding-session-url> <storage-state>`, use a disposable session with a completed two-shot render named `demo` (shot IDs `b`, then `a`) a copy of that render at `campaign/demo`, a completed single named `clip` and a copy named `broken` with matching job ID and an undecodable MP4. The test checks shot order, preview readiness and draft isolation across both views.
 
 After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. The engine-switch test uses FFmpeg with libx264 on PATH to generate a short local video. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
 

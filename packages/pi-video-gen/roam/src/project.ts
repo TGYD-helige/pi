@@ -117,6 +117,10 @@ export async function load(
 ) {
   const job = jobKey(scope, name);
   const key = job ? [workspace, job] : workspace;
+  // A deleted job keeps only its revision under a separate key. Read either
+  // record in one transaction so a stale editor never sees revision zero again.
+  const deletedKey = [workspace, job, 0];
+  const record = job ? IDBKeyRange.bound(key, deletedKey) : key;
   const db = await new Promise<IDBDatabase>((ok, fail) => {
     const r = indexedDB.open('amaster.video-studio', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('projects');
@@ -124,13 +128,18 @@ export async function load(
     r.onerror = () => fail(r.error);
   });
   let project: Project | undefined;
+  let revision = 0;
   try {
     db.onversionchange = () => db.close();
-    project = await new Promise<Project | undefined>((ok, fail) => {
-      const r = db.transaction('projects').objectStore('projects').get(key);
-      r.onsuccess = () => ok(r.result);
-      r.onerror = () => fail(r.error);
-    });
+    const stored = await new Promise<Project | { deleted: true; revision: number } | undefined>(
+      (ok, fail) => {
+        const r = db.transaction('projects').objectStore('projects').get(record);
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+      },
+    );
+    revision = stored?.revision ?? 0;
+    project = stored && !('deleted' in stored) ? stored : undefined;
     if (!project && job && retrieve) {
       const clips = await retrieve();
       for (const clip of clips) {
@@ -143,7 +152,7 @@ export async function load(
         }
       }
       project = {
-        revision: 0,
+        revision,
         title: name.split('/').at(-1)!.slice(0, 28),
         brief: '',
         engine: 'HyperFrames',
@@ -174,14 +183,17 @@ export async function load(
     db.close();
     throw error;
   }
-  let revision = project?.revision ?? 0;
   // Array keys belong to job drafts. The workspace board has a string key.
   function draftKeys() {
     return new Promise<string[]>((ok, fail) => {
       const range = IDBKeyRange.bound([workspace], [workspace, []], false, true);
       const r = db.transaction('projects').objectStore('projects').getAllKeys(range);
       r.onsuccess = () =>
-        ok(r.result.flatMap((k) => (Array.isArray(k) && typeof k[1] === 'string' ? [k[1]] : [])));
+        ok(
+          r.result.flatMap((k) =>
+            Array.isArray(k) && k.length === 2 && typeof k[1] === 'string' ? [k[1]] : [],
+          ),
+        );
       r.onerror = () => fail(r.error);
     });
   }
@@ -203,11 +215,12 @@ export async function load(
             tx.abort();
             return;
           }
+          store.put({ deleted: true, revision: expected + 1 }, [...draftKey, 0]);
           store.delete(draftKey);
         };
       });
   }
-  function readRevision(target: IDBValidKey) {
+  function readRevision(target: IDBValidKey | IDBKeyRange) {
     return new Promise<number>((ok, fail) => {
       const r = db.transaction('projects').objectStore('projects').get(target);
       r.onsuccess = () => ok(r.result?.revision ?? 0);
@@ -217,7 +230,7 @@ export async function load(
   function snapshotCheck() {
     const expected = revision;
     return async (): Promise<'current' | 'local' | 'external'> => {
-      const stored = await readRevision(key);
+      const stored = await readRevision(record);
       if (stored !== revision) return 'external';
       return revision === expected ? 'current' : 'local';
     };
@@ -237,11 +250,10 @@ export async function load(
     const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
     const shots = data.shots.map((shot) => ({ ...shot, pics: shot.pics.map(encode) }));
     return new Promise<void>((ok, fail) => {
-      // Recreating a deleted job must not reuse the old tab's revision.
-      const nextRevision = job ? Math.max(Date.now(), revision + 1) : revision + 1;
+      let nextRevision: number;
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
-        r = store.get(key);
+        r = store.get(record);
       tx.onabort = () => fail(Error('无法写入本地存储，请检查可用空间'));
       tx.oncomplete = () => {
         revision = nextRevision;
@@ -254,6 +266,8 @@ export async function load(
           return;
         }
         try {
+          nextRevision = (r.result?.revision ?? 0) + 1;
+          if (r.result?.deleted) store.delete(deletedKey);
           store.put({ ...data, references, revision: nextRevision, shots, files: assets }, key);
         } catch {
           tx.abort();
