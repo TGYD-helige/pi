@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BACKGROUND_CONTEXT,
+  sessionOf,
+  until,
+  type WorkspaceId,
   defineFacet,
   Translations,
   withAbortSignal,
@@ -9,6 +12,7 @@ import {
   appView,
   MonitoringIcon,
   useHeld,
+  useHost,
   useMessages,
   type AppProps,
 } from "@earendil-works/pi-roam/v1/web";
@@ -20,6 +24,14 @@ import {
   type ComposerButtonProps,
   type SidePartProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+  useConversationLocation,
+  useNearestDefaults,
+} from "@earendil-works/pi-roam/v1/web/sessions";
+import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import { clips, listJobs } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
 import { Editor, studio } from "./plugin.ts";
 const messages = studio.messages({
@@ -79,21 +91,98 @@ function PreviewButton({ where, insert, focus }: ComposerButtonProps) {
   );
 }
 function Studio({ path }: AppProps) {
-  const workspace = path.at(-1)?.workspace ?? "home";
-  return <EditorFrame key={workspace} workspace={workspace} />;
+  const last = path.at(-1);
+  if (!last) return <EditorFrame workspace={undefined} />;
+  return last.kind === SessionWorkspace.name ? (
+    <SessionFrame key={last.workspace} workspace={last.workspace} />
+  ) : (
+    <ProjectFrame key={last.workspace} workspace={last.workspace} />
+  );
+}
+function ProjectFrame({ workspace }: { workspace: WorkspaceId }) {
+  const defaults = useNearestDefaults(workspace);
+  const loc = defaults.kind === "ready" ? defaults.defaults?.location : null;
+  return (
+    <EditorFrame
+      workspace={workspace}
+      place={loc?.kind === "folder" ? loc.location : null}
+    />
+  );
+}
+function SessionFrame({ workspace }: { workspace: WorkspaceId }) {
+  const loc = useConversationLocation(sessionOf(workspace), undefined);
+  return (
+    <EditorFrame
+      workspace={workspace}
+      place={loc.kind === "ready" ? loc.chosen : null}
+    />
+  );
 }
 function VideoPreview({ session, conversation }: SidePartProps<undefined>) {
   const side = useSessionSide();
   const key = JSON.stringify([side?.area, session, conversation]);
-  return <EditorFrame key={key} workspace={session} draftKey={key} />;
+  const loc = useConversationLocation(session, conversation);
+  return (
+    <EditorFrame
+      key={key}
+      workspace={session}
+      draftKey={key}
+      place={loc.kind === "ready" ? loc.chosen : null}
+    />
+  );
+}
+async function readFolders(
+  host: ReturnType<typeof useHost>,
+  workspace: WorkspaceId,
+  machine: Location["machine"],
+  path: string,
+  ctx: typeof BACKGROUND_CONTEXT,
+) {
+  const listing = await host.get(
+    FolderListing,
+    {
+      workspace,
+      machine,
+      path,
+      folders: true,
+      hidden: false,
+      screen: crypto.randomUUID(),
+    },
+    ctx,
+  );
+  try {
+    const watch = await listing.entries.watch(ctx);
+    try {
+      const state = await until(
+        listing.status,
+        (s) => s.kind !== "reading",
+        ctx,
+      );
+      if (state.kind !== "read") throw Error("Folder unavailable");
+      return watch.value;
+    } finally {
+      await watch.stop();
+    }
+  } finally {
+    listing.release();
+  }
 }
 function EditorFrame({
   workspace,
   draftKey,
+  place,
 }: {
-  workspace: string;
+  workspace: WorkspaceId | undefined;
   draftKey?: string;
+  place?: Location | null;
 }) {
+  const host = useHost();
+  const source = useHeld(
+    Files,
+    workspace && place ? { workspace, machine: place.machine } : undefined,
+    read,
+  );
+  const files = source.kind === "ready" ? source.held.plain : null;
   const held = useHeld(Editor, {}, read);
   const [url, setUrl] = useState("");
   const ref = useRef<HTMLIFrameElement>(null);
@@ -108,7 +197,7 @@ function EditorFrame({
           setUrl(
             value +
               "#" +
-              encodeURIComponent(workspace) +
+              encodeURIComponent(workspace ?? "home") +
               (draftKey ? "&pane" : ""),
           );
       },
@@ -118,6 +207,66 @@ function EditorFrame({
     );
     return () => controller.abort();
   }, [api, workspace, draftKey]);
+  useEffect(() => {
+    const controller = new AbortController();
+    let busy = false;
+    const receive = async (event: MessageEvent) => {
+      if (
+        event.origin !== location.origin ||
+        !ref.current ||
+        event.source !== ref.current.contentWindow ||
+        event.data?.type !== "pi-video:jobs"
+      )
+        return;
+      const port = event.ports[0];
+      if (!port) return;
+      if (!files || !place || !workspace || busy) {
+        port.postMessage({
+          error: busy ? "正在读取任务" : "请在有工作目录的项目或会话中打开",
+        });
+        port.close();
+        return;
+      }
+      busy = true;
+      const cancel = new AbortController();
+      port.onmessage = () => cancel.abort();
+      try {
+        const signal = AbortSignal.any([
+          controller.signal,
+          cancel.signal,
+          AbortSignal.timeout(60000),
+        ]);
+        const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
+        const key = event.data.key;
+        const scope = JSON.stringify([place.machine, place.folder]);
+        if (typeof key === "string" && event.data.scope !== scope)
+          throw Error("Workspace changed");
+        const data =
+          typeof key === "string"
+            ? await clips(files, place.folder, key, ctx)
+            : {
+                scope,
+                ...(await listJobs(files, place.folder, ctx, (path) =>
+                  readFolders(host, workspace, place.machine, path, ctx),
+                )),
+              };
+        signal.throwIfAborted();
+        port.postMessage({ data });
+      } catch {
+        port.postMessage({
+          error: "无法读取任务，请检查文件权限、镜头数量和素材大小",
+        });
+      } finally {
+        busy = false;
+        port.close();
+      }
+    };
+    window.addEventListener("message", receive);
+    return () => {
+      controller.abort();
+      window.removeEventListener("message", receive);
+    };
+  }, [host, workspace, files, place?.folder, place?.machine, url]);
   useEffect(() => {
     const frame = ref.current;
     if (!frame) return;
@@ -146,7 +295,8 @@ function EditorFrame({
       if (!draft) return;
       if (event.data.type === "pi-video:node") {
         const { text } = event.data;
-        if (typeof text !== "string" || !text.trim() || text.length > 480) return;
+        if (typeof text !== "string" || !text.trim() || text.length > 480)
+          return;
         draft.insert(`【画布 · ${text.replace(/[\r\n【】]/g, " ")}】`);
         draft.focus();
         return;

@@ -55,6 +55,27 @@ export function removeUnused(shots: Shot[], references: Reference[]) {
       files.delete(key);
     }
 }
+function checkVideo(src: string, signal?: AbortSignal) {
+  return new Promise<void>((ok, fail) => {
+    const video = document.createElement('video');
+    const timer = setTimeout(() => finish(false), 10000);
+    function finish(pass: boolean) {
+      signal?.removeEventListener('abort', abort);
+      clearTimeout(timer);
+      video.onloadeddata = video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+      if (pass) ok();
+      else fail(Error('浏览器无法解码镜头，请检查视频文件。'));
+    }
+    const abort = () => finish(false);
+    signal?.addEventListener('abort', abort, { once: true });
+    video.muted = true;
+    video.onloadeddata = () => finish(video.videoWidth > 0);
+    video.onerror = () => finish(false);
+    video.src = src;
+  });
+}
 export async function importFile(f: File) {
   if (!['video/mp4', 'video/webm', 'image/png', 'image/jpeg', 'image/webp'].includes(f.type))
     throw Error('请使用 JPG、PNG、WebP、MP4 或 WebM');
@@ -65,23 +86,7 @@ export async function importFile(f: File) {
     throw Error('单个素材限 64 MB，项目画面素材共限 256 MB');
   const src = URL.createObjectURL(f);
   try {
-    if (f.type.startsWith('video/'))
-      await new Promise<void>((ok, fail) => {
-        const video = document.createElement('video');
-        const timer = setTimeout(() => finish(false), 10000);
-        function finish(pass: boolean) {
-          clearTimeout(timer);
-          video.onloadeddata = video.onerror = null;
-          video.removeAttribute('src');
-          video.load();
-          if (pass) ok();
-          else fail();
-        }
-        video.muted = true;
-        video.onloadeddata = () => finish(video.videoWidth > 0);
-        video.onerror = () => finish(false);
-        video.src = src;
-      });
+    if (f.type.startsWith('video/')) await checkVideo(src);
     else {
       const image = new Image();
       const timer = setTimeout(() => image.removeAttribute('src'), 10000);
@@ -100,27 +105,74 @@ export async function importFile(f: File) {
   }
 }
 // The session is itself a Roam workspace. Both views share the original draft key.
-const key = location.hash.slice(1).replace(/&pane$/, '') || 'local';
-export async function load() {
+const workspace = location.hash.slice(1).replace(/&pane$/, '') || 'local';
+export function jobKey(scope: string, name: string) {
+  return name ? JSON.stringify([scope, name]) : '';
+}
+export async function load(
+  name = '',
+  scope = '',
+  retrieve?: () => Promise<File[]>,
+  signal?: AbortSignal,
+) {
+  const job = jobKey(scope, name);
+  const key = job ? [workspace, job] : workspace;
   const db = await new Promise<IDBDatabase>((ok, fail) => {
     const r = indexedDB.open('amaster.video-studio', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('projects');
     r.onsuccess = () => ok(r.result);
     r.onerror = () => fail(r.error);
   });
-  const project = await new Promise<Project | undefined>((ok, fail) => {
-    const r = db.transaction('projects').objectStore('projects').get(key);
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => fail(r.error);
-  });
-  if (project) {
-    const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
-    const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
-    project.shots.forEach((shot, i) => {
-      shot.pics = shot.pics.map(resolve);
-      shot.sources ??= [i === 0 ? 'brief' : 'ref'];
+  let project: Project | undefined;
+  try {
+    db.onversionchange = () => db.close();
+    project = await new Promise<Project | undefined>((ok, fail) => {
+      const r = db.transaction('projects').objectStore('projects').get(key);
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
     });
-    for (const ref of project.references ?? []) ref.src = resolve(ref.src);
+    if (!project && job && retrieve) {
+      const clips = await retrieve();
+      for (const clip of clips) {
+        signal?.throwIfAborted();
+        const url = URL.createObjectURL(clip);
+        try {
+          await checkVideo(url, signal);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      project = {
+        revision: 0,
+        title: name.split('/').at(-1)!.slice(0, 28),
+        brief: '',
+        engine: 'HyperFrames',
+        positions: {},
+        files: new Map(clips.map((f) => [f.name, f])),
+        mix: [0, 1, 2].map(() => ({ name: '', level: 100, muted: true, offset: 0 })),
+        shots: clips.map((file, id) => ({
+          id,
+          title: file.name,
+          note: '',
+          take: 0,
+          pics: [file.name],
+          sources: [],
+        })),
+      };
+    }
+    signal?.throwIfAborted();
+    if (project) {
+      const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
+      const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
+      project.shots.forEach((shot, i) => {
+        shot.pics = shot.pics.map(resolve);
+        shot.sources ??= [i === 0 ? 'brief' : 'ref'];
+      });
+      for (const ref of project.references ?? []) ref.src = resolve(ref.src);
+    }
+  } catch (error) {
+    db.close();
+    throw error;
   }
   let revision = project?.revision ?? 0;
   function snapshotCheck() {
@@ -172,5 +224,5 @@ export async function load() {
       };
     });
   }
-  return { project, save, snapshotCheck };
+  return { job, project, save, snapshotCheck, close: () => db.close() };
 }

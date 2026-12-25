@@ -200,3 +200,24 @@ header .right .paneToggle {
     display: none;
   }
 }
+
+.jobs {
+  width: min(400px, 92vw);
+  max-height: 75vh;
+  padding: 16px;
+  border: var(--border);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 16px 48px var(--shadow);
+}
+.jobs::backdrop { background: #0005; }
+.jobs p, .jobs small { color: var(--muted); font-size: 12px; white-space: normal; }
+header .right .jobs button { font-size: 13px; padding: 9px; }
+.jobs > div, .jobs > button { display: flex; width: 100%; justify-content: space-between; align-items: center; }
+.jobs span { overflow: hidden; text-overflow: ellipsis; }
+header .right .jobs small { display: inline; flex: none; margin-left: 8px; font-weight: 400; }
+.jobs p { font-weight: 400; margin: 6px 0 12px; }
+
+.jobs form { display: flex; gap: 6px; margin: 8px 0; }
+.jobs form input { min-width: 0; flex: 1; font-size: 12px; border: var(--border); border-radius: 6px; padding: 6px; background: var(--field); color: var(--text); }

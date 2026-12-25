@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { clips, listJobs, readJob } from '../host/jobs.ts';
+
+const entries = new Map<string, string | null>([
+  ['/work/.video-gen', null],
+  ['/work/.video-gen/single', null],
+  ['/work/.video-gen/single/clip', null],
+  ['/work/.video-gen/demo', null],
+  ['/work/.video-gen/busy', null],
+  [
+    '/work/.video-gen/busy/manifest.json',
+    JSON.stringify({ kind: 'render', jobId: 'busy', state: 'rendering' }),
+  ],
+  [
+    '/work/.video-gen/single/clip/manifest.json',
+    JSON.stringify({ kind: 'single', jobId: 'clip', state: 'done' }),
+  ],
+  [
+    '/work/.video-gen/demo/manifest.json',
+    JSON.stringify({
+      kind: 'render',
+      jobId: 'demo',
+      state: 'done',
+      shots: { a: { state: 'done' }, b: { state: 'done' } },
+    }),
+  ],
+  [
+    '/work/.video-gen/demo/render-input.json',
+    JSON.stringify({ shots: [{ id: 'b' }, { id: 'a' }] }),
+  ],
+]);
+let size = 10;
+let downloads = 0;
+const files = {
+  async download() {
+    downloads++;
+    return { url: 'data:video/mp4,0123456789' };
+  },
+  async entry({ folder, name }: { folder: string; name: string }) {
+    const path = `${folder}/${name}`;
+    return entries.has(path)
+      ? {
+          kind: 'present',
+          entry: {
+            path,
+            kind: entries.get(path) === null ? 'directory' : 'file',
+            size: name === 'video.mp4' ? size : 10,
+            modified: 1,
+          },
+        }
+      : { kind: 'absent' };
+  },
+  async read({ path }: { path: string }) {
+    return { kind: 'text', text: entries.get(path) };
+  },
+} as never;
+const ctx = { abortSignal: new AbortController().signal } as never;
+const listing = async (folder: string) => ({
+  rows: [...entries.keys()]
+    .filter(
+      (k) =>
+        entries.get(k) === null &&
+        k.startsWith(`${folder}/`) &&
+        !k.slice(folder.length + 1).includes('/'),
+    )
+    .map((k) => ({ name: k.slice(folder.length + 1), kind: 'directory', modified: 1 })),
+  moreAfter: false,
+});
+const { jobs } = await listJobs(files, '/work', ctx, listing);
+assert.deepEqual(jobs.map((j) => j.key).sort(), ['demo', 'single/clip']);
+assert.deepEqual((await readJob(files, '/work', 'demo', ctx)).shots, ['b', 'a']);
+await assert.rejects(readJob(files, '/work', '../escape', ctx));
+entries.set(
+  '/work/.video-gen/demo/render-input.json',
+  JSON.stringify({ shots: [{ id: '../escape' }] }),
+);
+await assert.rejects(readJob(files, '/work', 'demo', ctx));
+const root = '/work/.video-gen';
+for (const key of ['single', 'campaign/demo', 'single/demo']) {
+  entries.set(`${root}/campaign`, null);
+  entries.set(`${root}/${key}`, null);
+  entries.set(
+    `${root}/${key}/manifest.json`,
+    JSON.stringify({
+      kind: 'render',
+      state: 'done',
+      jobId: key.split('/').at(-1),
+      shots: { x: { state: 'done' } },
+    }),
+  );
+  entries.set(`${root}/${key}/render-input.json`, JSON.stringify({ shots: [{ id: 'x' }] }));
+  assert.deepEqual((await readJob(files, '/work', key, ctx)).shots, ['x']);
+}
+for (const invalid of ['../demo', '/demo', 'foo/../demo', 'foo\\demo', 'single//clip'])
+  await assert.rejects(readJob(files, '/work', invalid, ctx));
+
+assert.ok(
+  (await listJobs(files, '/work', ctx, listing)).jobs.some((j) => j.key === 'single' && !j.single),
+);
+for (let i = 0; i < 41; i++) entries.set(`${root}/other${i}`, null);
+assert.equal((await listJobs(files, '/work', ctx, listing)).partial, true);
+
+for (const count of [11, 12, 13]) {
+  const shots = Array.from({ length: count }, (_, i) => ({ id: `s${i}` }));
+  entries.set(`${root}/demo/render-input.json`, JSON.stringify({ shots }));
+  entries.set(
+    `${root}/demo/manifest.json`,
+    JSON.stringify({
+      kind: 'render',
+      jobId: 'demo',
+      state: 'done',
+      shots: Object.fromEntries(shots.map((s) => [s.id, { state: 'done' }])),
+    }),
+  );
+  const result = readJob(files, '/work', 'demo', ctx);
+  if (count > 12) await assert.rejects(result);
+  else assert.equal((await result).shots.length, count);
+}
+entries.set(`${root}/single/clip/video.mp4`, 'clip');
+for (size of [0, 64 * 1024 ** 2 + 1])
+  await assert.rejects(clips(files, '/work', 'single/clip', ctx));
+assert.equal(downloads, 0);
+size = 11;
+await assert.rejects(clips(files, '/work', 'single/clip', ctx), /文件已变化/);
+size = 10;
+assert.equal((await clips(files, '/work', 'single/clip', ctx))[0].size, 10);
+const stopped = { abortSignal: AbortSignal.abort() } as never;
+await assert.rejects(listJobs(files, '/work', stopped, listing), { name: 'AbortError' });

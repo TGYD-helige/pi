@@ -30,6 +30,14 @@ As the owner, use either **Switch app → Video Studio / 视频工作台** (`app
 
 In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
 
+## Open generated shots
+
+In a Coding session or project with a working folder, choose **任务** (folder icon) in the preview pane or Studio. Select a completed `video_generate` job for one shot or a `video_render` job for the ordered shots from `render-input.json`. Studio reads the saved MP4s through Roam Files on the active machine. It uses the existing four-second preview slots with muted audio. Opening a job leaves its inputs and recovery records untouched.
+
+Save before switching. Each workspace, machine, folder and job has its own local draft. Reopening a listed job restores the saved copy. Choose **返回工作区草稿** to return to the original board.
+
+Discovery checks up to 40 candidate folders each in `.video-gen/` and `.video-gen/single/` from the first Roam Files page, prioritizing recently modified directories. For nested or unlisted jobs, enter the exact directory relative to `.video-gen`, such as `campaign/demo` or `single/gen-123` (up to 12 components and 512 characters). Custom output directories still require manual import. Job metadata files are limited to 1 MiB each. A board supports 1–12 shots, up to 64 MiB per clip and 256 MiB in total.
+
 ## Workflow
 
 1. Change the opening text or clear it. Move canvas nodes freely. Click a node to keep its incoming and outgoing links highlighted until you click the background or press Escape. Double-click a shot image or use its versions button to open the shot list. In the expanded Chat pane, **引用到对话** inserts the selected node’s text reference into the current draft. It does not send a message or attach local files. Use the map and settings buttons to navigate, bundle, hide or route links around nodes, toggle the grid or pan with a trackpad. Routing falls back to curves when no clear path is available. To change the sequence, use the shot list to reorder, add or remove shots. There are 1–12 slots of 4 seconds each, with up to 12 takes per shot. New slots start with a sample still.
@@ -44,6 +52,8 @@ Switching views or closing the pane cancels an unfinished export. If native brow
 Studio exports `bgmVolume: 1` for `media/mix.wav` and loops muted clips to fill their shots. Use the CLI from the same `pi-video-gen` package version, which supports both options. Older CLI builds may attenuate the entire mix or reject short videos. To use a local build without changing installed extensions, build the parent package with `pnpm build` there, then start `pi -ne -e /absolute/path/to/packages/pi-video-gen/dist/index.js` in the extracted folder. This disables other extensions for that process. The FFmpeg timeline recreates the edit, not a pixel-identical capture of the players.
 
 ## Verification
+
+Run `node tests/jobs.ts` for offline manifest and path checks. For `node tests/job-pane.ts <local-coding-session-url> <storage-state>`, use a disposable session with a completed two-shot render named `demo` (shot IDs `b`, then `a`) a copy of that render at `campaign/demo`, a completed single named `clip` and a copy named `broken` with matching job ID and an undecodable MP4. The test checks shot order, preview readiness and draft isolation across both views.
 
 After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. The engine-switch test uses FFmpeg with libx264 on PATH to generate a short local video. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
 

@@ -1,3 +1,4 @@
+import { Jobs } from "./Jobs";
 import React, { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -1073,10 +1074,13 @@ function ThemeButton() {
   );
 }
 function App({
+  close,
+  job,
   project,
   save,
   snapshotCheck,
 }: Awaited<ReturnType<typeof load>>) {
+  useEffect(() => close, [close]);
   const mix = useMix(project?.mix);
   const [compact, setCompact] = useState(inPane),
     [mode, setMode] = useState(inPane ? 2 : 0),
@@ -1376,6 +1380,13 @@ function App({
           </>
         )}
         <div className="right">
+          {window.parent !== window && (
+            <Jobs
+              current={job}
+              disabled={saving || importing !== null || exporting || mix.pending}
+              open={openProject}
+            />
+          )}
           <ThemeButton />
           <Btn
             icon={Save}
@@ -1437,8 +1448,11 @@ function App({
   );
 }
 const root = createRoot(document.querySelector("#root")!);
+function openProject(session: Awaited<ReturnType<typeof load>>) {
+  root.render(<App key={session.job} {...session} />);
+}
 load()
-  .then((session) => root.render(<App {...session} />))
+  .then(openProject)
   .catch(() =>
     root.render(
       <p role="alert">
