@@ -1136,7 +1136,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     });
 
     const timelineOptions =
-      'In timeline-input.json, top-level bgmVolume (0-1, default 0.18) requires a bgm path. Set loop only on video segments with sourceAudio.muted: true and trimStartSec zero or omitted. Use loop: true to repeat the clip to fill durationSec.';
+      'In timeline-input.json, top-level bgmVolume (0-1, default 0.18) requires a bgm path. Set loop: true only on video segments with sourceAudio.muted: true and trimStartSec zero or omitted. Use loop: true to repeat the clip to fill durationSec.';
     registerTool({
       name: 'video_compose',
       label: 'Compose Video Clips',

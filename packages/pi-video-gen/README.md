@@ -26,7 +26,7 @@ pi-roam apply
 
 ## Timeline compatibility
 
-In `timeline-input.json`, `bgmVolume` sets the linear gain of `bgm` from 0 to 1. Omit it for the original background level of 0.18. Use 1 for a pre-mixed soundtrack. A video segment can set `loop: true` to repeat its source to `durationSec`; the `loop` field requires `sourceAudio.muted: true` and a zero or omitted `trimStartSec`. Without looping, an overlong trim remains an error. Use a fresh job directory when changing either setting.
+In `timeline-input.json`, `bgmVolume` sets the linear gain of `bgm` from 0 to 1. Omit it for the original background level of 0.18. Use 1 for a pre-mixed soundtrack. A video segment can set `loop: true` to repeat its source to `durationSec`; only `loop: true` requires `sourceAudio.muted: true` and a zero or omitted `trimStartSec`. Setting `loop: false` is equivalent to omitting it. Without looping, an overlong trim remains an error. Use a fresh job directory when changing either setting. If a batch started on a version that ignored `bgmVolume` or `loop: true`, resume it with the original version or reuse its saved clips in a new job directory.
 
 Older versions ignored `bgmVolume` and `loop`. If a saved job already specified `bgmVolume` or `loop: true`, the new renderer can refuse to resume it even with unchanged files. Keep the job directory intact and use the original version to finish or verify it. To apply the new behavior, validate the settings above and render in a new directory.
 

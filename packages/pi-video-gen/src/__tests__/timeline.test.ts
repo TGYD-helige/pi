@@ -53,6 +53,9 @@ describe('parseTimelineSpec', () => {
     const video = { video: 'short.mp4', sourceAudio: { muted: true } };
     const parse = (segment: Record<string, unknown>) =>
       parseTimelineSpec(JSON.stringify({ segments: [{ id: 'v', durationSec: 4, ...segment }] }));
+    expect(parse({ video: 'short.mp4', loop: false, trimStartSec: 1 }).segments[0]).toMatchObject({
+      loop: false,
+    });
     for (const loop of [true, false]) {
       expect(parse({ ...video, loop, trimStartSec: 0 }).segments[0]).toMatchObject({ loop });
     }

@@ -401,15 +401,15 @@ function Playback({
 
 function Session(props: PreviewProps) {
   const [failure, setFailure] = useState("");
-  const { playing, onPlaying, onFallback, shots, time, engine } = props;
+  const { onPlaying, onFallback, shots, time, engine } = props;
   useLayoutEffect(() => onFallback(Boolean(failure)), [failure, onFallback]);
   useLayoutEffect(() => () => onFallback(false), [onFallback]);
   useLayoutEffect(() => {
-    if (failure) props.onReady(false);
-  }, [failure, props.onReady]);
-  useLayoutEffect(() => {
-    if (failure && playing) onPlaying(false);
-  }, [failure, playing, onPlaying]);
+    if (!failure) return;
+    props.onReady(false);
+    // A pending seek masks the parent's play request.
+    onPlaying(false);
+  }, [failure, props.onReady, onPlaying]);
   if (!failure) return <Playback {...props} onFailure={setFailure} />;
   const shot = shots[Math.min(shots.length - 1, Math.floor(time / seconds))];
   const style = { ...fill, objectFit: "contain" } as const;

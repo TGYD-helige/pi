@@ -487,6 +487,35 @@ async function switchVideoEngine() {
   await p.close();
 }
 
+async function failedSeek() {
+  const p = await b.newPage();
+  await editor(p, true);
+  await p.getByLabel('预览引擎').selectOption('Remotion');
+  const quote = p.locator('button[aria-label="引用到对话"]:enabled');
+  await quote.waitFor();
+  await p.evaluate(async () => {
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = () => 0;
+    try {
+      document.querySelector<HTMLButtonElement>('[aria-label="下一帧"]')!.click();
+      await Promise.resolve();
+      document.querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click();
+      await Promise.resolve();
+      document.querySelector('.stage img.roam-media')!.dispatchEvent(new Event('error'));
+    } finally {
+      window.requestAnimationFrame = raf;
+    }
+  });
+  await p.getByRole('alert').waitFor();
+  assert.equal(await p.locator('.playToggle').getAttribute('aria-label'), '播放');
+  const frame = await p.locator('.frameCount').innerText();
+  await p.getByText('重试', { exact: true }).click();
+  await quote.waitFor();
+  assert.equal(await p.locator('.playToggle').getAttribute('aria-label'), '播放');
+  assert.equal(await p.locator('.frameCount').innerText(), frame);
+  await p.close();
+}
+
 async function seekGate(engine: 'HyperFrames' | 'Remotion') {
   const p = await b.newPage();
   await editor(p, true);
@@ -558,6 +587,7 @@ try {
     async function timeout() {
       await muted(true);
     },
+    failedSeek,
     fallback,
     keyboardSelect,
     async function seekHyperFrames() {

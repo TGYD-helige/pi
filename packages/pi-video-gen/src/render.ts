@@ -123,14 +123,14 @@ function sha256hex(content: string | Buffer): string {
 }
 
 function specFingerprint(
-  specRaw: string,
+  input: { spec: string; timelinePlaybackVersion?: number },
   resolved?: ResolvedModel,
   legacyCapabilities?: VideoModelCapabilities,
 ): string {
-  if (!resolved) return sha256hex(JSON.stringify({ spec: specRaw, mode: 'local' }));
+  if (!resolved) return sha256hex(JSON.stringify({ ...input, mode: 'local' }));
   return sha256hex(
     JSON.stringify({
-      spec: specRaw,
+      ...input,
       model: resolved.remoteId,
       provider: resolved.provider.style,
       baseUrl: resolved.provider.baseUrl,
@@ -555,7 +555,15 @@ export async function runRender(opts: {
           'render: assembly escape',
         );
     }
-    const fingerprint = specFingerprint(specRaw, generated.length ? resolved : undefined);
+    // A batch can resume before the child timeline has written its own fingerprint.
+    const timeline = spec.assembly?.type === 'timeline' ? spec.assembly.timeline : undefined;
+    const usesPlaybackOptions =
+      timeline?.bgmVolume !== undefined ||
+      timeline?.segments.some((segment) => segment.loop === true);
+    const input = usesPlaybackOptions
+      ? { spec: specRaw, timelinePlaybackVersion: 1 }
+      : { spec: specRaw };
+    const fingerprint = specFingerprint(input, generated.length ? resolved : undefined);
     let manifest = loadRenderJob(jobDir);
     let projectQc: Pick<RenderRunResult, 'qcFrames' | 'qcReportPath'> | undefined;
 
@@ -567,11 +575,13 @@ export async function runRender(opts: {
         generated.length &&
         resolved &&
         (manifest.specFingerprint ===
-          specFingerprint(specRaw, resolved, resolved.entry.capabilities) ||
-          oldCaps?.some((caps) => savedFingerprint === specFingerprint(specRaw, resolved, caps)));
+          specFingerprint(input, resolved, resolved.entry.capabilities) ||
+          oldCaps?.some((caps) => savedFingerprint === specFingerprint(input, resolved, caps)));
       if (!matchesLegacy) {
         throw new VideoGenError(
-          'render-input.json or the model/provider config changed since this job was created. Revisions require a NEW job directory (rerunning the same path only resumes identical input).',
+          usesPlaybackOptions
+            ? 'Render input, model configuration or timeline playback semantics changed. For jobs predating loop or bgmVolume support, resume with the original version or reuse the saved clips in a NEW job directory.'
+            : 'render-input.json or the model/provider config changed since this job was created. Revisions require a NEW job directory (rerunning the same path only resumes identical input).',
           'render: spec drift',
         );
       }

@@ -113,7 +113,8 @@ try {
   await click('播放');
   await hyper.dispatchEvent('error');
   await page.getByRole('alert').filter({ hasText: '原始素材' }).waitFor();
-  await click('播放');
+  assert.ok(await page.getByRole('button', { name: '播放', exact: true }).isDisabled());
+  await page.keyboard.press('Space');
   await page.getByRole('button', { name: '播放', exact: true }).waitFor();
   await marker([255, 255, 0]);
   await click('下一镜');

@@ -304,12 +304,11 @@ export function parseTimelineSpec(raw: string): TimelineSpec {
     if (
       seg.loop !== undefined &&
       (typeof seg.loop !== 'boolean' ||
-        !hasVideo ||
-        seg.sourceAudio?.muted !== true ||
-        (seg.trimStartSec ?? 0) !== 0)
+        (seg.loop &&
+          (!hasVideo || seg.sourceAudio?.muted !== true || (seg.trimStartSec ?? 0) !== 0)))
     ) {
       throw new VideoGenError(
-        `${where}.loop must be a boolean and requires video, sourceAudio.muted: true and zero or omitted trimStartSec.`,
+        `${where}.loop must be a boolean. Only loop: true requires video, sourceAudio.muted: true and zero or omitted trimStartSec.`,
         'timeline: bad video loop',
       );
     }

@@ -824,6 +824,7 @@ function Screening({
   }
   useSound(mix.tracks, t, playing && running, seconds);
   function togglePlayback() {
+    if (fallback) return;
     if (!playing) {
       unlock();
       if (t >= seconds - 1 / fps) {
@@ -924,6 +925,7 @@ function Screening({
           <Btn
             icon={playing ? Pause : Play}
             className="playToggle"
+            disabled={fallback}
             label={playing ? "暂停" : "播放"}
             onClick={togglePlayback}
           />

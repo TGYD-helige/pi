@@ -473,6 +473,53 @@ describe('runRender', () => {
     expect(calls.submit).toBe(0);
   });
 
+  it.each([
+    'loop',
+    'bgmVolume',
+  ])('rejects a legacy batch before child assembly with %s', async (field) => {
+    writeFileSync(join(cwd, 'saved.mp4'), 'clip');
+    const jobDir = makeJob(cwd, {
+      shots: [{ id: 's1', videoPath: 'saved.mp4' }],
+      assembly: {
+        type: 'timeline',
+        timeline: {
+          ...(field === 'bgmVolume' ? { bgm: 'music.wav', bgmVolume: 1 } : {}),
+          segments: [
+            {
+              id: 'v',
+              shotId: 's1',
+              durationSec: 1,
+              loop: field === 'loop',
+              sourceAudio: { muted: true },
+            },
+          ],
+        },
+      } as never,
+    });
+    const renderSpecPath = join(jobDir, 'render-input.json');
+    const spec = readFileSync(renderSpecPath, 'utf8');
+    saveRenderJob(jobDir, {
+      jobId: 'job-x',
+      kind: 'render',
+      state: 'rendering',
+      specFingerprint: createHash('sha256')
+        .update(JSON.stringify({ spec, mode: 'local' }))
+        .digest('hex'),
+      frameHashes: {},
+      shots: { s1: { state: 'pending' } },
+      updatedAt: new Date().toISOString(),
+    });
+    await expect(
+      runRender({
+        ...baseOpts(cwd, mockAdapter(calls), concatCalls),
+        resolved: undefined,
+        adapter: undefined,
+        renderSpecPath,
+      }),
+    ).rejects.toThrow(/original version/);
+    expect(existsSync(join(jobDir, 'assembly', 'manifest.json'))).toBe(false);
+  });
+
   it('rejects a completed render when timeline child QC is missing', async () => {
     const clip = join(cwd, 'existing.mp4');
     const ffmpegPath = (await resolveFfmpeg()).path;
