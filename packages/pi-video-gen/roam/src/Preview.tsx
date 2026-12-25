@@ -146,7 +146,9 @@ function Playback({
   const remotionStage = useRef<HTMLDivElement>(null);
   const reported = useRef<number | null>(null);
   const playingRef = useRef(playing);
-  playingRef.current = playing;
+  useLayoutEffect(() => {
+    playingRef.current = playing;
+  }, [playing]);
   const [ready, setReady] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const duration = shots.length * seconds;

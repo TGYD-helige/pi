@@ -619,6 +619,10 @@ function Screening({
     window.addEventListener("message", pause);
     return () => window.removeEventListener("message", pause);
   }, []);
+  const keyActions = useRef({ step, togglePlayback });
+  React.useLayoutEffect(() => {
+    keyActions.current = { step, togglePlayback };
+  });
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.altKey || e.metaKey || e.ctrlKey || e.defaultPrevented) return;
@@ -629,7 +633,9 @@ function Screening({
         return;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
-        step((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? fps : 1));
+        keyActions.current.step(
+          (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? fps : 1),
+        );
         return;
       }
       if (
@@ -638,12 +644,12 @@ function Screening({
         !e.repeat
       ) {
         e.preventDefault();
-        togglePlayback();
+        keyActions.current.togglePlayback();
       }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [seconds, playing, t >= seconds - 1 / fps]);
+  }, []);
   return (
     <div className="review" ref={stage}>
       <div className="engines">
@@ -841,7 +847,7 @@ function ThemeButton() {
 function App({
   project,
   save,
-  isCurrent: isCurrentProject,
+  snapshotCheck,
 }: Awaited<ReturnType<typeof load>>) {
   const mix = useMix(project?.mix);
   const [compact, setCompact] = useState(inPane),
@@ -886,9 +892,13 @@ function App({
       message("导出超时，已取消下载。请等待混音任务释放后重试。");
     }, 60000);
     try {
+      const checkSnapshot = snapshotCheck();
       const isCurrent = async () => {
-        if (!(await isCurrentProject()))
+        const state = await checkSnapshot();
+        if (state === 'external')
           throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
+        if (state === 'local')
+          throw Error('导出期间已保存更新版本，请重新导出');
         return true;
       };
       if (!(await isCurrent())) return;

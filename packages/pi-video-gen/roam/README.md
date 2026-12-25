@@ -1,6 +1,17 @@
 # Pi Video Studio for Pi Roam
 
-Build the companion separately from the CLI extension. From this folder with Node 22.18+ and npm:
+## Install from the published package
+
+The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so do not run `npm ci` inside an installed package). From the installed package's `roam` directory:
+
+```sh
+pi-roam plugin check "$PWD/dist"
+pi-roam plugin install "$PWD/dist"
+```
+
+## Build from source
+
+In this repository, build the companion separately from the CLI extension. From `packages/pi-video-gen/roam` with Node 22.18+ and npm:
 
 ```sh
 npm ci --ignore-scripts

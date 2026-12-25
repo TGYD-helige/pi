@@ -1035,17 +1035,23 @@ describe('timeline pipeline (C1–C4)', () => {
       }),
     );
     const result = await runTimeline({ timelineSpecPath, ...baseOpts(cwd) });
-    const frame = join(cwd, 'long-audio.png');
-    execFileSync(
-      ffmpegStaticBin,
-      ['-ss', '1.25', '-i', result.finalVideoPath, '-frames:v', '1', frame],
-      {
-        stdio: 'ignore',
-      },
-    );
-    // The second cycle starts red at 1.0s. A whole-container repeat would hold blue until 3s.
-    const stats = await sharp(frame).stats();
-    expect(stats.channels[0]!.mean).toBeGreaterThan(200);
+    // The second cycle starts red at 1.0s and turns blue at 1.5s.
+    // A whole-container repeat holds blue until 3s; a held first frame stays red at 1.75s.
+    for (const [seconds, expectRed] of [
+      [1.25, true],
+      [1.75, false],
+    ] as const) {
+      const frame = join(cwd, `long-audio-${seconds}.png`);
+      execFileSync(
+        ffmpegStaticBin,
+        ['-ss', String(seconds), '-i', result.finalVideoPath, '-frames:v', '1', frame],
+        { stdio: 'ignore' },
+      );
+      const stats = await sharp(frame).stats();
+      const red = stats.channels[0]!.mean;
+      if (expectRed) expect(red).toBeGreaterThan(200);
+      else expect(red).toBeLessThan(50);
+    }
   }, 15_000);
 
   it('loops a streamed WebM without a duration tag', async (context) => {

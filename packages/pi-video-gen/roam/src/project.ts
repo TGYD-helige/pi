@@ -115,12 +115,17 @@ export async function load() {
       shot.pics = shot.pics.map((pic) => urls.get(pic) ?? url(Number(pic)));
   }
   let revision = project?.revision ?? 0;
-  function isCurrent() {
-    return new Promise<boolean>((ok, fail) => {
-      const r = db.transaction('projects').objectStore('projects').get(key);
-      r.onsuccess = () => ok((r.result?.revision ?? 0) === revision);
-      r.onerror = () => fail(r.error);
-    });
+  function snapshotCheck() {
+    const expected = revision;
+    return async (): Promise<'current' | 'local' | 'external'> => {
+      const stored = await new Promise<number>((ok, fail) => {
+        const r = db.transaction('projects').objectStore('projects').get(key);
+        r.onsuccess = () => ok(r.result?.revision ?? 0);
+        r.onerror = () => fail(r.error);
+      });
+      if (stored !== revision) return 'external';
+      return revision === expected ? 'current' : 'local';
+    };
   }
   function save(data: Omit<Project, 'revision' | 'files'>) {
     const assets = new Map<string, Blob>();
@@ -160,5 +165,5 @@ export async function load() {
       };
     });
   }
-  return { project, save, isCurrent };
+  return { project, save, snapshotCheck };
 }
