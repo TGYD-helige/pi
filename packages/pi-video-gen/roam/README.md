@@ -4,7 +4,7 @@
 
 If you already use Pi CLI, [register its installed package directory with Pi Roam](../README.md#use-one-installation-with-pi-cli-and-pi-roam). This shares one installation and one update path. Choose only one source for `amaster.video-studio`.
 
-The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so do not run `npm ci` inside an installed package). From the installed package's `roam` directory:
+The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so skip dependency installation inside an installed package). From the installed package's `roam` directory:
 
 ```sh
 pi-roam plugin check "$PWD/dist"
@@ -13,20 +13,20 @@ pi-roam plugin install "$PWD/dist"
 
 ## Build from source
 
-In this repository, build the companion separately from the CLI extension. From `packages/pi-video-gen/roam` with Node 22.18+ and npm:
+To build only the companion, use Node 24 or later and pnpm 10.18.3. Run these commands from `packages/pi-video-gen/roam` to skip unrelated workspace dependencies and install scripts:
 
 ```sh
-npm ci --ignore-scripts
-npm run build
+pnpm --filter pi-video-roam-workbench install --frozen-lockfile --ignore-scripts
+pnpm run build
 pi-roam plugin check "$PWD/dist"
 pi-roam plugin install "$PWD/dist"
 ```
 
-The generated `dist/plugin.json` and `dist/package.json` versions are read from the parent `packages/pi-video-gen/package.json`; do not maintain a separate Roam version. The parent package's `prepack` script installs these build dependencies with `npm ci`, builds the companion, and packs only `roam/dist` through `chord.plugins`.
+The generated `dist/plugin.json` and `dist/package.json` versions are read from the parent `packages/pi-video-gen/package.json`; do not maintain a separate Roam version. The parent package's `prepack` script uses the workspace dependencies to build the companion and packs only `roam/dist` through `chord.plugins`.
 
 Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep it in place or copy the complete build to a stable directory first. Check `pi-roam plugin sources` for an old `amaster.video-studio` before installing. Remove only its old source if necessary. For a linked build, rebuild and run `pi-roam apply` to update. The Roam SDK is supplied by the host. The plugin check may warn about the hyphenated legacy name and the absence of a development SDK in the distribution.
 
-As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `npm run dev`.
+As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `pnpm run dev`.
 
 In the pane, **引用到对话** becomes available after the active engine has rendered the requested frame, pauses playback, and inserts a text reference (shot, take, 1-based frame and time) in the current composer without attaching media or sending a prompt. Job references include the relative task name and label the time as **预览时间** because the four-second preview slots can differ from the source timecode. **展开工作台** edits in place without changing the draft. Save before closing the pane or switching apps. Reopen the same session workspace to read the saved version; home has a separate draft. A hidden preview pauses playback. This does not monitor agent tool output or load arbitrary projects automatically.
 
@@ -63,7 +63,7 @@ After building, run `node tests/editor-races.ts` and `node tests/preview.ts` fro
 
 Run `node tests/chat-pane.ts <local-coding-session-url> <storage-state>` against a disposable Chinese Pi Roam session to check the menu and composer entries, right-hand placement, draft insertion, pause on tab switch and saved-project round trip with the standalone app.
 
-`npm run build` checks the TypeScript editor and emits the standalone Roam plugin. Check the host entry with `pi-roam plugin check dist`. For a disposable Pi only, install the build there, supply a fresh owner Playwright storage state from that isolated instance, and run `node tests/roam-smoke.ts <port> <storage-state> <mp4-fixture>` with Chrome installed. The test opens the actual app, exercises the themes and the two playback engines, imports video and audio, reopens the saved project and checks the downloaded archive. Never supply a personal browser profile or commit login state.
+`pnpm run build` checks the TypeScript editor and emits the standalone Roam plugin. Check the host entry with `pi-roam plugin check dist`. For a disposable Pi only, install the build there, supply a fresh owner Playwright storage state from that isolated instance, and run `node tests/roam-smoke.ts <port> <storage-state> <mp4-fixture>` with Chrome installed. The test opens the actual app, exercises the themes and the two playback engines, imports video and audio, reopens the saved project and checks the downloaded archive. Never supply a personal browser profile or commit login state.
 
 Sample photos: Unsplash [0](https://images.unsplash.com/photo-1502680390469-be75c86b636f), [1](https://images.unsplash.com/photo-1455729552865-3658a5d39692), [2](https://images.unsplash.com/photo-1509914398892-963f53e6e2f1), [3](https://images.unsplash.com/photo-1500375592092-40eb2168fd21), [5](https://images.unsplash.com/photo-1518837695005-2083093ee35b), [6](https://images.unsplash.com/photo-1473116763249-2faaef81ccda). Both sample audio tracks are locally synthesized. Check [Remotion licensing](https://www.remotion.dev/docs/license/faq) before distribution.
 
