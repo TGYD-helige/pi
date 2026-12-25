@@ -33,10 +33,22 @@ try {
     const open = () => load('demo', 'scope', async () => []);
     const a = await open(),
       b = await open();
+    const sibling = await load('other', 'scope', async () => []);
+    await sibling.save(board);
+    const check = b.snapshotCheck();
+    const unchanged = await check();
     await b.save(board);
+    const edited = await check();
+    const outdated = await workspace.drafts.prepareDelete(b.job);
+    await b.save({ ...board, title: 'updated' });
+    const rejected = await outdated().then(
+      () => false,
+      (error) => error.message.includes('草稿已变化'),
+    );
     const remove = await workspace.drafts.prepareDelete(b.job);
     await remove();
     const keys = await workspace.drafts.draftKeys();
+    const siblingOnly = keys.length === 1 && keys[0] === sibling.job;
     const snapshot = await a.snapshotCheck()();
     const stale = await a.save(board).then(
       () => true,
@@ -45,10 +57,25 @@ try {
     const fresh = await open();
     await fresh.save({ ...board, title: 'fresh' });
     const restored = await open();
+    // The live draft can mask a leftover deletion marker when reopening.
+    const records = await new Promise<number>((resolve, reject) => {
+      const request = indexedDB.open('amaster.video-studio');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const count = request.result.transaction('projects').objectStore('projects').count();
+        request.result.close();
+        count.onsuccess = () => resolve(count.result);
+        count.onerror = () => reject(count.error);
+      };
+    });
     return {
+      unchanged,
+      edited,
+      rejected,
+      records,
       snapshot,
       stale,
-      keys,
+      siblingOnly,
       revision: saved.project?.revision,
       title: saved.project?.title,
       restored: restored.project?.title,
@@ -58,7 +85,11 @@ try {
   assert.deepEqual(result, {
     snapshot: 'external',
     stale: false,
-    keys: [],
+    siblingOnly: true,
+    unchanged: 'current',
+    edited: 'local',
+    rejected: true,
+    records: 3, // workspace, sibling and recreated draft
     revision: 2,
     title: 'second',
     restored: 'fresh',
