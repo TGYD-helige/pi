@@ -56,6 +56,7 @@ export type TimelineSegment = {
   video?: string | undefined;
   durationSec: number | 'auto';
   trimStartSec?: number | undefined;
+  loop?: boolean | undefined;
   fit?: 'contain' | 'cover' | undefined;
   sourceAudio?: TimelineSourceAudio | undefined;
   motion?: Motion | undefined;
@@ -71,6 +72,7 @@ export type TimelineSpec = {
     | undefined;
   voice?: string | undefined;
   bgm?: string | null | undefined;
+  bgmVolume?: number | undefined;
   subtitles?: TimelineSubtitles | undefined;
   ttsFailureMode?: 'fail' | 'silent-subtitles' | undefined;
   segments: TimelineSegment[];
@@ -299,6 +301,17 @@ export function parseTimelineSpec(raw: string): TimelineSpec {
         'timeline: bad source volume',
       );
     }
+    if (
+      seg.loop !== undefined &&
+      (typeof seg.loop !== 'boolean' ||
+        (seg.loop &&
+          (!hasVideo || seg.sourceAudio?.muted !== true || (seg.trimStartSec ?? 0) !== 0)))
+    ) {
+      throw new VideoGenError(
+        `${where}.loop must be a boolean. Only loop: true requires video, sourceAudio.muted: true and zero or omitted trimStartSec.`,
+        'timeline: bad video loop',
+      );
+    }
     if (hasVideo && seg.durationSec === 'auto') {
       throw new VideoGenError(
         `${where}: video segments require a numeric durationSec.`,
@@ -404,6 +417,15 @@ export function parseTimelineSpec(raw: string): TimelineSpec {
     (typeof spec.bgm !== 'string' || spec.bgm.trim() === '')
   ) {
     throw new VideoGenError('bgm must be a non-empty string path or null.', 'timeline: bad bgm');
+  }
+  if (
+    spec.bgmVolume !== undefined &&
+    (!spec.bgm || !Number.isFinite(spec.bgmVolume) || spec.bgmVolume < 0 || spec.bgmVolume > 1)
+  ) {
+    throw new VideoGenError(
+      'bgmVolume requires a bgm path and must be a number from 0 to 1.',
+      'timeline: bad bgm volume',
+    );
   }
   if (
     spec.ttsFailureMode !== undefined &&

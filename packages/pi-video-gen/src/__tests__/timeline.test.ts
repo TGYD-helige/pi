@@ -12,6 +12,19 @@ describe('parseTimelineSpec', () => {
     expect(spec.segments).toHaveLength(1);
   });
 
+  it('allows a finite bgmVolume from zero to unity only with a BGM path', () => {
+    const parse = (bgmVolume: unknown, bgm?: string | null) =>
+      parseTimelineSpec(JSON.stringify({ ...JSON.parse(valid), bgm, bgmVolume }));
+    for (const volume of [0, 0.25, 1]) {
+      expect(parse(volume, 'mix.wav')).toMatchObject({ bgmVolume: volume });
+    }
+    for (const volume of [-0.01, 1.01, '1', true, null]) {
+      expect(() => parse(volume, 'mix.wav')).toThrow(/bgmVolume/);
+    }
+    expect(() => parse(0)).toThrow(/bgmVolume/);
+    expect(() => parse(1, null)).toThrow(/bgmVolume/);
+  });
+
   it('accepts a trimmed video segment with fit and source-audio controls', () => {
     const spec = parseTimelineSpec(
       JSON.stringify({
@@ -34,6 +47,28 @@ describe('parseTimelineSpec', () => {
       fit: 'cover',
       sourceAudio: { volume: 0.25 },
     });
+  });
+
+  it('restricts loop to explicitly muted video starting at zero', () => {
+    const video = { video: 'short.mp4', sourceAudio: { muted: true } };
+    const parse = (segment: Record<string, unknown>) =>
+      parseTimelineSpec(JSON.stringify({ segments: [{ id: 'v', durationSec: 4, ...segment }] }));
+    expect(parse({ video: 'short.mp4', loop: false, trimStartSec: 1 }).segments[0]).toMatchObject({
+      loop: false,
+    });
+    for (const loop of [true, false]) {
+      expect(parse({ ...video, loop, trimStartSec: 0 }).segments[0]).toMatchObject({ loop });
+    }
+    for (const segment of [
+      { image: 'still.jpg', loop: true },
+      { ...video, loop: 'true' },
+      { ...video, loop: null },
+      { video: 'short.mp4', loop: true },
+      { ...video, loop: true, sourceAudio: { muted: false, volume: 0 } },
+      { ...video, loop: true, trimStartSec: 0.5 },
+    ]) {
+      expect(() => parse(segment)).toThrow(/loop/);
+    }
   });
 
   it('requires exactly one media source and validates video-only options', () => {

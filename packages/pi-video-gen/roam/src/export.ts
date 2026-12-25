@@ -1,0 +1,143 @@
+import { strToU8, Zip, ZipPassThrough } from 'fflate';
+import { connectLimiter, type useMix } from './Audio';
+import { isVideo, type Shot } from './project';
+
+type Tracks = ReturnType<typeof useMix>['tracks'];
+
+// PCM16 stereo, generated locally from the same clips and offsets as the review mix.
+async function mixdown(tracks: Tracks, seconds: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const rate = 48000,
+    ctx = new OfflineAudioContext(2, seconds * rate, rate),
+    limiter = connectLimiter(ctx);
+  for (const { buffer, offset, level, muted, name, blob } of tracks) {
+    if ((!buffer && !name && !blob) || muted || !level || offset >= seconds) continue;
+    if (!buffer) throw Error('请等待音频读取完成，或将不可用的轨道静音。');
+    const source = ctx.createBufferSource(),
+      gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.value = level / 100;
+    source.connect(gain).connect(limiter);
+    source.start(offset);
+  }
+  const result = await ctx.startRendering();
+  signal.throwIfAborted();
+  const size = result.length * 4,
+    bytes = new Uint8Array(44 + size),
+    v = new DataView(bytes.buffer);
+  bytes.set(strToU8('RIFF'));
+  v.setUint32(4, size + 36, true);
+  bytes.set(strToU8('WAVEfmt '), 8);
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  bytes.set(strToU8('data'), 36);
+  v.setUint32(40, size, true);
+  for (let ch = 0; ch < 2; ch++) {
+    const channel = result.getChannelData(ch);
+    for (let i = 0; i < result.length; i++)
+      v.setInt16(
+        44 + i * 4 + ch * 2,
+        Math.round(32767 * Math.max(-1, Math.min(1, channel[i]))),
+        true,
+      );
+  }
+  return bytes;
+}
+export async function exportTimeline(
+  title: string,
+  shots: Shot[],
+  tracks: Tracks,
+  signal: AbortSignal,
+  isCurrent?: () => Promise<boolean>,
+) {
+  signal.throwIfAborted();
+  const checkCurrent = async () => {
+    if (isCurrent && !(await isCurrent()))
+      throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
+  };
+  await checkCurrent();
+  const parts: Blob[] = [];
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    parts.push(new Blob([chunk]));
+  });
+  function entry(path: string) {
+    const file = new ZipPassThrough(path);
+    zip.add(file);
+    return file;
+  }
+  const segments = [];
+  for (const [i, shot] of shots.entries()) {
+    signal.throwIfAborted();
+    const url = shot.pics[shot.take],
+      video = isVideo(url),
+      id = `shot-${i + 1}`;
+    const response = await fetch(url, { signal });
+    signal.throwIfAborted();
+    if (!response.ok || !response.body) throw Error('素材读取失败');
+    const ext = response.headers.get('content-type')?.split(/[;/]/)[1] ?? '';
+    if (!['jpeg', 'png', 'webp', 'mp4', 'webm'].includes(ext)) throw Error('不支持的素材格式');
+    const path = `media/${id}.${ext}`;
+    const file = entry(path);
+    const reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      file.push(value);
+    }
+    file.push(new Uint8Array(), true);
+    segments.push({
+      id,
+      durationSec: 4,
+      ...(video
+        ? {
+            video: path,
+            fit: 'cover',
+            loop: true,
+            sourceAudio: { muted: true },
+          }
+        : { image: path, motion: 'kenburns-in' }),
+      ...(i === 0 && title.trim() ? { overlay: { title: title.trim(), position: 'center' } } : {}),
+    });
+  }
+  const bgm = 'media/mix.wav';
+  const audio = await mixdown(tracks, shots.length * 4, signal);
+  signal.throwIfAborted();
+  entry(bgm).push(audio, true);
+  const spec = {
+    title,
+    output: { resolution: '1920x1080', fps: 30, codec: 'h264' },
+    bgm,
+    bgmVolume: 1,
+    segments,
+  };
+  entry('.video-gen/studio/timeline-input.json').push(strToU8(JSON.stringify(spec, null, 2)), true);
+  entry('README.txt').push(
+    strToU8(
+      '请解压到空目录，使用支持 bgmVolume 和 loop 的 pi-video-gen 在此启动 Pi，执行：\n/video-gen compose .video-gen/studio/timeline-input.json\n\n这是 FFmpeg 合成工程，不是播放器录屏。短视频循环填满镜头，已混音轨 media/mix.wav 按原音量合成。旧版合成器会降低音量或拒绝短视频，请先更新。\n' +
+        (segments.some((segment) => 'video' in segment && segment.video.endsWith('.webm'))
+          ? '本工程含 WebM，请将 pi-video-gen.ffmpegPath 指向带 Matroska/WebM 支持的 FFmpeg，FFprobe 应位于同一目录。\n'
+          : ''),
+    ),
+    true,
+  );
+  zip.end();
+  signal.throwIfAborted();
+  await checkCurrent();
+  signal.throwIfAborted();
+  const link = document.createElement('a');
+  link.download = `pi-video-${Date.now()}.zip`;
+  link.href = URL.createObjectURL(new Blob(parts, { type: 'application/zip' }));
+  try {
+    signal.throwIfAborted();
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+}

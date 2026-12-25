@@ -1,0 +1,222 @@
+.tile.sound {
+  width: 400px;
+}
+:root[data-theme="light"] :is(.soundrow, .lane) {
+  --tone: color-mix(in srgb, var(--track-color) 48%, black);
+}
+.soundrow,
+.lane {
+  --tone: var(--track-color);
+}
+.sound section {
+  padding: 5px 14px;
+}
+.soundrow,
+.strip,
+.lane,
+.actions {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+}
+.soundrow {
+  gap: 9px;
+  height: 40px;
+}
+.soundrow + .soundrow {
+  border-top: var(--border);
+}
+.soundrow > svg,
+.mini,
+.strip button:first-child,
+.audioClip,
+.strip button[aria-pressed="true"] {
+  color: var(--tone);
+}
+.soundrow .mini {
+  flex: 1;
+  height: 32px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.mini svg:not(.lucide),
+.audioClip svg {
+  width: 100%;
+  height: 100%;
+}
+.quiet .audioClip,
+.quiet .mini {
+  opacity: 0.32;
+}
+.quiet button[aria-pressed="true"] {
+  color: #ff977b;
+}
+:root[data-theme="light"] .quiet button[aria-pressed="true"] {
+  color: #a03420;
+}
+.review {
+  gap: 9px;
+  padding: 11px 4% 12px;
+}
+.edit {
+  --rail: 206px;
+  position: relative;
+  width: min(1180px, 100%);
+}
+.edit .track {
+  width: calc(100% - var(--rail));
+  margin-left: var(--rail);
+  margin-top: 22px;
+}
+.edit .track button {
+  height: 52px;
+}
+.edit .track i {
+  height: calc(100% + 139px);
+}
+.mixer {
+  position: relative;
+}
+.lane {
+  height: 39px;
+  gap: 0;
+}
+.strip {
+  width: var(--rail);
+  gap: 5px;
+  flex-shrink: 0;
+}
+.strip input[type="range"] {
+  width: 65px;
+  accent-color: var(--tone);
+  margin: 0;
+}
+.strip button,
+.actions button {
+  padding: 6px;
+}
+.strip small {
+  width: 33px;
+  text-align: right;
+}
+.strip svg,
+.actions svg {
+  width: 15px;
+  height: 15px;
+}
+.wavebed {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--raised);
+  position: relative;
+  overflow: hidden;
+}
+.wavebed .audioClip {
+  position: absolute;
+  height: 100%;
+  background: color-mix(in srgb, var(--tone) 16%, var(--field));
+  padding: 0;
+  display: block;
+  overflow: hidden;
+}
+.audioClip div {
+  height: 100%;
+}
+.audioClip span {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 12px;
+  max-width: 60%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.actions {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  background: var(--surface);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.empty {
+  width: 100%;
+  height: 100%;
+  font-size: 12px;
+}
+.mixer [role="alert"] {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  background: #572d21;
+  color: white;
+  border-radius: 6px;
+  padding: 8px;
+  z-index: 3;
+}
+.mixer:before {
+  content: attr(data-shots);
+  position: absolute;
+  left: 6px;
+  top: -35px;
+  font-size: 13px;
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .edit {
+    --rail: 127px;
+  }
+  .strip small,
+  .mixer:before {
+    display: none;
+  }
+  .strip input[type="range"] {
+    width: 38px;
+  }
+  .strip {
+    gap: 2px;
+    font-size: 12px;
+  }
+  .strip button {
+    padding: 5px;
+  }
+  .track span {
+    max-width: 94%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .audioClip span {
+    max-width: 48%;
+  }
+  .review {
+    padding-inline: 8px;
+  }
+}
+@media (max-height: 690px) {
+  .review {
+    gap: 5px;
+    padding-bottom: 12px;
+  }
+  .edit .track button {
+    height: 36px;
+  }
+  .mixer:before {
+    top: -28px;
+  }
+  .lane {
+    height: 32px;
+  }
+  .wavebed {
+    height: 29px;
+  }
+  .edit .track i {
+    height: calc(100% + 114px);
+  }
+}
