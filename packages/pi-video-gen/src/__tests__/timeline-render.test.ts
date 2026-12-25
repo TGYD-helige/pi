@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -929,6 +930,46 @@ describe('timeline pipeline (C1–C4)', () => {
     const result = await runTimeline({ timelineSpecPath: specPath, ...baseOpts(cwd) });
     expect(toneAmplitude(result.finalVideoPath, 880)).toBeGreaterThan(0.09);
   }, 15_000);
+
+  it('preserves an unchanged legacy job and explains how to resume it after an upgrade', async () => {
+    const dir = join(cwd, '.video-gen', 'legacy-gain');
+    mkdirSync(dir, { recursive: true });
+    const video = makeVideo(cwd, 'legacy.mp4');
+    const bgm = makeAudio(cwd, 'legacy.mp3', 220);
+    const specRaw = JSON.stringify({
+      output: { resolution: '640x360', fps: 25 },
+      bgm,
+      bgmVolume: 1,
+      segments: [{ id: 'clip', video, durationSec: 1, sourceAudio: { muted: true } }],
+    });
+    const timelineSpecPath = join(dir, 'timeline-input.json');
+    writeFileSync(timelineSpecPath, specRaw);
+    // Before bgmVolume was supported it appeared only in the raw JSON.
+    const legacy = {
+      specRaw,
+      imageHashes: { clip: await hashFileSha256(video) },
+      voice: 'zh-CN-YunyangNeural',
+      resolution: '640x360',
+      fps: 25,
+      bgm,
+      bgmHash: await hashFileSha256(bgm),
+    };
+    const manifest = JSON.stringify({
+      jobId: 'legacy-gain',
+      kind: 'timeline',
+      state: 'working',
+      fingerprint: createHash('sha256').update(JSON.stringify(legacy)).digest('hex'),
+      imageHashes: legacy.imageHashes,
+      artifactHashes: {},
+      segments: {},
+      updatedAt: new Date().toISOString(),
+    });
+    writeFileSync(join(dir, 'manifest.json'), manifest);
+    await expect(runTimeline({ timelineSpecPath, ...baseOpts(cwd) })).rejects.toThrow(
+      /original version.*NEW job directory/i,
+    );
+    expect(readFileSync(join(dir, 'manifest.json'), 'utf8')).toBe(manifest);
+  });
 
   it('applies BGM gain to the final audio and rejects gain edits on resume', async () => {
     const bgm = makeAudio(cwd, 'mix.mp3', 220);

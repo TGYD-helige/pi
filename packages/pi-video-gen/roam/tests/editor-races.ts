@@ -466,6 +466,24 @@ async function switchVideoEngine() {
     }, engine);
     assert.equal(first, true, engine + ' must decode the selected frame before enabling quotes');
   }
+  // Start playback before the replacement player's readiness check finishes.
+  for (const engine of ['Remotion', 'HyperFrames']) {
+    const before = await p.locator('.frameCount').innerText();
+    await p.evaluate((engine) => {
+      const select = document.querySelector<HTMLSelectElement>('[aria-label="预览引擎"]')!;
+      select.value = engine;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      queueMicrotask(() =>
+        document.querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click(),
+      );
+    }, engine);
+    await p.waitForFunction(
+      (text) => document.querySelector('.frameCount')?.textContent !== text,
+      before,
+    );
+    await click('暂停');
+    await enabled.waitFor();
+  }
   await p.close();
 }
 

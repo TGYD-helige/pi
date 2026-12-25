@@ -2,9 +2,33 @@
 
 Pi extension for video creation. `video_generate` calls a video model directly for one clip; `video_compose` assembles existing media by lossless concat, FFmpeg timeline or a trusted HyperFrames/Remotion project; `video_render` executes a prepared batch script with generated and existing shots, persistent remote-task recovery and optional assembly. The `video-gen` skill explains how to choose per shot. `video_capabilities` and `/video-gen` provide model information and direct commands.
 
-For a local canvas, shot selection, HyperFrames and Remotion previews, and three-track audio in Pi Roam, see [Video Studio](roam/README.md). The npm package includes the companion under `roam/dist` and its version follows this package. It exports a timeline for `/video-gen compose`; installing the CLI extension alone does not install the Roam app into a running Pi Roam instance.
+## Use one installation with Pi CLI and Pi Roam
+
+The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`.
+
+On a machine running both Pi CLI and the Pi Roam server, install the package once with the CLI. Then register that directory with Roam. If you already have the CLI package, check that it contains `roam/dist` and update it first if necessary. Skip the install command if it is already up to date.
+
+```sh
+pi install npm:@amaster.ai/pi-video-gen
+pi list
+pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-video-gen"
+pi-roam plugin list
+```
+
+The example uses the default personal install path. If `pi list` shows a different directory, use that package root instead. Roam reads `chord.plugins` there and loads `roam/dist`. Check that `amaster.video-studio` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. If the Roam server runs on another machine, the directory must be accessible on that server.
+
+To update the linked installation, keep the package in place and run the following commands.
+
+```sh
+pi update npm:@amaster.ai/pi-video-gen
+pi-roam apply
+```
+
+## Timeline compatibility
 
 In `timeline-input.json`, `bgmVolume` sets the linear gain of `bgm` from 0 to 1. Omit it for the original background level of 0.18. Use 1 for a pre-mixed soundtrack. A video segment can set `loop: true` to repeat its source to `durationSec`; the `loop` field requires `sourceAudio.muted: true` and a zero or omitted `trimStartSec`. Without looping, an overlong trim remains an error. Use a fresh job directory when changing either setting.
+
+Older versions ignored `bgmVolume` and `loop`. If a saved job already specified `bgmVolume` or `loop: true`, the new renderer can refuse to resume it even with unchanged files. Keep the job directory intact and use the original version to finish or verify it. To apply the new behavior, validate the settings above and render in a new directory.
 
 ## Providers
 

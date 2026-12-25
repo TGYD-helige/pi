@@ -462,7 +462,7 @@ export async function runTimeline(opts: {
         bgmHash = await hashFileSha256(bgmDest, opts.signal);
       }
 
-      const fingerprint = specFingerprint({
+      const inputs = {
         specRaw: specRaw.toString('utf-8'),
         imageHashes: mediaHashes,
         voice,
@@ -471,11 +471,24 @@ export async function runTimeline(opts: {
         codec: spec.output?.codec,
         bgm: bgmSource ?? null,
         bgmHash,
+      };
+      const loopVideo = spec.segments.some((segment) => segment.loop) || undefined;
+      const fingerprint = specFingerprint({
+        ...inputs,
         // Older builds ignored unknown options even though specRaw included them.
         bgmVolume: spec.bgmVolume,
-        loopVideo: spec.segments.some((segment) => segment.loop) || undefined,
+        loopVideo,
       });
       if (existing && existing.fingerprint !== fingerprint) {
+        if (
+          (spec.bgmVolume !== undefined || loopVideo) &&
+          existing.fingerprint === specFingerprint(inputs)
+        ) {
+          throw new VideoGenError(
+            'This job used an older renderer that ignored bgmVolume or loop. Resume with the original version of pi-video-gen or render with the new settings in a NEW job directory.',
+            'timeline: input drift',
+          );
+        }
         throw new VideoGenError(
           'timeline-input.json or a segment media source changed since this job was created. Revisions require a NEW job directory.',
           'timeline: input drift',

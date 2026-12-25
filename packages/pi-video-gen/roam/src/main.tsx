@@ -884,7 +884,7 @@ function Screening({
             engine={engine}
             shots={movie}
             time={t}
-            playing={playing}
+            playing={playing && !seeking}
             onTime={time}
             onReady={setReady}
             onSeeking={setSeeking}

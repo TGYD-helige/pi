@@ -2,6 +2,8 @@
 
 ## Install from the published package
 
+If you already use Pi CLI, [register its installed package directory with Pi Roam](../README.md#use-one-installation-with-pi-cli-and-pi-roam). This shares one installation and one update path. Choose only one source for `amaster.video-studio`.
+
 The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so do not run `npm ci` inside an installed package). From the installed package's `roam` directory:
 
 ```sh
