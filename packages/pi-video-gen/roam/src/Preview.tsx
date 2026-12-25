@@ -63,6 +63,7 @@ function Film({ shots, title }: FilmProps) {
         >
           {shot.video ? (
             <Html5Video
+              id={`shot-${i}`}
               className="roam-media"
               src={shot.url}
               muted
@@ -283,12 +284,36 @@ function Playback({
       0,
       Math.min(duration * fps - 1, Math.round(time * fps)),
     );
+    const index = Math.floor(frame / frames);
+    const video = shots[index].video;
+    // A replacement player can report its timeline position before the clip decodes.
+    onSeeking(true);
     let finished = false;
     let raf = 0;
+    const deadline = performance.now() + 10000;
+    function waitForClip() {
+      if (video) {
+        const root = player instanceof HyperframesPlayer
+          ? player.iframeElement.contentDocument
+          : remotionStage.current;
+        const clip = root?.querySelector<HTMLVideoElement>(`video#shot-${index}`);
+        // The player's timeline owns frame position. A clip's first timestamp
+        // can be nonzero, and short clips loop within their shot.
+        if (!clip || clip.seeking || clip.readyState < 2) {
+          if (performance.now() < deadline) raf = requestAnimationFrame(waitForClip);
+          else onFailure("视频定位超时");
+          return;
+        }
+        // Let the decoded frame paint before the quote action becomes available.
+        raf = requestAnimationFrame(() => onSeeking(false));
+        return;
+      }
+      onSeeking(false);
+    }
     const complete = () => {
       if (finished) return;
       finished = true;
-      raf = requestAnimationFrame(() => onSeeking(false));
+      raf = requestAnimationFrame(waitForClip);
     };
     if (!(player instanceof HyperframesPlayer)) {
       const update: CallbackListener<'frameupdate'> = ({ detail }) => {
@@ -296,6 +321,7 @@ function Playback({
       };
       player.addEventListener('frameupdate', update);
       player.seekTo(frame);
+      if (frame === 0 && player.getCurrentFrame() === 0) complete();
       return () => {
         finished = true;
         cancelAnimationFrame(raf);
@@ -315,7 +341,7 @@ function Playback({
       player.removeEventListener("timeupdate", update);
       player.removeEventListener("ready", seek);
     };
-  }, [duration, time, onSeeking]);
+  }, [duration, time, onSeeking, onFailure]);
 
   useLayoutEffect(() => {
     const player = hyper.current ?? remotion.current;

@@ -39,7 +39,7 @@ try {
   await composer.filter({ hasText: '镜头 2 · V1 · 第 122 帧 · 4.033s' }).waitFor();
   assert.equal(await composer.evaluate((e) => e === document.activeElement), true);
   await page.keyboard.insertText('这里的转场再慢一点，保留海浪声。');
-  if (screenshot) await page.screenshot({ path: screenshot, quality: 93 });
+  if (screenshot) await page.screenshot({ path: screenshot });
   await button('展开工作台').click();
   await button('画布').click();
   await preview.locator('.react-flow__node[data-id="1"]').click();

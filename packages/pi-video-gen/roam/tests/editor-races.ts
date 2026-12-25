@@ -1,5 +1,6 @@
 // Browser-only regression tests: never open a user's Roam profile or use live media.
 import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { chromium, type Page } from 'playwright-core';
 
@@ -393,6 +394,81 @@ async function keyboardSelect() {
   assert.equal(await choose.getAttribute('aria-pressed'), 'true');
   await p.close();
 }
+async function switchVideoEngine() {
+  const p = await b.newPage();
+  await editor(p, true);
+  const click = (name: string) => p.getByRole('button', { name, exact: true }).click();
+  await click('展开工作台');
+  await click('分镜');
+  await p.getByLabel('导入候选版本').setInputFiles({
+    name: 'motion.mp4',
+    mimeType: 'video/mp4',
+    buffer: execFileSync(
+      'ffmpeg',
+      [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=640x360:rate=30:duration=4',
+        '-c:v',
+        'libx264',
+        '-movflags',
+        'frag_keyframe+empty_moov',
+        '-f',
+        'mp4',
+        'pipe:1',
+      ],
+      { timeout: 10000, maxBuffer: 4 * 1024 ** 2 },
+    ),
+  });
+  await p.locator('aside video.still').waitFor();
+  await click('返回预览');
+  const enabled = p.locator('button[aria-label="引用到对话"]:enabled');
+  await enabled.waitFor();
+  await p.locator('.playhead').press('Home');
+  await p.keyboard.press('Shift+ArrowRight');
+  await enabled.waitFor();
+  assert.match(await p.locator('.frameCount').innerText(), /F31 /);
+  for (const engine of ['Remotion', 'HyperFrames']) {
+    const first = await p.evaluate((engine) => {
+      const select = document.querySelector<HTMLSelectElement>('[aria-label="预览引擎"]')!;
+      const quote = document.querySelector<HTMLButtonElement>('[aria-label="引用到对话"]')!;
+      return new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (quote.disabled) return;
+          observer.disconnect();
+          clearTimeout(timeout);
+          const player = document.querySelector('hyperframes-player') as
+            | (HTMLElement & { iframeElement: HTMLIFrameElement })
+            | null;
+          const root = player?.iframeElement.contentDocument ?? document.querySelector('.stage');
+          const video = root?.querySelector('video.roam-media');
+          resolve(
+            Boolean(
+              video &&
+                !video.seeking &&
+                video.readyState >= 2 &&
+                Math.abs(video.currentTime - 1) < 1 / 30 &&
+                video.getVideoPlaybackQuality().totalVideoFrames > 0,
+            ),
+          );
+        });
+        observer.observe(quote, { attributes: true, attributeFilter: ['disabled'] });
+        select.value = engine;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          resolve('timeout');
+        }, 4000);
+      });
+    }, engine);
+    assert.equal(first, true, engine + ' must decode the selected frame before enabling quotes');
+  }
+  await p.close();
+}
+
 async function seekGate(engine: 'HyperFrames' | 'Remotion') {
   const p = await b.newPage();
   await editor(p, true);
@@ -446,6 +522,7 @@ async function seekGate(engine: 'HyperFrames' | 'Remotion') {
 }
 try {
   for (const test of [
+    switchVideoEngine,
     shotFlow,
     references,
     importing,

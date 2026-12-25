@@ -43,7 +43,7 @@ Studio exports `bgmVolume: 1` for `media/mix.wav` and loops muted clips to fill 
 
 ## Verification
 
-After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
+After building, run `node tests/editor-races.ts` and `node tests/preview.ts` from this folder with Chrome installed. The engine-switch test uses FFmpeg with libx264 on PATH to generate a short local video. They use temporary browser contexts and the built document, without a Roam account. They exercise concurrent edits, stale saves, late downloads, timeline cut points, actual frame colors in both players and fallback after a playback error. A failed preview pauses and shows the selected source, not a rendered result. Switch engines or retry to resume live preview.
 
 Run `node tests/chat-pane.ts <local-coding-session-url> <storage-state>` against a disposable Chinese Pi Roam session to check the menu and composer entries, right-hand placement, draft insertion, pause on tab switch and saved-project round trip with the standalone app.
 
