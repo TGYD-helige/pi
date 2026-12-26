@@ -33,6 +33,17 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('newapiAdapter.submit', () => {
+  it.each([123, '  '])('parks unusable task id %j before it can corrupt recovery', async (id) => {
+    await expect(
+      newapiAdapter.submit(
+        provider,
+        'm',
+        { prompt: 'p' },
+        mockFetch(() => jsonResponse(200, { id })),
+      ),
+    ).rejects.toThrow(AmbiguousSubmitError);
+  });
+
   it('builds the body with image + metadata and prefers task_id', async () => {
     let seen:
       | { url: string; headers: Record<string, string>; body: Record<string, unknown> }

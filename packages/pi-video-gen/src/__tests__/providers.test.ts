@@ -758,12 +758,25 @@ describe('pollTask', () => {
 });
 
 describe('Ark submit body failures', () => {
+  it('parks a paid submit when the task response exceeds the JSON limit', async () => {
+    await expect(
+      arkAdapter.submit(
+        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        'fixture',
+        { prompt: 'fixture' },
+        mockFetch(async () => Response.json({ id: 't', extra: 'x'.repeat(1024 * 1024) })),
+      ),
+    ).rejects.toBeInstanceOf(AmbiguousSubmitError);
+  });
+
   it('keeps a body timeout and paid-task uncertainty together', async () => {
-    const response = Object.assign(new Response('{}'), {
-      json: async () => {
-        throw new DOMException('secret-token', 'TimeoutError');
-      },
-    });
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new DOMException('secret-token', 'TimeoutError'));
+        },
+      }),
+    );
     const error = await arkAdapter
       .submit(
         { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },

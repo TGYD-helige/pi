@@ -354,12 +354,7 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
     }
     // Pre-marker interrupted jobs discarded both the handle and fingerprint on remote
     // cancellation. Require a decision when the record cannot distinguish that from failure.
-    if (
-      m.state === 'polling_stopped' &&
-      shot?.state === 'failed' &&
-      !shot.handle &&
-      !shot.requestFingerprint
-    ) {
+    if (shot?.state === 'failed' && !shot.handle && !shot.requestFingerprint) {
       shot.state = 'ambiguous';
     }
     const badShot =

@@ -252,6 +252,22 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).rejects.toThrow(/confirmed NO task was created.*Safe to retry/);
   });
 
+  it('keeps the timeout category when a lookup confirms no task exists', async () => {
+    const deadline = new AbortController();
+    const fetchImpl = mockFetch((url) => {
+      if (url.includes('external_task_ids=')) return jsonResponse(200, { code: 0, data: [] });
+      deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+      throw deadline.signal.reason;
+    });
+    const err = await klingAdapter
+      .submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl, deadline.signal)
+      .catch((error) => error);
+    expect(err).toMatchObject({
+      errorCategory: 'timeout',
+      message: expect.stringMatching(/confirmed NO task/),
+    });
+  });
+
   it('abort + lookup FAILS ⇒ warns a paid task MAY exist (not a bare cancel)', async () => {
     const ac = new AbortController();
     ac.abort();
@@ -263,7 +279,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).rejects.toThrow(/A paid task MAY exist/);
   });
 
-  it('res.json() failure mid-submit still recovers via external id', async () => {
+  it('malformed submit body still recovers via external id', async () => {
     let calls = 0;
     const fetchImpl = mockFetch((url) => {
       calls++;
@@ -290,6 +306,31 @@ describe('klingAdapter.submit (API 2.0)', () => {
     );
     const result = await tryRecoverByExternalId(provider, 'fp', 'text-to-video', hanging, 30);
     expect(result.outcome).toBe('unknown');
+  });
+
+  it.each([
+    {},
+    { code: 'bad' },
+  ])('recovers a malformed submit response %j by external id', async (body) => {
+    const fetchImpl = mockFetch((url) =>
+      url.includes('external_task_ids=')
+        ? jsonResponse(200, { code: 0, data: [{ id: 'paid' }] })
+        : jsonResponse(200, body),
+    );
+    expect(
+      (await klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl)).taskId,
+    ).toBe('paid');
+  });
+
+  it('does not interpret malformed lookup rows as confirmation of no charge', async () => {
+    const fetchImpl = mockFetch((url) =>
+      url.includes('external_task_ids=')
+        ? jsonResponse(200, { code: 0, data: [{}] })
+        : jsonResponse(500, {}),
+    );
+    await expect(
+      klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl),
+    ).rejects.toThrow(/MAY exist/);
   });
 
   it('recovery treats error envelopes and non-array data as UNKNOWN, never not-found', async () => {

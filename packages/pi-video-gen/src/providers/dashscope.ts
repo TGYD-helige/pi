@@ -10,15 +10,10 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import { findBuiltInModel } from './models.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import { requestFingerprint, taskHandle } from './request.js';
+import { downloadTo, readProviderJson } from './task.js';
 
 /**
  * Alibaba DashScope video generation (HappyHorse, Wan 3.0, and HappyWan).
@@ -44,8 +39,6 @@ import { downloadFile } from './task.js';
  * Docs: https://help.aliyun.com/zh/model-studio/happyhorse-text-to-video-api-reference
  * (and the image-to-video / reference-to-video siblings)
  */
-
-export const DASHSCOPE_DEFAULT_BASE_URL = 'https://dashscope.aliyuncs.com';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -85,7 +78,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
 export const dashscopeAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
     const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
@@ -182,31 +175,19 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       throw httpStatusError('dashscope', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { output?: { task_id?: string } };
+      const json = (await readProviderJson(res)) as { output?: { task_id?: string } };
       taskId = json.output?.task_id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the DashScope console.',
-        'dashscope submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -223,7 +204,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'dashscope', 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readProviderJson(res)) as {
       output?: { task_status?: string; video_url?: string; message?: string };
     };
     switch (json.output?.task_status) {
@@ -255,22 +236,12 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    // DashScope result URLs are signed OSS links (24h expiry); download promptly.
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   /** Generic DashScope task cancellation: POST /api/v1/tasks/{id}/cancel. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
     let res: Response;
     try {

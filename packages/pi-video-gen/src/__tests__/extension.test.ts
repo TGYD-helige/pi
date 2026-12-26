@@ -1837,11 +1837,17 @@ describe('pi-video-gen extension', () => {
       }),
     );
     await startSession(cwd);
+    const controller = new AbortController();
+    let submits = 0;
     let cancelSignal: AbortSignal | null | undefined;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
-        if (url.includes('video-synthesis')) return Response.json({ output: { task_id: 'd-1' } });
+        if (url.includes('video-synthesis')) {
+          submits++;
+          controller.abort();
+          return Response.json({ output: { task_id: 'd-1' } });
+        }
         if (url.endsWith('/cancel')) {
           cancelSignal = init?.signal;
           return new Response('', { status: 200 });
@@ -1849,9 +1855,12 @@ describe('pi-video-gen extension', () => {
         throw new Error(`unexpected fetch ${url}`);
       }),
     );
-    const controller = new AbortController();
-    controller.abort();
     try {
+      const stopped = await tools
+        .get('video_generate')!
+        .execute('stop', VALID_GENERATE_PARAMS, AbortSignal.abort(), undefined, fakeCtx(cwd));
+      expect(stopped.isError).toBe(true);
+      expect(submits).toBe(0);
       const result = await tools
         .get('video_generate')!
         .execute('c1', VALID_GENERATE_PARAMS, controller.signal, undefined, fakeCtx(cwd));

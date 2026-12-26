@@ -11,15 +11,7 @@
  */
 
 /** Wire format, NOT vendor — the same model via official or proxy endpoints differs only in baseUrl. */
-export type VideoApiStyle =
-  | 'ark'
-  | 'kling'
-  | 'dashscope'
-  | 'openrouter'
-  | 'newapi'
-  | 'minimax'
-  | 'sand'
-  | 'loopling';
+export type VideoApiStyle = keyof typeof import('./providers/catalog.js').PROVIDERS;
 
 export type ReferenceAssetModality = 'image' | 'video' | 'audio';
 

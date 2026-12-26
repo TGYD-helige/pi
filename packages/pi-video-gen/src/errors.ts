@@ -5,6 +5,7 @@ import {
   readErrorBodyText,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
+import { PROVIDERS } from './providers/catalog.js';
 import type { VideoApiStyle } from './types.js';
 
 /**
@@ -89,29 +90,17 @@ export function safeBasename(path: string): string {
   return path.split(/[\\/]/).pop() || 'file';
 }
 
-const PROVIDER_LABELS: Record<VideoApiStyle, string> = {
-  ark: 'Volcengine Ark',
-  sand: 'Sand AI',
-  kling: 'Kling',
-  dashscope: 'DashScope',
-  openrouter: 'OpenRouter',
-  newapi: 'NewAPI',
-  minimax: 'MiniMax',
-  loopling: 'loopling',
-};
-
 export function providerLabel(style: VideoApiStyle): string {
-  return PROVIDER_LABELS[style];
+  return PROVIDERS[style].label;
 }
 
 /** Missing-API-key error naming the exact settings path / env var to fix. */
 export function missingKeyError(
   style: VideoApiStyle,
-  envVar: string,
   apiKeyPath = `pi-video-gen.providers.${style}.apiKey`,
 ): VideoGenError {
   return new VideoGenError(
-    `No API key configured for ${providerLabel(style)}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${envVar}}`}" interpolation is supported — then retry.`,
+    `No API key configured for ${providerLabel(style)}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${style.toUpperCase()}_API_KEY}`}" interpolation is supported — then retry.`,
     `${providerLabel(style)}: missing api key`,
   );
 }

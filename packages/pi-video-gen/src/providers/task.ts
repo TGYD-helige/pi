@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import {
   describeToolError,
   hostFromUrl,
+  readResponseBytes,
   safeFetch,
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
@@ -16,7 +17,27 @@ import {
   safeBasename,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskStatus, VideoFileMeta } from '../types.js';
+import type {
+  RemoteTaskStatus,
+  ResolvedProvider,
+  VideoFileMeta,
+  VideoProviderAdapter,
+} from '../types.js';
+import { PROVIDERS } from './catalog.js';
+
+export async function readProviderJson(res: Response, limit = 1024 * 1024): Promise<unknown> {
+  const bytes = await readResponseBytes(res, limit);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export const downloadTo: VideoProviderAdapter['downloadTo'] = (
+  provider,
+  _handle,
+  url,
+  destPath,
+  _fetchImpl,
+  signal,
+) => downloadFile({ provider, url, destPath, signal });
 
 /**
  * Shared machinery for task-style video APIs: poll-with-limits, streaming
@@ -169,11 +190,8 @@ const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000; // 10 min overall deadline
 export async function downloadFile(opts: {
   url: string;
   destPath: string;
-  fetchImpl: typeof fetch;
   /** The provider this download belongs to — its baseUrl host is trusted for SSRF. */
-  provider: { baseUrl: string };
-  /** Disable the response-host exception for providers that require public media URLs. */
-  trustMediaHost?: boolean;
+  provider: ResolvedProvider;
   signal?: AbortSignal | undefined;
   maxBytes?: number | undefined;
   timeoutMs?: number | undefined;
@@ -210,14 +228,18 @@ export async function downloadFile(opts: {
   }
 
   // The video URL comes from the configured provider. Trust the configured
-  // baseUrl host outright (operator intent), plus the returned media host when
-  // it is a DNS name — under fake-ip DNS such hosts resolve to 198.18/16 and
+  // baseUrl host outright (operator intent). Only explicitly opted-in adapters
+  // trust a returned DNS host — under fake-ip DNS such hosts resolve to 198.18/16 and
   // the proxy dials the real address upstream. An IP-literal media host (a
   // loopback/private address the provider returned) keeps the full guard.
+  const policy = PROVIDERS[opts.provider.style];
   const mediaHost = hostFromUrl(opts.url);
   const trustedHosts = trustedHostsFromUrls(
     opts.provider.baseUrl,
-    opts.trustMediaHost !== false && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
+    'trustMediaHost' in policy &&
+      policy.trustMediaHost &&
+      mediaHost &&
+      !isIP(mediaHost.replace(/^\[|\]$/g, ''))
       ? opts.url
       : undefined,
   );

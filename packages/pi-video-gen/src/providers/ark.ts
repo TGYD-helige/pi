@@ -19,8 +19,8 @@ import type {
   VideoProviderAdapter,
 } from '../types.js';
 import { findBuiltInModel } from './models.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import { requestFingerprint, taskHandle } from './request.js';
+import { downloadFile, readProviderJson } from './task.js';
 
 /**
  * Volcengine Ark video generation (ByteDance Seedance series).
@@ -42,9 +42,6 @@ import { downloadFile } from './task.js';
  * AMBIGUOUS error that tells the user to check the console for a possibly
  * created paid task before retrying.
  */
-
-export const ARK_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
-export const SAND_DEFAULT_BASE_URL = 'https://api.sand.ai/compatible/ark/api/v3';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -116,11 +113,7 @@ export const arkAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(
-        style,
-        style === 'sand' ? 'SAND_API_KEY' : 'ARK_API_KEY',
-        provider.apiKeyPath,
-      );
+      throw missingKeyError(style, provider.apiKeyPath);
     }
     const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
@@ -214,38 +207,21 @@ export const arkAdapter: VideoProviderAdapter = {
       throw httpStatusError(style, 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { id?: string };
+      const json = (await readProviderJson(res)) as { id?: string };
       taskId = json.id;
     } catch (error) {
       // A body failure cannot tell us whether the paid task was created.
       throw ambiguousSubmitError(style, error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        `The provider accepted the request but returned no task id. Not retrying automatically; check the ${providerLabel(style)} console.`,
-        'ark submit: no task id',
-      );
-    }
-
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(
-        style,
-        style === 'sand' ? 'SAND_API_KEY' : 'ARK_API_KEY',
-        provider.apiKeyPath,
-      );
+      throw missingKeyError(style, provider.apiKeyPath);
     }
 
     let res: Response;
@@ -263,7 +239,7 @@ export const arkAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, style, 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readProviderJson(res)) as {
       status?: string;
       content?: { video_url?: string };
       error?: { message?: string };
@@ -301,17 +277,15 @@ export const arkAdapter: VideoProviderAdapter = {
     _handle,
     videoUrl,
     destPath,
-    fetchImpl,
+    _fetchImpl,
     signal,
   ): Promise<VideoFileMeta> {
     try {
       return await downloadFile({
         url: videoUrl,
         destPath,
-        fetchImpl,
         provider,
         signal,
-        trustMediaHost: provider.style !== 'sand',
       });
     } catch (error) {
       if (error instanceof VideoGenError) throw error;

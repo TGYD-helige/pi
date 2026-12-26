@@ -10,14 +10,9 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import { requestFingerprint, taskHandle } from './request.js';
+import { downloadTo, readProviderJson } from './task.js';
 
 /**
  * NewAPI video generation format (self-hosted OpenAI-compatible relay:
@@ -120,7 +115,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
 
 export const newapiAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
-    if (!provider.apiKey) throw missingKeyError('newapi', 'NEWAPI_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
     if (params.durationSec != null) body.duration = params.durationSec;
@@ -164,30 +159,18 @@ export const newapiAdapter: VideoProviderAdapter = {
       throw httpStatusError('newapi', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const rec = unwrapTaskRecord((await res.json()) as Record<string, unknown>);
-      taskId = (rec.task_id ?? rec.id) as string | undefined;
+      const rec = unwrapTaskRecord((await readProviderJson(res)) as Record<string, unknown>);
+      taskId = rec.task_id ?? rec.id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the NewAPI logs/console.',
-        'newapi submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
-    if (!provider.apiKey) throw missingKeyError('newapi', 'NEWAPI_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 
     let res: Response;
     try {
@@ -203,7 +186,7 @@ export const newapiAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'newapi', 'inspect');
 
-    const rec = unwrapTaskRecord((await res.json()) as Record<string, unknown>) as {
+    const rec = unwrapTaskRecord((await readProviderJson(res)) as Record<string, unknown>) as {
       status?: string;
       url?: string;
       result_url?: string;
@@ -251,16 +234,7 @@ export const newapiAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint in the NewAPI video format.
 };

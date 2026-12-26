@@ -1,13 +1,8 @@
 import { resolve } from 'node:path';
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
 import { providerLabel, VideoGenError } from './errors.js';
-import { ARK_DEFAULT_BASE_URL, SAND_DEFAULT_BASE_URL } from './providers/ark.js';
-import { DASHSCOPE_DEFAULT_BASE_URL } from './providers/dashscope.js';
-import { KLING_DEFAULT_BASE_URL } from './providers/kling.js';
-import { LOOPLING_DEFAULT_BASE_URL } from './providers/loopling.js';
-import { MINIMAX_DEFAULT_BASE_URL } from './providers/minimax.js';
+import { PROVIDERS } from './providers/catalog.js';
 import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './providers/models.js';
-import { OPENROUTER_DEFAULT_BASE_URL } from './providers/openrouter.js';
 import type {
   CustomVideoModel,
   ResolvedModel,
@@ -35,26 +30,13 @@ export const DEFAULT_VIDEO_MODEL_ID = 'doubao-seedance-2-0-260128';
  */
 const PROJECT_ALLOWED_KEYS = new Set(['outputDir', 'defaultModel', 'rateLimit', 'concurrency']);
 
-// Single source of truth: each adapter owns its default endpoint. `newapi`
-// is absent ON PURPOSE — it is a self-hosted relay with no public default, so
-// a missing baseUrl is a configuration error (see requireBaseUrl).
-const PROVIDER_DEFAULT_BASE_URLS: Partial<Record<VideoApiStyle, string>> = {
-  ark: ARK_DEFAULT_BASE_URL,
-  sand: SAND_DEFAULT_BASE_URL,
-  kling: KLING_DEFAULT_BASE_URL,
-  dashscope: DASHSCOPE_DEFAULT_BASE_URL,
-  openrouter: OPENROUTER_DEFAULT_BASE_URL,
-  minimax: MINIMAX_DEFAULT_BASE_URL,
-  loopling: LOOPLING_DEFAULT_BASE_URL,
-};
-
 /** Resolve the effective base URL, failing clearly when the style mandates one. */
 function requireBaseUrl(
   style: VideoApiStyle,
   configured: string | undefined,
   settingsPath: string,
 ): string {
-  const baseUrl = configured ?? PROVIDER_DEFAULT_BASE_URLS[style];
+  const baseUrl = configured ?? PROVIDERS[style].baseUrl;
   if (!baseUrl) {
     throw new VideoGenError(
       `${providerLabel(style)} is a self-hosted relay with no default endpoint. Set "${settingsPath}" to your server address (e.g. "https://newapi.example.com") in global or agent-dir Pi settings, then retry.`,
@@ -67,9 +49,9 @@ function requireBaseUrl(
       'config: Sand AI requires HTTPS',
     );
   }
-  if (style === 'loopling' && baseUrl !== LOOPLING_DEFAULT_BASE_URL) {
+  if (style === 'loopling' && baseUrl !== PROVIDERS.loopling.baseUrl) {
     throw new VideoGenError(
-      `Remove "${settingsPath}": the loopling API key is only sent to ${LOOPLING_DEFAULT_BASE_URL}.`,
+      `Remove "${settingsPath}": the loopling API key is only sent to ${PROVIDERS.loopling.baseUrl}.`,
       'config: loopling endpoint is fixed',
     );
   }
@@ -205,16 +187,7 @@ function validateCapabilities(value: unknown, path: string): void {
   }
 }
 
-const WIRE_FORMATS = [
-  'ark',
-  'kling',
-  'dashscope',
-  'openrouter',
-  'newapi',
-  'minimax',
-  'sand',
-  'loopling',
-];
+const WIRE_FORMATS = Object.keys(PROVIDERS);
 
 function validateCustomProviders(value: unknown): void {
   if (value === undefined) return;

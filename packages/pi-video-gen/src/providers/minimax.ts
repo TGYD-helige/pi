@@ -10,14 +10,9 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import { requestFingerprint, taskHandle } from './request.js';
+import { downloadTo, readProviderJson } from './task.js';
 
 /**
  * MiniMax video generation API v2 (MiniMax-H3).
@@ -45,7 +40,6 @@ import { downloadFile } from './task.js';
 
 // International default; mainland-China accounts set baseUrl to
 // https://api.minimaxi.com (keys do not work cross-region).
-export const MINIMAX_DEFAULT_BASE_URL = 'https://api.minimax.io';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -120,7 +114,7 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
 export const minimaxAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', 'MINIMAX_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('minimax', provider.apiKeyPath);
     }
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -182,31 +176,19 @@ export const minimaxAdapter: VideoProviderAdapter = {
       throw httpStatusError('minimax', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { task_id?: string };
+      const json = (await readProviderJson(res)) as { task_id?: string };
       taskId = json.task_id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the MiniMax console.',
-        'minimax submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', 'MINIMAX_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('minimax', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -223,7 +205,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'minimax', 'inspect');
 
-    const json = (await res.json()) as { task?: MinimaxTask };
+    const json = (await readProviderJson(res)) as { task?: MinimaxTask };
     if (!json.task || typeof json.task !== 'object') {
       throw new VideoGenError(
         'The provider returned a malformed task payload. Task id kept for support.',
@@ -233,17 +215,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     return mapTask(json.task, handle);
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    // MiniMax result URLs are time-limited CDN links; download promptly.
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint on the v2 API.
 };

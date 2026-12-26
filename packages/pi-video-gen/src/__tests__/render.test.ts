@@ -1586,6 +1586,59 @@ describe('runRender', () => {
     expect(submits).toBe(0);
   });
 
+  it('does not cross the paid boundary when cancelled after queueing', async () => {
+    const frame = makeFrame(cwd, 'a.png');
+    const dir = makeJob(cwd, {
+      shots: [{ id: 's1', prompt: { visuals: 'v1', action: 'm1' }, firstFramePath: frame }],
+    });
+    const controller = new AbortController();
+    const opts = baseOpts(cwd, mockAdapter(calls), concatCalls);
+    opts.onUpdate.mockImplementation((message: string) => {
+      if (message.includes('submitting')) controller.abort();
+    });
+    await expect(
+      runRender({
+        ...opts,
+        renderSpecPath: join(dir, 'render-input.json'),
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/Stopped locally/);
+    expect(calls.submit).toBe(0);
+    expect(loadRenderJob(dir)?.shots.s1?.state).toBe('pending');
+  });
+
+  it('parks a submit that outlives the shared deadline without a second charge', async () => {
+    const dir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'm' },
+          firstFramePath: makeFrame(cwd, 'a.png'),
+        },
+      ],
+    });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const adapter = mockAdapter(calls);
+    adapter.submit = vi.fn(async (_provider, _model, _params, _fetch, signal) => {
+      deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+      signal?.throwIfAborted();
+      throw new Error('Submission had no deadline');
+    });
+    const opts = {
+      renderSpecPath: join(dir, 'render-input.json'),
+      ...baseOpts(cwd, adapter, concatCalls),
+    };
+    try {
+      await expect(runRender(opts)).rejects.toThrow(/timed out/i);
+      expect(loadRenderJob(dir)?.shots.s1?.state).toBe('ambiguous');
+      await expect(runRender(opts)).rejects.toThrow(/recover job-x s1/);
+      expect(adapter.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('persists ambiguous before entering the paid submit call', async () => {
     const frame = makeFrame(cwd, 'a.png');
     const jobDir = makeJob(cwd, {
@@ -1622,13 +1675,13 @@ describe('runRender', () => {
     let submits = 0;
     const requestIds: Array<string | undefined> = [];
     const adapter: VideoProviderAdapter = {
-      async submit(_provider, _model, params) {
+      async submit(_provider, model, params) {
         submits++;
         requestIds.push(params.requestId);
         return {
           taskId: `task-${submits}`,
           submittedAt: 'x',
-          requestFingerprint: `fp-${submits}`,
+          requestFingerprint: requestFingerprint(model, params),
         };
       },
       async inspect(_provider, handle) {
@@ -1651,6 +1704,8 @@ describe('runRender', () => {
     await runRender({ renderSpecPath: join(jobDir, 'render-input.json'), ...opts });
     expect(submits).toBe(2);
     expect(requestIds).toEqual(['job-x:s1:1', 'job-x:s1:2']);
+    const completed = loadRenderJob(jobDir)!.shots.s1!;
+    expect(completed.requestFingerprint).toBe(completed.handle!.requestFingerprint);
   });
 
   it('resumes a legacy submitted shot without persisting attempt zero', async () => {
@@ -1795,6 +1850,41 @@ describe('runRender', () => {
       });
       expect(concatCalls.inputs).toHaveLength(0);
     }
+  });
+
+  it.each([
+    'failed',
+    'polling_stopped',
+  ] as const)('collects surviving tasks before resolving a legacy %s shot and blocks new charges', async (state) => {
+    const frame = makeFrame(cwd, 'legacy.png');
+    const jobDir = makeJob(cwd, {
+      shots: ['s1', 's2', 's3'].map((id) => ({
+        id,
+        prompt: { visuals: 'v', action: 'stop' },
+        firstFramePath: frame,
+      })),
+    });
+    const adapter = mockAdapter(calls);
+    const inspect = adapter.inspect;
+    adapter.inspect = async () => {
+      throw new CancelledError();
+    };
+    const opts = {
+      renderSpecPath: join(jobDir, 'render-input.json'),
+      ...baseOpts(cwd, adapter, concatCalls),
+    };
+    await expect(runRender(opts)).rejects.toThrow(/Stopped locally/);
+    const legacy = loadRenderJob(jobDir)!;
+    legacy.state = state;
+    legacy.shots.s1 = { state: 'failed', attempt: 1, error: 'provider diagnostic' };
+    saveRenderJob(jobDir, legacy);
+    adapter.inspect = inspect;
+    await expect(runRender({ ...opts, settings: { concurrency: { clips: 3 } } })).rejects.toThrow(
+      /recover job-x s1 reset/,
+    );
+    expect(calls.submit).toBe(2);
+    expect(calls.download).toBe(1);
+    expect(loadRenderJob(jobDir)!.shots.s2!.state).toBe('done');
   });
 
   it('calls provider cancellation with a fresh signal before parking remaining work', async () => {

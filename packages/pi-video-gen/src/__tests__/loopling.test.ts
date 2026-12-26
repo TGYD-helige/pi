@@ -62,7 +62,6 @@ beforeEach(() => {
   writeFileSync(last, 'last');
 });
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.useRealTimers();
   rmSync(suiteDir, { recursive: true, force: true });
 });
@@ -137,7 +136,6 @@ describe('looplingAdapter.submit', () => {
 
   it('times out a stalled upload and lets the next clip through', async () => {
     const deadline = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
     const { calls, fetchImpl } = api(({ url, init }, earlier) => {
       if (!url.endsWith('/files')) return accepted();
       if (earlier) return Response.json({ id: FIRST_ID });
@@ -145,9 +143,15 @@ describe('looplingAdapter.submit', () => {
         init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
       });
     });
-    const submit = () =>
-      looplingAdapter.submit(provider, 'happywan', { ...params, firstFramePath: first }, fetchImpl);
-    const stalled = submit().catch((error) => error);
+    const submit = (signal?: AbortSignal) =>
+      looplingAdapter.submit(
+        provider,
+        'happywan',
+        { ...params, firstFramePath: first },
+        fetchImpl,
+        signal,
+      );
+    const stalled = submit(deadline.signal).catch((error) => error);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const next = submit();
     deadline.abort(new DOMException('Timed out', 'TimeoutError'));

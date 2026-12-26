@@ -10,14 +10,9 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import { requestFingerprint, taskHandle } from './request.js';
+import { downloadTo, readProviderJson } from './task.js';
 
 /**
  * OpenRouter video generation (google/veo-3.1 and friends).
@@ -36,8 +31,6 @@ import { downloadFile } from './task.js';
  * - No client idempotency key is documented, so ambiguous submit failures get
  *   the "check the console before retrying" treatment (same as Ark/DashScope).
  */
-
-export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -77,7 +70,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
 export const openrouterAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('openrouter', 'OPENROUTER_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('openrouter', provider.apiKeyPath);
     }
 
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
@@ -135,31 +128,19 @@ export const openrouterAdapter: VideoProviderAdapter = {
       throw httpStatusError('openrouter', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { id?: string };
+      const json = (await readProviderJson(res)) as { id?: string };
       taskId = json.id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check OpenRouter activity.',
-        'openrouter submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('openrouter', 'OPENROUTER_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('openrouter', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -173,7 +154,7 @@ export const openrouterAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'openrouter', 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readProviderJson(res)) as {
       status?: string;
       unsigned_urls?: string[];
       error?: string | { message?: string };
@@ -210,16 +191,7 @@ export const openrouterAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: not covered by the submitted docs; local stops are polling_stopped.
 };

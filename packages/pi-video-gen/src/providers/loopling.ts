@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { readErrorBodyText, readResponseBytes } from '@amaster.ai/pi-shared';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -13,11 +13,10 @@ import type {
   RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
-  VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { requestFingerprint } from './request.js';
-import { CancelledError, downloadFile, sleep } from './task.js';
+import { isTaskId, requestFingerprint, taskHandle } from './request.js';
+import { CancelledError, downloadTo, readProviderJson, sleep } from './task.js';
 
 /**
  * loopling video generation API.
@@ -38,13 +37,6 @@ import { CancelledError, downloadFile, sleep } from './task.js';
  * - `video.url` is a signed link, read without the API key. A finished clip can be collected again.
  */
 
-export const LOOPLING_DEFAULT_BASE_URL = 'https://loopling.ai/v1';
-
-function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
 const SUBMIT_RETRY_DELAYS_MS = [2000, 8000];
 const MIN_POLL_INTERVAL_MS = 5000;
 const DEADLINE_GRACE_MS = 60_000;
@@ -59,8 +51,7 @@ type LooplingTask = {
 };
 
 async function readPayload(res: Response): Promise<LooplingTask> {
-  const bytes = await readResponseBytes(res, 64 * 1024);
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return (await readProviderJson(res, 64 * 1024)) as LooplingTask;
 }
 
 /** Redirects are refused so the key never follows one to another host. */
@@ -72,7 +63,7 @@ async function send(
   signal?: AbortSignal,
 ): Promise<Response> {
   if (!provider.apiKey) {
-    throw missingKeyError('loopling', 'LOOPLING_API_KEY', provider.apiKeyPath);
+    throw missingKeyError('loopling', provider.apiKeyPath);
   }
   return fetchImpl(`${provider.baseUrl}${path}`, {
     ...init,
@@ -179,7 +170,7 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
     throw httpStatusError('loopling', 'submit', res.status, refusal);
   }
   const task = await readPayload(res).catch(() => null);
-  if (typeof task?.id !== 'string' || !task.id) throw ambiguous(new Error('no task id'));
+  if (!isTaskId(task?.id)) throw ambiguous(new Error('no task id'));
   return task.id;
 }
 
@@ -198,8 +189,6 @@ export const looplingAdapter: VideoProviderAdapter = {
       );
     }
 
-    // One budget covers queueing, both frames, submission and idempotent retries.
-    signal = withTimeout(signal, 5 * 60_000);
     const model = remoteModelId.replace(/^loopling\//, '');
     const upload = (path: string) => uploadFrame(provider, path, fetchImpl, signal);
     const body = JSON.stringify({
@@ -221,11 +210,8 @@ export const looplingAdapter: VideoProviderAdapter = {
     let unclear: AmbiguousSubmitError | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        return {
-          taskId: await submitOnce(post, idempotencyKey),
-          submittedAt: new Date().toISOString(),
-          requestFingerprint: requestFingerprint(remoteModelId, params),
-        };
+        const id = await submitOnce(post, idempotencyKey);
+        return taskHandle(provider.style, id, requestFingerprint(remoteModelId, params));
       } catch (error) {
         // From the first unclear answer on, only a task id settles it: a refused or cancelled
         // repeat says nothing about the request before it.
@@ -241,7 +227,6 @@ export const looplingAdapter: VideoProviderAdapter = {
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     let res: Response;
-    signal = withTimeout(signal, 30_000);
     let task: LooplingTask | null = null;
     try {
       const path = `/video/generations/${encodeURIComponent(handle.taskId)}`;
@@ -285,34 +270,12 @@ export const looplingAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({
-      url: videoUrl,
-      destPath,
-      fetchImpl,
-      provider,
-      signal,
-      trustMediaHost: false,
-    });
-  },
+  downloadTo,
 
   /** Only a clip still waiting for its render can be cancelled; any other answer means it runs on. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     const path = `/video/generations/${encodeURIComponent(handle.taskId)}/cancel`;
-    const res = await send(
-      provider,
-      path,
-      { method: 'POST' },
-      fetchImpl,
-      withTimeout(signal, 10_000),
-    );
+    const res = await send(provider, path, { method: 'POST' }, fetchImpl, signal);
     await res.body?.cancel().catch(() => {});
     return { cancelled: res.ok };
   },

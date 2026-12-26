@@ -26,7 +26,6 @@ import {
   resolveOutputDir,
 } from './config.js';
 import {
-  AmbiguousSubmitError,
   errorMessageForUser,
   missingKeyError,
   providerLabel,
@@ -44,6 +43,7 @@ import {
   resolveGplFfmpeg,
 } from './ffmpeg.js';
 import { readApprovedFrame } from './frame-input.js';
+import { cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import {
   ActiveJobs,
   assertSafeId,
@@ -63,20 +63,14 @@ import {
 } from './jobs/store.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { arkAdapter } from './providers/ark.js';
-import { dashscopeAdapter } from './providers/dashscope.js';
-import { klingAdapter } from './providers/kling.js';
-import { looplingAdapter } from './providers/loopling.js';
-import { minimaxAdapter } from './providers/minimax.js';
-import { newapiAdapter } from './providers/newapi.js';
-import { openrouterAdapter } from './providers/openrouter.js';
+import { ADAPTERS } from './providers/adapters.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
   requestFingerprint,
   supportsReferenceAssets,
 } from './providers/request.js';
-import { CancelledError, pollTask, RateLimiter } from './providers/task.js';
+import { CancelledError, RateLimiter } from './providers/task.js';
 import { parseRenderSpec, runRender } from './render.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
@@ -88,34 +82,10 @@ import type {
   RemoteTaskHandle,
   ResolvedProvider,
   ShotPrompt,
-  VideoApiStyle,
   VideoGenSettings,
   VideoModelCapabilities,
   VideoProviderAdapter,
 } from './types.js';
-
-/** Registered provider wire adapters. */
-const ADAPTERS: Partial<Record<VideoApiStyle, VideoProviderAdapter>> = {
-  ark: arkAdapter,
-  sand: arkAdapter,
-  dashscope: dashscopeAdapter,
-  kling: klingAdapter,
-  loopling: looplingAdapter,
-  minimax: minimaxAdapter,
-  newapi: newapiAdapter,
-  openrouter: openrouterAdapter,
-};
-
-const ENV_VAR_BY_STYLE: Record<VideoApiStyle, string> = {
-  ark: 'ARK_API_KEY',
-  sand: 'SAND_API_KEY',
-  dashscope: 'DASHSCOPE_API_KEY',
-  kling: 'KLING_API_KEY',
-  loopling: 'LOOPLING_API_KEY',
-  minimax: 'MINIMAX_API_KEY',
-  newapi: 'NEWAPI_API_KEY',
-  openrouter: 'OPENROUTER_API_KEY',
-};
 
 type TextResult = {
   isError?: true;
@@ -449,11 +419,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
     if (!resolved.provider.apiKey) {
       return errResult(
-        missingKeyError(
-          resolved.provider.style,
-          ENV_VAR_BY_STYLE[resolved.provider.style],
-          resolved.provider.apiKeyPath,
-        ).message,
+        missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
       );
     }
     // Trim-normalized once — validation, capability checks and the submit
@@ -706,39 +672,18 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
       writeJsonAtomic(`${jobDir}/input.json`, { model: resolved.remoteId, ...params });
       await rateLimiter.acquire(signal);
-      const expectedFingerprint = requestFingerprint(resolved.remoteId, params);
-      // Persist a fail-closed state BEFORE the paid request. A crash or an
-      // AmbiguousSubmitError leaves a job that refuses automatic resubmission.
-      saveSingleJob(outputDir, {
-        jobId,
-        kind: 'single',
-        state: 'ambiguous',
-        modelId: resolved.remoteId,
-        providerStyle: resolved.provider.style,
-        providerBaseUrl: resolved.provider.baseUrl,
-        requestFingerprint: expectedFingerprint,
-        frameHashes, // frozen bytes are provable even if the response is lost
-        updatedAt: new Date().toISOString(),
-      });
       onUpdate?.(okResult('Submitting video task…'));
-      const handle = await adapter.submit(
-        resolved.provider,
-        resolved.remoteId,
-        params,
-        fetch,
-        signal,
-      );
-      saveSingleJob(outputDir, {
-        jobId,
-        kind: 'single',
-        state: 'submitted',
-        handle,
-        requestFingerprint: expectedFingerprint,
-        modelId: resolved.remoteId,
-        providerStyle: resolved.provider.style,
-        providerBaseUrl: resolved.provider.baseUrl,
-        frameHashes,
-        updatedAt: new Date().toISOString(),
+      await submitTask(adapter, resolved, params, signal, (submission) => {
+        saveSingleJob(outputDir, {
+          jobId,
+          kind: 'single',
+          modelId: resolved.remoteId,
+          providerStyle: resolved.provider.style,
+          providerBaseUrl: resolved.provider.baseUrl,
+          frameHashes,
+          updatedAt: new Date().toISOString(),
+          ...submission,
+        });
       });
       return await finishJob(
         loadSingleJob(outputDir, jobId)!,
@@ -771,9 +716,12 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       saveSingleJob(outputDir, { ...manifest, state: 'polling' });
       const startedAt = Date.now();
       let reports = 1;
-      const succeeded = await pollTask({
-        check: (pollSignal) => adapter.inspect(provider, handle, fetch, pollSignal),
+      const meta = await collectTask({
+        adapter,
+        provider,
+        handle,
         signal,
+        videoPath: `${jobDir}/video.mp4`,
         onTick: (_attempt, phase) => {
           const elapsedMs = Date.now() - startedAt;
           if (elapsedMs >= reports * 30_000) {
@@ -781,19 +729,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
             onUpdate?.(okResult(`Still ${phase}… (${Math.round(elapsedMs / 1000)}s elapsed)`));
           }
         },
+        onDownload() {
+          saveSingleJob(outputDir, { ...manifest, state: 'downloading' });
+          onUpdate?.(okResult('Task finished; downloading clip…'));
+        },
       });
-
-      const videoPath = `${jobDir}/video.mp4`;
-      saveSingleJob(outputDir, { ...manifest, state: 'downloading' });
-      onUpdate?.(okResult('Task finished; downloading clip…'));
-      const meta = await adapter.downloadTo(
-        provider,
-        handle,
-        succeeded.videoUrl,
-        videoPath,
-        fetch,
-        signal,
-      );
 
       saveSingleJob(outputDir, { ...manifest, state: 'done', videoPath: meta.path });
       pi.appendEntry('video-gen:last-job', {
@@ -807,31 +747,15 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       );
     } catch (error) {
       if (error instanceof CancelledError || signal?.aborted) {
-        if (adapter.cancel) {
-          try {
-            const cancelled = await adapter.cancel(
-              provider,
-              handle,
-              fetch,
-              AbortSignal.timeout(10_000),
-            );
-            if (cancelled.cancelled) {
-              const next = {
-                ...manifest,
-                state: 'failed' as const,
-                error: 'cancelled remotely',
-              };
-              delete next.handle;
-              saveSingleJob(outputDir, next);
-              return errResult(`Remote task ${handle.taskId} was cancelled.`, {
-                jobId: manifest.jobId,
-                taskId: handle.taskId,
-                state: 'failed',
-              });
-            }
-          } catch {
-            console.error('[pi-video-gen] remote cancel failed');
-          }
+        if (await cancelTask({ adapter, provider, handle })) {
+          const next = { ...manifest, state: 'failed' as const, error: 'cancelled remotely' };
+          delete next.handle;
+          saveSingleJob(outputDir, next);
+          return errResult(`Remote task ${handle.taskId} was cancelled.`, {
+            jobId: manifest.jobId,
+            taskId: handle.taskId,
+            state: 'failed',
+          });
         }
         saveSingleJob(outputDir, { ...manifest, state: 'polling_stopped' });
         return errResult(
@@ -848,17 +772,12 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       `[pi-video-gen] generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
     );
     const existing = loadSingleJob(outputDir, jobId);
-    if (existing && existing.state !== 'done') {
+    if (existing?.handle && existing.state !== 'done') {
       const terminal = error instanceof RemoteTaskFailedError;
-      const ambiguous =
-        error instanceof AmbiguousSubmitError || error instanceof RemoteTaskNotFoundError;
+      const ambiguous = error instanceof RemoteTaskNotFoundError;
       const next: SingleJobManifest = {
         ...existing,
-        state: ambiguous
-          ? 'ambiguous'
-          : existing.handle && !terminal
-            ? 'polling_stopped'
-            : 'failed',
+        state: ambiguous ? 'ambiguous' : !terminal ? 'polling_stopped' : 'failed',
         error: error instanceof RemoteTaskFailedError ? error.providerMessage : toLogSummary(error),
       };
       if (terminal) delete next.handle;
@@ -1026,11 +945,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
       if (resolved && !resolved.provider.apiKey) {
         return errResult(
-          missingKeyError(
-            resolved.provider.style,
-            ENV_VAR_BY_STYLE[resolved.provider.style],
-            resolved.provider.apiKeyPath,
-          ).message,
+          missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
         );
       }
       const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, signal);

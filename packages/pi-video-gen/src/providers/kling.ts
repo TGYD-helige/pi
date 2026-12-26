@@ -11,14 +11,9 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
-import { requestFingerprint } from './request.js';
-import { CancelledError, downloadFile } from './task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import { isTaskId, requestFingerprint, taskHandle } from './request.js';
+import { CancelledError, downloadTo, readProviderJson } from './task.js';
 
 /**
  * Kling (Kuaishou) video generation — official Kling API 2.0.
@@ -42,8 +37,6 @@ import { CancelledError, downloadFile } from './task.js';
  * - Default base is api-singapore.klingai.com (the documented current domain);
  *   China-region accounts can point baseUrl at their regional endpoint.
  */
-
-export const KLING_DEFAULT_BASE_URL = 'https://api-singapore.klingai.com';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -94,7 +87,7 @@ async function resolveAmbiguous(
 ): Promise<RemoteTaskHandle> {
   const r = await tryRecoverByExternalId(provider, fp, taskType, fetchImpl);
   if (r.outcome === 'found') return r.handle;
-  if (signal?.aborted) {
+  if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
     if (r.outcome === 'not-found') throw new CancelledError();
     throw new AmbiguousSubmitError(
       'Cancelled before we could verify whether the task was created. A paid task MAY exist — check the Kling console for this external id before retrying, or you may be billed twice.',
@@ -163,7 +156,7 @@ function mapTask(task: KlingTask, handle: RemoteTaskHandle): RemoteTaskStatus {
 
 export const klingAdapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
-    if (!provider.apiKey) throw missingKeyError('kling', 'KLING_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
 
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -241,35 +234,21 @@ export const klingAdapter: VideoProviderAdapter = {
       throw httpStatusError('kling', 'submit', res.status, bodyText);
     }
 
-    // Body read/parse failures are JUST as ambiguous as a dead connection —
-    // the task may already exist. Recover the same way.
-    let taskId: string | undefined;
+    // Only an explicit numeric rejection rules out a charge. Recover malformed replies by external id.
+    let json: KlingEnvelope<{ id?: string }>;
     try {
-      const json = (await res.json()) as KlingEnvelope<{ id?: string }>;
-      taskId = checkEnvelope(json, 'submit').id;
+      json = (await readProviderJson(res)) as KlingEnvelope<{ id?: string }>;
+      if (!Number.isInteger(json?.code) || (json.code === 0 && !isTaskId(json.data?.id))) {
+        throw new Error('Malformed Kling submit response');
+      }
     } catch (error) {
-      if (error instanceof VideoGenError && error.logSummary.startsWith('kling submit: code'))
-        throw error;
       return resolveAmbiguous(provider, fp, taskType, fetchImpl, signal, error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the Kling console.',
-        'kling submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: fp,
-      meta: { taskType },
-    };
+    return taskHandle('kling', checkEnvelope(json, 'submit').id, fp, { taskType });
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
-    if (!provider.apiKey) throw missingKeyError('kling', 'KLING_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
 
     let res: Response;
     try {
@@ -285,7 +264,7 @@ export const klingAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'kling', 'inspect');
 
-    const json = (await res.json()) as KlingEnvelope<KlingTask[]>;
+    const json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
     const tasks = checkEnvelope(json, 'inspect');
     const task = Array.isArray(tasks) ? tasks.find((t) => t.id === handle.taskId) : undefined;
     if (!task) {
@@ -297,16 +276,7 @@ export const klingAdapter: VideoProviderAdapter = {
     return mapTask(task, handle);
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint on Kling API 2.0.
 };
@@ -333,7 +303,7 @@ export async function tryRecoverByExternalId(
     if (!res.ok) return { outcome: 'unknown' };
     let json: KlingEnvelope<KlingTask[]>;
     try {
-      json = (await res.json()) as KlingEnvelope<KlingTask[]>;
+      json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
     } catch {
       return { outcome: 'unknown' };
     }
@@ -342,17 +312,9 @@ export async function tryRecoverByExternalId(
     // about task existence — it must read as 'unknown', never as the
     // confident 'not-found' (which green-lights a retry).
     if (json.code !== 0 || !Array.isArray(json.data)) return { outcome: 'unknown' };
-    const existing = json.data.find((t) => t.id);
-    if (!existing?.id) return { outcome: 'not-found' };
-    return {
-      outcome: 'found',
-      handle: {
-        taskId: existing.id,
-        submittedAt: new Date().toISOString(),
-        requestFingerprint: fp,
-        meta: { taskType },
-      },
-    };
+    if (json.data.length === 0) return { outcome: 'not-found' };
+    if (json.data.length !== 1 || !isTaskId(json.data[0]?.id)) return { outcome: 'unknown' };
+    return { outcome: 'found', handle: taskHandle('kling', json.data[0].id, fp, { taskType }) };
   } catch {
     return { outcome: 'unknown' };
   }

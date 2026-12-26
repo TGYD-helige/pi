@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { VideoGenError } from '../errors.js';
+import { AmbiguousSubmitError, providerLabel, VideoGenError } from '../errors.js';
 import type {
   GenerateVideoParams,
   ReferenceAsset,
   ReferenceAssetModality,
+  RemoteTaskHandle,
   VideoApiStyle,
   VideoModelCapabilities,
 } from '../types.js';
@@ -134,4 +135,29 @@ export function requestFingerprint(remoteModelId: string, params: GenerateVideoP
     )
     .digest('hex')
     .slice(0, 16);
+}
+
+export function isTaskId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** A malformed success response never proves that a paid task was rejected. */
+export function taskHandle(
+  style: VideoApiStyle,
+  taskId: unknown,
+  fingerprint: string,
+  meta?: RemoteTaskHandle['meta'],
+): RemoteTaskHandle {
+  if (!isTaskId(taskId)) {
+    throw new AmbiguousSubmitError(
+      `The provider accepted the request but returned no usable task id. Check the ${providerLabel(style)} console before retrying.`,
+      `${style} submit: no task id`,
+    );
+  }
+  return {
+    taskId,
+    submittedAt: new Date().toISOString(),
+    requestFingerprint: fingerprint,
+    ...(meta && { meta }),
+  };
 }
