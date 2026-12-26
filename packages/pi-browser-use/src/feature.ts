@@ -3,11 +3,9 @@ import { dirname, join } from 'node:path';
 import type { FeatureContext, FeatureTool } from '@amaster.ai/pi-shared';
 import {
   classifyError,
-  createModelErrorCapture,
   describeToolError,
   type FeatureHost,
   SafeToolError,
-  ValidationError,
   withAgentToolErrors,
 } from '@amaster.ai/pi-shared';
 import {
@@ -15,15 +13,9 @@ import {
   loadPiSettings,
   type PiSettingsOptions,
 } from '@amaster.ai/pi-shared/settings';
-import type { TextContent as AiTextContent } from '@earendil-works/pi-ai';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CallToolResultSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { Type } from 'typebox';
-import {
-  handleAnalyzeScreenshot,
-  VISUAL_SYSTEM_PROMPT,
-  type VisionCaller,
-} from './analyze-screenshot.js';
 import {
   type BrowserSessionMode,
   type BrowserUseConfig,
@@ -549,7 +541,6 @@ function loadConfigFromFile(options?: PiSettingsOptions): BrowserUseConfig {
  * On session_shutdown: tears down the subprocess.
  *
  * Config is loaded from config.json["pi-browser-use"] in the working directory.
- * If visionModel is configured, an additional analyze_screenshot tool is registered.
  */
 export function registerFeature(host: FeatureHost): void {
   const registerTool = (tool: FeatureTool) =>
@@ -846,142 +837,6 @@ export function registerFeature(host: FeatureHost): void {
     }
   }
 
-  /** Create a VisionCaller that sends requests through the model registry. */
-  function createPiVisionCaller(
-    visionConfig: VisionModelConfig,
-    ctx: FeatureContext,
-  ): VisionCaller {
-    return async (
-      instruction: string,
-      imageBase64: string,
-      mimeType: string,
-      signal?: AbortSignal,
-    ): Promise<string> => {
-      signal?.throwIfAborted();
-      // Imported lazily: pi-ai is heavy and only needed when a vision call actually runs.
-      const { completeModelRequest } = await import('@amaster.ai/pi-shared/models');
-      signal?.throwIfAborted();
-      const model = ctx.modelRegistry.find(visionConfig.provider, visionConfig.model);
-      if (!model) {
-        throw new ValidationError(
-          'Vision model not found in model registry. Check the configured provider/model.',
-          'configuration_error',
-        );
-      }
-
-      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-      signal?.throwIfAborted();
-      if (!auth.ok) {
-        throw new ValidationError(
-          'Auth failed for vision model: credentials are unavailable. Check the vision model credentials.',
-          'configuration_error',
-        );
-      }
-
-      const modelErrors = createModelErrorCapture();
-      const result = await completeModelRequest(
-        ctx.modelRegistry,
-        model,
-        {
-          systemPrompt: VISUAL_SYSTEM_PROMPT,
-          messages: [
-            {
-              role: 'user' as const,
-              content: [
-                {
-                  type: 'text' as const,
-                  text: `Analyze this screenshot and respond to the following instruction:\n\n${instruction}`,
-                },
-                { type: 'image' as const, data: imageBase64, mimeType },
-              ],
-              timestamp: Date.now(),
-            },
-          ],
-        },
-        { maxTokens: 2048, ...(signal ? { signal } : {}), ...modelErrors.fetchOptions(model.api) },
-        auth,
-      );
-
-      signal?.throwIfAborted();
-      if (result.stopReason === 'error' || result.stopReason === 'aborted') {
-        throw modelErrors.error(
-          'Vision model request',
-          result,
-          'Use accessibility tree elements instead.',
-        );
-      }
-
-      const analysis = result.content
-        .filter((c): c is AiTextContent => c.type === 'text')
-        .map((c) => c.text)
-        .join('');
-      if (!analysis.trim())
-        throw new ValidationError(
-          'Vision model returned no analysis. Use accessibility tree elements instead.',
-          'invalid_response',
-        );
-      return analysis;
-    };
-  }
-
-  async function registerVisionTool(visionConfig: VisionModelConfig): Promise<void> {
-    const routingGuidance = pageRoutingGuidance(config?.experimentalPageIdRouting === true);
-    const pageIdParameter = config?.experimentalPageIdRouting
-      ? {
-          pageId: Type.Number({
-            description: 'Numeric page ID returned by browser_list_pages.',
-          }),
-        }
-      : {};
-
-    registerTool({
-      name: `${TOOL_PREFIX}analyze_screenshot`,
-      label: `${TOOL_PREFIX}analyze_screenshot`,
-      description:
-        'Analyze the current page visually using a screenshot. Use when you need to identify elements by visual attributes (color, layout, position) not available in the accessibility tree, or when you need precise pixel coordinates for click_at.',
-      ...routingGuidance,
-      parameters: Type.Object({
-        ...pageIdParameter,
-        instruction: Type.Optional(
-          Type.String({
-            description:
-              'What to identify or analyze visually (e.g., "Find the coordinates of the blue submit button").',
-          }),
-        ),
-      }),
-      async execute(
-        _toolCallId: string,
-        params: Record<string, unknown>,
-        signal: AbortSignal | undefined,
-        _onUpdate: unknown,
-        ctx: FeatureContext,
-      ) {
-        if (!client) throw new BrowserSessionError('The browser session is unavailable.');
-        const callVision = createPiVisionCaller(visionConfig, ctx);
-        const result = await handleAnalyzeScreenshot(client, callVision, params, signal);
-        const content: Array<{ type: 'text'; text: string }> = [];
-        if (result.content) {
-          for (const item of result.content) {
-            if (item.type === 'text' && item.text) {
-              content.push({ type: 'text', text: item.text });
-            }
-          }
-        }
-        if (content.length === 0) {
-          content.push({ type: 'text', text: '' });
-        }
-        return result.isError
-          ? {
-              content,
-              isError: true,
-              details: undefined,
-              ...(result.structuredContent ? { structuredContent: result.structuredContent } : {}),
-            }
-          : { content, details: undefined };
-      },
-    });
-  }
-
   registerToolGroupSurface();
   function registerSessionSurface() {
     registerTool({
@@ -1047,9 +902,6 @@ export function registerFeature(host: FeatureHost): void {
         `pi-browser-use: browser bridge unavailable; ${TOOLS_META_TOOL} or /browser-tools retries discovery.`,
         'warning',
       );
-    }
-    if (config.visionModel) {
-      await registerVisionTool(config.visionModel);
     }
   });
 

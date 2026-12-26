@@ -267,10 +267,6 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-vi.mock('../vision.js', () => ({
-  createPiVisionCaller: () => async () => 'vision analysis',
-}));
-
 interface RegisteredTool {
   prepareLoadout?: (loadout: {
     declared: { name: string }[];
@@ -2109,13 +2105,6 @@ describe('computerUseExtension', () => {
       params: {},
     },
     {
-      label: 'macOS vision tools',
-      config: { visionModel: { provider: 'openai', model: 'gpt-4o' } },
-      platform: 'darwin',
-      tool: 'computer_use_analyze_screenshot',
-      params: { pid: 1, window_id: 2 },
-    },
-    {
       label: 'Linux ordinary tools',
       config: undefined,
       platform: 'linux',
@@ -2582,92 +2571,10 @@ describe('computerUseExtension', () => {
     if (message.startsWith('ax_')) expect(JSON.stringify(result)).toContain('Accessibility');
   });
 
-  it('uses get_window_state for optional vision analysis', async () => {
-    let call: { name: string; args: Record<string, unknown> } | undefined;
-    await start({ visionModel: { provider: 'openai', model: 'gpt-4o' } });
-    mockCallTool = (name, args) => {
-      if (name === 'check_permissions') {
-        return {
-          content: [{ type: 'text', text: 'Permissions granted.' }],
-          structuredContent: { accessibility: true, screen_recording: true },
-        };
-      }
-      call = { name, args };
-      return { content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }] };
-    };
-
-    const tool = tools.get('computer_use_analyze_screenshot')!;
-    expect(tool.promptSnippet).toContain('vision model');
-    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
-    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
-    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
-
-    const result = (await tool.execute(
-      'id',
-      { pid: 12, window_id: 34 },
-      undefined,
-      undefined,
-      mockCtx,
-    )) as any;
-
-    expect(call).toEqual({
-      name: 'get_window_state',
-      args: {
-        pid: 12,
-        window_id: 34,
-        include_screenshot: true,
-        include_accessibility_tree: false,
-      },
-    });
-    expect(result.content[0].text).toBe('[Vision analysis]\n> vision analysis');
-  });
-
-  it('preserves source capture ID, dimensions, and composited warning in analyze_screenshot', async () => {
-    await start({ visionModel: { provider: 'openai', model: 'gpt-4o' } });
-    mockCallTool = (name) => {
-      if (name === 'check_permissions') {
-        return {
-          structuredContent: { accessibility: true, screen_recording: true },
-        };
-      }
-      return {
-        content: [{ type: 'image', data: 'image-base64', mimeType: 'image/png' }],
-        structuredContent: {
-          capture_id: 'cap-77',
-          screenshot_width: 1440,
-          screenshot_height: 900,
-          screenshot_scale: 2,
-          screenshot_composited: true,
-        },
-      };
-    };
-
-    const tool = tools.get('computer_use_analyze_screenshot')!;
-    expect(tool.promptSnippet).toContain('vision model');
-    expect(tool.promptGuidelines?.join(' ')).toContain('computer_use_analyze_screenshot');
-    expect(tool.promptGuidelines?.join(' ')).toContain('capture_id');
-    expect(tool.promptGuidelines?.join(' ')).toContain('screenshot_composited=true');
-
-    const result = (await tool.execute(
-      'id',
-      { pid: 12, window_id: 34 },
-      undefined,
-      undefined,
-      mockCtx,
-    )) as any;
-
-    const text = result.content.map((c: { text?: string }) => c.text ?? '').join('\n');
-    expect(text).toContain('vision analysis');
-    expect(text).toContain('capture_id=cap-77');
-    expect(text).toContain('screenshot_dimensions=1440x900 (scale=2x)');
-    expect(text).toContain('screenshot_composited=true');
-    expect(result.details).toEqual({
-      capture_id: 'cap-77',
-      screenshot_width: 1440,
-      screenshot_height: 900,
-      screenshot_scale: 2,
-      screenshot_composited: true,
-    });
+  it('ignores legacy visionModel settings and keeps window capture', async () => {
+    await start({ visionModel: { provider: 'fixture', model: 'old' } });
+    expect(tools.has('computer_use_analyze_screenshot')).toBe(false);
+    expect(tools.has('computer_use_get_window_state')).toBe(true);
   });
 
   it('isolates daemon state and first connection across sessions', async () => {

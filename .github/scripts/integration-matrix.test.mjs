@@ -247,20 +247,19 @@ test('can isolate manual Browserless session runs while preserving the shared ap
 test('checks screenshot tool results even when stderr diagnostics are mixed into the event stream', async () => {
   const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
   const scenario = fullMatrix.find(({ extension, scenario }) => extension === 'pi-browser-use' && scenario === 'screenshot');
-  assert.equal(scenario.assert_tool, 'browser_analyze_screenshot');
+  assert.equal(scenario.assert_tool, 'browser_take_screenshot');
   assert.equal(scenario.assert_tool_count, 1);
   assert.notEqual(scenario.assert_visual_analysis, true);
   const assertion = workflow.slice(workflow.indexOf('          # Cases with assert_tool'), workflow.indexOf('          # Image generation may'))
     .replace(/\$\{\{ matrix\.(assert_tool_pattern \|\| matrix\.assert_pattern|assert_tool_count \|\| 0|assert_tool_count|allow_tool_error \|\| false|allow_tool_error|assert_tool) \}\}/g, (_, key) => String(scenario[key.split(' || ')[0]] ?? (key === 'allow_tool_error || false' ? 'false' : '')));
-  const result = { type: 'tool_execution_end', toolName: 'browser_analyze_screenshot', isError: false,
-    result: { content: [{ type: 'text', text: 'Large heading: VISUAL CHECK 7391\nDominant background: bright blue (#1E50E0)' }] } };
-  for (const text of [result.result.content[0].text, 'Heading: VISUAL CHECK 7391 only', 'Background: blue only']) {
-    const event = { ...result, result: { content: [{ type: 'text', text }] } };
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+  for (const item of [image, { ...image, data: '' }, { type: 'text', text: 'SCREENSHOT_CAPTURED' }]) {
+    const event = { type: 'tool_execution_end', toolName: scenario.assert_tool, isError: false, result: { content: [item] } };
     const events = JSON.stringify({ type: 'tool_execution_start', toolName: scenario.assert_tool }) + '\n' + JSON.stringify(event);
     const run = () => execFileSync('bash', ['-c', assertion], { encoding: 'utf8', stdio: 'pipe', env: {
       PATH: process.env.PATH, output: `[pi-telemetry] export completed\n${events}\nstartup diagnostic`, EVENTS_JSON: events,
     } });
-    if (text === result.result.content[0].text) assert.doesNotThrow(run);
+    if (item === image) assert.doesNotThrow(run);
     else assert.throws(run);
   }
 });
@@ -366,12 +365,10 @@ test('threads the integration model through generated configs and skill evaluati
       assert.equal(config.providers['deepseek-integration'].models[0].maxTokens, 131072);
     }
     const settings = configs.filter(([kind]) => kind === 'settings')[1][1];
-    const visionModels = configs.filter(([kind]) => kind === 'models')[1][1].providers['deepseek-integration'].models;
-    assert.deepEqual(visionModels.find((entry) => entry.id === 'deepseek-flash').input, ['text', 'image']);
     assert.equal(settings['pi-goal'].model.model, model);
     assert.equal(settings['pi-memory-mem0'].oss.llm.config.model, model);
     assert.equal(settings['pi-memory-mem0'].oss.embedder.config.model, 'text-embedding-v4');
-    assert.equal(settings['pi-browser-use'].visionModel.model, 'deepseek-flash');
+    assert.equal(settings['pi-browser-use'].visionModel, undefined);
     // Non-redacted legs keep payloads on; the redacted scenario flips this to
     // false in the workflow before the heredoc runs.
     assert.equal(settings['pi-telemetry'].includePayloads, true);

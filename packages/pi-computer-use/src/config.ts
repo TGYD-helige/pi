@@ -18,7 +18,7 @@ export interface ComputerUseConfig {
   extraArgs?: string[];
   /** Default Cua Driver session idle timeout in seconds. */
   sessionIdleTimeoutSeconds?: number;
-  /** Vision model for screenshot analysis */
+  /** @deprecated Ignored. Screenshots are returned directly to the calling model. */
   visionModel?: VisionModelConfig;
   /** Ask once per app target before launch_app. Default: true */
   confirmAppLaunch?: boolean;

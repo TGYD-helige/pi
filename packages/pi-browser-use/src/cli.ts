@@ -13,7 +13,6 @@ import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { createFetchVisionCaller, handleAnalyzeScreenshot } from './analyze-screenshot.js';
 import { type BrowserUseConfig, resolveConfig } from './config.js';
 import { DevToolsClient } from './index.js';
 import { prepareBrowserProfile } from './profile.js';
@@ -182,33 +181,6 @@ async function main(): Promise<void> {
       });
     }
 
-    if (config.visionModel) {
-      const name = `${TOOL_PREFIX}analyze_screenshot`;
-      toolNameMap.set(name, 'analyze_screenshot');
-      tools.push({
-        name,
-        description: 'Analyze the current page visually using a screenshot.',
-        inputSchema: {
-          type: 'object' as const,
-          properties: {
-            ...(config.experimentalPageIdRouting
-              ? {
-                  pageId: {
-                    type: 'number',
-                    description: 'Numeric page ID returned by browser_list_pages.',
-                  },
-                }
-              : {}),
-            instruction: {
-              type: 'string',
-              description: 'What to identify or analyze visually.',
-            },
-          },
-          required: config.experimentalPageIdRouting ? ['pageId'] : [],
-        },
-      });
-    }
-
     return { tools };
   });
 
@@ -229,11 +201,6 @@ async function main(): Promise<void> {
                 : undefined,
               signal,
             );
-
-          if (originalName === 'analyze_screenshot' && config.visionModel) {
-            const callVision = createFetchVisionCaller(config.visionModel);
-            return await handleAnalyzeScreenshot(client, callVision, params, signal);
-          }
 
           try {
             const result = await client.callTool(originalName, params, signal);

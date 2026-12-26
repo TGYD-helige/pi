@@ -31,11 +31,13 @@ import { extensionPackageNames } from './fixtures/extension-packages.ts';
 
 const [sdk, tarballs] = process.argv.slice(2, 4).map((path) => realpathSync(path));
 assert(sdk && tarballs, 'Expected the Pi Roam SDK path and the packed artifacts directory');
-const nativeChecks = process.argv.includes('--native')
+const nativeDriver = process.argv.includes('--native');
+const nativeChecks = nativeDriver || process.argv.includes('--native-browser')
   ? [
       ['browser_new_page', { url: 'about:blank#pi-local-e2e' }, /pi-local-e2e/],
       ['browser_list_pages', {}, /pi-local-e2e/],
-      ['computer_use_list_apps', {}, /pid|applications|apps/i],
+      ['browser_take_screenshot', { format: 'png' }, /iVBORw0KGgo/],
+      ...(nativeDriver ? [['computer_use_list_apps', {}, /pid|applications|apps/i]] : []),
     ]
   : [];
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'pi-roam-pack-')));
@@ -237,7 +239,13 @@ esac
     },
   };
   const settings = {
-    ...(nativeChecks.length ? { 'pi-browser-use': { headless: true, isolated: true } } : {}),
+    ...(nativeChecks.length ? {
+      'pi-browser-use': {
+        headless: true, isolated: true, experimentalPageIdRouting: false,
+        visionModel: { provider: 'fixture', model: 'legacy' },
+      },
+      'pi-computer-use': { visionModel: { provider: 'fixture', model: 'legacy' } },
+    } : {}),
     'pi-channels': {
       adapters: { sink: { type: 'webhook', url: 'https://example.invalid/fixture' } },
     },
@@ -355,6 +363,11 @@ esac
         skills.skillPaths.some((item) => item.path.includes(name)),
         name,
       );
+    if (nativeChecks.length) {
+      const names = session.getAllTools().map((tool) => tool.name);
+      for (const name of ['browser_analyze_screenshot', 'computer_use_analyze_screenshot'])
+        assert(!names.includes(name), name);
+    }
     const initialTools = new Set(session.getActiveToolNames());
     const executed = [];
     const unsubscribe = session.subscribe((event) => {
@@ -682,13 +695,21 @@ esac
         'Local command errors, tool instructions, goal activation and image traces passed',
       );
     } else if (nativeChecks.length) {
+      const names = await run('return Object.keys(tools).filter(name => name.includes("screenshot"))');
+      assert(names.includes('pi_browser_use__tools__browser_take_screenshot'));
+      assert(!names.some((name) => name.endsWith('_analyze_screenshot')));
       for (const [name, args, pattern] of nativeChecks) {
         const pkg = name.startsWith('browser_') ? 'pi_browser_use' : 'pi_computer_use';
-        const result = await call(pkg + '__tools__' + name, args);
+        const tool = pkg + '__tools__' + name;
+        // Check the PNG signature inside code mode before a large image can truncate its JSON output.
+        const result = name === 'browser_take_screenshot'
+          ? await run(`const result = await tools.${tool}(${JSON.stringify(args)});
+              return { header: result.find(item => item.type === "image")?.data.slice(0, 16) };`)
+          : await call(tool, args);
         assert(!result?.error && !result?.isError, name);
         assert(pattern.test(JSON.stringify(result)), name);
       }
-      console.log('Native browser and driver checks passed on CLI and local Roam');
+      console.log('Native checks passed on CLI and local Roam for ' + nativeChecks.map(([name]) => name).join(', '));
     } else if (locations || process.argv.includes('--lifecycle')) {
       await checkLifecycle({
         api,

@@ -61,6 +61,9 @@ jobs:
       - name: Compare CLI with local Roam Work
         timeout-minutes: 4
         run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs"
+      - name: Verify native browser screenshots and retired tools on CLI and Roam
+        timeout-minutes: 3
+        run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --native-browser
       - name: Verify local command failures, tool guidance and image telemetry
         timeout-minutes: 2
         run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --contracts

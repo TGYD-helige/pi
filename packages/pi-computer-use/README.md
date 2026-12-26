@@ -15,7 +15,6 @@ Cross-platform computer-use tools for Pi desktop automation. The extension expos
 - A non-prompting Linux/Windows permission probe when connecting to the driver
 - Once-per-session app-launch approval and confirmation for high-risk operations
 - Bounded text and structured results before they enter Pi's context
-- Optional secondary vision analysis through a configured Pi model
 
 `get_window_state` is the primary perception tool. Cua Driver defaults to a compact Markdown accessibility tree. Request `tree_format:"both"` for structured elements with `element_token`, and `include_screenshot:true` when a screenshot is needed. The standalone `screenshot` tool no longer exists.
 
@@ -64,7 +63,6 @@ Project settings are loaded only after project trust is accepted. `${ENV_VAR}` i
 | `confirmAppLaunch` | `boolean` | `true` | Ask once per app target before `launch_app` |
 | `confirmDangerousActions` | `boolean` | `true` | Confirm high-risk tools such as `kill_app`, `replay_trajectory`, and `install_extension` with `confirm:true`; recording always requires confirmation |
 | `toolProfile` | `"core" \| "full" \| "lazy"` | `"core"` | `"core"` activates the 14 everyday driver tools at session start; `"full"` activates all 62 driver tools; `"lazy"` defers all driver tools on native hosts and falls back to `"core"` on older hosts |
-| `visionModel` | `{ provider, model }` | — | Register `computer_use_analyze_screenshot` |
 
 A valid `sessionIdleTimeoutSeconds` setting takes precedence over the `CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS` environment variable. If neither supplies a valid timeout, Cua Driver uses 300 seconds. The timeout applies to new Driver processes. Restart Pi to apply a change. For bundled Cua Driver 0.65.0, Pi also uses the running Driver’s configured timeout when reporting session expiry in `get_session`, `list_sessions`, and isolated `browser_prepare` results.
 
@@ -100,7 +98,7 @@ The extension includes bounded structured results in model-visible text for thes
 | Tools | Model-visible data |
 | --- | --- |
 | `get_window_state` | Snapshot identity (`snapshot_id`), `ui_tree_revision` when supplied, `capture_id`, screenshot dimensions/scale, `screenshot_composited` overlap warning, and `degraded_reason` |
-| `get_desktop_state`, `analyze_screenshot` | Source `capture_id`, screenshot dimensions/scale, and `screenshot_composited` overlap warning when present |
+| `get_desktop_state` | Source `capture_id`, screenshot dimensions/scale, and `screenshot_composited` overlap warning when present |
 | `launch_app` | `self_activation_suppressed` when the focus-steal check ran |
 | `get_browser_state` | Bind IDs; snapshot action/content refs, semantic outline, snapshot continuation, frame limitations, and screenshot coordinate metadata |
 | `browser_prepare`, `browser_dialog` | Newly launched browser PID, attachment state, and isolated browser lifecycle; current dialog ID required for accept/dismiss |
@@ -166,20 +164,7 @@ Use `extension inspect` before `extension update cua-perception --catalog ...` t
 
 For maintainers, the platform integration job downloads pinned upstream artifacts into the runner's temporary directory, verifies their hashes, and checks signed installation, self-test and real OCR. Release metadata lives under `.github/scripts/fixtures/`. The CI-only `scripts/fetch-perception.mjs <target> [destination]` keeps its stable entry point for base-branch PR workflows and defaults to `$RUNNER_TEMP/cua-perception` (or the system temporary directory outside CI). It is not shipped in the npm package. Perception has no platform npm package or publish workflow in this repository.
 
-### Optional vision model
-
-```json
-{
-  "pi-computer-use": {
-    "visionModel": {
-      "provider": "openai",
-      "model": "gpt-4o"
-    }
-  }
-}
-```
-
-`computer_use_analyze_screenshot` requires both `pid` and `window_id`. It calls `get_window_state`, reuses the returned image, and invokes the configured model. Use it only when the primary model cannot resolve visual ambiguity. For pixel actions, use only the ID and dimensions in `[Cua Driver capture]`. If either is missing, request a fresh window state. The quoted `[Vision analysis]` text comes from the model.
+The retired `computer_use_analyze_screenshot` tool is no longer registered. Existing `visionModel` settings are ignored. Use `computer_use_get_window_state` for a window screenshot and its capture metadata.
 
 ## Runtime and permissions
 

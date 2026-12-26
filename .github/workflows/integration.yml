@@ -573,8 +573,7 @@ jobs:
           # tools to a name that no longer exists — pi hangs in that state.
 
           # 1. models.json — the integration gateway custom provider used by
-          #    every matrix entry. PI_INTEGRATION_MODEL selects the main model; the browser
-          #    vision tool uses deepseek-flash with image input explicitly declared.
+          #    every matrix entry. PI_INTEGRATION_MODEL selects the main model.
           cat > "$PI_CODING_AGENT_DIR/models.json" <<EOF
           {
             "providers": {
@@ -598,14 +597,6 @@ jobs:
                       "high": "high",
                       "xhigh": "max"
                     }
-                  },
-                  {
-                    "id": "deepseek-flash",
-                    "name": "DeepSeek Flash",
-                    "reasoning": true,
-                    "input": ["text", "image"],
-                    "contextWindow": 1000000,
-                    "maxTokens": 393216
                   }
                 ]
               }
@@ -704,11 +695,7 @@ jobs:
             },
             "pi-browser-use": {
               "sessionMode": "existing",
-              "wsEndpoint": "wss://production-sfo.browserless.io/chrome?token=\${BROWSERLESS_TOKEN}",
-              "visionModel": {
-                "provider": "deepseek-integration",
-                "model": "deepseek-flash"
-              }
+              "wsEndpoint": "wss://production-sfo.browserless.io/chrome?token=\${BROWSERLESS_TOKEN}"
             },
             "pi-telemetry": {
               "serviceName": "pi-telemetry-ci",
@@ -1150,11 +1137,16 @@ jobs:
                   and .toolName == $tool
                   and ($allow_error or (.isError != true and .result.isError != true))
                   and (
-                    any((.result.content // [])[]?;
+                    if $tool == "browser_take_screenshot" then
+                      any((.result.content // [])[]?;
+                        .type == "image" and ((.mimeType // "") | startswith("image/"))
+                        and ((.data // "") | length > 0))
+                    else any((.result.content // [])[]?;
                       .type == "text"
                       and ((.text // "") | test($pattern; "i"))
                     )
                     or ((.result.details // {}) | tostring | test($pattern; "i"))
+                    end
                   )
                 )
               ' <<<"$EVENTS_JSON" >/dev/null; then

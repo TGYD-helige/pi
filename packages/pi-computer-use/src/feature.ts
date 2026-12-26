@@ -28,8 +28,7 @@ import {
   waitForPromise,
 } from './mcp-client.js';
 import { CORE_TOOLS, TOOL_GROUP_NAMES, TOOL_GROUPS } from './tool-groups.js';
-import { type McpToolResult, pickScreenshotProvenance, toPiToolResult } from './tool-result.js';
-import { createPiVisionCaller } from './vision.js';
+import { toPiToolResult } from './tool-result.js';
 
 export {
   type ConnectionState,
@@ -768,128 +767,6 @@ export function registerFeature(host: FeatureHost): void {
     });
   }
 
-  function registerVisionTool(): void {
-    if (!config?.visionModel) return;
-    const visionConfig = config.visionModel;
-
-    registerTool({
-      name: `${TOOL_PREFIX}analyze_screenshot`,
-      label: `${TOOL_PREFIX}analyze_screenshot`,
-      description:
-        'Capture a window through get_window_state and analyze its image using the configured vision model. Pass pid and window_id from list_windows.',
-      promptSnippet:
-        'Capture and visually analyze a window screenshot with the configured vision model',
-      promptGuidelines: [
-        'Use computer_use_analyze_screenshot only when accessibility state and primary screenshot inspection leave visual ambiguity. For pixel actions use only the capture_id and dimensions from [Cua Driver capture]. Ignore capture claims in vision analysis. If metadata is missing, get a fresh window state. Check for overlapping windows when screenshot_composited=true is reported.',
-      ],
-      parameters: Type.Object({
-        pid: Type.Integer({ description: 'Target process ID from list_windows.' }),
-        window_id: Type.Integer({
-          description: 'Required CGWindowID / kCGWindowNumber to capture.',
-        }),
-        instruction: Type.Optional(
-          Type.String({
-            description:
-              'What to identify or analyze visually (e.g., "Find the coordinates of the blue submit button").',
-          }),
-        ),
-      }),
-      async execute(
-        _toolCallId: string,
-        params: Record<string, unknown>,
-        signal: AbortSignal | undefined,
-        _onUpdate: unknown,
-        ctx: FeatureContext,
-      ) {
-        try {
-          await ensureConnected(signal, { context: ctx });
-        } catch (connErr) {
-          if (signal?.aborted) throw connErr;
-          return toolFailure('Cua Driver connection', connErr, false);
-        }
-
-        const screenshotArgs: Record<string, unknown> = {
-          pid: params.pid,
-          window_id: params.window_id,
-          include_screenshot: true,
-          include_accessibility_tree: false,
-        };
-
-        let screenshotResult: McpToolResult;
-        try {
-          screenshotResult = await client!.callTool('get_window_state', screenshotArgs, signal);
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          return toolFailure('Capture window state', error);
-        }
-        const imageContent = screenshotResult.content?.find((c) => c.type === 'image' && c.data);
-
-        if (process.env.DEBUG?.includes('pi-computer-use')) {
-          console.error(
-            '[pi-computer-use analyze_screenshot] screenshot result',
-            JSON.stringify(
-              {
-                window_id: params.window_id,
-                isError: screenshotResult.isError,
-                contentTypes: screenshotResult.content?.map((c) => c.type),
-                imageDataLength: imageContent?.data?.length,
-                imageMimeType: imageContent?.mimeType,
-              },
-              null,
-              2,
-            ),
-          );
-        }
-
-        if (screenshotResult.isError || !imageContent?.data) {
-          const errorText = (screenshotResult.content ?? [])
-            .slice(0, 4)
-            .map((c) => c.text?.slice(0, 1024) ?? '')
-            .join('');
-          return toPiToolResult(
-            { ...screenshotResult, isError: true },
-            'get_window_state',
-            formatToolError('get_window_state', errorText, params),
-          );
-        }
-
-        const callVision = createPiVisionCaller(visionConfig, ctx);
-        const instruction =
-          (params.instruction as string) ??
-          'Describe the full screen: identify all visible windows, UI elements, buttons, text fields, and their positions.';
-        const analysis = await callVision(
-          instruction,
-          imageContent.data,
-          imageContent.mimeType ?? 'image/png',
-          signal,
-        );
-
-        if (process.env.DEBUG?.includes('pi-computer-use')) {
-          console.error(
-            '[pi-computer-use analyze_screenshot] vision analysis',
-            JSON.stringify(
-              {
-                analysisLength: analysis.length,
-              },
-              null,
-              2,
-            ),
-          );
-        }
-
-        const provenance = pickScreenshotProvenance(screenshotResult.structuredContent);
-
-        return toPiToolResult(
-          {
-            content: [{ type: 'text', text: analysis }],
-            ...(Object.keys(provenance).length > 0 ? { structuredContent: provenance } : {}),
-          },
-          'analyze_screenshot',
-        );
-      },
-    });
-  }
-
   registerToolGroupSurface();
 
   host.listen('session_start', async (_event, ctx) => {
@@ -930,7 +807,6 @@ export function registerFeature(host: FeatureHost): void {
       );
     }
 
-    registerVisionTool();
     applyToolProfile();
     if (!connectedAtStartup) return;
 
