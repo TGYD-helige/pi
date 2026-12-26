@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import piWebToolExtension from '../index.js';
 import { getProvider } from '../providers/index.js';
@@ -61,6 +64,7 @@ describe('piWebToolExtension - tool registration', () => {
 
   it.each([
     ['x_search', 'xai'],
+    ['image_search', 'deepseek'],
     ['image_search', 'unsplash'],
     ['image_search', 'dashscope'],
   ] as const)('propagates %s cancellation through %s to fetch', async (name, provider) => {
@@ -747,6 +751,127 @@ describe('piWebToolExtension - tool registration', () => {
 
     expect(pi.tools.map((t) => t.name)).toContain('web_search');
     expect(pi.tools.map((t) => t.name)).toContain('x_search');
+  });
+
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')(
+    'encodes a workspace image and rejects links, outside files and non-images before upload',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pi-web-access-search-'));
+      const cwd = join(root, 'work');
+      try {
+        await mkdir(cwd);
+        await writeFile(join(root, 'photo.png'), png);
+        await writeFile(join(cwd, 'photo.png'), png);
+        await symlink('photo.png', join(cwd, 'link.png'));
+        await mkdir(join(cwd, 'photos'));
+        await writeFile(join(cwd, 'photos', 'photo.png'), png);
+        await symlink('photos', join(cwd, 'alias'), 'dir');
+        await writeFile(join(cwd, 'fake.png'), 'private');
+        const { tool, command, fetch } = await imageSearchFixture(undefined, cwd);
+        expect(tool.parameters.properties.image.required).toEqual(['path']);
+        fetch.mockImplementation(() => Response.json({ type: 'image_to_image', results: [] }));
+        await tool.execute('id', { image: { path: 'photos/photo.png', region: { x_max: 0.5 } } });
+        expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+          type: 'image_to_image',
+          image: { base64: png.toString('base64'), region: { x_max: 0.5 } },
+        });
+        await writeFile(join(cwd, 'red panda.png'), png);
+        await command.handler('--image "red panda.png" bamboo', { ui: { notify: vi.fn() } });
+        expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
+          type: 'image_to_image',
+          image: { base64: png.toString('base64') },
+          query: 'bamboo',
+        });
+        for (const path of ['link.png', 'alias/photo.png', '../photo.png', 'fake.png']) {
+          expect((await tool.execute('id', { image: { path } })).isError).toBe(true);
+        }
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  async function imageSearchFixture(
+    settings: ReturnType<typeof loadWebToolSettings> = {
+      imageSearch: { provider: 'deepseek' },
+      providers: { deepseek: { apiKey: 'fixture' } },
+    },
+    cwd = '/test',
+  ) {
+    mockLoadSettings.mockReturnValue(settings);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const pi = createMockPi();
+    piWebToolExtension(pi as any);
+    await pi.triggerSessionStart(cwd);
+    const tool = pi.tools.find((t) => t.name === 'image_search') as any;
+    const command = pi.commands.get('image-search') as any;
+    return { tool, command, fetch };
+  }
+
+  it('uses DeepSeek for text image searches and retains the image link and source page', async () => {
+    const { tool, fetch } = await imageSearchFixture({
+      providers: { deepseek: { apiKey: 'fixture' } },
+    });
+    const url = 'https://images.example/panda?sig=ab%2Bcd';
+    fetch.mockResolvedValue(
+      Response.json({
+        type: 'text_to_image',
+        results: [
+          {
+            title: 'Zoo',
+            url: 'https://zoo.example/',
+            rerank_score: 2,
+            image: { image_alt: 'Red panda', url, thumbnail_url: null },
+          },
+        ],
+      }),
+    );
+    const result = await tool.execute('id', { query: '小熊猫' });
+    expect(fetch.mock.calls[0]![0]).toBe('https://api.deepseek.com/v1/tools/search');
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+      type: 'text_to_image',
+      query: '小熊猫',
+    });
+    expect(result.structuredContent.results).toEqual([
+      { title: 'Red panda', url, content: 'Source: https://zoo.example/', score: 2 },
+    ]);
+    expect(result.content[0].text).toContain(url);
+  });
+
+  it.each([
+    {},
+    { query: ' ' },
+    { image: { url: 'https://example.org/a.png' } },
+    { image: { base64: 'YWJjZA==' } },
+    { image: { path: 'https://example.org/a.png' } },
+    { image: { path: 'photo.png', region: { y_max: 0.5, y_min: 0.5 } } },
+  ])('rejects invalid DeepSeek image searches before dispatch (%#)', async (params) => {
+    const { tool, fetch } = await imageSearchFixture();
+    expect(await tool.execute('id', params)).toMatchObject({
+      isError: true,
+      structuredContent: { errorCategory: 'invalid_request' },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps text-only image providers ahead of DeepSeek and refuses unsupported references', async () => {
+    const { tool, command, fetch } = await imageSearchFixture({
+      providers: { unsplash: { apiKey: 'fixture' }, deepseek: { apiKey: 'fixture' } },
+    });
+    expect(tool.parameters.properties.image).toBeUndefined();
+    expect(await tool.execute('id', { image: { path: 'photo.png' } })).toMatchObject({
+      isError: true,
+      structuredContent: { errorCategory: 'invalid_request' },
+    });
+    const notify = vi.fn();
+    await command.handler('--image photo.png', {
+      ui: { notify },
+    });
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('deepseek'), 'error');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('registers image_search when dashscope provider has key', async () => {

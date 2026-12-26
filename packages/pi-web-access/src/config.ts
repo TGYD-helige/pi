@@ -188,7 +188,7 @@ export function resolveFetchProvider(settings: WebToolSettings): ResolvedProvide
   return resolved;
 }
 
-const ALL_IMAGE_SEARCH_PROVIDER_IDS: BuiltInProviderId[] = ['dashscope', 'unsplash'];
+const ALL_IMAGE_SEARCH_PROVIDER_IDS: BuiltInProviderId[] = ['dashscope', 'unsplash', 'deepseek'];
 
 /**
  * Resolve the image search provider from settings.

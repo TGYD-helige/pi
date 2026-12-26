@@ -451,6 +451,7 @@ describe('resolveImageSearchProvider', () => {
     originalEnv = { ...process.env };
     delete process.env.DASHSCOPE_API_KEY;
     delete process.env.UNSPLASH_ACCESS_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
   });
 
   afterEach(() => {

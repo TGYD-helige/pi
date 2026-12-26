@@ -31,6 +31,7 @@ import {
   searchOutputSchema,
 } from './tool-output.js';
 import type { WebToolSettings } from './types.js';
+import { supportsLocalImages } from './utils/image.js';
 
 export {
   loadWebToolSettings,
@@ -55,6 +56,35 @@ export type {
   ProviderConfig,
   WebToolSettings,
 } from './types.js';
+
+const coordinate = Type.Optional(Type.Number({ minimum: 0, maximum: 1 }));
+const region = Type.Object(
+  { x_min: coordinate, y_min: coordinate, x_max: coordinate, y_max: coordinate },
+  { additionalProperties: false },
+);
+const referenceImage = Type.Object(
+  {
+    path: Type.String({ minLength: 1 }),
+    region: Type.Optional(region),
+  },
+  {
+    additionalProperties: false,
+    description:
+      'Local image file inside the workspace. Optional crop coordinates range from 0 to 1.',
+  },
+);
+
+const reverseImageSearchParameters = Type.Object({
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 10000 })),
+  image: Type.Optional(referenceImage),
+});
+
+function imageCommand(args: string): ImageSearchParams {
+  const match = /^--image(?:\s+(?:"([^"]+)"|(\S+)))?(?:\s+([\s\S]+))?$/.exec(args);
+  if (!match) return { query: args };
+  const path = match[1] ?? match[2] ?? '';
+  return { image: { path }, ...(match[3] && { query: match[3] }) };
+}
 
 function formatImageSearch(response: SearchResponse): string {
   const lines: string[] = [];
@@ -483,17 +513,20 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
       });
     }
 
-    // image_search: registered when an image search provider (dashscope, unsplash) has an API key
     const imageSearchResolved = resolveImageSearchProvider(settings);
     const hasImageSearch = !('error' in imageSearchResolved) && Boolean(imageSearchResolved.apiKey);
     if (hasImageSearch) {
-      const runImageSearch = async (query: string, signal?: AbortSignal) => {
+      const reverse = imageSearchResolved.id === 'deepseek' && supportsLocalImages;
+      const usage = reverse
+        ? '/image-search <query> or /image-search --image <path> [query]'
+        : '/image-search <query>';
+      const runImageSearch = async (params: ImageSearchParams, signal?: AbortSignal) => {
         const provider = getProvider(imageSearchResolved.id);
         if (!provider) {
           throw new Error(`Provider "${imageSearchResolved.id}" is not registered.`);
         }
         const response = searchOutput(
-          await provider.imageSearch({ query }, imageSearchResolved, signal),
+          await provider.imageSearch(params, imageSearchResolved, signal, ctx.cwd),
         );
         return {
           content: [
@@ -513,14 +546,20 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
         name: 'image_search',
         outputSchema: searchOutputSchema,
         label: 'ImageSearch',
-        description: [
-          '- Searches the web for images matching a text description',
-          '- Returns matching image titles and URLs',
-          '- Use this tool when you need to find images, photos, illustrations, or other visual assets',
-        ].join('\n'),
-        parameters: Type.Object({
-          query: Type.String({ description: 'Description of the images to search for.' }),
-        }),
+        promptSnippet: reverse ? 'Find images by text or reference image.' : 'Find images by text.',
+        promptGuidelines: [
+          reverse
+            ? 'Use image_search with query for text search or image.path for reverse search. Download remote images to the workspace first. Only share images the user intends to send to DeepSeek.'
+            : 'Use image_search to find existing images by description.',
+        ],
+        description: reverse
+          ? 'Find image URLs by text, reference image, or both.'
+          : 'Find image URLs by text description.',
+        parameters: reverse
+          ? reverseImageSearchParameters
+          : Type.Object({
+              query: Type.String({ description: 'Description of the images to search for.' }),
+            }),
         async execute(
           _toolCallId: string,
           params: Record<string, unknown>,
@@ -528,21 +567,23 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           _ctx: ExtensionContext,
         ) {
-          const imageParams = params as unknown as ImageSearchParams;
-          return runImageSearch(imageParams.query, signal);
+          return runImageSearch(params as ImageSearchParams, signal);
         },
       });
 
       pi.registerCommand('image-search', {
-        description: 'Search the web for images. Usage: /image-search <query>',
+        description: `Search the web for images. Usage: ${usage}`,
         async handler(args, cmdCtx) {
           const query = args.trim();
           if (!query) {
-            cmdCtx.ui.notify('Usage: /image-search <query>', 'warning');
+            cmdCtx.ui.notify(`Usage: ${usage}`, 'warning');
             return;
           }
           try {
-            cmdCtx.ui.notify((await runImageSearch(query, cmdCtx.signal)).content[0]!.text, 'info');
+            cmdCtx.ui.notify(
+              (await runImageSearch(imageCommand(query), cmdCtx.signal)).content[0]!.text,
+              'info',
+            );
           } catch (error) {
             if (cmdCtx.signal?.aborted) throw error;
             cmdCtx.ui.notify(describeError('image-search', error).error, 'error');
