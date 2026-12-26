@@ -84,6 +84,16 @@ const GEMINI_BASE_CAPABILITIES = {
   inputMaxBytes: 100 * MB,
 };
 
+/** loopling's image models: id, size tiers, pixels and width/height ratio from–to, reference images. */
+const LOOPLING_MODELS: [string, string[], [number, number], [number, number], number][] = [
+  ['nano-banana-3', ['1K', '2K'], [1_048_576, 4_194_304], [1 / 8, 8], 14],
+  ['seedream-5.5', ['1.5K', '2K', '3K'], [2_073_600, 8_294_400], [9 / 16, 21 / 9], 10],
+  ['seedream-5.0-pro', ['1.5K', '2K'], [2_073_600, 4_194_304], [9 / 21, 21 / 9], 10],
+  ['seedream-5.0-flash', ['1.5K', '2K'], [2_073_600, 4_194_304], [9 / 16, 21 / 9], 10],
+  ['seedream-5.0-lite', ['2K', '4K'], [3_686_400, 16_777_216], [9 / 16, 21 / 9], 6],
+  ['seedream-4.5', ['2K', '4K'], [3_686_400, 16_777_216], [9 / 16, 21 / 9], 6],
+];
+
 /**
  * Capability values reflect the official provider docs as of 2026-12:
  * - GPT Image 2.6 / 2.5 / 2: https://developers.openai.com/api/docs/guides/image-generation
@@ -91,6 +101,7 @@ const GEMINI_BASE_CAPABILITIES = {
  * - Qwen 3.0: https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference
  * - Qwen 2.0: https://help.aliyun.com/zh/model-studio/qwen-image-api (+ qwen-image-edit-api)
  * - Seedream: https://www.volcengine.com/docs/82379/1824121 (+ /1666946)
+ * - loopling: https://loopling.ai/developers/docs/images
  */
 export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
   // OpenAI image generation. GPT Image 2.6 (2026-11-04) is the current line —
@@ -416,6 +427,31 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
       inputDimAdvice: SEEDREAM_DIM_ADVICE,
     },
   },
+
+  // loopling, over OpenAI's Images API. The prefix keeps these ids apart from the
+  // vendors' own. nMax: every image comes back in base64 in one response, and four
+  // at 4K are what fits under its size ceiling.
+  ...LOOPLING_MODELS.map(
+    ([
+      id,
+      tiers,
+      [minArea, maxArea],
+      [minRatio, maxRatio],
+      maxReferenceImages,
+    ]): BuiltInModelEntry => ({
+      id: `loopling/${id}`,
+      provider: 'loopling',
+      remoteId: id,
+      capabilities: {
+        sizeRange: { separator: 'x', tiers, minArea, maxArea, minRatio, maxRatio },
+        nMax: 4,
+        maxReferenceImages,
+        inputFormats: ['PNG', 'JPEG', 'WEBP'],
+        inputMaxBytes: 20 * MB,
+        inputDimAdvice: 'reference images may be at most 24MB together',
+      },
+    }),
+  ),
 ];
 
 /** Resolve a model id or alias against the built-in registry. */
@@ -431,6 +467,7 @@ export const DEFAULT_BASE_URL: Record<BuiltInProviderId, string> = {
   dashscope: 'https://dashscope.aliyuncs.com/api/v1',
   openrouter: 'https://openrouter.ai/api/v1',
   ark: 'https://ark.cn-beijing.volces.com/api/v3',
+  loopling: 'https://loopling.ai/v1',
 };
 
 export const DEFAULT_API_STYLE: Record<BuiltInProviderId, ApiStyle> = {
@@ -439,6 +476,7 @@ export const DEFAULT_API_STYLE: Record<BuiltInProviderId, ApiStyle> = {
   dashscope: 'dashscope',
   openrouter: 'openrouter',
   ark: 'ark',
+  loopling: 'openai',
 };
 
 export const ENV_VARS: Record<BuiltInProviderId, string> = {
@@ -447,6 +485,7 @@ export const ENV_VARS: Record<BuiltInProviderId, string> = {
   dashscope: 'DASHSCOPE_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
   ark: 'ARK_API_KEY',
+  loopling: 'LOOPLING_API_KEY',
 };
 
 export const PROVIDER_DISPLAY_NAME: Record<BuiltInProviderId, string> = {
@@ -455,4 +494,5 @@ export const PROVIDER_DISPLAY_NAME: Record<BuiltInProviderId, string> = {
   dashscope: 'Alibaba DashScope',
   openrouter: 'OpenRouter',
   ark: 'Volcengine Ark',
+  loopling: 'loopling',
 };

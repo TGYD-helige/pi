@@ -177,7 +177,13 @@ export function resolveConfiguredImage(
   if (providerKey && remoteId) {
     if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
       const provider = buildBuiltInProvider(providerKey, settings);
-      if (provider) return { provider, remoteId, requestedId: requested };
+      if (provider) {
+        const resolved: ResolvedModel = { provider, remoteId, requestedId: requested };
+        // loopling's registry ids carry the prefix themselves: keep their contract.
+        const capabilities = findBuiltInModel(requested)?.capabilities;
+        if (capabilities) resolved.capabilities = capabilities;
+        return resolved;
+      }
     }
     const custom = settings.customProviders?.[providerKey];
     if (custom && !isBuiltInProviderId(providerKey)) {
@@ -289,7 +295,14 @@ export type ConfiguredProvider = ResolvedProvider & {
 
 export function listConfiguredProviders(settings: ImageGenSettings): ConfiguredProvider[] {
   const out: ConfiguredProvider[] = [];
-  for (const id of ['openai', 'gemini', 'dashscope', 'openrouter', 'ark'] as BuiltInProviderId[]) {
+  for (const id of [
+    'openai',
+    'gemini',
+    'dashscope',
+    'openrouter',
+    'ark',
+    'loopling',
+  ] as BuiltInProviderId[]) {
     const provider = buildBuiltInProvider(id, settings);
     if (provider?.apiKey) out.push({ ...provider, catchAll: false, modelCount: 0 });
   }
@@ -309,6 +322,7 @@ function isBuiltInProviderId(value: string): value is BuiltInProviderId {
     value === 'gemini' ||
     value === 'dashscope' ||
     value === 'openrouter' ||
-    value === 'ark'
+    value === 'ark' ||
+    value === 'loopling'
   );
 }

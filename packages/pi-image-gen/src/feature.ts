@@ -73,7 +73,7 @@ export function describeImageSettings(settings: ImageGenSettings, registry?: Ima
           return `  - ${p.id} ${tags.join(' ')}`;
         })
       : [
-          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY)',
+          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY / LOOPLING_API_KEY)',
         ]),
     '',
     'Built-in models:',

@@ -427,4 +427,5 @@ const BUILT_IN_ENV_VAR: Record<string, string> = {
   dashscope: 'DASHSCOPE_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
   ark: 'ARK_API_KEY',
+  loopling: 'LOOPLING_API_KEY',
 };
