@@ -1,24 +1,28 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
+  RemoteTaskNotFoundError,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import { createModelLookup } from '../model-index.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
-  VideoFileMeta,
+  VideoModelCapabilities,
   VideoProviderAdapter,
 } from '../types.js';
-import { findBuiltInModel } from './models.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
 
 /**
  * Alibaba DashScope video generation (HappyHorse, Wan 3.0, and HappyWan).
@@ -45,35 +49,6 @@ import { downloadFile } from './task.js';
  * (and the image-to-video / reference-to-video siblings)
  */
 
-export const DASHSCOPE_DEFAULT_BASE_URL = 'https://dashscope.aliyuncs.com';
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'dashscope: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'dashscope: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
     'Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check the DashScope console before retrying to avoid double billing.',
@@ -82,12 +57,17 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const dashscopeAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'DashScope';
+export const baseUrl = 'https://dashscope.aliyuncs.com';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
-    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
     const isUnifiedModel = isHappyWan || /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
@@ -130,13 +110,22 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     if (params.referenceImagePaths?.length) {
       model = isUnifiedModel ? remoteModelId : `${family}-r2v`;
       for (const path of params.referenceImagePaths) {
-        media.push({ type: 'reference_image', url: await imageFileToDataUri(path) });
+        media.push({
+          type: 'reference_image',
+          url: await imageFileToDataUri(path, imageFormats, signal),
+        });
       }
     } else if (params.firstFramePath) {
       model = isUnifiedModel ? remoteModelId : `${family}-i2v`;
-      media.push({ type: 'first_frame', url: await imageFileToDataUri(params.firstFramePath) });
+      media.push({
+        type: 'first_frame',
+        url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal),
+      });
       if (params.lastFramePath)
-        media.push({ type: 'last_frame', url: await imageFileToDataUri(params.lastFramePath) });
+        media.push({
+          type: 'last_frame',
+          url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal),
+        });
     } else {
       model = isUnifiedModel ? remoteModelId : `${family}-t2v`;
     }
@@ -155,6 +144,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       parameters,
     };
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(
@@ -182,31 +172,19 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       throw httpStatusError('dashscope', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { output?: { task_id?: string } };
+      const json = (await readProviderJson(res)) as { output?: { task_id?: string } };
       taskId = json.output?.task_id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the DashScope console.',
-        'dashscope submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -223,7 +201,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'dashscope', 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readTaskStatusJson(res)) as {
       output?: { task_status?: string; video_url?: string; message?: string };
     };
     switch (json.output?.task_status) {
@@ -246,7 +224,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       case 'CANCELED':
         return { phase: 'cancelled' };
       case 'UNKNOWN':
-        return { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' };
+        throw RemoteTaskNotFoundError.unavailable(provider.style);
       default:
         throw new VideoGenError(
           `The provider returned an unknown task status. Task id kept for support: ${handle.taskId}.`,
@@ -255,22 +233,12 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    // DashScope result URLs are signed OSS links (24h expiry); download promptly.
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   /** Generic DashScope task cancellation: POST /api/v1/tasks/{id}/cancel. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', 'DASHSCOPE_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('dashscope', provider.apiKeyPath);
     }
     let res: Response;
     try {
@@ -289,3 +257,95 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     return { cancelled: true };
   },
 };
+
+const HAPPYWAN_CAPABILITIES: VideoModelCapabilities = {
+  maxReferenceImages: 2,
+  durations: [2, 45],
+  resolutions: ['480P', '720P', '1080P'],
+  aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  nativeAudio: true,
+  supportsFirstLastFrame: true,
+};
+
+export const models: ProviderModel[] = [
+  {
+    // https://help.aliyun.com/zh/model-studio/happyhorse-text-to-video-api-reference
+    id: 'happyhorse-1.1',
+    aliases: ['happyhorse-1.1'],
+    listOrder: 8,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [3, 15],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '5:4', '9:21', '21:9'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'happyhorse-1.0',
+    aliases: ['happyhorse-1.0'],
+    listOrder: 9,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [3, 15],
+      resolutions: ['720P', '1080P'],
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '5:4', '9:21', '21:9'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'wan3.0-video',
+    aliases: ['wan-3.0'],
+    listOrder: 28,
+    capabilities: {
+      maxReferenceImages: 10,
+      durations: [2, 30],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'wan3.0-video-prime',
+    aliases: ['wan-3.0-prime'],
+    listOrder: 29,
+    capabilities: {
+      maxReferenceImages: 10,
+      durations: [2, 30],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  // Verified against help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference (2026-12).
+  ...(['happywan', 'happywan-prime', 'happywan-prime-us'] as const).map(
+    (id): ProviderModel => ({
+      id,
+      aliases: [],
+      listOrder: 30,
+      preferCustomProvider: true,
+      capabilities: HAPPYWAN_CAPABILITIES,
+      defaultResolution: '1080P',
+      defaultAspectRatio: '16:9',
+      defaultDurationSec: 5,
+    }),
+  ),
+];
+
+const findModel = createModelLookup(models);

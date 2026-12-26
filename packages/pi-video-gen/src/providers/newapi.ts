@@ -1,23 +1,21 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
+  RemoteTaskNotFoundError,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type {
-  RemoteTaskHandle,
-  RemoteTaskStatus,
-  VideoFileMeta,
-  VideoProviderAdapter,
-} from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * NewAPI video generation format (self-hosted OpenAI-compatible relay:
@@ -63,33 +61,6 @@ import { downloadFile } from './task.js';
  * parse identically.
  */
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'newapi: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'newapi: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 /** Server root for the API paths: trims trailing slashes and one trailing /v1. */
 function serverRoot(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
@@ -118,29 +89,40 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const newapiAdapter: VideoProviderAdapter = {
+// A relay only knows the models configured by its operator.
+export const models = [];
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'NewAPI';
+export const baseUrl = undefined;
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
+  // Operator-hosted relays may wait for an upstream status check.
+  inspectTimeoutMs: 120_000,
+
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
-    if (!provider.apiKey) throw missingKeyError('newapi', 'NEWAPI_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
     if (params.durationSec != null) body.duration = params.durationSec;
     if (params.firstFramePath) {
-      body.image = await imageFileToDataUri(params.firstFramePath);
+      body.image = await imageFileToDataUri(params.firstFramePath, imageFormats, signal);
     }
 
     const metadata: Record<string, unknown> = {};
     if (params.aspectRatio) metadata.aspect_ratio = params.aspectRatio;
     if (params.resolution) metadata.resolution = params.resolution;
     if (params.lastFramePath) {
-      metadata.image_tail = await imageFileToDataUri(params.lastFramePath);
+      metadata.image_tail = await imageFileToDataUri(params.lastFramePath, imageFormats, signal);
     }
     if (params.referenceImagePaths?.length) {
       metadata.image_urls = await Promise.all(
-        params.referenceImagePaths.map((path) => imageFileToDataUri(path)),
+        params.referenceImagePaths.map((path) => imageFileToDataUri(path, imageFormats, signal)),
       );
     }
     if (Object.keys(metadata).length > 0) body.metadata = metadata;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${serverRoot(provider.baseUrl)}/v1/video/generations`, {
@@ -164,30 +146,18 @@ export const newapiAdapter: VideoProviderAdapter = {
       throw httpStatusError('newapi', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const rec = unwrapTaskRecord((await res.json()) as Record<string, unknown>);
-      taskId = (rec.task_id ?? rec.id) as string | undefined;
+      const rec = unwrapTaskRecord((await readProviderJson(res)) as Record<string, unknown>);
+      taskId = rec.task_id ?? rec.id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the NewAPI logs/console.',
-        'newapi submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
-    if (!provider.apiKey) throw missingKeyError('newapi', 'NEWAPI_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 
     let res: Response;
     try {
@@ -203,7 +173,7 @@ export const newapiAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'newapi', 'inspect');
 
-    const rec = unwrapTaskRecord((await res.json()) as Record<string, unknown>) as {
+    const rec = unwrapTaskRecord((await readTaskStatusJson(res)) as Record<string, unknown>) as {
       status?: string;
       url?: string;
       result_url?: string;
@@ -233,10 +203,13 @@ export const newapiAdapter: VideoProviderAdapter = {
         }
         return { phase: 'succeeded', videoUrl };
       }
-      case 'FAILED':
-      case 'FAILURE':
+      case 'CANCELED':
       case 'CANCELLED':
-      case 'EXPIRED': {
+        return { phase: 'cancelled' };
+      case 'EXPIRED':
+        throw RemoteTaskNotFoundError.unavailable(provider.style);
+      case 'FAILED':
+      case 'FAILURE': {
         const message =
           rec.fail_reason ||
           (typeof rec.error === 'string' ? rec.error : rec.error?.message) ||
@@ -251,16 +224,7 @@ export const newapiAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint in the NewAPI video format.
 };

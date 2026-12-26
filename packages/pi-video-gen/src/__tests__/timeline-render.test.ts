@@ -19,7 +19,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { probeDuration, probeStreams, resolveFfprobe } from '../ffmpeg.js';
 import { ActiveJobs, hashFileSha256, loadTimelineJob } from '../jobs/store.js';
-import { CancelledError } from '../providers/task.js';
+import { CancelledError } from '../task.js';
 import { renderBurnedSubtitle, renderTextOverlay } from '../text-layer.js';
 import { runTimeline } from '../timeline-render.js';
 import type { TtsProvider } from '../tts/edge-tts.js';

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from '../providers/models.js';
+import { createModelLookup } from '../model-index.js';
+import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from '../models.js';
+import { PROVIDERS } from '../registry.js';
 
 describe('model registry', () => {
   it('resolves the current video releases with provider-specific defaults', () => {
@@ -72,25 +74,53 @@ describe('model registry', () => {
     expect(findBuiltInModel('seedance-2.0')?.capabilities.resolutions).toContain('4k');
   });
 
-  it('contains only smoke-testable models (no placeholders)', () => {
-    expect(BUILT_IN_VIDEO_MODELS.length).toBeGreaterThanOrEqual(9);
+  it('preserves the published ordering even when a provider has later releases', () => {
+    const ids = BUILT_IN_VIDEO_MODELS.map((model) => model.id);
+    expect(ids[0]).toBe('magi-2');
+    expect(ids.slice(14, 18)).toEqual([
+      'google/veo-3.1',
+      'MiniMax-H3',
+      'doubao-seedance-2-0-mini-260615',
+      'google/veo-3.1-fast',
+    ]);
+    expect(ids.slice(31, 33)).toEqual(['happywan-prime-us', 'loopling/pixverse-v7']);
+  });
+
+  it('resolves each provider model and alias to its owner, including case variants', () => {
+    for (const [provider, definition] of Object.entries(PROVIDERS)) {
+      for (const model of definition.models) {
+        for (const name of [model.id, ...model.aliases]) {
+          expect(findBuiltInModel(`  ${name.toUpperCase()} `)).toMatchObject({
+            id: model.id,
+            provider,
+          });
+        }
+      }
+    }
+  });
+
+  it.each([
+    { id: 'MODEL-1', aliases: [] },
+    { id: 'alias-1', aliases: [] },
+    { id: 'model-2', aliases: ['Model-1'] },
+    { id: 'model-2', aliases: ['ALIAS-1'] },
+  ])('rejects an ambiguous built-in name from %j', (other) => {
+    expect(() => createModelLookup([{ id: 'model-1', aliases: ['alias-1'] }, other])).toThrow(
+      /duplicate/i,
+    );
+  });
+
+  it('keeps aliases that repeat their own model ID', () => {
+    const find = createModelLookup([{ id: 'MiniMax-H3', aliases: ['minimax-h3', 'h3'] }]);
+    expect(find(' minimax-H3 ')?.id).toBe('MiniMax-H3');
+    expect(find('h3')?.id).toBe('MiniMax-H3');
+  });
+
+  it('contains only named models with valid defaults', () => {
+    expect(BUILT_IN_VIDEO_MODELS.length).toBeGreaterThanOrEqual(46);
     for (const m of BUILT_IN_VIDEO_MODELS) {
-      expect(['ark', 'dashscope', 'kling', 'openrouter', 'minimax', 'sand', 'loopling']).toContain(
-        m.provider,
-      );
-      expect(
-        m.id === 'magi-2' ||
-          m.id.startsWith('doubao-seedance-') ||
-          m.id.startsWith('dreamina-seedance-') ||
-          m.id.startsWith('wan3.0-') ||
-          m.id === 'happywan' ||
-          m.id.startsWith('happywan-') ||
-          m.id.startsWith('happyhorse-') ||
-          m.id.startsWith('kling-') ||
-          m.id.startsWith('google/') ||
-          m.id.startsWith('MiniMax-') ||
-          m.id.startsWith('loopling/'),
-      ).toBe(true);
+      expect(m.id.trim()).not.toBe('');
+      expect(m.id).not.toMatch(/placeholder/i);
       expect(m.capabilities.durations[0]).toBeLessThan(m.capabilities.durations[1]);
       expect(m.defaultResolution).toBeOneOf(m.capabilities.resolutions);
       expect(m.defaultAspectRatio).toBeOneOf(m.capabilities.aspectRatios);

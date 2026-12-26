@@ -1,23 +1,26 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
+  RemoteTaskNotFoundError,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
-  VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
 
 /**
  * OpenRouter video generation (google/veo-3.1 and friends).
@@ -37,35 +40,6 @@ import { downloadFile } from './task.js';
  *   the "check the console before retrying" treatment (same as Ark/DashScope).
  */
 
-export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'openrouter: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'openrouter: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
     'Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check OpenRouter activity before retrying to avoid double billing.',
@@ -74,10 +48,15 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const openrouterAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'OpenRouter';
+export const baseUrl = 'https://openrouter.ai/api/v1';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('openrouter', 'OPENROUTER_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('openrouter', provider.apiKeyPath);
     }
 
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
@@ -90,14 +69,14 @@ export const openrouterAdapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal) },
         frame_type: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal) },
         frame_type: 'last_frame',
       });
     }
@@ -107,11 +86,12 @@ export const openrouterAdapter: VideoProviderAdapter = {
       body.input_references = await Promise.all(
         params.referenceImagePaths.map(async (path) => ({
           type: 'image_url',
-          image_url: { url: await imageFileToDataUri(path) },
+          image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         })),
       );
     }
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/videos`, {
@@ -135,31 +115,19 @@ export const openrouterAdapter: VideoProviderAdapter = {
       throw httpStatusError('openrouter', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { id?: string };
+      const json = (await readProviderJson(res)) as { id?: string };
       taskId = json.id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check OpenRouter activity.',
-        'openrouter submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('openrouter', 'OPENROUTER_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('openrouter', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -173,7 +141,7 @@ export const openrouterAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'openrouter', 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readTaskStatusJson(res)) as {
       status?: string;
       unsigned_urls?: string[];
       error?: string | { message?: string };
@@ -193,9 +161,12 @@ export const openrouterAdapter: VideoProviderAdapter = {
         }
         return { phase: 'succeeded', videoUrl };
       }
-      case 'failed':
+      case 'canceled':
       case 'cancelled':
-      case 'expired': {
+        return { phase: 'cancelled' };
+      case 'expired':
+        throw RemoteTaskNotFoundError.unavailable(provider.style);
+      case 'failed': {
         const message =
           typeof json.error === 'string'
             ? json.error
@@ -210,16 +181,42 @@ export const openrouterAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: not covered by the submitted docs; local stops are polling_stopped.
 };
+
+// OpenRouter video catalog (2026-11): GET https://openrouter.ai/api/v1/videos/models
+function googleVideo(
+  name: string,
+  listOrder: number,
+  resolutions: string[],
+  durations: [number, number],
+  durationValues?: number[],
+): ProviderModel {
+  return {
+    id: `google/${name}`,
+    aliases: [name],
+    listOrder,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations,
+      ...(durationValues ? { durationValues } : {}),
+      resolutions,
+      aspectRatios: ['16:9', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 8,
+  };
+}
+
+export const models = [
+  googleVideo('veo-3.1', 15, ['720p', '1080p', '4K'], [4, 8], [4, 6, 8]),
+  googleVideo('veo-3.1-fast', 18, ['720p', '1080p', '4K'], [4, 8], [4, 6, 8]),
+  googleVideo('veo-3.1-lite', 19, ['720p', '1080p'], [4, 8], [4, 6, 8]),
+  googleVideo('gemini-omni-1.1-flash', 20, ['360p', '720p', '1080p', '4K'], [3, 10]),
+  googleVideo('gemini-omni-1.2-flash', 21, ['360p', '720p', '1080p', '4K'], [3, 15]),
+];

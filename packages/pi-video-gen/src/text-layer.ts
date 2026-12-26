@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { VideoGenError } from './errors.js';
 import { probeCommand, waitForProbe } from './probe.js';
-import { CancelledError } from './providers/task.js';
+import { CancelledError } from './task.js';
 import type { OverlayPosition, TimelineOverlay, TimelineSubtitles } from './timeline.js';
 
 /**

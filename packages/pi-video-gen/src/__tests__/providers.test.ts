@@ -8,13 +8,14 @@ import {
   AmbiguousSubmitError,
   httpStatusError,
   networkError,
+  RemoteTaskNotFoundError,
   safeBasename,
   VideoGenError,
 } from '../errors.js';
-import { arkAdapter } from '../providers/ark.js';
-import { looplingAdapter } from '../providers/loopling.js';
-import { requestFingerprint } from '../providers/request.js';
-import { pollTask, sanitizeProviderMessage } from '../providers/task.js';
+import { adapter as arkAdapter } from '../providers/ark.js';
+import { adapter as looplingAdapter } from '../providers/loopling.js';
+import { requestFingerprint } from '../request.js';
+import { pollTask, sanitizeProviderMessage } from '../task.js';
 import type { RemoteTaskStatus, ResolvedProvider } from '../types.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -29,7 +30,7 @@ afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 beforeEach(() => {
   safeFetchMock.mockReset();
   mkdirSync(suiteDir, { recursive: true });
-  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
 });
 
 it('redacts both POSIX and Windows parent directories from path messages', () => {
@@ -80,15 +81,17 @@ describe('arkAdapter.submit', () => {
       request,
     );
     expect(handle.taskId).toBe('42');
-    for (const status of ['cancelled', 'expired']) {
-      const inspect = mockFetch((_url, init) => {
-        expect(init?.redirect).toBe('error');
-        return jsonResponse(200, { status });
-      });
-      await expect(arkAdapter.inspect(resolved!.provider, handle, inspect)).resolves.toMatchObject({
-        phase: 'failed',
-      });
-    }
+    const inspect = (status: string) =>
+      arkAdapter.inspect(
+        resolved!.provider,
+        handle,
+        mockFetch((_url, init) => {
+          expect(init?.redirect).toBe('error');
+          return jsonResponse(200, { status });
+        }),
+      );
+    await expect(inspect('cancelled')).resolves.toEqual({ phase: 'cancelled' });
+    await expect(inspect('expired')).rejects.toBeInstanceOf(RemoteTaskNotFoundError);
   });
 
   it.each([
@@ -317,7 +320,24 @@ describe('arkAdapter.submit', () => {
     );
   });
 
-  it('requires an api key and rejects unsupported image extensions', async () => {
+  it.each([
+    ['png', 'ffd8ff00', 'jpeg'],
+    ['jpeg', 'ffd8ff00', 'jpeg'],
+    ['webp', '524946460000000057454250', 'webp'],
+  ])('labels a .%s frame using its actual bytes (%s)', async (ext, hex, mime) => {
+    const firstFramePath = join(suiteDir, `image.${ext}`);
+    const bytes = Buffer.from(hex, 'hex');
+    writeFileSync(firstFramePath, bytes);
+    let body = '';
+    const fetchImpl = mockFetch((_url, init) => {
+      body = String(init?.body);
+      return jsonResponse(200, { id: 'task' });
+    });
+    await arkAdapter.submit(provider, 'm', { prompt: 'x', firstFramePath }, fetchImpl);
+    expect(body).toContain(`data:image/${mime};base64,${bytes.toString('base64')}`);
+  });
+
+  it('requires an api key and rejects invalid image data', async () => {
     const fetchImpl = mockFetch(() => jsonResponse(200, { id: 'x' }));
     await expect(
       arkAdapter.submit({ ...provider, apiKey: undefined }, 'm', { prompt: 'x' }, fetchImpl),
@@ -586,6 +606,7 @@ describe('pollTask', () => {
       const deadline = Date.now() + (budget ?? 86_400_000);
       let aborted = false;
       const poll = pollTask({
+        checkTimeoutMs: 120_000,
         check: async (signal?: AbortSignal): Promise<RemoteTaskStatus> => {
           if (Date.now() < deadline - 1000) {
             return {
@@ -758,12 +779,25 @@ describe('pollTask', () => {
 });
 
 describe('Ark submit body failures', () => {
+  it('parks a paid submit when the task response exceeds the JSON limit', async () => {
+    await expect(
+      arkAdapter.submit(
+        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        'fixture',
+        { prompt: 'fixture' },
+        mockFetch(async () => Response.json({ id: 't', extra: 'x'.repeat(8 * 1024 * 1024) })),
+      ),
+    ).rejects.toBeInstanceOf(AmbiguousSubmitError);
+  });
+
   it('keeps a body timeout and paid-task uncertainty together', async () => {
-    const response = Object.assign(new Response('{}'), {
-      json: async () => {
-        throw new DOMException('secret-token', 'TimeoutError');
-      },
-    });
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new DOMException('secret-token', 'TimeoutError'));
+        },
+      }),
+    );
     const error = await arkAdapter
       .submit(
         { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },

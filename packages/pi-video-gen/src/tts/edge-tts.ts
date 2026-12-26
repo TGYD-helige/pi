@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { CancelledError } from '../providers/task.js';
+import { CancelledError } from '../task.js';
 
 /**
  * TTS provider seam (C2). Default: Microsoft Edge neural voices via

@@ -29,7 +29,7 @@ describe('probeCommand', () => {
         }),
     );
     const { probeCommand } = await import('../probe.js');
-    const { CancelledError } = await import('../providers/task.js');
+    const { CancelledError } = await import('../task.js');
     const controller = new AbortController();
     let settled = false;
     const result = probeCommand(process.execPath, ['-version'], controller.signal).then(

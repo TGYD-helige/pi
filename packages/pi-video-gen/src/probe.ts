@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { CancelledError } from './providers/task.js';
+import { CancelledError } from './task.js';
 
 const execFileAsync = promisify(execFile);
 const cache = new Map<string, { expires: number; output: string }>();

@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
-import { looplingAdapter } from '../providers/loopling.js';
-import { CancelledError } from '../providers/task.js';
+import { adapter as looplingAdapter } from '../providers/loopling.js';
+import { CancelledError, pollTask } from '../task.js';
 import type { GenerateVideoParams, ResolvedProvider } from '../types.js';
 
 const suiteDir = mkdtempSync(join(tmpdir(), 'pi-video-gen-loopling-'));
@@ -62,7 +62,6 @@ beforeEach(() => {
   writeFileSync(last, 'last');
 });
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.useRealTimers();
   rmSync(suiteDir, { recursive: true, force: true });
 });
@@ -137,7 +136,6 @@ describe('looplingAdapter.submit', () => {
 
   it('times out a stalled upload and lets the next clip through', async () => {
     const deadline = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
     const { calls, fetchImpl } = api(({ url, init }, earlier) => {
       if (!url.endsWith('/files')) return accepted();
       if (earlier) return Response.json({ id: FIRST_ID });
@@ -145,9 +143,15 @@ describe('looplingAdapter.submit', () => {
         init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
       });
     });
-    const submit = () =>
-      looplingAdapter.submit(provider, 'happywan', { ...params, firstFramePath: first }, fetchImpl);
-    const stalled = submit().catch((error) => error);
+    const submit = (signal?: AbortSignal) =>
+      looplingAdapter.submit(
+        provider,
+        'happywan',
+        { ...params, firstFramePath: first },
+        fetchImpl,
+        signal,
+      );
+    const stalled = submit(deadline.signal).catch((error) => error);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const next = submit();
     deadline.abort(new DOMException('Timed out', 'TimeoutError'));
@@ -286,8 +290,18 @@ describe('looplingAdapter.inspect', () => {
   const inspect = (body: unknown) =>
     looplingAdapter.inspect(provider, handle, api(() => Response.json(body)).fetchImpl);
 
-  it('rejects oversized status responses', async () => {
-    await expect(inspect({ ...queued, extra: 'x'.repeat(100_000) })).rejects.toThrow();
+  it.each([
+    ['oversized', () => Response.json({ ...queued, extra: 'x'.repeat(100_000) }), /64 KiB/],
+    ['malformed', () => new Response('{'), /JSON/],
+  ] as const)('does not retry %s status responses', async (_, response, message) => {
+    const { calls, fetchImpl } = api(response);
+    await expect(
+      pollTask({
+        check: (signal) => looplingAdapter.inspect(provider, handle, fetchImpl, signal),
+        intervalMs: 0,
+      }),
+    ).rejects.toThrow(message);
+    expect(calls).toHaveLength(1);
   });
 
   it('paces polls by the estimate and follows the deadline', async () => {

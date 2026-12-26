@@ -6,17 +6,69 @@ import { pipeline } from 'node:stream/promises';
 import {
   describeToolError,
   hostFromUrl,
+  readResponseBytes,
+  readResponsePrefix,
   safeFetch,
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
 import {
+  CancelledError,
   RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RetryableProviderError,
   safeBasename,
   VideoGenError,
-} from '../errors.js';
-import type { RemoteTaskStatus, VideoFileMeta } from '../types.js';
+} from './errors.js';
+import { PROVIDERS } from './registry.js';
+import type {
+  RemoteTaskHandle,
+  RemoteTaskStatus,
+  ResolvedProvider,
+  VideoFileMeta,
+} from './types.js';
+
+// Relays can include the full input metadata in both creation and status responses.
+const MAX_PROVIDER_JSON_BYTES = 8 * 1024 * 1024;
+
+export async function readProviderJson(
+  res: Response,
+  limit = MAX_PROVIDER_JSON_BYTES,
+): Promise<unknown> {
+  const bytes = await readResponseBytes(res, limit);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export async function readTaskStatusJson(
+  res: Response,
+  limit = MAX_PROVIDER_JSON_BYTES,
+): Promise<unknown> {
+  const { bytes, truncated } = await readResponsePrefix(res, limit).catch((cause) => {
+    throw new RetryableProviderError(
+      'The task status response was interrupted.',
+      'inspect: status body interrupted',
+      cause,
+    );
+  });
+  if (truncated) {
+    const size = limit === MAX_PROVIDER_JSON_BYTES ? '8 MiB' : `${limit / 1024} KiB`;
+    throw new VideoGenError(
+      `The task status exceeds ${size}. Ask the provider to omit extra metadata and resume the saved job, or retrieve the clip from the provider console. Do not resubmit.`,
+      'inspect: oversized task status',
+    );
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export function downloadTo(
+  provider: ResolvedProvider,
+  _handle: RemoteTaskHandle,
+  url: string,
+  destPath: string,
+  _fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<VideoFileMeta> {
+  return downloadFile({ provider, url, destPath, signal });
+}
 
 /**
  * Shared machinery for task-style video APIs: poll-with-limits, streaming
@@ -59,11 +111,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export class CancelledError extends VideoGenError {
-  constructor() {
-    super('Cancelled.', 'cancelled', new DOMException('Cancelled', 'AbortError'));
-  }
-}
+export { CancelledError } from './errors.js';
 
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.
@@ -74,6 +122,7 @@ export class CancelledError extends VideoGenError {
 export async function pollTask(opts: {
   check: (signal?: AbortSignal) => Promise<RemoteTaskStatus>;
   signal?: AbortSignal | undefined;
+  checkTimeoutMs?: number;
   intervalMs?: number | undefined;
   maxAttempts?: number | undefined;
   maxConsecutiveErrors?: number | undefined;
@@ -89,7 +138,11 @@ export async function pollTask(opts: {
   const check = async () => {
     const until = pollUntil ?? hardStop;
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), until - Date.now());
+    const timeoutMs = Math.min(until - Date.now(), opts.checkTimeoutMs ?? Infinity);
+    const timer = setTimeout(
+      () => deadline.abort(new DOMException('Status check timed out', 'TimeoutError')),
+      timeoutMs,
+    );
     try {
       return await opts.check(
         opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
@@ -111,7 +164,8 @@ export async function pollTask(opts: {
       status = await check();
       consecutiveErrors = 0;
     } catch (error) {
-      if (!opts.signal?.aborted && Date.now() >= (pollUntil ?? hardStop)) break;
+      if (opts.signal?.aborted) throw new CancelledError();
+      if (Date.now() >= (pollUntil ?? hardStop)) break;
       if (error instanceof VideoGenError && error.logSummary === 'cancelled') throw error;
       if (!(error instanceof RetryableProviderError)) throw error;
       consecutiveErrors++;
@@ -169,11 +223,8 @@ const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000; // 10 min overall deadline
 export async function downloadFile(opts: {
   url: string;
   destPath: string;
-  fetchImpl: typeof fetch;
   /** The provider this download belongs to — its baseUrl host is trusted for SSRF. */
-  provider: { baseUrl: string };
-  /** Disable the response-host exception for providers that require public media URLs. */
-  trustMediaHost?: boolean;
+  provider: ResolvedProvider;
   signal?: AbortSignal | undefined;
   maxBytes?: number | undefined;
   timeoutMs?: number | undefined;
@@ -210,14 +261,15 @@ export async function downloadFile(opts: {
   }
 
   // The video URL comes from the configured provider. Trust the configured
-  // baseUrl host outright (operator intent), plus the returned media host when
-  // it is a DNS name — under fake-ip DNS such hosts resolve to 198.18/16 and
+  // baseUrl host outright (operator intent). Only explicitly opted-in adapters
+  // trust a returned DNS host — under fake-ip DNS such hosts resolve to 198.18/16 and
   // the proxy dials the real address upstream. An IP-literal media host (a
   // loopback/private address the provider returned) keeps the full guard.
+  const policy = PROVIDERS[opts.provider.style];
   const mediaHost = hostFromUrl(opts.url);
   const trustedHosts = trustedHostsFromUrls(
     opts.provider.baseUrl,
-    opts.trustMediaHost !== false && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
+    policy.trustMediaHost && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
       ? opts.url
       : undefined,
   );

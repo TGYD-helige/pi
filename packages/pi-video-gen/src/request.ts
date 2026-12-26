@@ -1,12 +1,21 @@
 import { createHash } from 'node:crypto';
-import { VideoGenError } from '../errors.js';
+import { readFile } from 'node:fs/promises';
+import {
+  AmbiguousSubmitError,
+  CancelledError,
+  providerLabel,
+  safeBasename,
+  VideoGenError,
+} from './errors.js';
+import { type FrameFormat, frameFormat } from './frame-input.js';
 import type {
   GenerateVideoParams,
   ReferenceAsset,
   ReferenceAssetModality,
+  RemoteTaskHandle,
   VideoApiStyle,
   VideoModelCapabilities,
-} from '../types.js';
+} from './types.js';
 
 const REFERENCE_ASSET_MODALITIES = new Set<ReferenceAssetModality>(['image', 'video', 'audio']);
 const ASSET_ID = /^asset-[A-Za-z0-9_-]{1,128}$/;
@@ -134,4 +143,69 @@ export function requestFingerprint(remoteModelId: string, params: GenerateVideoP
     )
     .digest('hex')
     .slice(0, 16);
+}
+
+export function isTaskId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value !== '.' &&
+    value !== '..' &&
+    // With /u, the surrogate range matches only unpaired units that break encodeURIComponent.
+    !/[<>\uD800-\uDFFF]/u.test(value)
+  );
+}
+
+/** A malformed success response never proves that a paid task was rejected. */
+export function taskHandle(
+  style: VideoApiStyle,
+  taskId: unknown,
+  fingerprint: string,
+  meta?: RemoteTaskHandle['meta'],
+): RemoteTaskHandle {
+  if (!isTaskId(taskId)) {
+    throw new AmbiguousSubmitError(
+      `The provider accepted the request but returned no usable task id. Check the ${providerLabel(style)} console before retrying.`,
+      `${style} submit: no task id`,
+    );
+  }
+  return {
+    taskId,
+    submittedAt: new Date().toISOString(),
+    requestFingerprint: fingerprint,
+    ...(meta && { meta }),
+  };
+}
+
+export function checkBeforeSubmit(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason?.name === 'TimeoutError') {
+    throw new VideoGenError(
+      'Timed out before the video request was sent.',
+      'submit: preparation timed out',
+      signal.reason,
+    );
+  }
+  throw new CancelledError();
+}
+
+export async function imageFileToDataUri(
+  path: string,
+  formats: readonly FrameFormat[],
+  signal?: AbortSignal,
+): Promise<string> {
+  checkBeforeSubmit(signal);
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path, { signal });
+  } catch {
+    checkBeforeSubmit(signal);
+    throw new VideoGenError(
+      `Reference image is not readable: ${safeBasename(path)}`,
+      'submit: image unreadable',
+    );
+  }
+  checkBeforeSubmit(signal);
+  const format = frameFormat(bytes, formats);
+  return `data:image/${format === 'jpg' ? 'jpeg' : format};base64,${bytes.toString('base64')}`;
 }

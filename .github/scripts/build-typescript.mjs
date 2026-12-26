@@ -1,3 +1,4 @@
+import '../../packages/pi-video-gen/scripts/generate-providers.mjs';
 import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { createRequire } from 'node:module';

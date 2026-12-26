@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError } from '../errors.js';
-import { newapiAdapter } from '../providers/newapi.js';
+import { adapter as newapiAdapter } from '../providers/newapi.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-newapi');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 beforeEach(() => {
   mkdirSync(suiteDir, { recursive: true });
-  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
 });
 
 const provider: ResolvedProvider = {
@@ -33,6 +33,35 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('newapiAdapter.submit', () => {
+  it('keeps the paid task ID from a large creation envelope at the 8 MiB limit', async () => {
+    const data = { code: 'success', data: { task_id: 'already-paid', metadata: '' } };
+    data.data.metadata = 'x'.repeat(8 * 1024 * 1024 - JSON.stringify(data).length);
+    const handle = await newapiAdapter.submit(
+      provider,
+      'm',
+      { prompt: 'waves' },
+      mockFetch(() => jsonResponse(201, data)),
+    );
+    expect(handle.taskId).toBe('already-paid');
+  });
+
+  it.each([
+    123,
+    '  ',
+    '.',
+    '..',
+    '\ud800',
+  ])('parks unusable task id %j before it can corrupt recovery', async (id) => {
+    await expect(
+      newapiAdapter.submit(
+        provider,
+        'm',
+        { prompt: 'p' },
+        mockFetch(() => jsonResponse(200, { id })),
+      ),
+    ).rejects.toThrow(AmbiguousSubmitError);
+  });
+
   it('builds the body with image + metadata and prefers task_id', async () => {
     let seen:
       | { url: string; headers: Record<string, string>; body: Record<string, unknown> }
@@ -147,9 +176,38 @@ describe('newapiAdapter.submit', () => {
 describe('newapiAdapter.inspect', () => {
   const handle = { taskId: 'abcd1234', submittedAt: '', requestFingerprint: 'fp' };
 
+  it('preserves an unknown or expired task for explicit recovery', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { status: 'expired' }));
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).rejects.toBeInstanceOf(
+      RemoteTaskNotFoundError,
+    );
+  });
+
+  it('collects a paid task even with large relay metadata', async () => {
+    const fetchImpl = mockFetch(() =>
+      jsonResponse(200, {
+        status: 'succeeded',
+        metadata: 'x'.repeat(1024 * 1024),
+        url: 'https://cdn.example/v.mp4',
+      }),
+    );
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).resolves.toEqual({
+      phase: 'succeeded',
+      videoUrl: 'https://cdn.example/v.mp4',
+    });
+  });
+
+  it('stops at the collection limit with guidance to resume the same task', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { metadata: 'x'.repeat(8 * 1024 * 1024) }));
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).rejects.toThrow(
+      /8 MiB.*resume/i,
+    );
+  });
+
   it('maps the full status enum and reads url', async () => {
     const cases: [string, unknown][] = [
       ['queued', { phase: 'pending' }],
+      ['CANCELLED', { phase: 'cancelled' }],
       ['processing', { phase: 'running' }],
       ['in_progress', { phase: 'running' }],
       ['succeeded', { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' }],

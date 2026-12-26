@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { readErrorBodyText, readResponseBytes } from '@amaster.ai/pi-shared';
+import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -9,15 +9,21 @@ import {
   safeBasename,
   VideoGenError,
 } from '../errors.js';
+import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from '../request.js';
+import {
+  CancelledError,
+  downloadTo,
+  readProviderJson,
+  readTaskStatusJson,
+  sleep,
+} from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
-  VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { requestFingerprint } from './request.js';
-import { CancelledError, downloadFile, sleep } from './task.js';
 
 /**
  * loopling video generation API.
@@ -38,14 +44,8 @@ import { CancelledError, downloadFile, sleep } from './task.js';
  * - `video.url` is a signed link, read without the API key. A finished clip can be collected again.
  */
 
-export const LOOPLING_DEFAULT_BASE_URL = 'https://loopling.ai/v1';
-
-function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
 const SUBMIT_RETRY_DELAYS_MS = [2000, 8000];
+const MAX_JSON_BYTES = 64 * 1024;
 const MIN_POLL_INTERVAL_MS = 5000;
 const DEADLINE_GRACE_MS = 60_000;
 
@@ -59,8 +59,7 @@ type LooplingTask = {
 };
 
 async function readPayload(res: Response): Promise<LooplingTask> {
-  const bytes = await readResponseBytes(res, 64 * 1024);
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return (await readProviderJson(res, MAX_JSON_BYTES)) as LooplingTask;
 }
 
 /** Redirects are refused so the key never follows one to another host. */
@@ -72,7 +71,7 @@ async function send(
   signal?: AbortSignal,
 ): Promise<Response> {
   if (!provider.apiKey) {
-    throw missingKeyError('loopling', 'LOOPLING_API_KEY', provider.apiKeyPath);
+    throw missingKeyError('loopling', provider.apiKeyPath);
   }
   return fetchImpl(`${provider.baseUrl}${path}`, {
     ...init,
@@ -179,11 +178,24 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
     throw httpStatusError('loopling', 'submit', res.status, refusal);
   }
   const task = await readPayload(res).catch(() => null);
-  if (typeof task?.id !== 'string' || !task.id) throw ambiguous(new Error('no task id'));
+  if (!isTaskId(task?.id)) throw ambiguous(new Error('no task id'));
   return task.id;
 }
 
-export const looplingAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'loopling';
+export const baseUrl = 'https://loopling.ai/v1';
+
+export function validateBaseUrl(url: string, settingsPath: string): void {
+  if (url !== baseUrl) {
+    throw new VideoGenError(
+      `Remove "${settingsPath}": the loopling API key is only sent to ${baseUrl}.`,
+      'config: loopling endpoint is fixed',
+    );
+  }
+}
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -198,8 +210,6 @@ export const looplingAdapter: VideoProviderAdapter = {
       );
     }
 
-    // One budget covers queueing, both frames, submission and idempotent retries.
-    signal = withTimeout(signal, 5 * 60_000);
     const model = remoteModelId.replace(/^loopling\//, '');
     const upload = (path: string) => uploadFrame(provider, path, fetchImpl, signal);
     const body = JSON.stringify({
@@ -213,6 +223,7 @@ export const looplingAdapter: VideoProviderAdapter = {
       last_frame_url: params.lastFramePath && (await upload(params.lastFramePath)),
       metadata: { client: 'pi-video-gen' },
     });
+    checkBeforeSubmit(signal);
     const idempotencyKey = randomUUID();
     const headers = { 'content-type': 'application/json', 'idempotency-key': idempotencyKey };
     const post = () =>
@@ -221,11 +232,8 @@ export const looplingAdapter: VideoProviderAdapter = {
     let unclear: AmbiguousSubmitError | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        return {
-          taskId: await submitOnce(post, idempotencyKey),
-          submittedAt: new Date().toISOString(),
-          requestFingerprint: requestFingerprint(remoteModelId, params),
-        };
+        const id = await submitOnce(post, idempotencyKey);
+        return taskHandle(provider.style, id, requestFingerprint(remoteModelId, params));
       } catch (error) {
         // From the first unclear answer on, only a task id settles it: a refused or cancelled
         // repeat says nothing about the request before it.
@@ -241,17 +249,15 @@ export const looplingAdapter: VideoProviderAdapter = {
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     let res: Response;
-    signal = withTimeout(signal, 30_000);
-    let task: LooplingTask | null = null;
     try {
       const path = `/video/generations/${encodeURIComponent(handle.taskId)}`;
       res = await send(provider, path, {}, fetchImpl, signal);
-      if (res.ok) task = await readPayload(res);
     } catch (error) {
       throw error instanceof VideoGenError ? error : networkError('loopling', 'inspect', error);
     }
     if (!res.ok) throw httpStatusError('loopling', 'inspect', res.status, await readRefusal(res));
 
+    const task = (await readTaskStatusJson(res, MAX_JSON_BYTES)) as LooplingTask;
     switch (task?.status) {
       case 'queued':
       case 'running': {
@@ -285,35 +291,54 @@ export const looplingAdapter: VideoProviderAdapter = {
     }
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({
-      url: videoUrl,
-      destPath,
-      fetchImpl,
-      provider,
-      signal,
-      trustMediaHost: false,
-    });
-  },
+  downloadTo,
 
   /** Only a clip still waiting for its render can be cancelled; any other answer means it runs on. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     const path = `/video/generations/${encodeURIComponent(handle.taskId)}/cancel`;
-    const res = await send(
-      provider,
-      path,
-      { method: 'POST' },
-      fetchImpl,
-      withTimeout(signal, 10_000),
-    );
+    const res = await send(provider, path, { method: 'POST' }, fetchImpl, signal);
     await res.body?.cancel().catch(() => {});
     return { cancelled: res.ok };
   },
 };
+
+const LOOPLING_RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
+
+/** loopling's video models: id, seconds, resolutions, frames taken (2 = first and last), ratios. */
+const LOOPLING_MODELS: [string, [number, number], string[], 0 | 1 | 2, string[]?][] = [
+  ['pixverse-v7', [4, 60], ['480p', '720p', '1080p', '2k'], 1, [...LOOPLING_RATIOS, '3:2', '2:3']],
+  ['omni-1.2-flash', [3, 15], ['720p', '1080p', '4k'], 2, ['16:9', '9:16']],
+  ['seedance-2.6', [4, 30], ['720p', '1080p', '4k'], 2],
+  ['seedance-2.6-flash', [4, 30], ['480p', '720p', '1080p'], 2],
+  ['muse-video-2', [4, 30], ['720p'], 1],
+  ['kling-4.5', [3, 45], ['480p', '1080p'], 2],
+  ['kling-4.0', [4, 30], ['720p', '1080p'], 2, ['16:9', '1:1', '9:16', '21:9']],
+  ['seedance-2.0-mini', [4, 15], ['480p', '720p'], 2],
+  ['happywan', [2, 45], ['480p', '720p', '1080p'], 2],
+  ['magi-2', [4, 30], ['1080p'], 0],
+  ['seedance-2.5-flash', [4, 30], ['480p', '720p'], 2],
+  ['seedance-2.5', [4, 30], ['480p', '720p', '1080p', '4k'], 2],
+  ['seedance-2.0', [4, 15], ['480p', '720p', '1080p', '4k'], 2],
+  ['seedance-2.0-fast', [4, 15], ['480p', '720p'], 2],
+];
+
+// Per https://loopling.ai/v1/models (2026-12). The prefix keeps these ids apart from the vendors' own.
+export const models = LOOPLING_MODELS.map(
+  ([id, durations, resolutions, frames, aspectRatios = LOOPLING_RATIOS]): ProviderModel => ({
+    id: `loopling/${id}`,
+    aliases: [],
+    listOrder: 33,
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: frames,
+      durations,
+      resolutions,
+      aspectRatios,
+      nativeAudio: true,
+      supportsFirstLastFrame: frames === 2,
+    },
+    defaultResolution: resolutions.includes('720p') ? '720p' : '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  }),
+);

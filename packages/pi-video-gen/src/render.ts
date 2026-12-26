@@ -1,25 +1,14 @@
 import { COPYFILE_EXCL } from 'node:constants';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { resolveOutputDir } from './config.js';
 import {
-  AmbiguousSubmitError,
   errorMessageForUser,
   RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RemoteTaskNotFoundError,
-  safeBasename,
   toLogSummary,
   VideoGenError,
 } from './errors.js';
@@ -31,7 +20,8 @@ import {
   resolveGplFfmpeg,
   runFfmpegCommand,
 } from './ffmpeg.js';
-import { readApprovedFrame } from './frame-input.js';
+import { readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
+import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import {
   type ActiveJobs,
   assertSafeId,
@@ -43,6 +33,7 @@ import {
   saveRenderJob,
   writeJsonAtomic,
 } from './jobs/store.js';
+import { findBuiltInModel } from './models.js';
 import {
   type ProjectSpec,
   parseProjectSpec,
@@ -50,13 +41,13 @@ import {
   runProject,
 } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { findBuiltInModel } from './providers/models.js';
+import { PROVIDERS } from './registry.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
   requestFingerprint,
-} from './providers/request.js';
-import { CancelledError, pollTask, type RateLimiter } from './providers/task.js';
+} from './request.js';
+import { CancelledError, type RateLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { parseTimelineSpec, type TimelineSpec } from './timeline.js';
 import { assertNarrationOptIn, runTimeline } from './timeline-render.js';
@@ -64,7 +55,6 @@ import type {
   FilmPrompt,
   GenerateVideoParams,
   ReferenceAsset,
-  RemoteTaskHandle,
   ResolvedModel,
   ShotPrompt,
   VideoGenSettings,
@@ -116,8 +106,6 @@ export type RenderRunResult = {
   qcReportPath?: string | undefined;
   editableProjectDir?: string | undefined;
 };
-
-let snapshotCounter = 0;
 
 function sha256hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
@@ -637,7 +625,7 @@ export async function runRender(opts: {
             'render: snapshot escapes',
           );
         }
-        const hash = sha256hex(await readFile(snapPath));
+        const hash = sha256hex(await readFile(snapPath, { signal: opts.signal }));
         if (hash !== entry) {
           throw new VideoGenError(
             `Frame snapshot ${relSnap} changed on disk — the frozen input is no longer trustworthy. Start a new job.`,
@@ -875,6 +863,7 @@ export async function runRender(opts: {
       const assets: Record<string, { sourcePath: string; snapshotPath: string; sha256: string }> =
         {};
       for (const shot of spec.shots) {
+        opts.signal?.throwIfAborted();
         const shotDir = join(realShotsDir, shot.id);
         await mkdir(shotDir, { recursive: true });
         const realShotDir = await realpath(shotDir);
@@ -888,7 +877,12 @@ export async function runRender(opts: {
           const sourcePath = kind === 'firstFrame' ? shot.firstFramePath : shot.lastFramePath;
           if (!sourcePath) continue;
           const absSource = resolve(cwd, sourcePath);
-          const frameBytes = await readApprovedFrame(absSource, cwd);
+          const frameBytes = await readApprovedFrame(
+            absSource,
+            cwd,
+            PROVIDERS[resolved!.provider.style].imageFormats,
+            opts.signal,
+          );
           const ext = extname(absSource) || '.png';
           const relSnap = join(
             'shots',
@@ -905,30 +899,7 @@ export async function runRender(opts: {
               'render: snapshot destination not a file',
             );
           }
-          // Write to an EXCLUSIVELY-created sibling temp, then
-          // atomic rename(2), which replaces the destination entry outright.
-          let tmpSnap = '';
-          for (let i = 0; ; i++) {
-            const candidate = `${destPath}.tmp-${process.pid}-${snapshotCounter++}-${i}`;
-            try {
-              await writeFile(candidate, frameBytes, { flag: 'wx' });
-              tmpSnap = candidate;
-              break;
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                throw new VideoGenError(
-                  `Shot "${shot.id}" ${kind} not readable: ${safeBasename(sourcePath)}. Use the absolute path returned by image_generate.`,
-                  'render: frame unreadable',
-                );
-              }
-              throw error;
-            }
-          }
-          await rename(tmpSnap, destPath);
-          // Hash the SNAPSHOT bytes (what we will actually submit) — hashing a
-          // pre-copy read of the source would race concurrent source rewrites.
-          const hash = sha256hex(await readFile(destPath));
+          const hash = sha256hex(await writeFrameSnapshot(destPath, frameBytes, opts.signal));
           frameHashes[relSnap] = hash;
           assets[`${shot.id}/${kind}`] = {
             sourcePath: absSource,
@@ -1100,13 +1071,13 @@ export async function runRender(opts: {
 
     // 4. per-shot render loop (resume-aware)
     const concat = opts.concatImpl ?? concatVideos;
-    let cancelledShot = spec.shots.find((shot) => manifest!.shots[shot.id]?.cancelled);
+    let blockedShot = spec.shots.find((shot) => manifest!.shots[shot.id]?.state === 'ambiguous');
     const renderShot = async (shot: RenderShotInput): Promise<void> => {
       const shotState = manifest!.shots[shot.id]!;
       const videoPath = join(realShotsDir, shot.id, 'video.mp4');
       if (shot.videoPath) return;
       // While replacement is blocked, finish existing handles without buying any new shots.
-      if (shotState.cancelled || (cancelledShot && !shotState.handle)) return;
+      if (shotState.state === 'ambiguous' || (blockedShot && !shotState.handle)) return;
       if (shotState.state === 'done' && existsSync(videoPath)) return;
 
       const firstSnap = shot.firstFramePath
@@ -1115,10 +1086,11 @@ export async function runRender(opts: {
       const lastSnap = shot.lastFramePath
         ? join(jobDir, 'shots', shot.id, `last_frame${pickExt(manifest!, shot.id, 'lastFrame')}`)
         : undefined;
-      const attempt = shotState.attempt ?? 1;
+      let handle = shotState.handle;
+      const currentAttempt = handle ? (shotState.attempt ?? 1) : (shotState.attempt ?? 0) + 1;
       const params: GenerateVideoParams = {
         prompt: assemblePrompt(spec, shot.prompt!),
-        requestId: `${jobId}:${shot.id}:${attempt}`,
+        requestId: `${jobId}:${shot.id}:${currentAttempt}`,
         firstFramePath: firstSnap,
         lastFramePath: lastSnap,
         referenceAssets: shot.referenceAssets,
@@ -1127,84 +1099,57 @@ export async function runRender(opts: {
         resolution: resolved!.entry.defaultResolution,
         generateAudio: caps!.nativeAudio,
       };
-      let activeFingerprint = requestFingerprint(resolved!.remoteId, params);
-
-      // A previously ambiguous submit must NEVER auto-resubmit: a paid task
-      // may exist. Block the whole run until the user resolves it through the
-      // locked /video-gen recover reset/adopt paths.
-      if (shotState.state === 'ambiguous') {
-        throw new VideoGenError(
-          `Shot "${shot.id}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${jobId} ${shot.id} reset if no task exists, or /video-gen recover ${jobId} ${shot.id} adopt <taskId> to resume an existing task.`,
-          'render: ambiguous shot',
-        );
-      }
-
-      let handle: RemoteTaskHandle | undefined = shotState.handle;
-      let currentAttempt = shotState.attempt;
-      if (
-        handle &&
-        shotState.requestFingerprint !== 'manual-adopt' &&
-        shotState.requestFingerprint !== activeFingerprint
-      ) {
-        throw new VideoGenError(
-          `Shot "${shot.id}" has a task handle that does not match its frozen request fingerprint. Refusing to poll it.`,
-          'render: handle fingerprint mismatch',
-        );
-      }
-      if (!handle) {
-        currentAttempt = (currentAttempt ?? 0) + 1;
-        params.requestId = `${jobId}:${shot.id}:${currentAttempt}`;
-        const submittedFingerprint = requestFingerprint(resolved!.remoteId, params);
-        activeFingerprint = submittedFingerprint;
-        await opts.rateLimiter.acquire(opts.signal);
-        if (cancelledShot) return;
-        opts.onUpdate?.(`Shot ${shot.id}: submitting…`);
-        // Crash-safe paid boundary: until a handle is durably persisted, the
-        // only honest state is "a remote task may exist".
-        manifest!.shots[shot.id] = {
-          state: 'ambiguous',
-          attempt: currentAttempt,
-          requestFingerprint: submittedFingerprint,
-        };
-        saveRenderJob(jobDir, manifest!);
-        try {
-          handle = await adapter!.submit(
-            resolved!.provider,
-            resolved!.remoteId,
-            params,
-            fetch,
-            opts.signal,
+      let activeFingerprint: string;
+      if (handle) {
+        activeFingerprint =
+          shotState.requestFingerprint === 'manual-adopt'
+            ? 'manual-adopt'
+            : requestFingerprint(resolved!.remoteId, params);
+        if (shotState.requestFingerprint !== activeFingerprint) {
+          throw new VideoGenError(
+            `Shot "${shot.id}" has a task handle that does not match its frozen request fingerprint. Refusing to poll it.`,
+            'render: handle fingerprint mismatch',
           );
-        } catch (error) {
-          manifest!.shots[shot.id] = {
-            state: error instanceof AmbiguousSubmitError ? 'ambiguous' : 'failed',
-            attempt: currentAttempt,
-            requestFingerprint: submittedFingerprint,
-            error: toLogSummary(error),
-          };
-          saveRenderJob(jobDir, manifest!);
-          throw error;
         }
-        manifest!.shots[shot.id] = {
-          state: 'submitted',
-          attempt: currentAttempt,
-          handle,
-          requestFingerprint: submittedFingerprint,
-        };
-        saveRenderJob(jobDir, manifest!);
+      } else {
+        const submissionSignal = await acquireSubmission(opts.rateLimiter, opts.signal);
+        if (blockedShot) return;
+        opts.onUpdate?.(`Shot ${shot.id}: submitting…`);
+        const submitted = await submitTask(
+          adapter!,
+          resolved!,
+          params,
+          submissionSignal,
+          (submission) => {
+            if (submission.state === 'ambiguous' && submission.error) blockedShot ??= shot;
+            manifest!.shots[shot.id] = {
+              attempt: currentAttempt,
+              ...submission,
+              ...(submission.state === 'failed' && { retryable: true }),
+            };
+            saveRenderJob(jobDir, manifest!);
+          },
+        );
+        handle = submitted.handle;
+        activeFingerprint = submitted.requestFingerprint;
       }
 
       opts.onUpdate?.(`Shot ${shot.id}: polling task ${handle.taskId}…`);
-      const succeeded = await pollTask({
-        check: (pollSignal) => adapter!.inspect(resolved!.provider, handle!, fetch, pollSignal),
+      const clip = await collectTask({
+        adapter: adapter!,
+        provider: resolved!.provider,
+        handle,
+        videoPath,
         signal: opts.signal,
+        onDownload: () => opts.onUpdate?.(`Shot ${shot.id}: downloading…`),
       }).catch((error: unknown) => {
         if (error instanceof RemoteTaskNotFoundError) {
+          blockedShot ??= shot;
           manifest!.shots[shot.id] = {
             state: 'ambiguous',
             attempt: currentAttempt,
             handle,
-            requestFingerprint: shotState.requestFingerprint ?? activeFingerprint,
+            requestFingerprint: activeFingerprint,
             error: toLogSummary(error),
           };
           saveRenderJob(jobDir, manifest!);
@@ -1218,25 +1163,21 @@ export async function runRender(opts: {
           manifest!.shots[shot.id] =
             error instanceof RemoteTaskCancelledError
               ? { ...failure, state: 'ambiguous', cancelled: true }
-              : { ...failure, state: 'failed', requestFingerprint: activeFingerprint };
+              : {
+                  ...failure,
+                  state: 'failed',
+                  retryable: true,
+                  requestFingerprint: activeFingerprint,
+                };
           saveRenderJob(jobDir, manifest!);
           if (error instanceof RemoteTaskCancelledError) {
-            cancelledShot ??= shot;
+            blockedShot ??= shot;
             return;
           }
         }
         throw error;
       });
-      if (!succeeded) return;
-      opts.onUpdate?.(`Shot ${shot.id}: downloading…`);
-      await adapter!.downloadTo(
-        resolved!.provider,
-        handle,
-        succeeded.videoUrl,
-        videoPath,
-        fetch,
-        opts.signal,
-      );
+      if (!clip) return;
       const videoHash = await hashFileSha256(videoPath);
       if (shotState.state === 'done' && shotState.videoHash && videoHash !== shotState.videoHash)
         throw new VideoGenError(
@@ -1247,7 +1188,7 @@ export async function runRender(opts: {
         state: 'done',
         attempt: currentAttempt,
         handle,
-        requestFingerprint: shotState.requestFingerprint ?? activeFingerprint,
+        requestFingerprint: activeFingerprint,
         videoPath,
         videoHash,
       };
@@ -1256,20 +1197,25 @@ export async function runRender(opts: {
     };
 
     try {
-      // A lost cancellation acknowledgement can surface only when we inspect the old task.
-      // Collect existing handles before allowing new charges on a resumed cancellable job.
+      // Even providers without a cancel endpoint can report cancellation on resume.
+      // Check existing tasks before allowing new charges.
       const concurrency = opts.settings.concurrency?.clips ?? 2;
       const resume: RenderShotInput[] = [];
       const remaining: RenderShotInput[] = [];
       for (const shot of spec.shots) {
-        if ((cancelledShot || adapter?.cancel) && manifest.shots[shot.id]?.handle)
-          resume.push(shot);
+        if (manifest.shots[shot.id]?.handle) resume.push(shot);
         else remaining.push(shot);
       }
       await runPool(resume, concurrency, renderShot);
-      if (!cancelledShot) await runPool(remaining, concurrency, renderShot);
-      if (cancelledShot) {
-        const shotId = cancelledShot.id;
+      if (!blockedShot) await runPool(remaining, concurrency, renderShot);
+      if (blockedShot) {
+        const shotId = blockedShot.id;
+        if (!manifest.shots[shotId]!.cancelled) {
+          throw new VideoGenError(
+            `Shot "${shotId}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${jobId} ${shotId} reset only to authorize a new generation, or /video-gen recover ${jobId} ${shotId} adopt <taskId> to resume an existing task.`,
+            'render: ambiguous shot',
+          );
+        }
         throw new VideoGenError(
           `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${jobId} ${shotId} reset and rerun the same spec.`,
           'render: cancelled shot requires reset',
@@ -1281,21 +1227,10 @@ export async function runRender(opts: {
         for (const [shotId, shotState] of Object.entries(manifest.shots)) {
           if (!shotState.handle || shotState.state === 'done' || shotState.state === 'ambiguous')
             continue;
-          let cancelled = false;
-          if (adapter?.cancel && resolved) {
-            try {
-              cancelled = (
-                await adapter.cancel(
-                  resolved.provider,
-                  shotState.handle,
-                  fetch,
-                  AbortSignal.timeout(10_000),
-                )
-              ).cancelled;
-            } catch {
-              console.error('[pi-video-gen] remote cancel failed');
-            }
-          }
+          const cancelled =
+            adapter &&
+            resolved &&
+            (await cancelTask({ adapter, provider: resolved.provider, handle: shotState.handle }));
           if (cancelled) {
             cancelledRemotely++;
             manifest.shots[shotId] = {

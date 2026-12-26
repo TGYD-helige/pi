@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
@@ -7,18 +5,23 @@ import {
   missingKeyError,
   networkError,
   RemoteTaskNotFoundError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  isTaskId,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
-  VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { requestFingerprint } from './request.js';
-import { CancelledError, downloadFile } from './task.js';
 
 /**
  * Kling (Kuaishou) video generation — official Kling API 2.0.
@@ -43,47 +46,7 @@ import { CancelledError, downloadFile } from './task.js';
  *   China-region accounts can point baseUrl at their regional endpoint.
  */
 
-export const KLING_DEFAULT_BASE_URL = 'https://api-singapore.klingai.com';
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg (Kling accepts no webp): ${safeBasename(path)}`,
-      'kling: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'kling: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
-type RecoverResult =
-  | { outcome: 'found'; handle: RemoteTaskHandle }
-  | { outcome: 'not-found' }
-  | { outcome: 'unknown' };
-
-/**
- * Shared ambiguous-outcome resolver with THREE honest results:
- * - found: the task exists — adopt its handle (no double billing);
- * - not-found: lookup CONFIRMED nothing was created — safe to retry;
- * - unknown: lookup itself failed/timed out — a paid task MAY exist;
- *   the message must warn, not reassure. On user-cancel the same
- *   distinction applies instead of a bare CancelledError.
- */
+// An empty lookup can race task creation. Only a recovered handle settles an ambiguous submit.
 async function resolveAmbiguous(
   provider: { apiKey?: string | undefined; baseUrl: string },
   fp: string,
@@ -93,24 +56,16 @@ async function resolveAmbiguous(
   cause?: unknown,
 ): Promise<RemoteTaskHandle> {
   const r = await tryRecoverByExternalId(provider, fp, taskType, fetchImpl);
-  if (r.outcome === 'found') return r.handle;
-  if (signal?.aborted) {
-    if (r.outcome === 'not-found') throw new CancelledError();
+  if (r) return r;
+  if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
     throw new AmbiguousSubmitError(
       'Cancelled before we could verify whether the task was created. A paid task MAY exist — check the Kling console for this external id before retrying, or you may be billed twice.',
       'kling submit: aborted, recovery unknown',
       signal?.reason ?? cause,
     );
   }
-  if (r.outcome === 'not-found') {
-    throw new VideoGenError(
-      'Task creation failed, but a lookup by external id confirmed NO task was created — nothing was billed. Safe to retry once.',
-      'kling submit: failed, verified not created',
-      cause,
-    );
-  }
   throw new AmbiguousSubmitError(
-    'Task creation failed with an ambiguous result and the idempotency lookup could not complete. A paid task MAY exist — check the Kling console before retrying to avoid double billing.',
+    'The external id lookup could not confirm task creation. A paid task MAY exist — check the Kling console before retrying to avoid double billing.',
     'kling submit: ambiguous, recovery unknown',
     cause,
   );
@@ -130,6 +85,7 @@ function checkEnvelope<T>(envelope: KlingEnvelope<T>, action: string): T {
 
 type KlingTask = {
   id?: string;
+  external_task_id?: string;
   status?: string;
   message?: string;
   outputs?: { type?: string; url?: string }[];
@@ -161,9 +117,14 @@ function mapTask(task: KlingTask, handle: RemoteTaskHandle): RemoteTaskStatus {
   }
 }
 
-export const klingAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg'] as const;
+export const label = 'Kling';
+export const baseUrl = 'https://api-singapore.klingai.com';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
-    if (!provider.apiKey) throw missingKeyError('kling', 'KLING_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
 
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -197,19 +158,20 @@ export const klingAdapter: VideoProviderAdapter = {
       const contents: Record<string, unknown>[] = [{ type: 'prompt', text: params.prompt }];
       contents.push({
         type: 'first_frame',
-        url: await imageFileToDataUri(params.firstFramePath!),
+        url: await imageFileToDataUri(params.firstFramePath!, imageFormats, signal),
         ...(isV4 ? { id: 'first_frame' } : {}),
       });
       if (params.lastFramePath) {
         contents.push({
           type: 'last_frame',
-          url: await imageFileToDataUri(params.lastFramePath),
+          url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal),
           ...(isV4 ? { id: 'last_frame' } : {}),
         });
       }
       body.contents = contents;
     }
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/${taskType}/${remoteModelId}`, {
@@ -241,35 +203,21 @@ export const klingAdapter: VideoProviderAdapter = {
       throw httpStatusError('kling', 'submit', res.status, bodyText);
     }
 
-    // Body read/parse failures are JUST as ambiguous as a dead connection —
-    // the task may already exist. Recover the same way.
-    let taskId: string | undefined;
+    // Only an explicit numeric rejection rules out a charge. Recover malformed replies by external id.
+    let json: KlingEnvelope<{ id?: string }>;
     try {
-      const json = (await res.json()) as KlingEnvelope<{ id?: string }>;
-      taskId = checkEnvelope(json, 'submit').id;
+      json = (await readProviderJson(res)) as KlingEnvelope<{ id?: string }>;
+      if (!Number.isInteger(json?.code) || (json.code === 0 && !isTaskId(json.data?.id))) {
+        throw new Error('Malformed Kling submit response');
+      }
     } catch (error) {
-      if (error instanceof VideoGenError && error.logSummary.startsWith('kling submit: code'))
-        throw error;
       return resolveAmbiguous(provider, fp, taskType, fetchImpl, signal, error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the Kling console.',
-        'kling submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: fp,
-      meta: { taskType },
-    };
+    return taskHandle('kling', checkEnvelope(json, 'submit').id, fp, { taskType });
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
-    if (!provider.apiKey) throw missingKeyError('kling', 'KLING_API_KEY', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
 
     let res: Response;
     try {
@@ -285,7 +233,7 @@ export const klingAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'kling', 'inspect');
 
-    const json = (await res.json()) as KlingEnvelope<KlingTask[]>;
+    const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
     const tasks = checkEnvelope(json, 'inspect');
     const task = Array.isArray(tasks) ? tasks.find((t) => t.id === handle.taskId) : undefined;
     if (!task) {
@@ -297,63 +245,121 @@ export const klingAdapter: VideoProviderAdapter = {
     return mapTask(task, handle);
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint on Kling API 2.0.
 };
 
-/**
- * Best-effort idempotency lookup with its OWN short timeout — the caller's
- * signal may already be aborted (that's why we're here), and the lookup must
- * still run to tell whether a paid task exists. Returns null on any failure;
- * callers decide between CancelledError (user aborted) and ambiguous error.
- */
-/** Exported for tests: the lookup deadline is injectable (default 10s). */
+// The submission signal may already be aborted. Bound this independent lookup separately.
 export async function tryRecoverByExternalId(
   provider: { apiKey?: string | undefined; baseUrl: string },
   fp: string,
   taskType: string,
   fetchImpl: typeof fetch,
   timeoutMs = 10_000,
-): Promise<RecoverResult> {
+): Promise<RemoteTaskHandle | undefined> {
   try {
     const res = await fetchImpl(`${provider.baseUrl}/tasks?external_task_ids=${fp}`, {
       headers: { authorization: `Bearer ${provider.apiKey!}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { outcome: 'unknown' };
-    let json: KlingEnvelope<KlingTask[]>;
-    try {
-      json = (await res.json()) as KlingEnvelope<KlingTask[]>;
-    } catch {
-      return { outcome: 'unknown' };
-    }
-    // STRICT shape: a provider-side error envelope ({code: 50001, message:
-    // "busy"}) or a data payload that is not a task list tells us NOTHING
-    // about task existence — it must read as 'unknown', never as the
-    // confident 'not-found' (which green-lights a retry).
-    if (json.code !== 0 || !Array.isArray(json.data)) return { outcome: 'unknown' };
-    const existing = json.data.find((t) => t.id);
-    if (!existing?.id) return { outcome: 'not-found' };
-    return {
-      outcome: 'found',
-      handle: {
-        taskId: existing.id,
-        submittedAt: new Date().toISOString(),
-        requestFingerprint: fp,
-        meta: { taskType },
-      },
-    };
+    if (!res.ok) return;
+    const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
+    if (json?.code !== 0 || !Array.isArray(json.data) || json.data.length !== 1) return;
+    const task = json.data[0];
+    if (!isTaskId(task?.id)) return;
+    if (task.external_task_id !== undefined && task.external_task_id !== fp) return;
+    return taskHandle('kling', task.id, fp, { taskType });
   } catch {
-    return { outcome: 'unknown' };
+    return;
   }
 }
+
+export const models: ProviderModel[] = [
+  {
+    // Verified against kling.ai/document-api (2026-12): 3-45s, 480p (Draft Mode)
+    // or 1080p, always-on native audio (no settings.audio field), first/last frames.
+    id: 'kling-4.5-preview',
+    aliases: [],
+    listOrder: 10,
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 45],
+      resolutions: ['480p', '1080p'],
+      aspectRatios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'kling-4.0',
+    aliases: [],
+    listOrder: 11,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 30],
+      resolutions: ['720p', '1080p', '4k'],
+      aspectRatios: ['16:9', '9:16', '1:1', '21:9', '4:3', '3:4'],
+      nativeAudio: false,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'kling-4.0-flash',
+    aliases: [],
+    listOrder: 12,
+    capabilities: {
+      maxReferenceImages: 1,
+      durations: [3, 20],
+      resolutions: ['720p'],
+      aspectRatios: ['16:9', '9:16', '1:1', '21:9', '4:3', '3:4'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Verified against kling.ai/document-api (2026-07): model id is the URL
+    // path segment. Turbo: first-frame only, silent, 720p/1080p.
+    id: 'kling-3.0-turbo',
+    aliases: ['kling-v3-turbo'],
+    listOrder: 13,
+    capabilities: {
+      maxReferenceImages: 1,
+      durations: [3, 15],
+      resolutions: ['720p', '1080p'],
+      aspectRatios: ['16:9', '9:16', '1:1'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Kling 3.0 "Omni": last_frame, native audio, 4k.
+    id: 'kling-3.0',
+    aliases: ['kling-v3-omni', 'kling-3.0-omni'],
+    listOrder: 14,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 15],
+      resolutions: ['720p', '1080p', '4k'],
+      aspectRatios: ['16:9', '9:16', '1:1'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+];

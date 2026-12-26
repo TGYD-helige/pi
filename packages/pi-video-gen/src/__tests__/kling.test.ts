@@ -2,7 +2,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { klingAdapter } from '../providers/kling.js';
+import { AmbiguousSubmitError } from '../errors.js';
+import { adapter as klingAdapter } from '../providers/kling.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-kling');
@@ -30,7 +31,7 @@ function jsonResponse(status: number, body: unknown): Response {
 describe('klingAdapter.submit (API 2.0)', () => {
   beforeEach(() => {
     mkdirSync(suiteDir, { recursive: true });
-    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   });
 
   it('t2v: model in path, plain prompt field, settings+options, Bearer apiKey', async () => {
@@ -181,14 +182,17 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).rejects.toThrow(/requires a first frame/);
   });
 
-  it('adopts an existing task after ambiguous failure via external_task_id lookup', async () => {
+  it('recovers a paid task by external ID even with large status metadata', async () => {
     let calls = 0;
     const fetchImpl = mockFetch((url) => {
       calls++;
       if (calls === 1) throw new Error('socket hangup'); // submit dies ambiguously
       // recovery lookup: task WAS created
       expect(url).toContain('/tasks?external_task_ids=');
-      return jsonResponse(200, { code: 0, data: [{ id: 'kt-recovered', status: 'processing' }] });
+      return jsonResponse(200, {
+        code: 0,
+        data: [{ id: 'kt-recovered', status: 'processing', metadata: 'x'.repeat(1024 * 1024) }],
+      });
     });
 
     const handle = await klingAdapter.submit(
@@ -201,15 +205,38 @@ describe('klingAdapter.submit (API 2.0)', () => {
     expect(handle.meta?.taskType).toBe('text-to-video');
   });
 
+  it.each([
+    {},
+    { firstFramePath: 'unreadable.png' },
+  ])('stops before submission or recovery when cancelled before preparing %j', async (params) => {
+    let calls = 0;
+    const fetchImpl = mockFetch(() => {
+      calls++;
+      return jsonResponse(500, {});
+    });
+    await expect(
+      klingAdapter.submit(
+        provider,
+        'kling-3.0-turbo',
+        { prompt: 'p', ...params },
+        fetchImpl,
+        AbortSignal.abort(),
+      ),
+    ).rejects.toThrow(/cancelled/i);
+    expect(calls).toBe(0);
+  });
+
   it('recovery after abort uses a FRESH signal and returns the created task', async () => {
     const ac = new AbortController();
-    ac.abort(); // user cancelled mid-submit
     const signals: (AbortSignal | null | undefined)[] = [];
     let calls = 0;
     const fetchImpl = mockFetch((url, init) => {
       calls++;
       signals.push(init?.signal);
-      if (calls === 1) throw new Error('aborted');
+      if (calls === 1) {
+        ac.abort();
+        throw new Error('aborted');
+      }
       expect(url).toContain('/tasks?external_task_ids=');
       return jsonResponse(200, { code: 0, data: [{ id: 'kt-recovered', status: 'processing' }] });
     });
@@ -226,36 +253,40 @@ describe('klingAdapter.submit (API 2.0)', () => {
     expect(signals[1]?.aborted).not.toBe(true);
   });
 
-  it('abort + no task found ⇒ CancelledError (not misleading billing guidance)', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    let calls = 0;
-    const fetchImpl = mockFetch(() => {
-      calls++;
-      if (calls === 1) throw new Error('aborted');
-      return jsonResponse(200, { code: 0, data: [] });
-    });
-    await expect(
-      klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'x' }, fetchImpl, ac.signal),
-    ).rejects.toThrow(/cancelled/i);
-  });
-
-  it('5xx + lookup CONFIRMS no task ⇒ confident safe-to-retry message', async () => {
-    let calls = 0;
-    const fetchImpl = mockFetch(() => {
-      calls++;
-      if (calls === 1) return jsonResponse(500, {});
-      return jsonResponse(200, { code: 0, data: [] });
-    });
+  it.each([
+    [200, { code: 0, data: {} }],
+    [500, {}],
+  ] as const)('keeps a %i submit ambiguous when the external id is not visible yet', async (status, body) => {
+    const fetchImpl = mockFetch((url) =>
+      url.includes('external_task_ids=')
+        ? jsonResponse(200, { code: 0, data: [] })
+        : jsonResponse(status, body),
+    );
     await expect(
       klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'x' }, fetchImpl),
-    ).rejects.toThrow(/confirmed NO task was created.*Safe to retry/);
+    ).rejects.toBeInstanceOf(AmbiguousSubmitError);
+  });
+
+  it('keeps the timeout category when the lookup is empty', async () => {
+    const deadline = new AbortController();
+    const fetchImpl = mockFetch((url) => {
+      if (url.includes('external_task_ids=')) return jsonResponse(200, { code: 0, data: [] });
+      deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+      throw deadline.signal.reason;
+    });
+    const err = await klingAdapter
+      .submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl, deadline.signal)
+      .catch((error) => error);
+    expect(err).toMatchObject({
+      errorCategory: 'timeout',
+      message: expect.stringMatching(/MAY exist/),
+    });
   });
 
   it('abort + lookup FAILS ⇒ warns a paid task MAY exist (not a bare cancel)', async () => {
     const ac = new AbortController();
-    ac.abort();
     const fetchImpl = mockFetch(() => {
+      ac.abort();
       throw new Error('network dead'); // submit AND lookup both fail
     });
     await expect(
@@ -263,7 +294,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).rejects.toThrow(/A paid task MAY exist/);
   });
 
-  it('res.json() failure mid-submit still recovers via external id', async () => {
+  it('malformed submit body still recovers via external id', async () => {
     let calls = 0;
     const fetchImpl = mockFetch((url) => {
       calls++;
@@ -289,7 +320,35 @@ describe('klingAdapter.submit (API 2.0)', () => {
         }),
     );
     const result = await tryRecoverByExternalId(provider, 'fp', 'text-to-video', hanging, 30);
-    expect(result.outcome).toBe('unknown');
+    expect(result).toBeUndefined();
+  });
+
+  it.each([
+    {},
+    { code: 'bad' },
+  ])('recovers a malformed submit response %j by external id', async (body) => {
+    const fetchImpl = mockFetch((url) =>
+      url.includes('external_task_ids=')
+        ? jsonResponse(200, { code: 0, data: [{ id: 'paid' }] })
+        : jsonResponse(200, body),
+    );
+    expect(
+      (await klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl)).taskId,
+    ).toBe('paid');
+  });
+
+  it.each([
+    {},
+    { id: 'other', external_task_id: 'unrelated' },
+  ])('rejects unconfirmed lookup rows %j', async (row) => {
+    const fetchImpl = mockFetch((url) =>
+      url.includes('external_task_ids=')
+        ? jsonResponse(200, { code: 0, data: [row] })
+        : jsonResponse(500, {}),
+    );
+    await expect(
+      klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'p' }, fetchImpl),
+    ).rejects.toThrow(/MAY exist/);
   });
 
   it('recovery treats error envelopes and non-array data as UNKNOWN, never not-found', async () => {
@@ -314,24 +373,12 @@ describe('klingAdapter.submit (API 2.0)', () => {
     await expect(
       klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'x' }, badShape),
     ).rejects.toThrow(/lookup could not complete|MAY exist/);
-
-    // {code: 0, data: []} — the ONLY shape allowed to mean "confirmed not created"
-    calls = 0;
-    const clean = mockFetch(() => {
-      calls++;
-      if (calls === 1) return jsonResponse(500, {});
-      return jsonResponse(200, { code: 0, data: [] });
-    });
-    await expect(
-      klingAdapter.submit(provider, 'kling-3.0-turbo', { prompt: 'x' }, clean),
-    ).rejects.toThrow(/confirmed NO task was created.*Safe to retry/);
   });
 
   it('aborted + recovery unknown throws AmbiguousSubmitError (shot gets parked, not resubmitted)', async () => {
-    const { AmbiguousSubmitError } = await import('../errors.js');
     const ac = new AbortController();
-    ac.abort();
     const fetchImpl = mockFetch(() => {
+      ac.abort();
       throw new Error('network dead');
     });
     try {
@@ -343,7 +390,6 @@ describe('klingAdapter.submit (API 2.0)', () => {
   });
 
   it('treats 2xx without a task id as ambiguous', async () => {
-    const { AmbiguousSubmitError } = await import('../errors.js');
     await expect(
       klingAdapter.submit(
         provider,

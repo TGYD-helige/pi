@@ -1,3 +1,5 @@
+import type { VideoApiStyle } from './registry.js';
+
 /**
  * Shared types for pi-video-gen.
  *
@@ -11,15 +13,7 @@
  */
 
 /** Wire format, NOT vendor — the same model via official or proxy endpoints differs only in baseUrl. */
-export type VideoApiStyle =
-  | 'ark'
-  | 'kling'
-  | 'dashscope'
-  | 'openrouter'
-  | 'newapi'
-  | 'minimax'
-  | 'sand'
-  | 'loopling';
+export type { VideoApiStyle };
 
 export type ReferenceAssetModality = 'image' | 'video' | 'audio';
 
@@ -63,6 +57,12 @@ export type BuiltInVideoModel = {
   defaultResolution: string;
   defaultAspectRatio: string;
   defaultDurationSec: number;
+};
+
+// Provider modules supply versioned IDs and aliases. The registry supplies the owner.
+export type ProviderModel = Omit<BuiltInVideoModel, 'provider'> & {
+  /** Stable position in the public model list. Omit for new models. */
+  listOrder?: number;
 };
 
 export type ProviderSettings = {
@@ -238,6 +238,9 @@ export type VideoProviderAdapter = {
     fetchImpl: typeof fetch,
     signal?: AbortSignal,
   ): Promise<RemoteTaskHandle>;
+
+  /** Per-request status timeout. The remaining polling budget always takes precedence. */
+  readonly inspectTimeoutMs?: number;
 
   /** Query task state. Resume entry point: with a handle, never re-submit. */
   inspect(

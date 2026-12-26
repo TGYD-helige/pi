@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { open, readFile, rename } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   boundStructuredContent,
@@ -26,7 +26,6 @@ import {
   resolveOutputDir,
 } from './config.js';
 import {
-  AmbiguousSubmitError,
   errorMessageForUser,
   missingKeyError,
   providerLabel,
@@ -43,17 +42,21 @@ import {
   resolveFfprobe,
   resolveGplFfmpeg,
 } from './ffmpeg.js';
-import { readApprovedFrame } from './frame-input.js';
+import { type FrameFormat, readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
+import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import {
   ActiveJobs,
+  adoptSingleTask,
   assertSafeId,
   ensureSingleJobDir,
   loadComposeJob,
   loadRenderJob,
   loadSingleJob,
   loadTimelineJob,
+  manifestPathFor,
+  matchesSingleInput,
   newJobId,
-  readJsonFile,
+  pathIsMissing,
   resolveJobDirInsideOutput,
   type SingleJobManifest,
   saveRenderJob,
@@ -63,21 +66,15 @@ import {
 } from './jobs/store.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { arkAdapter } from './providers/ark.js';
-import { dashscopeAdapter } from './providers/dashscope.js';
-import { klingAdapter } from './providers/kling.js';
-import { looplingAdapter } from './providers/loopling.js';
-import { minimaxAdapter } from './providers/minimax.js';
-import { newapiAdapter } from './providers/newapi.js';
-import { openrouterAdapter } from './providers/openrouter.js';
+import { PROVIDERS } from './registry.js';
+import { parseRenderSpec, runRender } from './render.js';
 import {
+  isTaskId,
   normalizeReferenceAssets,
   referenceAssetPreflightError,
-  requestFingerprint,
   supportsReferenceAssets,
-} from './providers/request.js';
-import { CancelledError, pollTask, RateLimiter } from './providers/task.js';
-import { parseRenderSpec, runRender } from './render.js';
+} from './request.js';
+import { CancelledError, RateLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import { videoCapabilitiesOutputSchema, videoJobOutputSchema } from './tool-output.js';
@@ -88,34 +85,10 @@ import type {
   RemoteTaskHandle,
   ResolvedProvider,
   ShotPrompt,
-  VideoApiStyle,
   VideoGenSettings,
   VideoModelCapabilities,
   VideoProviderAdapter,
 } from './types.js';
-
-/** Registered provider wire adapters. */
-const ADAPTERS: Partial<Record<VideoApiStyle, VideoProviderAdapter>> = {
-  ark: arkAdapter,
-  sand: arkAdapter,
-  dashscope: dashscopeAdapter,
-  kling: klingAdapter,
-  loopling: looplingAdapter,
-  minimax: minimaxAdapter,
-  newapi: newapiAdapter,
-  openrouter: openrouterAdapter,
-};
-
-const ENV_VAR_BY_STYLE: Record<VideoApiStyle, string> = {
-  ark: 'ARK_API_KEY',
-  sand: 'SAND_API_KEY',
-  dashscope: 'DASHSCOPE_API_KEY',
-  kling: 'KLING_API_KEY',
-  loopling: 'LOOPLING_API_KEY',
-  minimax: 'MINIMAX_API_KEY',
-  newapi: 'NEWAPI_API_KEY',
-  openrouter: 'OPENROUTER_API_KEY',
-};
 
 type TextResult = {
   isError?: true;
@@ -226,7 +199,7 @@ function parseGenerateFlags(text: string): { flags: Record<string, string> } | {
 }
 
 /** Capability-driven schema for video_generate (mirrors pi-image-gen's approach). */
-function buildGenerateParams(caps: VideoModelCapabilities | null) {
+function buildGenerateParams(caps: VideoModelCapabilities | null, formats: string) {
   return Type.Object({
     prompt: Type.Optional(
       Type.Object(
@@ -297,16 +270,14 @@ function buildGenerateParams(caps: VideoModelCapabilities | null) {
     ),
     firstFrame: Type.Optional(
       Type.String({
-        description:
-          'Path to a regular png/jpg/webp first-frame image inside the session cwd. The path may be absolute or relative; symlinks and paths outside cwd are rejected.',
+        description: `Path to a regular ${formats} first-frame image inside the session cwd. The path may be absolute or relative; symlinks and paths outside cwd are rejected.`,
       }),
     ),
     ...(caps?.supportsFirstLastFrame
       ? {
           lastFrame: Type.Optional(
             Type.String({
-              description:
-                'Path to a regular png/jpg/webp last-frame image inside the session cwd for first+last-frame interpolation.',
+              description: `Path to a regular ${formats} last-frame image inside the session cwd for first+last-frame interpolation.`,
             }),
           ),
         }
@@ -360,6 +331,14 @@ function buildGenerateParams(caps: VideoModelCapabilities | null) {
   });
 }
 
+function missingJobMessage(jobId: string): string {
+  return `No resumable job found with id "${jobId}". The manifest is missing or has no task handle; start a fresh generation instead.`;
+}
+
+function adoptionHint(jobId: string): string {
+  return `If the provider console confirms the task for this request, run /video-gen recover ${jobId} adopt <taskId> and resume with the same jobId. Do not resubmit.`;
+}
+
 export default function piVideoGenExtension(pi: ExtensionAPI): void {
   const registerTool = (tool: ToolDefinition) =>
     pi.registerTool({ ...tool, execute: withAgentToolErrors(tool, pi, 'pi-video-gen') });
@@ -387,31 +366,15 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     sourcePath: string,
     label: string,
     cwd: string,
+    formats: readonly FrameFormat[],
+    signal?: AbortSignal,
   ): Promise<{ rel: string; hash: string }> => {
-    const bytes = await readApprovedFrame(sourcePath, cwd);
+    const bytes = await readApprovedFrame(sourcePath, cwd, formats, signal);
     const ext = extname(sourcePath) || '.png';
     const rel = join('assets', `${label}${ext}`);
     const dest = join(jobDir, rel);
     mkdirSync(join(jobDir, 'assets'), { recursive: true });
-    let tmp = '';
-    for (let i = 0; ; i++) {
-      const candidate = `${dest}.tmp-${process.pid}-${i}`;
-      try {
-        const file = await open(candidate, 'wx');
-        try {
-          await file.writeFile(bytes);
-        } finally {
-          await file.close();
-        }
-        tmp = candidate;
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw error;
-      }
-    }
-    await rename(tmp, dest);
-    return { rel, hash: sha256hex(await readFile(dest)) };
+    return { rel, hash: sha256hex(await writeFrameSnapshot(dest, bytes, signal)) };
   };
 
   /** Tool-facing params (LLM names) — mapped explicitly to the internal shape. */
@@ -441,7 +404,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       );
     }
     const caps = resolved.entry.capabilities;
-    const adapter = ADAPTERS[resolved.provider.style];
+    const { adapter, imageFormats } = PROVIDERS[resolved.provider.style];
     if (!adapter) {
       return errResult(
         `Provider adapter "${resolved.provider.style}" is unavailable in this build. Run /video-gen models or reinstall pi-video-gen.`,
@@ -449,11 +412,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
     if (!resolved.provider.apiKey) {
       return errResult(
-        missingKeyError(
-          resolved.provider.style,
-          ENV_VAR_BY_STYLE[resolved.provider.style],
-          resolved.provider.apiKeyPath,
-        ).message,
+        missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
       );
     }
     // Trim-normalized once — validation, capability checks and the submit
@@ -536,18 +495,16 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
     const outputDir = resolveOutputDir(settings, ctx.cwd);
 
-    // Resume path: a job id means "keep polling the persisted handle", never re-submit.
-    if (toolParams.jobId) {
-      assertSafeId(toolParams.jobId, 'job');
-      const manifest = loadSingleJob(outputDir, toolParams.jobId);
+    const resumeJob = async (jobId: string, jobDir: string) => {
+      const manifest = loadSingleJob(outputDir, jobId);
       const recovery = {
-        jobId: toolParams.jobId,
+        jobId,
         state: manifest?.state,
         taskId: manifest?.handle?.taskId,
       };
       if (manifest?.state === 'ambiguous') {
         return errResult(
-          `Job "${toolParams.jobId}" has an ambiguous submit — a paid task MAY exist. Check the provider console before starting another generation; this job will not submit again automatically.`,
+          `Job "${jobId}" has an ambiguous submit — a paid task MAY exist. ${adoptionHint(jobId)}`,
           recovery,
         );
       }
@@ -565,22 +522,19 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
       if (manifest?.state === 'failed') {
         return errResult(
-          `Job ${toolParams.jobId} already failed permanently (its manifest records the reason). Start a fresh generation instead of resuming.`,
+          `Job ${jobId} already failed permanently (its manifest records the reason). Start a fresh generation instead of resuming.`,
           recovery,
         );
       }
       if (!manifest?.handle) {
-        return errResult(
-          `No resumable job found with id "${toolParams.jobId}". The manifest is missing or has no task handle; start a fresh generation instead.`,
-          recovery,
-        );
+        return errResult(missingJobMessage(jobId), recovery);
       }
       if (
         !manifest.requestFingerprint ||
         manifest.handle.requestFingerprint !== manifest.requestFingerprint
       ) {
         return errResult(
-          `Job ${toolParams.jobId} has a task handle that does not match its frozen request fingerprint. Refusing to poll it; inspect or discard the manifest.`,
+          `Job ${jobId} has a task handle that does not match its frozen request fingerprint. Refusing to poll it; inspect or discard the manifest.`,
           recovery,
         );
       }
@@ -589,7 +543,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       // have changed since) — no silent fallback to the current endpoint.
       if (!manifest.modelId || !manifest.providerStyle || !manifest.providerBaseUrl) {
         return errResult(
-          `Job ${toolParams.jobId} was created before task-identity freezing and cannot be resumed safely. Start a new job (or delete .video-gen/single/${toolParams.jobId} under your video-gen output directory to clear it).`,
+          `Job ${jobId} was created before task-identity freezing and cannot be resumed safely. Start a new job (or delete .video-gen/single/${jobId} under your video-gen output directory to clear it).`,
           recovery,
         );
       }
@@ -601,35 +555,25 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         manifest.providerBaseUrl !== resolved.provider.baseUrl
       ) {
         return errResult(
-          `Job ${toolParams.jobId} was created with model "${manifest.modelId ?? resolved.remoteId}" on ${manifest.providerStyle ?? resolved.provider.style} (${manifest.providerBaseUrl ? redactUrl(manifest.providerBaseUrl) : 'default endpoint'}), but current settings resolve to "${resolved.remoteId}" on ${resolved.provider.style} (${redactUrl(resolved.provider.baseUrl)}). Restore the previous settings to resume it, or start a new job.`,
+          `Job ${jobId} was created with model "${manifest.modelId ?? resolved.remoteId}" on ${manifest.providerStyle ?? resolved.provider.style} (${manifest.providerBaseUrl ? redactUrl(manifest.providerBaseUrl) : 'default endpoint'}), but current settings resolve to "${resolved.remoteId}" on ${resolved.provider.style} (${redactUrl(resolved.provider.baseUrl)}). Restore the previous settings to resume it, or start a new job.`,
           recovery,
         );
       }
-      const jobDir = resolveJobDirInsideOutput(outputDir, singleJobDir(outputDir, manifest.jobId));
-      const frozenInput = readJsonFile<
-        Partial<GenerateVideoParams> & { model?: string | undefined }
-      >(join(jobDir, 'input.json'));
-      if (
-        !frozenInput ||
-        frozenInput.model !== manifest.modelId ||
-        frozenInput.requestId !== manifest.jobId ||
-        typeof frozenInput.prompt !== 'string' ||
-        requestFingerprint(frozenInput.model, frozenInput as GenerateVideoParams) !==
-          manifest.requestFingerprint
-      ) {
+      if (!matchesSingleInput(jobDir, manifest)) {
         return errResult(
-          `Job ${toolParams.jobId} no longer matches its frozen input snapshot. Refusing to poll a task whose request identity cannot be verified.`,
+          `Job ${jobId} no longer matches its frozen input snapshot. Refusing to poll a task whose request identity cannot be verified.`,
           recovery,
         );
       }
       // Frozen frame verification: resume only if the snapshots are intact.
       if (manifest.frameHashes) {
         for (const [rel, expected] of Object.entries(manifest.frameHashes)) {
-          const snapPath = join(singleJobDir(outputDir, manifest.jobId), rel);
+          const snapPath = join(jobDir, rel);
           let actual: string | undefined;
           try {
-            actual = sha256hex(await readFile(snapPath));
+            actual = sha256hex(await readFile(snapPath, { signal }));
           } catch {
+            if (signal?.aborted) throw new CancelledError();
             actual = undefined;
           }
           if (actual !== expected) {
@@ -641,9 +585,21 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         }
       }
 
+      return finishJob(manifest, resolved.provider, adapter, outputDir, signal, onUpdate);
+    };
+
+    if (toolParams.jobId) {
+      const dir = singleJobDir(outputDir, toolParams.jobId);
+      if (await pathIsMissing(dir)) {
+        return errResult(missingJobMessage(toolParams.jobId), {
+          jobId: toolParams.jobId,
+        });
+      }
+      // Share the adoption lock from the manifest read through frame verification and collection.
+      const jobDir = resolveJobDirInsideOutput(outputDir, dir);
       const release = activeJobs.acquire(jobDir);
       try {
-        return await finishJob(manifest, resolved.provider, adapter, outputDir, signal, onUpdate);
+        return await resumeJob(toolParams.jobId, jobDir);
       } finally {
         release();
       }
@@ -673,72 +629,44 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       // Freeze every frame input into the job BEFORE the paid submit — the
       // task must be tied to exact image BYTES, not a mutable path.
       const frameHashes: Record<string, string> = {};
+      const freeze = async (path: string, label: string) => {
+        const snap = await snapshotFrame(jobDir, path, label, ctx.cwd, imageFormats, signal);
+        frameHashes[snap.rel] = snap.hash;
+        return join(jobDir, snap.rel);
+      };
       try {
-        if (params.firstFramePath) {
-          const snap = await snapshotFrame(jobDir, params.firstFramePath, 'first_frame', ctx.cwd);
-          frameHashes[snap.rel] = snap.hash;
-          params.firstFramePath = join(jobDir, snap.rel);
-        }
-        if (params.lastFramePath) {
-          const snap = await snapshotFrame(jobDir, params.lastFramePath, 'last_frame', ctx.cwd);
-          frameHashes[snap.rel] = snap.hash;
-          params.lastFramePath = join(jobDir, snap.rel);
-        }
+        if (params.firstFramePath)
+          params.firstFramePath = await freeze(params.firstFramePath, 'first_frame');
+        if (params.lastFramePath)
+          params.lastFramePath = await freeze(params.lastFramePath, 'last_frame');
         if (params.referenceImagePaths?.length) {
           const frozenRefs: string[] = [];
-          for (let i = 0; i < params.referenceImagePaths.length; i++) {
-            const snap = await snapshotFrame(
-              jobDir,
-              params.referenceImagePaths[i]!,
-              `ref_${i}`,
-              ctx.cwd,
-            );
-            frameHashes[snap.rel] = snap.hash;
-            frozenRefs.push(join(jobDir, snap.rel));
+          for (const [i, path] of params.referenceImagePaths.entries()) {
+            frozenRefs.push(await freeze(path, `ref_${i}`));
           }
           params.referenceImagePaths = frozenRefs;
         }
       } catch {
+        if (signal?.aborted) throw new CancelledError();
         return errResult(
-          'A reference frame is not readable. Use an image_generate result inside the session cwd, or an existing png/jpg/webp file under cwd.',
+          `No video request was sent. A reference frame is unreadable or unsupported. Use a ${imageFormats.join('/')} image inside the session cwd.`,
         );
       }
 
       writeJsonAtomic(`${jobDir}/input.json`, { model: resolved.remoteId, ...params });
-      await rateLimiter.acquire(signal);
-      const expectedFingerprint = requestFingerprint(resolved.remoteId, params);
-      // Persist a fail-closed state BEFORE the paid request. A crash or an
-      // AmbiguousSubmitError leaves a job that refuses automatic resubmission.
-      saveSingleJob(outputDir, {
-        jobId,
-        kind: 'single',
-        state: 'ambiguous',
-        modelId: resolved.remoteId,
-        providerStyle: resolved.provider.style,
-        providerBaseUrl: resolved.provider.baseUrl,
-        requestFingerprint: expectedFingerprint,
-        frameHashes, // frozen bytes are provable even if the response is lost
-        updatedAt: new Date().toISOString(),
-      });
+      const submissionSignal = await acquireSubmission(rateLimiter, signal);
       onUpdate?.(okResult('Submitting video task…'));
-      const handle = await adapter.submit(
-        resolved.provider,
-        resolved.remoteId,
-        params,
-        fetch,
-        signal,
-      );
-      saveSingleJob(outputDir, {
-        jobId,
-        kind: 'single',
-        state: 'submitted',
-        handle,
-        requestFingerprint: expectedFingerprint,
-        modelId: resolved.remoteId,
-        providerStyle: resolved.provider.style,
-        providerBaseUrl: resolved.provider.baseUrl,
-        frameHashes,
-        updatedAt: new Date().toISOString(),
+      await submitTask(adapter, resolved, params, submissionSignal, (submission) => {
+        saveSingleJob(outputDir, {
+          jobId,
+          kind: 'single',
+          modelId: resolved.remoteId,
+          providerStyle: resolved.provider.style,
+          providerBaseUrl: resolved.provider.baseUrl,
+          frameHashes,
+          updatedAt: new Date().toISOString(),
+          ...submission,
+        });
       });
       return await finishJob(
         loadSingleJob(outputDir, jobId)!,
@@ -771,9 +699,12 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       saveSingleJob(outputDir, { ...manifest, state: 'polling' });
       const startedAt = Date.now();
       let reports = 1;
-      const succeeded = await pollTask({
-        check: (pollSignal) => adapter.inspect(provider, handle, fetch, pollSignal),
+      const meta = await collectTask({
+        adapter,
+        provider,
+        handle,
         signal,
+        videoPath: `${jobDir}/video.mp4`,
         onTick: (_attempt, phase) => {
           const elapsedMs = Date.now() - startedAt;
           if (elapsedMs >= reports * 30_000) {
@@ -781,19 +712,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
             onUpdate?.(okResult(`Still ${phase}… (${Math.round(elapsedMs / 1000)}s elapsed)`));
           }
         },
+        onDownload() {
+          saveSingleJob(outputDir, { ...manifest, state: 'downloading' });
+          onUpdate?.(okResult('Task finished; downloading clip…'));
+        },
       });
-
-      const videoPath = `${jobDir}/video.mp4`;
-      saveSingleJob(outputDir, { ...manifest, state: 'downloading' });
-      onUpdate?.(okResult('Task finished; downloading clip…'));
-      const meta = await adapter.downloadTo(
-        provider,
-        handle,
-        succeeded.videoUrl,
-        videoPath,
-        fetch,
-        signal,
-      );
 
       saveSingleJob(outputDir, { ...manifest, state: 'done', videoPath: meta.path });
       pi.appendEntry('video-gen:last-job', {
@@ -807,31 +730,15 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       );
     } catch (error) {
       if (error instanceof CancelledError || signal?.aborted) {
-        if (adapter.cancel) {
-          try {
-            const cancelled = await adapter.cancel(
-              provider,
-              handle,
-              fetch,
-              AbortSignal.timeout(10_000),
-            );
-            if (cancelled.cancelled) {
-              const next = {
-                ...manifest,
-                state: 'failed' as const,
-                error: 'cancelled remotely',
-              };
-              delete next.handle;
-              saveSingleJob(outputDir, next);
-              return errResult(`Remote task ${handle.taskId} was cancelled.`, {
-                jobId: manifest.jobId,
-                taskId: handle.taskId,
-                state: 'failed',
-              });
-            }
-          } catch {
-            console.error('[pi-video-gen] remote cancel failed');
-          }
+        if (await cancelTask({ adapter, provider, handle })) {
+          const next = { ...manifest, state: 'failed' as const, error: 'cancelled remotely' };
+          delete next.handle;
+          saveSingleJob(outputDir, next);
+          return errResult(`Remote task ${handle.taskId} was cancelled.`, {
+            jobId: manifest.jobId,
+            taskId: handle.taskId,
+            state: 'failed',
+          });
         }
         saveSingleJob(outputDir, { ...manifest, state: 'polling_stopped' });
         return errResult(
@@ -848,17 +755,12 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       `[pi-video-gen] generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
     );
     const existing = loadSingleJob(outputDir, jobId);
-    if (existing && existing.state !== 'done') {
+    if (existing?.handle && existing.state !== 'done') {
       const terminal = error instanceof RemoteTaskFailedError;
-      const ambiguous =
-        error instanceof AmbiguousSubmitError || error instanceof RemoteTaskNotFoundError;
+      const ambiguous = error instanceof RemoteTaskNotFoundError;
       const next: SingleJobManifest = {
         ...existing,
-        state: ambiguous
-          ? 'ambiguous'
-          : existing.handle && !terminal
-            ? 'polling_stopped'
-            : 'failed',
+        state: ambiguous ? 'ambiguous' : !terminal ? 'polling_stopped' : 'failed',
         error: error instanceof RemoteTaskFailedError ? error.providerMessage : toLogSummary(error),
       };
       if (terminal) delete next.handle;
@@ -866,8 +768,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
     return errResult(
       error instanceof RemoteTaskNotFoundError
-        ? `Job ${jobId} is no longer visible to the provider, but the paid task may still exist. Its handle was preserved and this job will not resubmit automatically; check the provider console before starting another generation.`
-        : errorMessageForUser(error),
+        ? `Job ${jobId} is no longer visible to the provider, but the paid task may still exist. Its handle was preserved. ${adoptionHint(jobId)}`
+        : existing?.state === 'ambiguous' && !existing.handle
+          ? `${errorMessageForUser(error)} ${adoptionHint(jobId)}`
+          : errorMessageForUser(error),
       errorDetails(error, {
         jobId,
         state: loadSingleJob(outputDir, jobId)?.state,
@@ -1018,7 +922,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           `Cannot resolve model "${settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID}". Run /video-gen models, or fix pi-video-gen.defaultModel.`,
         );
       }
-      const adapter = resolved ? ADAPTERS[resolved.provider.style] : undefined;
+      const adapter = resolved ? PROVIDERS[resolved.provider.style].adapter : undefined;
       if (needsModel && !adapter) {
         return errResult(
           `Provider adapter "${resolved!.provider.style}" is unavailable in this build. Run /video-gen models or reinstall pi-video-gen.`,
@@ -1026,11 +930,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
       if (resolved && !resolved.provider.apiKey) {
         return errResult(
-          missingKeyError(
-            resolved.provider.style,
-            ENV_VAR_BY_STYLE[resolved.provider.style],
-            resolved.provider.apiKeyPath,
-          ).message,
+          missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
         );
       }
       const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, signal);
@@ -1116,9 +1016,12 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       description:
         'Generate one video-model clip directly from a structured prompt and optional frames or trusted assets. Paid and slow. Repeat directly when hands-on control is useful; use video_render only for a prepared batch with recovery.',
       outputSchema: videoJobOutputSchema,
-      parameters: buildGenerateParams(schemaCaps),
+      parameters: buildGenerateParams(
+        schemaCaps,
+        active ? PROVIDERS[active.provider.style].imageFormats.join('/') : 'png/jpg/webp',
+      ),
       promptSnippet:
-        'Generate one short video clip (paid, minutes) from a structured prompt via the active video model',
+        'Generate one short video clip from a structured prompt (paid, minutes) or resume a saved clip by jobId',
       promptGuidelines: [
         "Before composing prompts for video_generate or video_render, read the video-gen skill, then call video_capabilities to learn the active model's duration range, aspect ratios, audio support, and first/last-frame support — do not assume.",
         'Fill the structured prompt fields; never a pre-joined string. visuals + action are always required; style + scene are required when no firstFrame anchors the clip; use effects for transformations or lighting shifts a static frame cannot carry.',
@@ -1128,7 +1031,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         'For Seedance references containing recognizable real people, use a preset-avatar or authorized-person Asset ID from the current account/project. Pass it through referenceAssets and refer to it in the prompt as Image 1, Video 1, or Audio 1 — never as the Asset ID.',
         'Treat user approval as scoped to the exact asset list, provider/account context, model, clip count, and duration; ask again when any of those change.',
         'If a call is interrupted, resume with the returned jobId instead of submitting a new task (avoids double billing); prompt is not needed on resume.',
-        'If submit is reported as ambiguous, do not start another generation until the provider console confirms that no paid task exists.',
+        'If video_generate reports an ambiguous submission, do not resubmit. Ask the user to verify the task in the provider console and use the recovery command with the confirmed task ID.',
       ],
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
         try {
@@ -1375,7 +1278,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const jobId = tokens[1];
         if (!jobId) {
           ctx.ui.notify(
-            'Usage: /video-gen recover <jobId> [shotId reset|adopt <taskId>]\nWithout arguments, lists ambiguous and cancelled shots of the job.',
+            'Usage: /video-gen recover <jobId> adopt <taskId> (single) or /video-gen recover <jobId> [shotId reset|adopt <taskId>] (render)\nWithout arguments, lists ambiguous and cancelled shots of the job.',
             'error',
           );
           return;
@@ -1388,6 +1291,22 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         }
         const outputDir = resolveOutputDir(settings, ctx.cwd);
         const requestedJobDir = join(outputDir, jobId);
+        const singleTaskId = tokens[3];
+        // Preserve "recover <jobId> adopt reset" for a render shot named "adopt".
+        const renderReset =
+          singleTaskId === 'reset' && existsSync(manifestPathFor(requestedJobDir));
+        if (tokens[2] === 'adopt' && tokens.length === 4 && singleTaskId && !renderReset) {
+          try {
+            adoptSingleTask(outputDir, jobId, singleTaskId, activeJobs);
+            ctx.ui.notify(
+              `Job ${jobId} now tracks task ${singleTaskId}. Resume video_generate with jobId "${jobId}".`,
+              'info',
+            );
+          } catch (error) {
+            ctx.ui.notify(errorMessageForUser(error), 'error');
+          }
+          return;
+        }
         let manifest: ReturnType<typeof loadRenderJob>;
         try {
           manifest = loadRenderJob(requestedJobDir);
@@ -1485,7 +1404,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           }
 
           if (action === 'reset') {
-            manifest.shots[shotId] = { state: 'pending', attempt: shot.attempt };
+            manifest.shots[shotId] = { state: 'pending', attempt: shot.attempt ?? 1 };
             saveRenderJob(jobDir, manifest);
             ctx.ui.notify(
               `Shot "${shotId}" reset to pending. Rerun video_render with the same render-input.json to re-render it.`,
@@ -1495,7 +1414,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           }
           if (action === 'adopt') {
             const taskId = tokens[4];
-            if (!taskId) {
+            if (!isTaskId(taskId)) {
               ctx.ui.notify(`Usage: /video-gen recover ${jobId} ${shotId} adopt <taskId>`, 'error');
               return;
             }
@@ -1537,7 +1456,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       ctx.ui.notify(
-        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt) or authorize paid replacement of cancelled shots (reset)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
+        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Adopt a confirmed single task with adopt <taskId> or resolve render shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
     },

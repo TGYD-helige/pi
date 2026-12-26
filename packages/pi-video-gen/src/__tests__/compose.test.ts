@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type ClipComposeSpec, runCompose } from '../compose.js';
 import { probeStreams, resolveFfprobe } from '../ffmpeg.js';
 import { ActiveJobs, loadComposeJob } from '../jobs/store.js';
-import { CancelledError } from '../providers/task.js';
+import { CancelledError } from '../task.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-compose');
 const require = createRequire(import.meta.url);

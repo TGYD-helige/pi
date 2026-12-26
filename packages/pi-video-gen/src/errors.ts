@@ -5,6 +5,7 @@ import {
   readErrorBodyText,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
+import { PROVIDERS } from './registry.js';
 import type { VideoApiStyle } from './types.js';
 
 /**
@@ -35,6 +36,12 @@ export class AmbiguousSubmitError extends VideoGenError {
   }
 }
 
+export class CancelledError extends VideoGenError {
+  constructor() {
+    super('Cancelled.', 'cancelled', new DOMException('Cancelled', 'AbortError'));
+  }
+}
+
 /** Marker for inspect failures that are safe and useful to retry locally. */
 export class RetryableProviderError extends VideoGenError {}
 
@@ -54,7 +61,14 @@ export class RemoteTaskCancelledError extends RemoteTaskFailedError {
 }
 
 /** Marker for a persisted task handle the provider definitively cannot find. */
-export class RemoteTaskNotFoundError extends VideoGenError {}
+export class RemoteTaskNotFoundError extends VideoGenError {
+  static unavailable(style: VideoApiStyle) {
+    return new RemoteTaskNotFoundError(
+      'The task is unknown or expired. Verify the task ID in the provider console before retrying.',
+      `${style} inspect: task unknown or expired`,
+    );
+  }
+}
 
 export function toLogSummary(error: unknown): string {
   if (error instanceof VideoGenError) return error.logSummary;
@@ -89,29 +103,17 @@ export function safeBasename(path: string): string {
   return path.split(/[\\/]/).pop() || 'file';
 }
 
-const PROVIDER_LABELS: Record<VideoApiStyle, string> = {
-  ark: 'Volcengine Ark',
-  sand: 'Sand AI',
-  kling: 'Kling',
-  dashscope: 'DashScope',
-  openrouter: 'OpenRouter',
-  newapi: 'NewAPI',
-  minimax: 'MiniMax',
-  loopling: 'loopling',
-};
-
 export function providerLabel(style: VideoApiStyle): string {
-  return PROVIDER_LABELS[style];
+  return PROVIDERS[style].label;
 }
 
 /** Missing-API-key error naming the exact settings path / env var to fix. */
 export function missingKeyError(
   style: VideoApiStyle,
-  envVar: string,
   apiKeyPath = `pi-video-gen.providers.${style}.apiKey`,
 ): VideoGenError {
   return new VideoGenError(
-    `No API key configured for ${providerLabel(style)}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${envVar}}`}" interpolation is supported — then retry.`,
+    `No API key configured for ${providerLabel(style)}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${style.toUpperCase()}_API_KEY}`}" interpolation is supported — then retry.`,
     `${providerLabel(style)}: missing api key`,
   );
 }

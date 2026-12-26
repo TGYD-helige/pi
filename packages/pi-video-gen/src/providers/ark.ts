@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
@@ -7,20 +5,26 @@ import {
   missingKeyError,
   networkError,
   providerLabel,
+  RemoteTaskNotFoundError,
   redactUrl,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import { createModelLookup } from '../model-index.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadFile, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
   VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { findBuiltInModel } from './models.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
 
 /**
  * Volcengine Ark video generation (ByteDance Seedance series).
@@ -42,36 +46,6 @@ import { downloadFile } from './task.js';
  * AMBIGUOUS error that tells the user to check the console for a possibly
  * created paid task before retrying.
  */
-
-export const ARK_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
-export const SAND_DEFAULT_BASE_URL = 'https://api.sand.ai/compatible/ark/api/v3';
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'ark: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'ark: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
 
 function bearerHeaders(apiKey: string): Record<string, string> {
   return { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
@@ -112,17 +86,18 @@ function portraitPrivacyError(bodyText: string | undefined): VideoGenError | und
   );
 }
 
-export const arkAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'Volcengine Ark';
+export const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(
-        style,
-        style === 'sand' ? 'SAND_API_KEY' : 'ARK_API_KEY',
-        provider.apiKeyPath,
-      );
+      throw missingKeyError(style, provider.apiKeyPath);
     }
-    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
     if (/^dreamina-seedance-2-6-/i.test(canonicalId) && host?.endsWith('.volces.com')) {
       throw new VideoGenError(
@@ -135,21 +110,21 @@ export const arkAdapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal) },
         role: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal) },
         role: 'last_frame',
       });
     }
     for (const path of params.referenceImagePaths ?? []) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path) },
+        image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         role: 'reference_image',
       });
     }
@@ -187,6 +162,7 @@ export const arkAdapter: VideoProviderAdapter = {
     if (params.durationSec != null) body.duration = params.durationSec;
     if (params.generateAudio != null) body.generate_audio = params.generateAudio;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/contents/generations/tasks`, {
@@ -214,38 +190,21 @@ export const arkAdapter: VideoProviderAdapter = {
       throw httpStatusError(style, 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { id?: string };
+      const json = (await readProviderJson(res)) as { id?: string };
       taskId = json.id;
     } catch (error) {
       // A body failure cannot tell us whether the paid task was created.
       throw ambiguousSubmitError(style, error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        `The provider accepted the request but returned no task id. Not retrying automatically; check the ${providerLabel(style)} console.`,
-        'ark submit: no task id',
-      );
-    }
-
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(
-        style,
-        style === 'sand' ? 'SAND_API_KEY' : 'ARK_API_KEY',
-        provider.apiKeyPath,
-      );
+      throw missingKeyError(style, provider.apiKeyPath);
     }
 
     let res: Response;
@@ -263,7 +222,7 @@ export const arkAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, style, 'inspect');
 
-    const json = (await res.json()) as {
+    const json = (await readTaskStatusJson(res)) as {
       status?: string;
       content?: { video_url?: string };
       error?: { message?: string };
@@ -283,9 +242,11 @@ export const arkAdapter: VideoProviderAdapter = {
         }
         return { phase: 'succeeded', videoUrl };
       }
+      case 'canceled':
       case 'cancelled':
+        return { phase: 'cancelled' };
       case 'expired':
-        return { phase: 'failed', message: `The provider task ${json.status}.` };
+        throw RemoteTaskNotFoundError.unavailable(style);
       case 'failed':
         return { phase: 'failed', message: json.error?.message ?? 'unknown provider error' };
       default:
@@ -301,17 +262,15 @@ export const arkAdapter: VideoProviderAdapter = {
     _handle,
     videoUrl,
     destPath,
-    fetchImpl,
+    _fetchImpl,
     signal,
   ): Promise<VideoFileMeta> {
     try {
       return await downloadFile({
         url: videoUrl,
         destPath,
-        fetchImpl,
         provider,
         signal,
-        trustMediaHost: provider.style !== 'sand',
       });
     } catch (error) {
       if (error instanceof VideoGenError) throw error;
@@ -325,3 +284,99 @@ export const arkAdapter: VideoProviderAdapter = {
   // cancel: intentionally omitted — Ark task-cancellation support is unverified
   // until the M0 probe reports. Local stops are surfaced as `polling_stopped`.
 };
+
+// https://www.volcengine.com/docs/82379/1520757
+const standardLimits = { images: 30, videos: 10, audio: 10, seconds: 30 };
+const flashLimits = { images: 10, videos: 5, audio: 5, seconds: 30 };
+const seedance20Limits = { images: 9, videos: 3, audio: 3, seconds: 15 };
+
+function seedanceCapabilities(
+  limits: typeof standardLimits,
+  resolutions: string[],
+): ProviderModel['capabilities'] {
+  return {
+    maxReferenceImages: limits.images,
+    maxReferenceVideos: limits.videos,
+    maxReferenceAudios: limits.audio,
+    durations: [4, limits.seconds],
+    resolutions,
+    aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+    nativeAudio: true,
+    supportsFirstLastFrame: true,
+    referenceAssetModalities: ['image', 'video', 'audio'],
+  };
+}
+
+export const models: ProviderModel[] = [
+  {
+    // Verified against BytePlus ModelArk model detail & pricing pages (2026-12-16):
+    // 4-30s, 720p/1080p/4k (480p not supported), native audio, first/last frames.
+    // Reference asset limits follow Seedance 2.5 pending BytePlus's 2.6 API parameter table;
+    // API access is marked "coming soon" and uses BytePlus baseUrl (ark.ap-southeast.bytepluses.com/api/v3).
+    id: 'dreamina-seedance-2-6-261215',
+    aliases: ['seedance-2.6'],
+    listOrder: 2,
+    preferCustomProvider: true,
+    capabilities: seedanceCapabilities(standardLimits, ['720p', '1080p', '4k']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'dreamina-seedance-2-6-flash-261215',
+    aliases: ['seedance-2.6-flash'],
+    listOrder: 3,
+    preferCustomProvider: true,
+    capabilities: seedanceCapabilities(flashLimits, ['720p', '1080p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-5-flash-261115',
+    aliases: ['seedance-2.5-flash'],
+    listOrder: 4,
+    capabilities: seedanceCapabilities(flashLimits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-5-260628',
+    aliases: ['seedance-2.5'],
+    listOrder: 5,
+    capabilities: seedanceCapabilities(standardLimits, ['480p', '720p', '1080p', '4k']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-260128',
+    aliases: ['seedance-2.0', 'seedance-2.0-std'],
+    listOrder: 6,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p', '1080p', '4k']),
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-fast-260128',
+    aliases: ['seedance-2.0-fast'],
+    listOrder: 7,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-mini-260615',
+    aliases: ['seedance-2.0-mini'],
+    listOrder: 17,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+];
+
+const findModel = createModelLookup(models);

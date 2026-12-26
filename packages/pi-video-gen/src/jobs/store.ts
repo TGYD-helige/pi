@@ -10,8 +10,9 @@ import {
 import { lstat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { safeBasename, VideoGenError } from '../errors.js';
-import { CancelledError } from '../providers/task.js';
-import type { RemoteTaskHandle } from '../types.js';
+import { isTaskId, requestFingerprint } from '../request.js';
+import { CancelledError } from '../task.js';
+import type { GenerateVideoParams, RemoteTaskHandle } from '../types.js';
 
 /**
  * Job directory layout + manifest persistence.
@@ -47,6 +48,8 @@ export type RenderShotState = {
   state: 'pending' | 'submitted' | 'done' | 'failed' | 'polling_stopped' | 'ambiguous';
   /** Only a confirmed cancellation permits reset but not adoption. */
   cancelled?: true;
+  /** Older failed records could also mean remote cancellation, even with a fingerprint. */
+  retryable?: true;
   /** Monotonic submit attempt, used to keep provider idempotency keys unique on retries. */
   attempt?: number | undefined;
   handle?: RemoteTaskHandle | undefined;
@@ -352,13 +355,11 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
       shot.state = 'ambiguous';
       shot.cancelled = true;
     }
-    // Pre-marker interrupted jobs discarded both the handle and fingerprint on remote
-    // cancellation. Require a decision when the record cannot distinguish that from failure.
+    // A fingerprint identifies the request, not whether a paid replacement is safe.
     if (
-      m.state === 'polling_stopped' &&
       shot?.state === 'failed' &&
       !shot.handle &&
-      !shot.requestFingerprint
+      (!shot.requestFingerprint || shot.retryable !== true)
     ) {
       shot.state = 'ambiguous';
     }
@@ -595,6 +596,65 @@ export function saveRenderJob(jobDir: string, manifest: RenderJobManifest): void
     ...manifest,
     updatedAt: new Date().toISOString(),
   });
+}
+
+export function matchesSingleInput(jobDir: string, manifest: SingleJobManifest): boolean {
+  const input = readJsonFile<Partial<GenerateVideoParams> & { model?: string }>(
+    join(jobDir, 'input.json'),
+  );
+  return (
+    !!input &&
+    typeof input.model === 'string' &&
+    input.model === manifest.modelId &&
+    input.requestId === manifest.jobId &&
+    typeof input.prompt === 'string' &&
+    requestFingerprint(input.model, input as GenerateVideoParams) === manifest.requestFingerprint
+  );
+}
+
+/** Attach only a console-confirmed ID. Resume still checks the endpoint and frame snapshots. */
+export function adoptSingleTask(
+  outputDir: string,
+  jobId: string,
+  taskId: string,
+  activeJobs: ActiveJobs,
+): void {
+  if (!isTaskId(taskId)) {
+    throw new VideoGenError('Invalid remote task ID.', 'recover: invalid task id');
+  }
+  const dir = resolveJobDirInsideOutput(outputDir, singleJobDir(outputDir, jobId));
+  const release = activeJobs.acquire(dir);
+  try {
+    const job = loadSingleJob(outputDir, jobId);
+    // A 404 parks the job with its old ID intact until the operator confirms a correction.
+    if (job?.state !== 'ambiguous') {
+      throw new VideoGenError(
+        'Only an ambiguous single job can be adopted.',
+        'recover: not adoptable',
+      );
+    }
+    if (
+      !job.providerStyle ||
+      !job.providerBaseUrl ||
+      !job.requestFingerprint ||
+      !matchesSingleInput(dir, job)
+    ) {
+      throw new VideoGenError(
+        'Cannot verify the original provider or frozen input. No changes made.',
+        'recover: unknown request',
+      );
+    }
+    job.state = 'submitted';
+    job.handle = {
+      taskId,
+      submittedAt: new Date().toISOString(),
+      requestFingerprint: job.requestFingerprint,
+    };
+    delete job.error;
+    saveSingleJob(outputDir, job);
+  } finally {
+    release();
+  }
 }
 
 export function saveSingleJob(outputDir: string, manifest: SingleJobManifest): void {

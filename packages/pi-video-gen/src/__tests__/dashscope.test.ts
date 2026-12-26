@@ -2,7 +2,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { dashscopeAdapter } from '../providers/dashscope.js';
+import { RemoteTaskNotFoundError } from '../errors.js';
+import { adapter as dashscopeAdapter } from '../providers/dashscope.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-dashscope');
@@ -30,7 +31,7 @@ function jsonResponse(status: number, body: unknown): Response {
 describe('dashscopeAdapter.submit', () => {
   beforeEach(() => {
     mkdirSync(suiteDir, { recursive: true });
-    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   });
 
   it.each([
@@ -364,14 +365,20 @@ describe('dashscopeAdapter.submit', () => {
 describe('dashscopeAdapter.inspect', () => {
   const handle = { taskId: 'dt-1', submittedAt: '', requestFingerprint: 'fp' };
 
-  it('maps task statuses including CANCELED and UNKNOWN', async () => {
+  it('preserves an unknown or expired task for explicit recovery', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { output: { task_status: 'UNKNOWN' } }));
+    await expect(dashscopeAdapter.inspect(provider, handle, fetchImpl)).rejects.toBeInstanceOf(
+      RemoteTaskNotFoundError,
+    );
+  });
+
+  it('maps task statuses including CANCELED', async () => {
     const cases: [string, unknown][] = [
       ['PENDING', { phase: 'pending' }],
       ['RUNNING', { phase: 'running' }],
       ['SUCCEEDED', { phase: 'succeeded', videoUrl: 'https://oss.example/v.mp4' }],
       ['FAILED', { phase: 'failed', message: 'boom' }],
       ['CANCELED', { phase: 'cancelled' }],
-      ['UNKNOWN', { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' }],
     ];
     for (const [status, expected] of cases) {
       const fetchImpl = mockFetch(() =>

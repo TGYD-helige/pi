@@ -1,23 +1,25 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
-  VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { requestFingerprint } from './request.js';
-import { downloadFile } from './task.js';
 
 /**
  * MiniMax video generation API v2 (MiniMax-H3).
@@ -45,34 +47,6 @@ import { downloadFile } from './task.js';
 
 // International default; mainland-China accounts set baseUrl to
 // https://api.minimaxi.com (keys do not work cross-region).
-export const MINIMAX_DEFAULT_BASE_URL = 'https://api.minimax.io';
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'minimax: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'minimax: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
 
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
@@ -107,8 +81,9 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
     }
     case 'failed':
       return { phase: 'failed', message: task.error?.message ?? 'unknown provider error' };
+    case 'canceled':
     case 'cancelled':
-      return { phase: 'failed', message: 'task was cancelled on the provider' };
+      return { phase: 'cancelled' };
     default:
       throw new VideoGenError(
         `The provider returned an unknown task status. Task id kept for support: ${handle.taskId}.`,
@@ -117,10 +92,15 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
   }
 }
 
-export const minimaxAdapter: VideoProviderAdapter = {
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
+export const label = 'MiniMax';
+export const baseUrl = 'https://api.minimax.io';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', 'MINIMAX_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('minimax', provider.apiKeyPath);
     }
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -139,7 +119,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     const pushImage = async (role: string, path: string) => {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path) },
+        image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         role,
       });
     };
@@ -159,6 +139,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     // t2v requires a concrete ratio, reference-only takes it optionally.
     if (params.aspectRatio && !params.firstFramePath) body.ratio = params.aspectRatio;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/v2/video_generation`, {
@@ -182,31 +163,19 @@ export const minimaxAdapter: VideoProviderAdapter = {
       throw httpStatusError('minimax', 'submit', res.status, bodyText);
     }
 
-    let taskId: string | undefined;
+    let taskId: unknown;
     try {
-      const json = (await res.json()) as { task_id?: string };
+      const json = (await readProviderJson(res)) as { task_id?: string };
       taskId = json.task_id;
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    if (!taskId) {
-      // 2xx but no id: the task MAY exist server-side — this is ambiguous,
-      // not a clean failure, and must park the shot rather than re-submit.
-      throw new AmbiguousSubmitError(
-        'The provider accepted the request but returned no task id. Not retrying automatically; check the MiniMax console.',
-        'minimax submit: no task id',
-      );
-    }
-    return {
-      taskId,
-      submittedAt: new Date().toISOString(),
-      requestFingerprint: requestFingerprint(remoteModelId, params),
-    };
+    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', 'MINIMAX_API_KEY', provider.apiKeyPath);
+      throw missingKeyError('minimax', provider.apiKeyPath);
     }
 
     let res: Response;
@@ -223,7 +192,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'minimax', 'inspect');
 
-    const json = (await res.json()) as { task?: MinimaxTask };
+    const json = (await readTaskStatusJson(res)) as { task?: MinimaxTask };
     if (!json.task || typeof json.task !== 'object') {
       throw new VideoGenError(
         'The provider returned a malformed task payload. Task id kept for support.',
@@ -233,17 +202,37 @@ export const minimaxAdapter: VideoProviderAdapter = {
     return mapTask(json.task, handle);
   },
 
-  async downloadTo(
-    provider,
-    _handle,
-    videoUrl,
-    destPath,
-    fetchImpl,
-    signal,
-  ): Promise<VideoFileMeta> {
-    // MiniMax result URLs are time-limited CDN links; download promptly.
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
-  },
+  downloadTo,
 
   // cancel: no documented task-cancellation endpoint on the v2 API.
 };
+
+// MiniMax v2: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+function h3(id: string, listOrder: number, resolutions: string[], minSeconds = 4): ProviderModel {
+  return {
+    id,
+    aliases: id === 'MiniMax-H3' ? ['minimax-h3', 'h3'] : [id.toLowerCase()],
+    listOrder,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [minSeconds, 15],
+      resolutions,
+      aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '768P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  };
+}
+
+export const models = [
+  h3('MiniMax-H3', 16, ['480P', '768P', '2K']),
+  h3('MiniMax-H3-Highspeed', 22, ['480P', '768P']),
+  h3('MiniMax-H3-Lite', 23, ['480P', '768P']),
+  h3('MiniMax-H3-Max', 24, ['480P', '768P'], 5),
+  h3('MiniMax-H3-Max-Turbo', 25, ['480P', '768P'], 5),
+  h3('MiniMax-H3-MG', 26, ['768P', '2K']),
+  h3('MiniMax-H3-NC', 27, ['480P', '768P']),
+];
