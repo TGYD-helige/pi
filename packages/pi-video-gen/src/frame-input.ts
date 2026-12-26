@@ -12,20 +12,31 @@ function isInside(relativePath: string): boolean {
   );
 }
 
-function isSupportedImage(bytes: Uint8Array): boolean {
-  return (
-    (bytes.length >= 8 &&
-      Buffer.from(bytes.subarray(0, 8)).equals(
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      )) ||
-    (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ||
-    (bytes.length >= 12 &&
-      Buffer.from(bytes.subarray(0, 4)).toString('ascii') === 'RIFF' &&
-      Buffer.from(bytes.subarray(8, 12)).toString('ascii') === 'WEBP')
-  );
+export type FrameFormat = 'png' | 'jpg' | 'webp';
+
+function detectFormat(bytes: Buffer): FrameFormat | undefined {
+  if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP')
+    return 'webp';
 }
 
-export async function readApprovedFrame(sourcePath: string, cwd: string): Promise<Buffer> {
+export function frameFormat(bytes: Buffer, formats: readonly FrameFormat[]): FrameFormat {
+  const format = detectFormat(bytes);
+  if (!format || !formats.includes(format)) {
+    throw new VideoGenError(
+      `Reference frame is not a valid image for this provider (${formats.join('/')} required).`,
+      'frame: invalid image',
+    );
+  }
+  return format;
+}
+
+export async function readApprovedFrame(
+  sourcePath: string,
+  cwd: string,
+  formats: readonly FrameFormat[] = ['png', 'jpg', 'webp'],
+): Promise<Buffer> {
   const absolute = resolve(cwd, sourcePath);
   const lexicalRoot = resolve(cwd);
   const lexicalRelative = relative(lexicalRoot, absolute);
@@ -71,12 +82,7 @@ export async function readApprovedFrame(sourcePath: string, cwd: string): Promis
       );
     }
     const bytes = await file.readFile();
-    if (!isSupportedImage(bytes)) {
-      throw new VideoGenError(
-        'Reference frame is not a valid image (png, jpg, or webp required).',
-        'frame: invalid image',
-      );
-    }
+    frameFormat(bytes, formats);
     return bytes;
   } finally {
     await file.close();

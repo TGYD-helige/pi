@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { classifyError } from '@amaster.ai/pi-shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
-import { adapter as minimaxAdapter } from '../providers/minimax.provider.js';
+import { adapter as minimaxAdapter } from '../providers/minimax.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-minimax');
@@ -77,7 +77,7 @@ describe('minimaxAdapter.submit (v2)', () => {
 
   beforeEach(() => {
     mkdirSync(suiteDir, { recursive: true });
-    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   });
 
   it('t2v: content text item, concrete ratio, Bearer apiKey', async () => {

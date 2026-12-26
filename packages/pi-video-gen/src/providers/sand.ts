@@ -1,6 +1,6 @@
 import { VideoGenError } from '../errors.js';
 
-export { adapter } from './ark.provider.js';
+export { adapter, imageFormats } from './ark.js';
 
 export const label = 'Sand AI';
 export const baseUrl = 'https://api.sand.ai/compatible/ark/api/v3';

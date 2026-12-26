@@ -7,14 +7,14 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
   requestFingerprint,
   taskHandle,
-} from './request.js';
-import { downloadTo, readProviderJson } from './task.js';
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * OpenRouter video generation (google/veo-3.1 and friends).
@@ -42,6 +42,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'OpenRouter';
 export const baseUrl = 'https://openrouter.ai/api/v1';
 export const trustMediaHost = true;
@@ -62,14 +63,14 @@ export const adapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath, signal) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal) },
         frame_type: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath, signal) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal) },
         frame_type: 'last_frame',
       });
     }
@@ -79,7 +80,7 @@ export const adapter: VideoProviderAdapter = {
       body.input_references = await Promise.all(
         params.referenceImagePaths.map(async (path) => ({
           type: 'image_url',
-          image_url: { url: await imageFileToDataUri(path, signal) },
+          image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         })),
       );
     }
@@ -134,7 +135,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'openrouter', 'inspect');
 
-    const json = (await readProviderJson(res)) as {
+    const json = (await readTaskStatusJson(res)) as {
       status?: string;
       unsigned_urls?: string[];
       error?: string | { message?: string };

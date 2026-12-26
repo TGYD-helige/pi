@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AmbiguousSubmitError } from '../errors.js';
-import { adapter as klingAdapter } from '../providers/kling.provider.js';
+import { adapter as klingAdapter } from '../providers/kling.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-kling');
@@ -31,7 +31,7 @@ function jsonResponse(status: number, body: unknown): Response {
 describe('klingAdapter.submit (API 2.0)', () => {
   beforeEach(() => {
     mkdirSync(suiteDir, { recursive: true });
-    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   });
 
   it('t2v: model in path, plain prompt field, settings+options, Bearer apiKey', async () => {
@@ -182,14 +182,17 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).rejects.toThrow(/requires a first frame/);
   });
 
-  it('adopts an existing task after ambiguous failure via external_task_id lookup', async () => {
+  it('recovers a paid task by external ID even with large status metadata', async () => {
     let calls = 0;
     const fetchImpl = mockFetch((url) => {
       calls++;
       if (calls === 1) throw new Error('socket hangup'); // submit dies ambiguously
       // recovery lookup: task WAS created
       expect(url).toContain('/tasks?external_task_ids=');
-      return jsonResponse(200, { code: 0, data: [{ id: 'kt-recovered', status: 'processing' }] });
+      return jsonResponse(200, {
+        code: 0,
+        data: [{ id: 'kt-recovered', status: 'processing', metadata: 'x'.repeat(1024 * 1024) }],
+      });
     });
 
     const handle = await klingAdapter.submit(
@@ -309,7 +312,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
   });
 
   it('idempotency lookup enforces its deadline (default 10s, tested at 30ms)', async () => {
-    const { tryRecoverByExternalId } = await import('../providers/kling.provider.js');
+    const { tryRecoverByExternalId } = await import('../providers/kling.js');
     const hanging = mockFetch(
       (_url, init) =>
         new Promise<Response>((_resolve, reject) => {

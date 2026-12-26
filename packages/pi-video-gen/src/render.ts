@@ -43,6 +43,7 @@ import {
   saveRenderJob,
   writeJsonAtomic,
 } from './jobs/store.js';
+import { findBuiltInModel } from './models.js';
 import {
   type ProjectSpec,
   parseProjectSpec,
@@ -50,13 +51,13 @@ import {
   runProject,
 } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { findBuiltInModel } from './providers/models.js';
+import { PROVIDERS } from './registry.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
   requestFingerprint,
-} from './providers/request.js';
-import { CancelledError, type RateLimiter } from './providers/task.js';
+} from './request.js';
+import { CancelledError, type RateLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { parseTimelineSpec, type TimelineSpec } from './timeline.js';
 import { assertNarrationOptIn, runTimeline } from './timeline-render.js';
@@ -887,7 +888,11 @@ export async function runRender(opts: {
           const sourcePath = kind === 'firstFrame' ? shot.firstFramePath : shot.lastFramePath;
           if (!sourcePath) continue;
           const absSource = resolve(cwd, sourcePath);
-          const frameBytes = await readApprovedFrame(absSource, cwd);
+          const frameBytes = await readApprovedFrame(
+            absSource,
+            cwd,
+            PROVIDERS[resolved!.provider.style].imageFormats,
+          );
           const ext = extname(absSource) || '.png';
           const relSnap = join(
             'shots',

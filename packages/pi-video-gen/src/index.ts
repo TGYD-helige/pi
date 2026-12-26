@@ -42,7 +42,7 @@ import {
   resolveFfprobe,
   resolveGplFfmpeg,
 } from './ffmpeg.js';
-import { readApprovedFrame } from './frame-input.js';
+import { type FrameFormat, readApprovedFrame } from './frame-input.js';
 import { cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import {
   ActiveJobs,
@@ -63,15 +63,15 @@ import {
 } from './jobs/store.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { PROVIDERS } from './providers/registry.js';
+import { PROVIDERS } from './registry.js';
+import { parseRenderSpec, runRender } from './render.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
   requestFingerprint,
   supportsReferenceAssets,
-} from './providers/request.js';
-import { CancelledError, RateLimiter } from './providers/task.js';
-import { parseRenderSpec, runRender } from './render.js';
+} from './request.js';
+import { CancelledError, RateLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import { videoCapabilitiesOutputSchema, videoJobOutputSchema } from './tool-output.js';
@@ -196,7 +196,7 @@ function parseGenerateFlags(text: string): { flags: Record<string, string> } | {
 }
 
 /** Capability-driven schema for video_generate (mirrors pi-image-gen's approach). */
-function buildGenerateParams(caps: VideoModelCapabilities | null) {
+function buildGenerateParams(caps: VideoModelCapabilities | null, formats: string) {
   return Type.Object({
     prompt: Type.Optional(
       Type.Object(
@@ -267,16 +267,14 @@ function buildGenerateParams(caps: VideoModelCapabilities | null) {
     ),
     firstFrame: Type.Optional(
       Type.String({
-        description:
-          'Path to a regular png/jpg/webp first-frame image inside the session cwd. The path may be absolute or relative; symlinks and paths outside cwd are rejected.',
+        description: `Path to a regular ${formats} first-frame image inside the session cwd. The path may be absolute or relative; symlinks and paths outside cwd are rejected.`,
       }),
     ),
     ...(caps?.supportsFirstLastFrame
       ? {
           lastFrame: Type.Optional(
             Type.String({
-              description:
-                'Path to a regular png/jpg/webp last-frame image inside the session cwd for first+last-frame interpolation.',
+              description: `Path to a regular ${formats} last-frame image inside the session cwd for first+last-frame interpolation.`,
             }),
           ),
         }
@@ -357,8 +355,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     sourcePath: string,
     label: string,
     cwd: string,
+    formats: readonly FrameFormat[],
   ): Promise<{ rel: string; hash: string }> => {
-    const bytes = await readApprovedFrame(sourcePath, cwd);
+    const bytes = await readApprovedFrame(sourcePath, cwd, formats);
     const ext = extname(sourcePath) || '.png';
     const rel = join('assets', `${label}${ext}`);
     const dest = join(jobDir, rel);
@@ -411,7 +410,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       );
     }
     const caps = resolved.entry.capabilities;
-    const adapter = PROVIDERS[resolved.provider.style].adapter;
+    const { adapter, imageFormats } = PROVIDERS[resolved.provider.style];
     if (!adapter) {
       return errResult(
         `Provider adapter "${resolved.provider.style}" is unavailable in this build. Run /video-gen models or reinstall pi-video-gen.`,
@@ -639,34 +638,26 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       // Freeze every frame input into the job BEFORE the paid submit — the
       // task must be tied to exact image BYTES, not a mutable path.
       const frameHashes: Record<string, string> = {};
+      const freeze = async (path: string, label: string) => {
+        const snap = await snapshotFrame(jobDir, path, label, ctx.cwd, imageFormats);
+        frameHashes[snap.rel] = snap.hash;
+        return join(jobDir, snap.rel);
+      };
       try {
-        if (params.firstFramePath) {
-          const snap = await snapshotFrame(jobDir, params.firstFramePath, 'first_frame', ctx.cwd);
-          frameHashes[snap.rel] = snap.hash;
-          params.firstFramePath = join(jobDir, snap.rel);
-        }
-        if (params.lastFramePath) {
-          const snap = await snapshotFrame(jobDir, params.lastFramePath, 'last_frame', ctx.cwd);
-          frameHashes[snap.rel] = snap.hash;
-          params.lastFramePath = join(jobDir, snap.rel);
-        }
+        if (params.firstFramePath)
+          params.firstFramePath = await freeze(params.firstFramePath, 'first_frame');
+        if (params.lastFramePath)
+          params.lastFramePath = await freeze(params.lastFramePath, 'last_frame');
         if (params.referenceImagePaths?.length) {
           const frozenRefs: string[] = [];
-          for (let i = 0; i < params.referenceImagePaths.length; i++) {
-            const snap = await snapshotFrame(
-              jobDir,
-              params.referenceImagePaths[i]!,
-              `ref_${i}`,
-              ctx.cwd,
-            );
-            frameHashes[snap.rel] = snap.hash;
-            frozenRefs.push(join(jobDir, snap.rel));
+          for (const [i, path] of params.referenceImagePaths.entries()) {
+            frozenRefs.push(await freeze(path, `ref_${i}`));
           }
           params.referenceImagePaths = frozenRefs;
         }
       } catch {
         return errResult(
-          'A reference frame is not readable. Use an image_generate result inside the session cwd, or an existing png/jpg/webp file under cwd.',
+          `No video request was sent. A reference frame is unreadable or unsupported. Use a ${imageFormats.join('/')} image inside the session cwd.`,
         );
       }
 
@@ -1031,7 +1022,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       description:
         'Generate one video-model clip directly from a structured prompt and optional frames or trusted assets. Paid and slow. Repeat directly when hands-on control is useful; use video_render only for a prepared batch with recovery.',
       outputSchema: videoJobOutputSchema,
-      parameters: buildGenerateParams(schemaCaps),
+      parameters: buildGenerateParams(
+        schemaCaps,
+        active ? PROVIDERS[active.provider.style].imageFormats.join('/') : 'png/jpg/webp',
+      ),
       promptSnippet:
         'Generate one short video clip (paid, minutes) from a structured prompt via the active video model',
       promptGuidelines: [

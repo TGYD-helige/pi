@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import {
   AmbiguousSubmitError,
   CancelledError,
   providerLabel,
   safeBasename,
   VideoGenError,
-} from '../errors.js';
+} from './errors.js';
+import { type FrameFormat, frameFormat } from './frame-input.js';
 import type {
   GenerateVideoParams,
   ReferenceAsset,
@@ -15,7 +15,7 @@ import type {
   RemoteTaskHandle,
   VideoApiStyle,
   VideoModelCapabilities,
-} from '../types.js';
+} from './types.js';
 
 const REFERENCE_ASSET_MODALITIES = new Set<ReferenceAssetModality>(['image', 'video', 'audio']);
 const ASSET_ID = /^asset-[A-Za-z0-9_-]{1,128}$/;
@@ -182,26 +182,12 @@ export function checkBeforeSubmit(signal?: AbortSignal): void {
   throw new CancelledError();
 }
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
 export async function imageFileToDataUri(
   path: string,
+  formats: readonly FrameFormat[],
   signal?: AbortSignal,
-  { webp = true } = {},
 ): Promise<string> {
   checkBeforeSubmit(signal);
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime || (!webp && mime === 'image/webp')) {
-    throw new VideoGenError(
-      `Reference image must be ${webp ? 'png/jpg/webp' : 'png/jpg'}: ${safeBasename(path)}`,
-      'submit: unsupported image extension',
-    );
-  }
   let bytes: Buffer;
   try {
     bytes = await readFile(path, { signal });
@@ -213,5 +199,6 @@ export async function imageFileToDataUri(
     );
   }
   checkBeforeSubmit(signal);
-  return `data:${mime};base64,${bytes.toString('base64')}`;
+  const format = frameFormat(bytes, formats);
+  return `data:image/${format === 'jpg' ? 'jpeg' : format};base64,${bytes.toString('base64')}`;
 }

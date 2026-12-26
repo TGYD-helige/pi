@@ -9,14 +9,14 @@ import {
   safeBasename,
   VideoGenError,
 } from '../errors.js';
+import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from '../request.js';
+import { CancelledError, downloadTo, readProviderJson, sleep } from '../task.js';
 import type {
   RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
   VideoProviderAdapter,
 } from '../types.js';
-import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from './request.js';
-import { CancelledError, downloadTo, readProviderJson, sleep } from './task.js';
 
 /**
  * loopling video generation API.
@@ -174,6 +174,7 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
   return task.id;
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'loopling';
 export const baseUrl = 'https://loopling.ai/v1';
 

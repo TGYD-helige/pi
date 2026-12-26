@@ -10,7 +10,7 @@ import {
 import { lstat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { safeBasename, VideoGenError } from '../errors.js';
-import { CancelledError } from '../providers/task.js';
+import { CancelledError } from '../task.js';
 import type { RemoteTaskHandle } from '../types.js';
 
 /**

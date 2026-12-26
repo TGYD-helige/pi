@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
-import { adapter as looplingAdapter } from '../providers/loopling.provider.js';
-import { CancelledError } from '../providers/task.js';
+import { adapter as looplingAdapter } from '../providers/loopling.js';
+import { CancelledError } from '../task.js';
 import type { GenerateVideoParams, ResolvedProvider } from '../types.js';
 
 const suiteDir = mkdtempSync(join(tmpdir(), 'pi-video-gen-loopling-'));

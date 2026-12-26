@@ -11,10 +11,10 @@ import {
   safeBasename,
   VideoGenError,
 } from '../errors.js';
-import { adapter as arkAdapter } from '../providers/ark.provider.js';
-import { adapter as looplingAdapter } from '../providers/loopling.provider.js';
-import { requestFingerprint } from '../providers/request.js';
-import { pollTask, sanitizeProviderMessage } from '../providers/task.js';
+import { adapter as arkAdapter } from '../providers/ark.js';
+import { adapter as looplingAdapter } from '../providers/loopling.js';
+import { requestFingerprint } from '../request.js';
+import { pollTask, sanitizeProviderMessage } from '../task.js';
 import type { RemoteTaskStatus, ResolvedProvider } from '../types.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -29,7 +29,7 @@ afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 beforeEach(() => {
   safeFetchMock.mockReset();
   mkdirSync(suiteDir, { recursive: true });
-  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
 });
 
 it('redacts both POSIX and Windows parent directories from path messages', () => {
@@ -317,7 +317,24 @@ describe('arkAdapter.submit', () => {
     );
   });
 
-  it('requires an api key and rejects unsupported image extensions', async () => {
+  it.each([
+    ['png', 'ffd8ff00', 'jpeg'],
+    ['jpeg', 'ffd8ff00', 'jpeg'],
+    ['webp', '524946460000000057454250', 'webp'],
+  ])('labels a .%s frame using its actual bytes (%s)', async (ext, hex, mime) => {
+    const firstFramePath = join(suiteDir, `image.${ext}`);
+    const bytes = Buffer.from(hex, 'hex');
+    writeFileSync(firstFramePath, bytes);
+    let body = '';
+    const fetchImpl = mockFetch((_url, init) => {
+      body = String(init?.body);
+      return jsonResponse(200, { id: 'task' });
+    });
+    await arkAdapter.submit(provider, 'm', { prompt: 'x', firstFramePath }, fetchImpl);
+    expect(body).toContain(`data:image/${mime};base64,${bytes.toString('base64')}`);
+  });
+
+  it('requires an api key and rejects invalid image data', async () => {
     const fetchImpl = mockFetch(() => jsonResponse(200, { id: 'x' }));
     await expect(
       arkAdapter.submit({ ...provider, apiKey: undefined }, 'm', { prompt: 'x' }, fetchImpl),

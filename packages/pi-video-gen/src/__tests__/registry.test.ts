@@ -2,15 +2,17 @@ import { readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { resolveProvider } from '../config.js';
 import { providerLabel } from '../errors.js';
-import { PROVIDERS } from '../providers/registry.js';
+import { PROVIDERS } from '../registry.js';
 
 describe('built-in video providers', () => {
   it('registers every provider module under its filename', () => {
-    const files = readdirSync(new URL('../providers/', import.meta.url));
+    const files = readdirSync(new URL('../providers/', import.meta.url), { withFileTypes: true });
     expect(Object.keys(PROVIDERS).sort()).toEqual(
       files
-        .filter((file) => file.endsWith('.provider.ts'))
-        .map((file) => file.split('.')[0])
+        .filter(
+          (file) => file.isFile() && file.name.endsWith('.ts') && !file.name.endsWith('.d.ts'),
+        )
+        .map((file) => file.name.slice(0, -3))
         .sort(),
     );
   });

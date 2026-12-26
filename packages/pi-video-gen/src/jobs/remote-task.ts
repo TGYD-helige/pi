@@ -1,6 +1,6 @@
 import { AmbiguousSubmitError, toLogSummary, VideoGenError } from '../errors.js';
-import { isTaskId, requestFingerprint } from '../providers/request.js';
-import { CancelledError, pollTask } from '../providers/task.js';
+import { isTaskId, requestFingerprint } from '../request.js';
+import { CancelledError, pollTask } from '../task.js';
 import type {
   GenerateVideoParams,
   RemoteTaskHandle,

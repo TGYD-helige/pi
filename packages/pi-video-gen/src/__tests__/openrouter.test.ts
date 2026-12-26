@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { adapter as openrouterAdapter } from '../providers/openrouter.provider.js';
+import { adapter as openrouterAdapter } from '../providers/openrouter.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-openrouter');
@@ -30,7 +30,7 @@ function jsonResponse(status: number, body: unknown): Response {
 describe('openrouterAdapter.submit', () => {
   beforeEach(() => {
     mkdirSync(suiteDir, { recursive: true });
-    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   });
 
   it('honors caller-validated duration overrides without reloading built-in capabilities', async () => {

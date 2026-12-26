@@ -19,7 +19,7 @@ import {
   resolveGplFfmpeg,
   runFfmpegCommand,
 } from '../ffmpeg.js';
-import { CancelledError } from '../providers/task.js';
+import { CancelledError } from '../task.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-ffmpeg');
 

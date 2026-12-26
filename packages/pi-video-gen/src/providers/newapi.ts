@@ -7,14 +7,14 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
   requestFingerprint,
   taskHandle,
-} from './request.js';
-import { downloadTo, readProviderJson } from './task.js';
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * NewAPI video generation format (self-hosted OpenAI-compatible relay:
@@ -88,6 +88,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'NewAPI';
 export const baseUrl = undefined;
 export const trustMediaHost = true;
@@ -99,18 +100,18 @@ export const adapter: VideoProviderAdapter = {
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
     if (params.durationSec != null) body.duration = params.durationSec;
     if (params.firstFramePath) {
-      body.image = await imageFileToDataUri(params.firstFramePath, signal);
+      body.image = await imageFileToDataUri(params.firstFramePath, imageFormats, signal);
     }
 
     const metadata: Record<string, unknown> = {};
     if (params.aspectRatio) metadata.aspect_ratio = params.aspectRatio;
     if (params.resolution) metadata.resolution = params.resolution;
     if (params.lastFramePath) {
-      metadata.image_tail = await imageFileToDataUri(params.lastFramePath, signal);
+      metadata.image_tail = await imageFileToDataUri(params.lastFramePath, imageFormats, signal);
     }
     if (params.referenceImagePaths?.length) {
       metadata.image_urls = await Promise.all(
-        params.referenceImagePaths.map((path) => imageFileToDataUri(path, signal)),
+        params.referenceImagePaths.map((path) => imageFileToDataUri(path, imageFormats, signal)),
       );
     }
     if (Object.keys(metadata).length > 0) body.metadata = metadata;
@@ -166,7 +167,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'newapi', 'inspect');
 
-    const rec = unwrapTaskRecord((await readProviderJson(res)) as Record<string, unknown>) as {
+    const rec = unwrapTaskRecord((await readTaskStatusJson(res)) as Record<string, unknown>) as {
       status?: string;
       url?: string;
       result_url?: string;

@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError } from '../errors.js';
-import { adapter as newapiAdapter } from '../providers/newapi.provider.js';
+import { adapter as newapiAdapter } from '../providers/newapi.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-newapi');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 beforeEach(() => {
   mkdirSync(suiteDir, { recursive: true });
-  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
 });
 
 const provider: ResolvedProvider = {
@@ -157,6 +157,27 @@ describe('newapiAdapter.submit', () => {
 
 describe('newapiAdapter.inspect', () => {
   const handle = { taskId: 'abcd1234', submittedAt: '', requestFingerprint: 'fp' };
+
+  it('collects a paid task even when relay metadata exceeds the submit limit', async () => {
+    const fetchImpl = mockFetch(() =>
+      jsonResponse(200, {
+        status: 'succeeded',
+        metadata: 'x'.repeat(1024 * 1024),
+        url: 'https://cdn.example/v.mp4',
+      }),
+    );
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).resolves.toEqual({
+      phase: 'succeeded',
+      videoUrl: 'https://cdn.example/v.mp4',
+    });
+  });
+
+  it('stops at the collection limit with guidance to resume the same task', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { metadata: 'x'.repeat(8 * 1024 * 1024) }));
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).rejects.toThrow(
+      /8 MiB.*resume/i,
+    );
+  });
 
   it('maps the full status enum and reads url', async () => {
     const cases: [string, unknown][] = [

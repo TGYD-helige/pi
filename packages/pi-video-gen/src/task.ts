@@ -7,6 +7,7 @@ import {
   describeToolError,
   hostFromUrl,
   readResponseBytes,
+  readResponsePrefix,
   safeFetch,
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
@@ -17,17 +18,29 @@ import {
   RetryableProviderError,
   safeBasename,
   VideoGenError,
-} from '../errors.js';
+} from './errors.js';
+import { PROVIDERS } from './registry.js';
 import type {
   RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
   VideoFileMeta,
-} from '../types.js';
-import { PROVIDERS } from './registry.js';
+} from './types.js';
 
 export async function readProviderJson(res: Response, limit = 1024 * 1024): Promise<unknown> {
   const bytes = await readResponseBytes(res, limit);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Relays may include the full input metadata when returning a paid task's status.
+export async function readTaskStatusJson(res: Response): Promise<unknown> {
+  const { bytes, truncated } = await readResponsePrefix(res, 8 * 1024 * 1024);
+  if (truncated) {
+    throw new VideoGenError(
+      'The task status exceeds 8 MiB. Ask the provider to omit extra metadata and resume the saved job, or retrieve the clip from the provider console. Do not resubmit.',
+      'inspect: oversized task status',
+    );
+  }
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
@@ -83,7 +96,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export { CancelledError } from '../errors.js';
+export { CancelledError } from './errors.js';
 
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.

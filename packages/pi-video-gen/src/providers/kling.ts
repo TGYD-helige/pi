@@ -8,15 +8,15 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
   isTaskId,
   requestFingerprint,
   taskHandle,
-} from './request.js';
-import { downloadTo, readProviderJson } from './task.js';
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * Kling (Kuaishou) video generation — official Kling API 2.0.
@@ -111,6 +111,7 @@ function mapTask(task: KlingTask, handle: RemoteTaskHandle): RemoteTaskStatus {
   }
 }
 
+export const imageFormats = ['png', 'jpg'] as const;
 export const label = 'Kling';
 export const baseUrl = 'https://api-singapore.klingai.com';
 export const trustMediaHost = true;
@@ -151,13 +152,13 @@ export const adapter: VideoProviderAdapter = {
       const contents: Record<string, unknown>[] = [{ type: 'prompt', text: params.prompt }];
       contents.push({
         type: 'first_frame',
-        url: await imageFileToDataUri(params.firstFramePath!, signal, { webp: false }),
+        url: await imageFileToDataUri(params.firstFramePath!, imageFormats, signal),
         ...(isV4 ? { id: 'first_frame' } : {}),
       });
       if (params.lastFramePath) {
         contents.push({
           type: 'last_frame',
-          url: await imageFileToDataUri(params.lastFramePath, signal, { webp: false }),
+          url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal),
           ...(isV4 ? { id: 'last_frame' } : {}),
         });
       }
@@ -226,7 +227,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'kling', 'inspect');
 
-    const json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
+    const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
     const tasks = checkEnvelope(json, 'inspect');
     const task = Array.isArray(tasks) ? tasks.find((t) => t.id === handle.taskId) : undefined;
     if (!task) {
@@ -257,7 +258,7 @@ export async function tryRecoverByExternalId(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return;
-    const json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
+    const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
     if (json?.code !== 0 || !Array.isArray(json.data) || json.data.length !== 1) return;
     const id = json.data[0]?.id;
     if (isTaskId(id)) return taskHandle('kling', id, fp, { taskType });

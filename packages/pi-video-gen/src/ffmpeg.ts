@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { safeBasename, VideoGenError } from './errors.js';
 import { probeCommand } from './probe.js';
-import { CancelledError } from './providers/task.js';
+import { CancelledError } from './task.js';
 
 /**
  * Lazily resolve an ffmpeg binary without crashing when node_modules is

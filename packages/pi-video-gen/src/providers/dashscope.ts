@@ -7,15 +7,15 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
-import { findBuiltInModel } from './models.js';
+import { findBuiltInModel } from '../models.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
   requestFingerprint,
   taskHandle,
-} from './request.js';
-import { downloadTo, readProviderJson } from './task.js';
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * Alibaba DashScope video generation (HappyHorse, Wan 3.0, and HappyWan).
@@ -50,6 +50,7 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'DashScope';
 export const baseUrl = 'https://dashscope.aliyuncs.com';
 export const trustMediaHost = true;
@@ -102,18 +103,21 @@ export const adapter: VideoProviderAdapter = {
     if (params.referenceImagePaths?.length) {
       model = isUnifiedModel ? remoteModelId : `${family}-r2v`;
       for (const path of params.referenceImagePaths) {
-        media.push({ type: 'reference_image', url: await imageFileToDataUri(path, signal) });
+        media.push({
+          type: 'reference_image',
+          url: await imageFileToDataUri(path, imageFormats, signal),
+        });
       }
     } else if (params.firstFramePath) {
       model = isUnifiedModel ? remoteModelId : `${family}-i2v`;
       media.push({
         type: 'first_frame',
-        url: await imageFileToDataUri(params.firstFramePath, signal),
+        url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal),
       });
       if (params.lastFramePath)
         media.push({
           type: 'last_frame',
-          url: await imageFileToDataUri(params.lastFramePath, signal),
+          url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal),
         });
     } else {
       model = isUnifiedModel ? remoteModelId : `${family}-t2v`;
@@ -190,7 +194,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'dashscope', 'inspect');
 
-    const json = (await readProviderJson(res)) as {
+    const json = (await readTaskStatusJson(res)) as {
       output?: { task_status?: string; video_url?: string; message?: string };
     };
     switch (json.output?.task_status) {

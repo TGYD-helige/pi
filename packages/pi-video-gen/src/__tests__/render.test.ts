@@ -17,10 +17,10 @@ import { resolveModel } from '../config.js';
 import { httpStatusError } from '../errors.js';
 import { resolveFfmpeg, runFfmpegCommand } from '../ffmpeg.js';
 import { ActiveJobs, loadRenderJob, loadTimelineJob, saveRenderJob } from '../jobs/store.js';
-import { BUILT_IN_VIDEO_MODELS } from '../providers/models.js';
-import { requestFingerprint } from '../providers/request.js';
-import { CancelledError, RateLimiter } from '../providers/task.js';
+import { BUILT_IN_VIDEO_MODELS } from '../models.js';
 import { type RenderInput, runRender } from '../render.js';
+import { requestFingerprint } from '../request.js';
+import { CancelledError, RateLimiter } from '../task.js';
 import type { GenerateVideoParams, ResolvedModel, VideoProviderAdapter } from '../types.js';
 import { makeHyperframesProject } from './hyperframes-fixture.js';
 
@@ -123,6 +123,30 @@ describe('runRender', () => {
     mkdirSync(cwd, { recursive: true });
     calls = { submit: 0, download: 0, params: [] };
     concatCalls = { inputs: [] };
+  });
+
+  it('rejects a later WebP frame before submitting any Kling shot', async () => {
+    const firstFramePath = makeFrame(cwd, 'first.png');
+    const lastFramePath = makeFrame(cwd, 'last.webp');
+    writeFileSync(lastFramePath, Buffer.from('RIFF0000WEBP'));
+    const prompt = { visuals: 'wide shot', action: 'waves' };
+    const jobDir = makeJob(cwd, {
+      shots: [
+        { id: 'valid', firstFramePath, prompt },
+        { id: 'invalid', firstFramePath, lastFramePath, prompt },
+      ],
+    });
+    const resolved = resolveModel({
+      defaultModel: 'kling-3.0',
+      providers: { kling: { apiKey: 'k' } },
+    })!;
+    await expect(
+      runRender({
+        renderSpecPath: join(jobDir, 'render-input.json'),
+        ...baseOpts(cwd, mockAdapter(calls), concatCalls, resolved),
+      }),
+    ).rejects.toThrow(/png\/jpg/);
+    expect(calls.submit).toBe(0);
   });
 
   it('rejects a later unsupported Veo duration before any paid shot submits', async () => {
@@ -1445,7 +1469,7 @@ describe('runRender', () => {
     });
     const opts = baseOpts(cwd, mockAdapter(calls), concatCalls);
     opts.concatImpl = (async () => {
-      const { CancelledError } = await import('../providers/task.js');
+      const { CancelledError } = await import('../task.js');
       throw new CancelledError();
     }) as never;
     await expect(

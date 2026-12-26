@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from '../providers/models.js';
+import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from '../models.js';
 
 describe('model registry', () => {
   it('resolves the current video releases with provider-specific defaults', () => {

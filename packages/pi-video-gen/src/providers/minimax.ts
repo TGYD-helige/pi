@@ -7,14 +7,14 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
   requestFingerprint,
   taskHandle,
-} from './request.js';
-import { downloadTo, readProviderJson } from './task.js';
+} from '../request.js';
+import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
+import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 
 /**
  * MiniMax video generation API v2 (MiniMax-H3).
@@ -86,6 +86,7 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
   }
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'MiniMax';
 export const baseUrl = 'https://api.minimax.io';
 export const trustMediaHost = true;
@@ -112,7 +113,7 @@ export const adapter: VideoProviderAdapter = {
     const pushImage = async (role: string, path: string) => {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path, signal) },
+        image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         role,
       });
     };
@@ -185,7 +186,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, 'minimax', 'inspect');
 
-    const json = (await readProviderJson(res)) as { task?: MinimaxTask };
+    const json = (await readTaskStatusJson(res)) as { task?: MinimaxTask };
     if (!json.task || typeof json.task !== 'object') {
       throw new VideoGenError(
         'The provider returned a malformed task payload. Task id kept for support.',

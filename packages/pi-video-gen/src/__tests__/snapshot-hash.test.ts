@@ -32,9 +32,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolveModel } from '../config.js';
 import { ActiveJobs, loadRenderJob } from '../jobs/store.js';
-import { requestFingerprint } from '../providers/request.js';
-import { RateLimiter } from '../providers/task.js';
 import { runRender } from '../render.js';
+import { requestFingerprint } from '../request.js';
+import { RateLimiter } from '../task.js';
 import type { VideoProviderAdapter } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-snap-hash');

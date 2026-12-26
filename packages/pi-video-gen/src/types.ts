@@ -1,4 +1,4 @@
-import type { VideoApiStyle } from './providers/registry.js';
+import type { VideoApiStyle } from './registry.js';
 
 /**
  * Shared types for pi-video-gen.

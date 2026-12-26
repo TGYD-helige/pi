@@ -5,7 +5,7 @@ import {
   readErrorBodyText,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
-import { PROVIDERS } from './providers/registry.js';
+import { PROVIDERS } from './registry.js';
 import type { VideoApiStyle } from './types.js';
 
 /**

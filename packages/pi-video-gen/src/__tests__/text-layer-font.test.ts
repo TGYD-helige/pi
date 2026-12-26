@@ -41,7 +41,7 @@ describe('renderTextOverlay font preflight', () => {
           finish = resolve;
         }),
     );
-    const { CancelledError } = await import('../providers/task.js');
+    const { CancelledError } = await import('../task.js');
     const controller = new AbortController();
     let settled = false;
     const result = hasCjkFont(controller.signal).then(

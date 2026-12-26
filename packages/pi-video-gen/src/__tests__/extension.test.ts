@@ -910,6 +910,49 @@ describe('pi-video-gen extension', () => {
     expect(result.content[0]!.text).not.toContain('pi-video-gen.providers.kling.apiKey');
   });
 
+  it('advertises and enforces Kling frame formats for both frames', async () => {
+    expect(tools.get('video_generate')!.parameters.properties!.firstFrame).toMatchObject({
+      description: expect.stringContaining('png/jpg/webp'),
+    });
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({
+        'pi-video-gen': { defaultModel: 'kling-3.0', providers: { kling: { apiKey: 'k' } } },
+      }),
+    );
+    await startSession(cwd);
+    const tool = tools.get('video_generate')!;
+    for (const field of ['firstFrame', 'lastFrame']) {
+      const schema = tool.parameters.properties![field];
+      expect(schema).toMatchObject({ description: expect.stringContaining('png/jpg') });
+      expect(JSON.stringify(schema)).not.toMatch(/webp/i);
+    }
+    writeFileSync(join(cwd, 'frame.png'), Buffer.from('RIFF0000WEBP'));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = await tool.execute(
+        'c1',
+        { ...VALID_GENERATE_PARAMS, firstFrame: 'frame.png' },
+        undefined,
+        undefined,
+        fakeCtx(cwd),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: 'video_generate_failed',
+          message: expect.stringContaining('No video request was sent'),
+        },
+      });
+      expect(result.content[0]!.text).toMatch(/^\[video_generate_failed\].*png\/jpg/i);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('hides and rejects trusted assets when the active wire adapter does not support them', async () => {
     mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
     writeFileSync(

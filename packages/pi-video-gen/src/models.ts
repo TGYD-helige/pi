@@ -1,4 +1,4 @@
-import type { BuiltInVideoModel, VideoModelCapabilities } from '../types.js';
+import type { BuiltInVideoModel, VideoModelCapabilities } from './types.js';
 
 const HAPPYWAN_CAPABILITIES: VideoModelCapabilities = {
   maxReferenceImages: 2,

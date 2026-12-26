@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
 import { VideoGenError } from './errors.js';
-import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './providers/models.js';
-import { PROVIDERS } from './providers/registry.js';
+import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './models.js';
+import { PROVIDERS } from './registry.js';
 import type {
   CustomVideoModel,
   ResolvedModel,

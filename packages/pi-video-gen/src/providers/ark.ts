@@ -9,20 +9,20 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
+import { findBuiltInModel } from '../models.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from '../request.js';
+import { downloadFile, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
   RemoteTaskHandle,
   RemoteTaskStatus,
   VideoFileMeta,
   VideoProviderAdapter,
 } from '../types.js';
-import { findBuiltInModel } from './models.js';
-import {
-  checkBeforeSubmit,
-  imageFileToDataUri,
-  requestFingerprint,
-  taskHandle,
-} from './request.js';
-import { downloadFile, readProviderJson } from './task.js';
 
 /**
  * Volcengine Ark video generation (ByteDance Seedance series).
@@ -84,6 +84,7 @@ function portraitPrivacyError(bodyText: string | undefined): VideoGenError | und
   );
 }
 
+export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'Volcengine Ark';
 export const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
 export const trustMediaHost = true;
@@ -107,21 +108,21 @@ export const adapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath, signal) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, imageFormats, signal) },
         role: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath, signal) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, imageFormats, signal) },
         role: 'last_frame',
       });
     }
     for (const path of params.referenceImagePaths ?? []) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path, signal) },
+        image_url: { url: await imageFileToDataUri(path, imageFormats, signal) },
         role: 'reference_image',
       });
     }
@@ -219,7 +220,7 @@ export const adapter: VideoProviderAdapter = {
     }
     if (!res.ok) await throwHttpStatusError(res, style, 'inspect');
 
-    const json = (await readProviderJson(res)) as {
+    const json = (await readTaskStatusJson(res)) as {
       status?: string;
       content?: { video_url?: string };
       error?: { message?: string };
