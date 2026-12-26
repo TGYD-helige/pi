@@ -11,7 +11,7 @@ vi.mock('../extension.js', () => ({
   },
 }));
 
-import piEntry from '../pi-entry.js';
+import piEntry from '../index.js';
 
 describe('pi-entry', () => {
   beforeEach(() => {

@@ -144,7 +144,7 @@ describe('pi-entry through Pi RPC without the host peer on disk', () => {
     const tsc = require.resolve('typescript/bin/tsc');
 
     // Build the real ESM entry from source. The project includes src/**/*.ts and excludes
-    // tests, so dist/pi-entry.js is produced without touching tracked files.
+    // tests, so dist/index.js is produced without touching tracked files.
     execFileSync(
       process.execPath,
       [tsc, '-b', join(packageRoot, 'tsconfig.json'), '--pretty', 'false'],
@@ -176,8 +176,8 @@ describe('pi-entry through Pi RPC without the host peer on disk', () => {
         dependencies?: Record<string, string>;
         pi?: { extensions?: string[] };
       };
-      expect(manifest.pi?.extensions).toContain('./dist/pi-entry.js');
-      expect(existsSync(join(packaged, 'dist', 'pi-entry.js'))).toBe(true);
+      expect(manifest.pi?.extensions).toEqual(['./dist/index.js']);
+      expect(existsSync(join(packaged, 'dist', 'index.js'))).toBe(true);
 
       // Make runtime dependencies resolvable from the unpacked package without placing the
       // optional host peer on disk: Pi's loader maps the static host imports itself.
@@ -191,6 +191,21 @@ describe('pi-entry through Pi RPC without the host peer on disk', () => {
         await symlink(target, link, isWindows ? 'junction' : 'dir');
       }
       expect(existsSync(join(packagedNodeModules, HOST_PEER))).toBe(false);
+
+      // Library imports must still work without Pi's module mapping.
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import assert from 'node:assert/strict';
+           import factory, { NoopRuntimeEventExporter } from '@amaster.ai/pi-telemetry';
+           import extension from '@amaster.ai/pi-telemetry/extension';
+           assert.equal(factory, extension);
+           assert.equal(typeof NoopRuntimeEventExporter, 'function');`,
+        ],
+        { cwd: packaged, stdio: 'pipe' },
+      );
 
       // Isolated cwd and agent dir. Telemetry is enabled against a local unreachable OTLP
       // endpoint: session_start takes the enabled path and never touches the network.
@@ -214,7 +229,7 @@ describe('pi-entry through Pi RPC without the host peer on disk', () => {
       };
       const probe = await runRpcProbe({
         cli: join(hostDir, hostManifest.bin.pi),
-        entryPath: join(packaged, 'dist', 'pi-entry.js'),
+        entryPath: packaged,
         cwd: workDir,
         agentDir,
         timeoutMs: 30_000,

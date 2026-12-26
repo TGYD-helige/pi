@@ -8,7 +8,7 @@ The core engine classifies tool calls into resources (files, shell commands, net
 
 ## Pi extension
 
-Install the extension entry point `@amaster.ai/pi-security/extension` and load the `pi-security` settings key through Pi `SettingsManager`:
+Pi loads `dist/index.js` from the installed package. The `@amaster.ai/pi-security/extension` import remains available for programmatic use. Configure the `pi-security` key in Pi settings.
 
 ```json
 {

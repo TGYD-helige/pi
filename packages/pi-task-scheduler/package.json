@@ -35,7 +35,7 @@
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-task-scheduler/preview.png",
     "extensions": [
-      "./dist/extension.js"
+      "./dist/index.js"
     ]
   },
   "files": [

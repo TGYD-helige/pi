@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { checkCliEntries } from './fixtures/roam-cases/entries.mjs';
 import { checkStartup } from './fixtures/roam-cases/startup.mjs';
 import { checkLifecycle } from './fixtures/roam-cases/lifecycle.mjs';
 import { benchmark } from './fixtures/roam-cases/benchmark.mjs';
@@ -524,6 +525,16 @@ esac
     if (existsSync(dep)) {
       mkdirSync(dirname(join(native, name)), { recursive: true });
       symlinkSync(dep, join(native, name), 'junction');
+    }
+  }
+  if (contracts) {
+    const shared = join(home, 'node_modules/@amaster.ai/pi-shared');
+    mkdirSync(dirname(shared), { recursive: true });
+    symlinkSync(join(source, 'shared'), shared, 'junction');
+    try {
+      checkCliEntries(cli, modules, work);
+    } finally {
+      rmSync(shared);
     }
   }
   const fixture = join(source, '../tests/fixtures/roam-machine');

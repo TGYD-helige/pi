@@ -18,7 +18,7 @@ import {
   type SecurityEvaluationResult,
   SecurityGate,
   securityEvaluationDetails,
-} from './index.js';
+} from './gate.js';
 import { loadFilePoliciesAsync } from './policy-loader.js';
 import { refreshConfiguration } from './refresh.js';
 

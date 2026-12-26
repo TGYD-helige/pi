@@ -81,7 +81,8 @@ Import settings and path helpers from `@amaster.ai/pi-shared/settings`. Use `res
 
 ## Extension packaging and previews
 
-- **For a new extension**, use a working sibling manifest, TypeScript configuration, and entry as references. Export the extension factory as the default export from `src/index.ts` and point `pi.extensions` at its built entry. Declare `pi.skills` when shipping skills. Declare any used Pi runtime packages and `typebox` as peers and keep them external to bundled output. Choose a minimum compatible with the APIs used. Add the package README and tests and check [workspace discovery](pnpm-workspace.yaml).
+- **Every Pi CLI extension** must default-export its factory from `src/index.ts` and set `pi.extensions` to exactly `["./dist/index.js"]`. Keep existing public imports and optional-peer behavior working. A package may expose a separate library entry through `exports` when CLI startup needs host-only imports. Verify the packed package through Pi's loader.
+- **For a new extension**, use a working sibling manifest, TypeScript configuration, and entry as references. Declare `pi.skills` when shipping skills. Declare any used Pi runtime packages and `typebox` as peers and keep them external to bundled output. Choose a minimum compatible with the APIs used. Add the package README and tests and check [workspace discovery](pnpm-workspace.yaml).
 - **For a listed extension**, include a package-root preview and set `pi.image` to that asset. Follow the [existing previews](README.md#extension-previews). Use a 1672 × 941 PNG with extension copy on the left, relevant UI or icons on the right, and a distinct central beaver. Prefer blue and white and include an instrument when it fits. For listing changes to name, tagline, or capability scope, update the preview, root listing, package README, and manifest together.
 
 ## Verify the change

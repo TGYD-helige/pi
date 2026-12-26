@@ -9,14 +9,14 @@ import type {
 } from '@amaster.ai/pi-shared';
 import { modelParameters } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
-import { loadConfigFromFile, resolveConfig } from './config.js';
-import { NoopRuntimeEventExporter } from './exporters.js';
 import type {
   RuntimeEventExporter,
   RuntimeTelemetryEvent,
   TelemetryAuxiliaryEvent,
   TelemetryRequestContext,
-} from './index.js';
+} from './api.js';
+import { loadConfigFromFile, resolveConfig } from './config.js';
+import { NoopRuntimeEventExporter } from './exporters.js';
 import {
   captureProviderHeaders,
   displayContent,
@@ -30,7 +30,7 @@ import { createTelemetryExporter } from './otel.js';
 
 const MAX_STREAM_CAPTURE_BYTES = 1_000_000;
 
-/** Host runtime values injected by the Pi-facing entry (`pi-entry.ts`). */
+/** Host runtime values injected by the Pi-facing entry (`index.ts`). */
 export type TelemetryExtensionRuntime = {
   version: string;
   convertToLlm(messages: unknown[]): unknown[];
@@ -506,7 +506,7 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
         }),
       );
     }
-    // Prefer the runtime injected by the Pi-facing entry (`pi-entry.ts`): Pi's loader
+    // Prefer the runtime injected by the Pi-facing entry (`index.ts`): Pi's loader
     // only maps static host imports, so a dynamic import fails on standard installs
     // where the optional peer is absent from disk.
     let resolvedRuntime: TelemetryExtensionRuntime | undefined = runtime;

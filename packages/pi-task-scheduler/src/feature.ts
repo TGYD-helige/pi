@@ -15,7 +15,7 @@ import {
   type ScheduledTaskStore,
   type SchedulerLock,
   type TaskScheduler,
-} from './index.js';
+} from './scheduler.js';
 import { FileSchedulerLock, JsonScheduledTaskStore } from './stores.js';
 import { createSchedulerTools } from './tools.js';
 

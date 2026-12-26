@@ -8,6 +8,8 @@ The package owns schedule parsing, task lifecycle state, process-local timers, r
 
 The default Pi extension runner delivers scheduled prompts as follow-ups: an idle agent starts immediately, while a busy agent queues the prompt for later processing in the same session.
 
+Pi loads `dist/index.js` from the package manifest. The package root and `@amaster.ai/pi-task-scheduler/extension` imports remain available.
+
 ## Storage
 
 The package ships with a built-in file-based storage (default, zero external dependencies):

@@ -15,7 +15,7 @@ import {
   type ScheduledTaskType,
   ScheduleValidationError,
   type TaskScheduler,
-} from './index.js';
+} from './scheduler.js';
 
 function textResult(text: string, value: object): FeatureToolResult {
   const data = boundStructuredContent(value);

@@ -8,6 +8,8 @@ Uses the official Langfuse JS v5 and OpenTelemetry SDKs. Langfuse export runs th
 
 ## Entry Points
 
+Pi loads `dist/index.js` from the package manifest and supplies the host runtime. Library consumers can continue importing the package root without installing Pi.
+
 - `@amaster.ai/pi-telemetry`: stable contracts, `NoopRuntimeEventExporter`, and `CompositeRuntimeEventExporter`.
 - `@amaster.ai/pi-telemetry/config`: `TelemetryConfig` type, `resolveConfig`, and `loadConfigFromFile`.
 - `@amaster.ai/pi-telemetry/langfuse`: Langfuse JS v5 exporter using `@langfuse/tracing` and `@langfuse/otel`.

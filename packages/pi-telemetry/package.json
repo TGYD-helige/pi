@@ -17,12 +17,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/api.js",
+  "types": "./dist/api.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/api.d.ts",
+      "default": "./dist/api.js"
     },
     "./config": {
       "types": "./dist/config.d.ts",
@@ -56,7 +56,7 @@
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-telemetry/preview-observability.png",
     "extensions": [
-      "./dist/pi-entry.js"
+      "./dist/index.js"
     ]
   },
   "publishConfig": {

@@ -4,7 +4,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => {
   throw new Error('Optional Pi runtime is unavailable');
 });
 
-import telemetryExtension, { NoopRuntimeEventExporter } from '../index.js';
+import telemetryExtension, { NoopRuntimeEventExporter } from '../api.js';
 import { createOtelExporter } from '../otel.js';
 
 describe('optional runtime peer', () => {
