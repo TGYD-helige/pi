@@ -362,7 +362,9 @@ type GenerateToolParams = FilmPrompt & {
   jobId?: string | undefined;
 };
 
-type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'>;
+type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'> & {
+  requireWorkspaceMedia?: boolean;
+};
 
 export function createVideoRuntime(
   recordJob?: (job: Record<string, unknown>) => void,
@@ -915,6 +917,7 @@ export function createVideoRuntime(
       }
       // C0: lossless concat of existing clips.
       const result = await runCompose({
+        requireWorkspaceMedia: ctx.requireWorkspaceMedia === true,
         composeSpecPath: p.composeSpecPath,
         cwd: ctx.cwd,
         settings,
@@ -982,6 +985,7 @@ export function createVideoRuntime(
         );
       }
       const result = await runRender({
+        requireWorkspaceMedia: ctx.requireWorkspaceMedia === true,
         renderSpecPath: p.renderSpecPath,
         allowDegradations: p.allowDegradations,
         settings,

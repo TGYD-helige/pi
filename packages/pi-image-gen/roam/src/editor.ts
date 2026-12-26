@@ -400,6 +400,7 @@ function draw() {
   positionEdges();
 }
 view.onpointerdown = (e) => {
+  if (drag) return;
   if (!(e.target instanceof Element) || e.target.closest('button,.bar,.brief,#settings,#mapBox'))
     return;
   const card = !hand && e.target.closest<HTMLElement>('.card');
@@ -416,7 +417,7 @@ view.onpointerdown = (e) => {
   view.setPointerCapture(e.pointerId);
 };
 view.onpointermove = (e) => {
-  if (!drag) return;
+  if (drag?.pointerId !== e.pointerId) return;
   const dx = e.clientX - drag.a,
     dy = e.clientY - drag.b;
   drag.a = e.clientX;
@@ -438,8 +439,9 @@ view.onpointermove = (e) => {
     mini();
   }
 };
-view.onlostpointercapture = () => {
-  if (!drag || drag.id == null) {
+view.onlostpointercapture = (e) => {
+  if (drag?.pointerId !== e.pointerId) return;
+  if (drag.id == null) {
     drag = null;
     return;
   }

@@ -20,6 +20,7 @@ import {
   readJsonFile,
   saveComposeJob,
 } from './jobs/store.js';
+import { approvedMediaPath } from './media-input.js';
 import type { VideoGenSettings } from './types.js';
 
 /**
@@ -170,6 +171,7 @@ export async function runCompose(opts: {
   cwd: string;
   settings: VideoGenSettings;
   activeJobs: ActiveJobs;
+  requireWorkspaceMedia?: boolean;
   signal?: AbortSignal | undefined;
   onUpdate?: ((msg: string) => void) | undefined;
 }): Promise<ComposeRunResult> {
@@ -210,6 +212,12 @@ export async function runCompose(opts: {
     );
   }
 
+  if (opts.requireWorkspaceMedia) {
+    for (const clip of spec.clips) {
+      opts.signal?.throwIfAborted();
+      clip.path = await approvedMediaPath(clip.path, opts.cwd, `Clip "${clip.id}"`);
+    }
+  }
   const release = opts.activeJobs.acquire(realJobDir);
   try {
     // 2. foreign-manifest guard FIRST: a directory holding a render/single

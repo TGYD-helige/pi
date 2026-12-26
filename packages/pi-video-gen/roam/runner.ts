@@ -21,7 +21,11 @@ export async function main(input: Input, stop: AbortSignal) {
             'unsupported video reference parameter',
           );
         }
-        const ctx = { cwd: process.cwd(), isProjectTrusted: () => false };
+        const ctx = {
+          cwd: process.cwd(),
+          requireWorkspaceMedia: true,
+          isProjectTrusted: () => false,
+        };
         const runtime = createVideoRuntime(undefined, RoamQuota);
         runtime.reloadSettings(ctx);
         if (input.action === 'video_capabilities') return runtime.capabilities();

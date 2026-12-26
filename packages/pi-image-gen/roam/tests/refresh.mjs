@@ -152,6 +152,14 @@ try {
   await page.mouse.move(midX, midY);
   await page.mouse.down();
   await page.mouse.move(midX + 30, midY);
+  // A second touch cannot move, end or take over the pointer's captured drag.
+  const duringDrag = await target.boundingBox();
+  await page.locator('#view').evaluate(view => {
+    for (const type of ['pointermove', 'lostpointercapture', 'pointerdown']) {
+      view.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', clientX: 10, clientY: 10 }));
+    }
+  });
+  assert.deepEqual(await target.boundingBox(), duringDrag);
   await finishPoll();
   assert.equal(await photo.count(), 8);
   await page.mouse.move(midX + 70, midY);

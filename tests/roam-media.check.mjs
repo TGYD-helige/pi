@@ -1,4 +1,8 @@
-// Build both roam/dist directories first. Run with node --test tests/roam-media.check.mjs.
+// From the repository root with workspace and Video Studio dependencies installed:
+// pnpm build
+// node packages/pi-image-gen/roam/build.mjs
+// pnpm --dir packages/pi-video-gen/roam run build
+// node --test tests/roam-media.check.mjs
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawn, execFileSync } from 'node:child_process';
@@ -9,6 +13,7 @@ import {
   symlink,
   realpath,
   rename,
+  readdir,
   readFile,
   writeFile,
   mkdir,
@@ -255,6 +260,49 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.equal(imageRequests, beforeInvalid);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
   await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
+  const outsideDir = await mkdtemp(join(tmpdir(), 'pi-video-gen-outside-'));
+  t.after(() => rm(outsideDir, { recursive: true, force: true }));
+  const external = join(outsideDir, 'clip.mp4');
+  await writeFile(external, movie);
+  await symlink(outsideDir, join(cwd, 'linked-dir'), 'junction');
+  await writeFile(join(cwd, 'local.mp4'), movie);
+  const restricted = join(cwd, '.video-gen', 'restricted');
+  await mkdir(restricted);
+  const renderSpecPath = join(restricted, 'render-input.json');
+  const composeSpecPath = join(restricted, 'compose-input.json');
+  const beforeClipCheck = submissions;
+  for (const videoPath of [external, 'linked-dir/clip.mp4']) {
+    await writeFile(renderSpecPath, JSON.stringify({
+      shots: [
+        { id: 'local', videoPath },
+        { id: 'paid', firstFramePath: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves' } },
+      ],
+    }));
+    const denied = await run(video, { action: 'video_render', args: { renderSpecPath } });
+    assert.equal(submissions, beforeClipCheck);
+    assert.match(denied.data.message, /inside the approved project directory/);
+    await writeFile(composeSpecPath, JSON.stringify({
+      clips: [{ id: 'a', path: 'local.mp4' }, { id: 'b', path: videoPath }],
+    }));
+    const concat = await run(video, { action: 'video_compose', args: { composeSpecPath } });
+    assert.match(concat.data.message, /inside the approved project directory/);
+    assert.deepEqual((await readdir(restricted)).sort(), ['compose-input.json', 'render-input.json']);
+  }
+  await writeFile(renderSpecPath, JSON.stringify({
+    shots: [{ id: 'local', videoPath: 'local.mp4' }],
+    assembly: {
+      type: 'timeline',
+      timeline: { bgm: external, segments: [{ id: 's1', shotId: 'local', durationSec: 1 }] },
+    },
+  }));
+  const soundtrack = await run(video, { action: 'video_render', args: { renderSpecPath } });
+  assert.match(soundtrack.data.message, /inside the approved project directory/);
+  assert.deepEqual((await readdir(restricted)).sort(), ['compose-input.json', 'render-input.json']);
+  await writeFile(renderSpecPath, JSON.stringify({ shots: [{ id: 'local', videoPath: 'local.mp4' }] }));
+  const local = await run(video, { action: 'video_render', args: { renderSpecPath } });
+  assert.ok(local.data.finalVideoPath, local.data.message);
+  assert.deepEqual(await readFile(join(restricted, 'shots', 'local', 'video.mp4')), movie);
+
   const dir = join(cwd, '.video-gen', 'parallel');
   await mkdir(dir);
   const spec = join(dir, 'render-input.json');

@@ -33,6 +33,7 @@ import {
   saveRenderJob,
   writeJsonAtomic,
 } from './jobs/store.js';
+import { approvedMediaPath } from './media-input.js';
 import { findBuiltInModel } from './models.js';
 import {
   type ProjectSpec,
@@ -407,6 +408,7 @@ export async function runRender(opts: {
   resolved?: ResolvedModel | undefined;
   adapter?: VideoProviderAdapter | undefined;
   activeJobs: ActiveJobs;
+  requireWorkspaceMedia?: boolean;
   rateLimiter: SubmissionLimiter;
   ffmpegPath: string;
   trusted?: boolean;
@@ -500,8 +502,18 @@ export async function runRender(opts: {
       );
     }
   }
+  if (opts.requireWorkspaceMedia) {
+    for (const [id, path] of Object.entries(assemblySources(spec, cwd))) {
+      opts.signal?.throwIfAborted();
+      await approvedMediaPath(path, cwd, `Assembly asset "${id}"`);
+    }
+  }
   for (const shot of spec.shots) {
     if (!shot.videoPath) continue;
+    if (opts.requireWorkspaceMedia) {
+      opts.signal?.throwIfAborted();
+      shot.videoPath = await approvedMediaPath(shot.videoPath, cwd, `Local shot "${shot.id}"`);
+    }
     const source = await stat(resolve(cwd, shot.videoPath)).catch(() => null);
     if (!source?.isFile() || source.size === 0)
       throw new VideoGenError(
