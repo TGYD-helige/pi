@@ -535,11 +535,19 @@ describe('pollTask', () => {
   });
 
   it('keeps polling past the attempt budget until the deadline a status names', async () => {
-    const pollUntil = Date.now() + 40;
-    const running: RemoteTaskStatus = { phase: 'running', pollAfterMs: 60_000, pollUntil };
-    const poll = pollTask({ check: async () => running, intervalMs: 1, maxAttempts: 1 });
-    await expect(poll).rejects.toThrow(/did not finish within the polling budget/);
-    expect(Date.now()).toBeGreaterThanOrEqual(pollUntil);
+    vi.useFakeTimers();
+    try {
+      const pollUntil = Date.now() + 20_000;
+      const check = vi.fn(
+        async (): Promise<RemoteTaskStatus> => ({ phase: 'running', pollAfterMs: 5000, pollUntil }),
+      );
+      const poll = pollTask({ check, maxAttempts: 1 }).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await poll).message).toMatch(/did not finish within the polling budget/);
+      expect(check).toHaveBeenCalledTimes(4); // at 0, 5, 10 and 15 s
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('throws on provider-side failure (generic LLM message, reason in logSummary only)', async () => {

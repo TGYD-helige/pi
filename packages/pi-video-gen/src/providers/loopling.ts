@@ -17,7 +17,7 @@ import type {
   VideoProviderAdapter,
 } from '../types.js';
 import { requestFingerprint } from './request.js';
-import { downloadFile, sleep } from './task.js';
+import { CancelledError, downloadFile, sleep } from './task.js';
 
 /**
  * loopling video generation API.
@@ -86,7 +86,21 @@ async function readRefusal(res: Response): Promise<string | undefined> {
 
 let lastUpload: Promise<unknown> = Promise.resolve();
 
-/** Upload a frame and return its file id. One at a time, however many clips run together. */
+/** `work`, or a CancelledError as soon as `signal` aborts. */
+function orCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new CancelledError());
+    if (signal.aborted) onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/**
+ * Upload a frame and return its file id. One at a time, however many clips run together.
+ * A cancelled clip leaves the queue at once; the next upload still waits for the one that runs.
+ */
 function uploadFrame(
   provider: ResolvedProvider,
   path: string,
@@ -94,6 +108,7 @@ function uploadFrame(
   signal?: AbortSignal,
 ): Promise<string> {
   const upload = lastUpload.then(async () => {
+    if (signal?.aborted) throw new CancelledError();
     let res: Response;
     try {
       const body = new FormData();
@@ -115,7 +130,7 @@ function uploadFrame(
     throw httpStatusError('loopling', 'frame upload', res.status, await readRefusal(res));
   });
   lastUpload = upload.catch(() => {});
-  return upload;
+  return orCancelled(upload, signal);
 }
 
 /** With a first frame most models take its shape when no ratio is sent; two do not. */

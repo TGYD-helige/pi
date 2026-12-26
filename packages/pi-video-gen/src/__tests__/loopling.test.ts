@@ -1,12 +1,13 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
 import { looplingAdapter } from '../providers/loopling.js';
+import { CancelledError } from '../providers/task.js';
 import type { GenerateVideoParams, ResolvedProvider } from '../types.js';
 
-const suiteDir = join(tmpdir(), 'pi-video-gen-loopling');
+const suiteDir = mkdtempSync(join(tmpdir(), 'pi-video-gen-loopling-'));
 const first = join(suiteDir, 'first_frame.png');
 const last = join(suiteDir, 'last_frame.png');
 
@@ -131,6 +132,34 @@ describe('looplingAdapter.submit', () => {
       [1, 2, 3].map(() => looplingAdapter.submit(provider, 'happywan', frames, fetchImpl)),
     );
     expect(most).toBe(1);
+  });
+
+  it('lets a cancelled clip leave the upload queue while another upload runs', async () => {
+    let finish = () => {};
+    const { calls, fetchImpl } = api((call) =>
+      call.url.endsWith('/files')
+        ? new Promise<Response>((done) => {
+            finish = () => done(Response.json({ id: FIRST_ID }, { status: 201 }));
+          })
+        : accepted(),
+    );
+    const controller = new AbortController();
+    const submit = (signal?: AbortSignal) => {
+      const frame = { ...params, firstFramePath: first };
+      return looplingAdapter.submit(provider, 'happywan', frame, fetchImpl, signal);
+    };
+    const running = submit();
+    const waiting = submit(controller.signal);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    controller.abort();
+    await expect(waiting).rejects.toThrow(CancelledError);
+
+    finish();
+    expect((await running).taskId).toBe(TASK_ID);
+    expect(calls.map((call) => call.url.slice(API.length))).toEqual([
+      '/files',
+      '/video/generations',
+    ]);
   });
 
   it('reports a refused frame before any clip is submitted', async () => {
