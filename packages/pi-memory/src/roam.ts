@@ -1,9 +1,19 @@
 import { join } from 'node:path';
-import type { WorkHost } from '@amaster.ai/pi-shared';
+import type { RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { runDream, sessionEntriesToTurns } from './dream.js';
 import { registerFeature as register } from './feature.js';
+
+export const profile = {
+  models: true,
+  selectModel: true,
+  history: 'turns',
+  compaction: true,
+  persist: true,
+  trackWrites: ['memory_add', 'memory_replace', 'memory_remove'],
+  sessionFiles: true,
+} satisfies RoamProfile;
 
 export function registerFeature(host: WorkHost) {
   register(host, undefined, undefined, async (options) => {

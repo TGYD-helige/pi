@@ -1,5 +1,6 @@
 // Run with the Roam SDK's Node and the directory of tarballs produced by pnpm pack.
 // The server, SDK, machine, work folder, settings and stores are local to this test.
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -304,6 +305,9 @@ esac
   // A 9 MiB PNG crosses the normal 12 MiB JSON frame limit after Base64 encoding.
   const api = (path) => import(file(join(sdk, 'dist', path + '.js')));
   const { FAUX_IMAGE } = await api('src/api/v1/testing/faux-model-provider/contract');
+  const upload = { type: 'image', mimeType: 'image/png', data: FAUX_IMAGE };
+  const digest = createHash('sha256').update(FAUX_IMAGE, 'base64').digest('hex').slice(0, 16);
+  const uploaded = join(work, '.pi', 'uploads', digest + '.png');
   const png = Buffer.alloc(9 * 1024 * 1024);
   readFileSync(join(source, 'pi-attachments/preview.png')).copy(png);
   const largeImage = png.toString('base64');
@@ -484,9 +488,9 @@ esac
       assert.equal(notices[0].level, 'warning');
       assert.match(notices[0].text, /Failed/);
       scripted.setResponses([ai.fauxAssistantMessage('image checked')]);
-      await session.prompt('trace image', {
-        images: [{ type: 'image', mimeType: 'image/png', data: FAUX_IMAGE }],
-      });
+      await session.prompt('trace image', { images: [upload] });
+      assert.equal(readFileSync(uploaded, 'base64'), FAUX_IMAGE);
+      rmSync(uploaded); // Roam must recreate the upload independently.
       await session.prompt('/telemetry flush');
     }
     const large = await runner.emitInput('Inspect @large.png', undefined, 'rpc');
@@ -691,8 +695,23 @@ esac
         assert(path && existsSync(path), 'Missing skill file on a later turn: ' + name);
         assert(readFileSync(path, 'utf8').includes('description:'), name);
       }
+      // A file mention alone doesn't exercise the profile's inline image forwarding.
+      harness.respond([
+        ({ messages }) => {
+          const parts = messages.filter((m) => m.role === 'user').at(-1).content;
+          assert(parts.some((part) => part.type === 'image' && part.data === FAUX_IMAGE));
+          assert(parts.some((part) => part.type === 'text' && part.text.includes(uploaded)));
+          return fauxAssistantMessage([fauxText('upload checked')]);
+        },
+      ]);
+      const submission = await root.submit(
+        { type: 'input', content: [{ type: 'text', text: 'trace image' }, upload] },
+        ctx,
+      );
+      assert.equal((await submission.wait(ctx)).status, 'done');
+      assert.equal(readFileSync(uploaded, 'base64'), FAUX_IMAGE);
       console.log(
-        'Local command errors, tool instructions, goal activation and image traces passed',
+        'Local command errors, tool instructions, goal activation, image traces and inline uploads passed',
       );
     } else if (nativeChecks.length) {
       const names = await run('return Object.keys(tools).filter(name => name.includes("screenshot"))');

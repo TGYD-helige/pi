@@ -7,15 +7,36 @@ import { historyWindow } from '../packages/shared/roam/extension/history.ts';
 import { catalog } from '../packages/shared/roam/extension/catalog.ts';
 import { commandOperation } from '../packages/shared/src/command-policy.ts';
 import { extensionPackageNames } from './fixtures/extension-packages.ts';
-import telemetry from '../packages/pi-telemetry/src/roam-profile.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { readProfile } from '../packages/shared/roam/extension/build.mjs';
 
 describe('Roam Work runtime', () => {
-  it('subscribes to every model producer without reading sibling sources at build time', async () => {
+  it('reads capabilities without evaluating the Roam entry or importing feature code', () => {
+    expect(readProfile('roam.ts', `
+      import { registerFeature } from './missing.js';
+      throw new Error('must not run');
+      export const profile = { models: true, external: ['mem0ai'] } satisfies RoamProfile;
+    `)).toEqual({ models: true, external: ['mem0ai'] });
+    expect(() => readProfile('roam.ts', 'export const profile = { approval: compute() };')).toThrow();
+  });
+
+  it('uses the three shared Work entry files and subscribes to every model producer', async () => {
     const producers = [];
+    let telemetry;
     for (const pkg of extensionPackageNames) {
-      if (pkg === 'pi-image-gen' || pkg === 'pi-video-gen') continue;
-      const profile = (await import(`../packages/${pkg}/src/roam-profile.ts`)).default;
-      if (profile.models) producers.push(pkg);
+      const root = resolve(import.meta.dirname, '../packages', pkg);
+      const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+      expect(existsSync(resolve(root, 'src/roam-profile.ts')), pkg).toBe(false);
+      if (!manifest.chord.plugins.includes('dist/roam')) continue;
+      for (const file of ['index', 'feature', 'roam'])
+        expect(existsSync(resolve(root, 'src', file + '.ts')), pkg + '/' + file).toBe(true);
+      const entry = await import(`../packages/${pkg}/src/roam.ts`);
+      expect(entry.registerFeature, pkg).toBeTypeOf('function');
+      const file = resolve(root, 'src/roam.ts');
+      expect(readProfile(file, readFileSync(file, 'utf8')), pkg).toEqual(entry.profile);
+      if (entry.profile.models) producers.push(pkg);
+      if (pkg === 'pi-telemetry') telemetry = entry.profile;
     }
     expect(telemetry.producers).toEqual(producers);
   });

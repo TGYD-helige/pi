@@ -3,13 +3,15 @@ import { mkdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { WorkHost } from '@amaster.ai/pi-shared';
+import type { RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { completeModelRequest } from '@amaster.ai/pi-shared/models';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { ChannelBridge, type ChannelPrompt, formatBridgePrompt } from './bridge-core.js';
 import { registerFeature as register } from './feature.js';
 import { ChannelRegistry } from './registry.js';
 import type { BridgeConfig } from './types.js';
+
+export const profile = { models: true, selectModel: true, background: true } satisfies RoamProfile;
 
 type Message = Parameters<typeof completeModelRequest>[2]['messages'][number];
 

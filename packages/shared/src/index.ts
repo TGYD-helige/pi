@@ -502,6 +502,7 @@ export type {
   FeatureServices,
   FeatureTool,
   FeatureToolResult,
+  RoamProfile,
   WorkHost,
 } from './feature.js';
 export { modelParameters } from './model-parameters.js';
@@ -517,7 +518,6 @@ export {
   type TrustedHosts,
   trustedHostsFromUrls,
 } from './network.js';
-export type { RoamProfile } from './roam-profile.js';
 export {
   type AgentToolError,
   agentToolErrorResult,

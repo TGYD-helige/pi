@@ -1,7 +1,15 @@
 import { join } from 'node:path';
+import type { RoamProfile } from '@amaster.ai/pi-shared';
 import { readBoundedConfig, resolveConfigDir } from '@amaster.ai/pi-shared/settings';
 import { registerFeature as register } from './feature.js';
 import type { ResolvedProviderInfo } from './provider.js';
+
+export const profile = {
+  approval: 'mem0',
+  persist: true,
+  archive: 'mem0-deferred-capture',
+  external: ['mem0ai'],
+} satisfies RoamProfile;
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): Fields {

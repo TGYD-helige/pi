@@ -1,6 +1,8 @@
 import type { RoamProfile } from '@amaster.ai/pi-shared';
 
-export default {
+export { registerFeature } from './feature.js';
+
+export const profile = {
   models: true,
   history: 'text',
   approval: true,

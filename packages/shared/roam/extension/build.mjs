@@ -3,10 +3,46 @@ import { gzipSync } from 'node:zlib';
 import { cp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { basename, join, resolve, relative, sep } from 'node:path';
 import { build } from 'esbuild';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const source = (file) => new URL(file, import.meta.url);
 const read = (file) => readFile(source(file), 'utf8');
+
+// The entry may import Work-only dependencies. Read its literal capabilities without running it.
+export function readProfile(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const invalid = () => {
+    throw Error(`${file}: expected export const profile with literal Work capabilities`);
+  };
+  function value(node) {
+    if (ts.isStringLiteral(node)) return node.text;
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(value);
+    return invalid();
+  }
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+      !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+    )
+      continue;
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(name) || name.text !== 'profile' || !initializer) continue;
+      const object = ts.isSatisfiesExpression(initializer) ? initializer.expression : initializer;
+      if (!ts.isObjectLiteralExpression(object)) return invalid();
+      return Object.fromEntries(
+        object.properties.map((prop) => {
+          if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return invalid();
+          return [prop.name.text, value(prop.initializer)];
+        }),
+      );
+    }
+  }
+  return invalid();
+}
 
 export async function buildRoamExtension(root) {
   const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -16,7 +52,7 @@ export async function buildRoamExtension(root) {
   const dir = join(root, 'dist/roam');
   await mkdir(dir, { recursive: true });
   for (const name of await readdir(dir)) {
-    if (name.endsWith('-policy.ts')) await rm(join(dir, name));
+    if (name.endsWith('-policy.ts') || name === 'roam-profile.ts') await rm(join(dir, name));
   }
   const write = (file, value) =>
     writeFile(
@@ -24,7 +60,8 @@ export async function buildRoamExtension(root) {
       typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n',
     );
   const sdk = resolve(root, 'node_modules/@earendil-works/pi-coding-agent/dist/core');
-  const profile = (await import(pathToFileURL(resolve(root, 'src/roam-profile.ts')).href)).default;
+  const entry = resolve(root, 'src/roam.ts');
+  const profile = readProfile(entry, await readFile(entry, 'utf8'));
   const external = profile.external ?? [];
   await cp(source('../../src/command-policy.ts'), join(dir, 'policies.ts'));
   // The retained browser has its own lifecycle, independent of the Roam worker.
@@ -48,13 +85,11 @@ export async function buildRoamExtension(root) {
     stdin: {
       contents:
         "export {resolveHome} from '@amaster.ai/pi-shared/settings';\n" +
-        (existsSync(resolve(root, 'src/roam.ts'))
-          ? "export {registerFeature} from './src/roam.ts';"
-          : profile.skills
-            ? `import { registerFeature as register } from './src/feature.ts';
-           import { resolve } from 'node:path';
-           export function registerFeature(host) { register(host, resolve(featureDir, '../../skills')); }`
-            : "export { registerFeature } from './src/feature.ts';"),
+        (profile.skills
+          ? `import { registerFeature as register } from './src/roam.ts';
+             import { resolve } from 'node:path';
+             export function registerFeature(host) { register(host, resolve(featureDir, '../../skills')); }`
+          : "export { registerFeature } from './src/roam.ts';"),
       resolveDir: resolve(root),
     },
     write: false,
@@ -134,10 +169,9 @@ const require=makeRequire(featureURL);`,
     cp(source('../../src/agent-error.ts'), join(dir, 'agent-error.ts')),
     cp(source('../../src/feature.ts'), join(dir, 'contracts.ts')),
     rm(join(dir, 'feature.d.ts'), { force: true }),
-    cp(source('../../src/roam-profile.ts'), join(dir, 'roam-profile.ts')),
     write(
       'identity.ts',
-      `import type {RoamProfile} from './roam-profile.ts';
+      `import type {RoamProfile} from './contracts.ts';
 export const id:string = ${JSON.stringify(id)};
 export const profile:RoamProfile = ${JSON.stringify(profile)};
 // The 20 MiB vision budget needs room for Base64, text and JSON metadata.

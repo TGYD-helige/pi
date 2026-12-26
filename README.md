@@ -126,7 +126,25 @@ Each enabled shared extension keeps up to 16 conversation processes. At capacity
 
 ### Extension development
 
-For the shared worker, define tools, commands and lifecycle handlers in `src/feature.ts`. Use `FeatureHost` and `FeatureContext` for shared code. Keep extra Work services in an optional `src/roam.ts` entry typed with `WorkHost`. Declare Work capabilities in `src/roam-profile.ts`. Set `models` to the name of the one tool needing the model catalog or to `true` for lifecycle access. Include model producers in the telemetry profile. A contract test checks coverage. Share command parsing and authorization mappings in [command-policy.ts](packages/shared/src/command-policy.ts) so the policy checks the same arguments that the command executes. Building a plugin uses its own sources and the shared contracts without scanning sibling plugins. The CLI entry binds handlers through `cliFeatureHost`. The build bundles only the feature entry and its dependencies into `dist/roam`. The worker uses Roam's `thingHarness`, `agentTool`, `GenerationTask` and `ToolTask` APIs. In `packages/shared/roam/extension`, `pool.ts` owns process lifetime, `machine.ts` handles transport, `hooks.ts` maps lifecycle events and `session.ts` dispatches them on Work. Listeners run in registration order. Input and system prompt changes flow to later listeners. A policy denial stops dispatch. Keep host-specific startup, flags and CLI-only dependencies outside the common feature.
+Extensions using the shared Work runtime have three entry files under `src/`.
+
+| File | Responsibility |
+| --- | --- |
+| `index.ts` | Register the Pi CLI extension through `cliFeatureHost`. |
+| `feature.ts` | Share tools, commands and lifecycle handlers through `FeatureHost` and `FeatureContext`. |
+| `roam.ts` | Export `profile` and `registerFeature`. Re-export the shared registration unless the plugin needs a `WorkHost` adapter. |
+
+For example, the attachments plugin uses the following Roam entry.
+
+```ts
+import type { RoamProfile } from '@amaster.ai/pi-shared';
+
+export { registerFeature } from './feature.js';
+
+export const profile = { images: true } satisfies RoamProfile;
+```
+
+The build reads the profile statically without running the entry. Use literal booleans, strings and string arrays. Set `models` to the name of the one tool needing the model catalog or to `true` for lifecycle access. Include model producers in the telemetry profile. A contract test checks coverage. Share command parsing and authorization mappings in [command-policy.ts](packages/shared/src/command-policy.ts) so the policy checks the same arguments that the command executes. Building a plugin uses its own sources and the shared contracts without scanning sibling plugins. The build bundles the Roam registration and its dependencies into `dist/roam`. The worker uses Roam's `thingHarness`, `agentTool`, `GenerationTask` and `ToolTask` APIs. In `packages/shared/roam/extension`, `pool.ts` owns process lifetime, `machine.ts` handles transport, `hooks.ts` maps lifecycle events and `session.ts` dispatches them on Work. Listeners run in registration order. Input and system prompt changes flow to later listeners. A policy denial stops dispatch. Keep host-specific startup, flags and CLI-only dependencies outside the common feature.
 
 ### Verify packed plugins
 
