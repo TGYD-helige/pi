@@ -14,18 +14,20 @@ function fake(kind = 'directory') {
 }
 const ctx = {} as Parameters<typeof list>[2];
 test('drafts references using CLI tool names', () => {
-  const edit = reference(file.name, 'edit', 'studio-test');
+  const digest = 'a'.repeat(64);
+  const edit = reference(file.name, 'edit', 'studio-test', digest);
   assert.match(edit, /"\.pi\/images\/浪 01.jpeg"/);
   assert.ok(edit.includes(creation('studio-test')));
   assert.match(edit, /image_generate/);
-  assert.ok(reference('hero_(final).jpg', 'video', '').includes('hero_(final).jpg'));
+  assert.ok(reference('hero_(final).jpg', 'video', '', digest).includes('hero_(final).jpg'));
   assert.ok(edit.includes('outputDir=".pi/images"'));
   assert.match(
-    reference(file.name, 'video', ''),
+    reference(file.name, 'video', '', digest),
     /video_generate.*firstFrame="\.pi\/images\/浪 01.jpeg"/,
   );
+  assert.ok(reference(file.name, 'video', '', digest).includes(`firstFrameSha256="${digest}"`));
   for (const path of ['../x.jpg', 'x.png\n', 'a\\b.png', 'a"b.png', 'a.svg'])
-    assert.throws(() => reference(path, 'quote', ''));
+    assert.throws(() => reference(path, 'quote', '', digest));
 });
 test('refuses a link or changed file before referencing and caps downloads', async () => {
   await assert.rejects(verify(fake('symlink'), '/tmp', file, ctx));

@@ -1,6 +1,7 @@
 import {
   chmodSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -958,6 +959,51 @@ describe('pi-video-gen extension', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain('pi-video-gen.customProviders.proxy.apiKey');
     expect(result.content[0]!.text).not.toContain('pi-video-gen.providers.kling.apiKey');
+  });
+
+  it('rejects changed first frames before saving assets or submitting a paid clip', async () => {
+    const agent = join(home, '.pi', 'agent');
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(
+      join(agent, 'settings.json'),
+      JSON.stringify({
+        'pi-video-gen': { providers: { ark: { apiKey: 'fixture' } } },
+      }),
+    );
+    await startSession(cwd);
+    writeFileSync(join(cwd, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const result = await tools
+        .get('video_generate')!
+        .execute(
+          'stale',
+          { ...VALID_GENERATE_PARAMS, firstFrame: 'frame.png', firstFrameSha256: '0'.repeat(64) },
+          undefined,
+          undefined,
+          fakeCtx(cwd),
+        );
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toMatch(/first frame changed/);
+      const ctx = fakeCtx(cwd);
+      await commands
+        .get('video-gen')!
+        .handler(
+          `generate --visuals sea --action waves --first-frame frame.png --first-frame-sha256 ${'0'.repeat(64)}`,
+          ctx,
+        );
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringMatching(/first frame changed/),
+        'error',
+      );
+      expect(readdirSync(join(cwd, '.video-gen'), { recursive: true })).not.toContainEqual(
+        expect.stringContaining('assets'),
+      );
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('advertises and enforces Kling frame formats for both frames', async () => {

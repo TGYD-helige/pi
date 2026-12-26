@@ -29,8 +29,8 @@ export default defineFacet((host, self) => {
         consistency: opt(str()),
         negative: opt(str()),
         firstFrame: opt(str()),
+        firstFrameSha256: opt(str()),
         lastFrame: opt(str()),
-        referenceImages: opt(arr(str())),
         referenceAssets: opt(
           arr(obj({ modality: oneOf('image', 'video', 'audio'), assetId: str() })),
         ),

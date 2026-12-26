@@ -1,5 +1,6 @@
 // Run against an isolated, signed-in local Pi with a disposable scratch conversation.
 // node tests/roam-smoke.mjs <chat-url> <storage-state> <absolute playwright-core dir> <jpeg>
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFile, writeFile, utimes } from 'node:fs/promises';
@@ -91,6 +92,7 @@ try {
   await f.locator('[data-action=video]').click();
   await composer.filter({ hasText: 'firstFrame=".pi/images/' + stem + '.jpg"' }).waitFor();
   const text = await composer.innerText();
+  assert(text.includes(`firstFrameSha256="${createHash('sha256').update(source).digest('hex')}"`));
   assert(text.includes('firstFrame=".pi/images/' + stem + '.jpg"'));
   assert(text.includes(edit) && text.includes('【参考图 ".pi/images/' + stem + '.jpg"'));
   assert(await composer.evaluate((e) => e === document.activeElement));

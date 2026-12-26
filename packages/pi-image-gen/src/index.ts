@@ -1,11 +1,10 @@
-import { classifyError, extractErrorCause, withAgentToolErrors } from '@amaster.ai/pi-shared';
+import { classifyError, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { StringEnum } from '@earendil-works/pi-ai';
-import {
-  type ExtensionAPI,
-  type ExtensionContext,
-  type ToolDefinition,
-  truncateHead,
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
@@ -24,7 +23,7 @@ import { errorMessageForUser, toLogSummary } from './errors.js';
 import { generateImage } from './generate.js';
 import * as mediaTools from './media-tools.js';
 import type { ImageRegistry } from './pi-model.js';
-import { imageOutput, imageOutputSchema } from './tool-output.js';
+import { imageOutput, imageOutputSchema, imageToolFailure } from './tool-output.js';
 import type {
   ApiStyle,
   GenerateImageParams,
@@ -120,26 +119,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
           console.error(
             `[pi-image-gen] image_generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
           );
-          const errorText = truncateHead(`image_generate failed: ${errorMessageForUser(error)}`, {
-            maxBytes: 2048,
-            maxLines: 100,
-          }).content;
-          const cause = extractErrorCause(error);
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: errorText,
-              },
-            ],
-            details: undefined,
-            structuredContent: {
-              error: errorText,
-              ...(cause && cause !== errorText ? { cause } : {}),
-              ...classifyError(error),
-            },
-            isError: true,
-          };
+          return imageToolFailure(error);
         }
       },
     });

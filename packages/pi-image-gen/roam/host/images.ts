@@ -117,10 +117,17 @@ export function creation(stem: string) {
   return `请调用 image_generate 生成图片，使用 outputDir=".pi/images" 和 filename="${stem}"，保存到 .pi/images/。画面要求：`;
 }
 
-export function reference(name: string, action: 'edit' | 'quote' | 'video', stem: string) {
+export function reference(
+  name: string,
+  action: 'edit' | 'quote' | 'video',
+  stem: string,
+  digest: string,
+) {
   if (!allowed.test(name)) throw invalid();
   const path = JSON.stringify(`.pi/images/${name}`);
-  if (action === 'video')
-    return `请用 video_capabilities 确认模型支持首帧，再用 video_generate 将这张图片用作视频首帧，firstFrame=${path}。生成前请先确认时长和费用。镜头要求：`;
+  if (action === 'video') {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw invalid();
+    return `请用 video_capabilities 确认模型支持首帧，再用 video_generate 将这张图片用作视频首帧，请同时传入 firstFrame=${path} 和 firstFrameSha256="${digest}"，校验失败时请重新选图。生成前请先确认时长和费用。镜头要求：`;
+  }
   return action === 'edit' ? `以 ${path} 为参考图，${creation(stem)}` : `【参考图 ${path}】 `;
 }

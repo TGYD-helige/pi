@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { withAgentToolErrors } from '@amaster.ai/pi-shared';
+import { VideoGenError } from '../src/errors.js';
 import { createVideoRuntime } from '../src/index.js';
 import { RoamQuota } from './coordination.ts';
 
@@ -14,6 +15,12 @@ export async function main(input: Input, stop: AbortSignal) {
     {
       name: input.action,
       execute: async () => {
+        if (input.action === 'video_generate' && 'referenceImages' in input.args) {
+          throw new VideoGenError(
+            'Unsupported referenceImages. No video request was sent. Use firstFrame or supported referenceAssets.',
+            'unsupported video reference parameter',
+          );
+        }
         const ctx = { cwd: process.cwd(), isProjectTrusted: () => false };
         const runtime = createVideoRuntime(undefined, RoamQuota);
         runtime.reloadSettings(ctx);
@@ -34,8 +41,17 @@ export async function main(input: Input, stop: AbortSignal) {
     'pi-video-gen',
   );
   const result = await execute();
+  const recovery =
+    result.isError &&
+    result.structuredContent &&
+    'jobId' in result.structuredContent &&
+    result.structuredContent.jobId
+      ? ' For CLI recovery, use the same working folder, Pi agent home, outputDir, model and provider account as Roam. Roam ignores project settings. Check for CLI project overrides before recovery. Do not resubmit.'
+      : '';
   // Keep the recovery fields even on failure. The worker marks the call as failed.
   console.log(
-    JSON.stringify({ data: { ...result.structuredContent, message: result.content[0]!.text } }),
+    JSON.stringify({
+      data: { ...result.structuredContent, message: result.content[0]!.text + recovery },
+    }),
   );
 }

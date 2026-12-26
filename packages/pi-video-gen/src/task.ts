@@ -354,6 +354,8 @@ export async function downloadFile(opts: {
   return { path: opts.destPath, bytes };
 }
 
+export type SubmissionLimiter = Pick<RateLimiter, 'acquire'>;
+
 /**
  * Process-local sliding-window rate limiter (per provider). Daily caps are
  * tracked for the process lifetime only — good enough to protect a single

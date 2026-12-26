@@ -47,7 +47,7 @@ import {
   referenceAssetPreflightError,
   requestFingerprint,
 } from './request.js';
-import { CancelledError, type RateLimiter } from './task.js';
+import { CancelledError, type SubmissionLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { parseTimelineSpec, type TimelineSpec } from './timeline.js';
 import { assertNarrationOptIn, runTimeline } from './timeline-render.js';
@@ -407,7 +407,7 @@ export async function runRender(opts: {
   resolved?: ResolvedModel | undefined;
   adapter?: VideoProviderAdapter | undefined;
   activeJobs: ActiveJobs;
-  rateLimiter: RateLimiter;
+  rateLimiter: SubmissionLimiter;
   ffmpegPath: string;
   trusted?: boolean;
   signal?: AbortSignal | undefined;

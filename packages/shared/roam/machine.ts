@@ -32,7 +32,12 @@ export function machineRunner(host: FacetHost) {
         const call = calls.get(id);
         if (!call) throw Error('Expired media request');
         calls.delete(id);
-        return call(processes.value);
+        // Chord can reject the caller before cancellation finishes on the machine.
+        try {
+          return await call(processes.value);
+        } finally {
+          active--;
+        }
       },
     };
   });
@@ -57,8 +62,7 @@ export function machineRunner(host: FacetHost) {
       if (result.error) throw Error(result.error);
       return result.data;
     } finally {
-      active--;
-      calls.delete(id);
+      if (calls.delete(id)) active--;
     }
   };
 }

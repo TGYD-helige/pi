@@ -274,7 +274,7 @@ function WorkspaceFrame({
             if (digest !== item.digest) throw Error('Image changed');
           }
           const stem = 'studio-' + crypto.randomUUID();
-          const text = action === 'new' ? creation(stem) : reference(item.name, action, stem);
+          const text = action === 'new' ? creation(stem) : reference(item.name, action, stem, item.digest);
           signal.throwIfAborted();
           const draft = draftKey && drafts.get(draftKey);
           if (draftKey && !draft) throw Error('Missing composer');

@@ -1,4 +1,14 @@
-import { agentTool, arr, bool, defineFacet, int, obj, opt, str } from '@earendil-works/pi-roam/v1';
+import {
+  agentTool,
+  arr,
+  bool,
+  defineFacet,
+  int,
+  obj,
+  opt,
+  str,
+  union,
+} from '@earendil-works/pi-roam/v1';
 import {
   answered,
   defineTool,
@@ -25,17 +35,29 @@ export default defineFacet((host, self) => {
         quality: opt(str()),
         n: opt(int({ min: 1 })),
       }),
-      structuredOutputSchema: obj({
-        model: str(),
-        provider: str(),
-        totalImages: int(),
-        truncated: bool(),
-        images: arr(
-          obj({ path: str(), mimeType: str(), markdown: str(), revisedPrompt: opt(str()) }),
-        ),
-      }),
+      structuredOutputSchema: union([
+        obj({
+          model: str(),
+          provider: str(),
+          totalImages: int(),
+          truncated: bool(),
+          images: arr(
+            obj({ path: str(), mimeType: str(), markdown: str(), revisedPrompt: opt(str()) }),
+          ),
+        }),
+        obj({
+          error: obj({ code: str(), message: str() }, { open: true }),
+          errorCategory: str(),
+          httpStatus: opt(int()),
+          message: str(),
+        }),
+      ]),
       replay: 'unsafe',
-      execute: async (args, api, ctx) => answered(await run(api.env, args, ctx, 300000)),
+      execute: async (args, api, ctx) => {
+        const value = await run(api.env, args, ctx, 300000);
+        const reply = answered(value);
+        return value.error ? { ...reply, isError: true as const } : reply;
+      },
     }),
   ]);
   switchesTools(self, Tools, {

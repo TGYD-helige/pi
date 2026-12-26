@@ -5,7 +5,7 @@ import {
   VideoGenError,
 } from '../errors.js';
 import { checkBeforeSubmit, isTaskId, requestFingerprint } from '../request.js';
-import { pollTask, type RateLimiter } from '../task.js';
+import { pollTask, type SubmissionLimiter } from '../task.js';
 import type {
   GenerateVideoParams,
   RemoteTaskHandle,
@@ -16,7 +16,7 @@ import type {
 
 // Queueing consumes the same deadline as preparation and the paid request.
 // Do not checkpoint an ambiguous submission until a slot has been acquired.
-export async function acquireSubmission(limiter: RateLimiter, signal?: AbortSignal) {
+export async function acquireSubmission(limiter: SubmissionLimiter, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(300_000);
   const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {

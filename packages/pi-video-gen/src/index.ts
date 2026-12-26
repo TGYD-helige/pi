@@ -76,7 +76,7 @@ import {
   referenceAssetPreflightError,
   supportsReferenceAssets,
 } from './request.js';
-import { CancelledError, RateLimiter } from './task.js';
+import { CancelledError, RateLimiter, type SubmissionLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import { videoCapabilitiesOutputSchema, videoJobOutputSchema } from './tool-output.js';
@@ -173,7 +173,7 @@ function boundDetails(details: Record<string, unknown>): Record<string, unknown>
  */
 function parseGenerateFlags(text: string): { flags: Record<string, string> } | { error: string } {
   const flags: Record<string, string> = {};
-  const re = /--([a-z][a-z-]*)\s+("((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(\S+))/g;
+  const re = /--([a-z][a-z0-9-]*)\s+("((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(\S+))/g;
   let covered = 0;
   for (let m = re.exec(text); m !== null; m = re.exec(text)) {
     const gap = text.slice(covered, m.index).trim();
@@ -275,6 +275,13 @@ function buildGenerateParams(caps: VideoModelCapabilities | null, formats: strin
         description: `Path to a regular ${formats} first-frame image inside the session cwd. The path may be absolute or relative; symlinks and paths outside cwd are rejected.`,
       }),
     ),
+    firstFrameSha256: Type.Optional(
+      Type.String({
+        pattern: '^[0-9a-fA-F]{64}$',
+        description:
+          'SHA-256 of the selected firstFrame. Pass the digest from Image Studio unchanged. A mismatch stops generation before submission.',
+      }),
+    ),
     ...(caps?.supportsFirstLastFrame
       ? {
           lastFrame: Type.Optional(
@@ -334,7 +341,7 @@ function buildGenerateParams(caps: VideoModelCapabilities | null, formats: strin
 }
 
 function missingJobMessage(jobId: string): string {
-  return `No resumable job found with id "${jobId}". The manifest is missing or has no task handle; start a fresh generation instead.`;
+  return `No resumable job found with id "${jobId}". The manifest is missing or has no task handle. Verify the original working folder, outputDir, model and provider account before retrying. Do not resubmit a potentially paid task.`;
 }
 
 function adoptionHint(jobId: string): string {
@@ -346,6 +353,7 @@ type GenerateToolParams = FilmPrompt & {
   /** Required for a fresh generation; unused on resume (jobId). */
   prompt?: ShotPrompt | undefined;
   firstFrame?: string | undefined;
+  firstFrameSha256?: string | undefined;
   lastFrame?: string | undefined;
   referenceImages?: string[] | undefined;
   referenceAssets?: ReferenceAsset[] | undefined;
@@ -358,7 +366,7 @@ type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'>;
 
 export function createVideoRuntime(
   recordJob?: (job: Record<string, unknown>) => void,
-  Limiter: typeof RateLimiter = RateLimiter,
+  Limiter: new (minute?: number, day?: number) => SubmissionLimiter = RateLimiter,
 ) {
   const activeJobs = new ActiveJobs(resolveHome());
   let settings: VideoGenSettings = {};
@@ -374,6 +382,9 @@ export function createVideoRuntime(
 
   const sha256hex = (content: Buffer): string => createHash('sha256').update(content).digest('hex');
 
+  const changedFrame = new Error(
+    'The selected first frame changed. No video request was sent. Refresh Image Studio and select the frame again.',
+  );
   /**
    * Freeze a frame into the job directory with an exclusive-create copy and
    * record its content hash — a paid task must be provably tied to the exact
@@ -386,13 +397,17 @@ export function createVideoRuntime(
     cwd: string,
     formats: readonly FrameFormat[],
     signal?: AbortSignal,
+    expected?: string,
   ): Promise<{ rel: string; hash: string }> => {
     const bytes = await readApprovedFrame(sourcePath, cwd, formats, signal);
+    if (expected && sha256hex(bytes) !== expected) throw changedFrame;
     const ext = extname(sourcePath) || '.png';
     const rel = join('assets', `${label}${ext}`);
     const dest = join(jobDir, rel);
     mkdirSync(join(jobDir, 'assets'), { recursive: true });
-    return { rel, hash: sha256hex(await writeFrameSnapshot(dest, bytes, signal)) };
+    const hash = sha256hex(await writeFrameSnapshot(dest, bytes, signal));
+    if (expected && hash !== expected) throw changedFrame;
+    return { rel, hash };
   };
 
   /** Shared single-clip flow for the tool's execute() and `/video-gen generate`. */
@@ -423,6 +438,12 @@ export function createVideoRuntime(
     // Trim-normalized once — validation, capability checks and the submit
     // mapping must all agree on whether a frame is present.
     const firstFrame = toolParams.firstFrame?.trim();
+    const expectedHash = toolParams.firstFrameSha256;
+    if (expectedHash !== undefined && (!firstFrame || !/^[0-9a-f]{64}$/i.test(expectedHash))) {
+      return errResult(
+        'No video request was sent. Provide firstFrame and its 64-character SHA-256 digest from Image Studio.',
+      );
+    }
     const lastFrame = toolParams.lastFrame?.trim();
     let referenceAssets: ReferenceAsset[] = [];
     try {
@@ -634,14 +655,26 @@ export function createVideoRuntime(
       // Freeze every frame input into the job BEFORE the paid submit — the
       // task must be tied to exact image BYTES, not a mutable path.
       const frameHashes: Record<string, string> = {};
-      const freeze = async (path: string, label: string) => {
-        const snap = await snapshotFrame(jobDir, path, label, ctx.cwd, imageFormats, signal);
+      const freeze = async (path: string, label: string, expected?: string) => {
+        const snap = await snapshotFrame(
+          jobDir,
+          path,
+          label,
+          ctx.cwd,
+          imageFormats,
+          signal,
+          expected,
+        );
         frameHashes[snap.rel] = snap.hash;
         return join(jobDir, snap.rel);
       };
       try {
         if (params.firstFramePath)
-          params.firstFramePath = await freeze(params.firstFramePath, 'first_frame');
+          params.firstFramePath = await freeze(
+            params.firstFramePath,
+            'first_frame',
+            expectedHash?.toLowerCase(),
+          );
         if (params.lastFramePath)
           params.lastFramePath = await freeze(params.lastFramePath, 'last_frame');
         if (params.referenceImagePaths?.length) {
@@ -651,8 +684,9 @@ export function createVideoRuntime(
           }
           params.referenceImagePaths = frozenRefs;
         }
-      } catch {
+      } catch (error) {
         if (signal?.aborted) throw new CancelledError();
+        if (error === changedFrame) return errResult(changedFrame.message);
         return errResult(
           `No video request was sent. A reference frame is unreadable or unsupported. Use a ${imageFormats.join('/')} image inside the session cwd.`,
         );
@@ -1061,11 +1095,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       promptGuidelines: [
         "Before composing prompts for video_generate or video_render, read the video-gen skill, then call video_capabilities to learn the active model's duration range, aspect ratios, audio support, and first/last-frame support — do not assume.",
         'Fill the structured prompt fields; never a pre-joined string. visuals + action are always required; style + scene are required when no firstFrame anchors the clip; use effects for transformations or lighting shifts a static frame cannot carry.',
-        'Video generation is paid and slow. State the expected clip count and duration to the user and use existing explicit approval for this unchanged request or get confirmation before the first paid call.',
+        mediaTools.paidApproval,
+        'For video_generate with an Image Studio draft, pass both firstFrame and firstFrameSha256 exactly as supplied. On a mismatch request a fresh selection, never drop the digest.',
         'For Veo 3.1, Veo 3.1 Fast, and Veo 3.1 Lite, use a duration of exactly 4, 6, or 8 seconds.',
         'Only pass lastFrame when the user needs first+last-frame interpolation and the active model supports it.',
         'For Seedance references containing recognizable real people, use a preset-avatar or authorized-person Asset ID from the current account/project. Pass it through referenceAssets and refer to it in the prompt as Image 1, Video 1, or Audio 1 — never as the Asset ID.',
-        'Treat user approval as scoped to the exact asset list, provider/account context, model, clip count, and duration; ask again when any of those change.',
         'If a call is interrupted, resume with the returned jobId instead of submitting a new task (avoids double billing); prompt is not needed on resume.',
         'If video_generate reports an ambiguous submission, do not resubmit. Ask the user to verify the task in the provider console and use the recovery command with the confirmed task ID.',
       ],
@@ -1177,7 +1211,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const parsed = parseGenerateFlags((args ?? '').trim().slice('generate'.length));
         if ('error' in parsed || Object.keys(parsed.flags).length === 0) {
           ctx.ui.notify(
-            `${'error' in parsed ? `${parsed.error} ` : ''}Usage: /video-gen generate --visuals "..." --action "..." [--style "..."] [--scene "..."] [--effects "..."] [--audio "..."] [--consistency "..."] [--negative "..."] [--first-frame <path>] [--last-frame <path>] [--asset-images <id,id>] [--asset-videos <id,id>] [--asset-audios <id,id>] [--duration <sec>] [--ratio <ratio>]`,
+            `${'error' in parsed ? `${parsed.error} ` : ''}Usage: /video-gen generate --visuals "..." --action "..." [--style "..."] [--scene "..."] [--effects "..."] [--audio "..."] [--consistency "..."] [--negative "..."] [--first-frame <path> --first-frame-sha256 <digest>] [--last-frame <path>] [--asset-images <id,id>] [--asset-videos <id,id>] [--asset-audios <id,id>] [--duration <sec>] [--ratio <ratio>]`,
             'error',
           );
           return;
@@ -1193,6 +1227,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           'consistency',
           'negative',
           'first-frame',
+          'first-frame-sha256',
           'last-frame',
           'asset-images',
           'asset-videos',
@@ -1242,6 +1277,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
               audio: f.audio,
             },
             firstFrame: f['first-frame'],
+            firstFrameSha256: f['first-frame-sha256'],
             lastFrame: f['last-frame'],
             referenceAssets,
             durationSec,

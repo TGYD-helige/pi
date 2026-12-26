@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
   mkdtemp,
@@ -11,7 +12,6 @@ import {
   writeFile,
   mkdir,
   rm,
-  readdir,
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,27 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { bootstrap, program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
 import { program as video } from '../packages/pi-video-gen/roam/dist/program.ts';
+
+test('a renderer with unconfirmed cleanup keeps its job locked after GC', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-video-gen-lock-'));
+  try {
+    const entry = new URL('../packages/pi-video-gen/dist/jobs/store.js', import.meta.url);
+    execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { ActiveJobs } from ${JSON.stringify(entry.href)};
+      const jobs = new ActiveJobs(process.cwd());
+      function abandon() { jobs.acquire(process.cwd()); }
+      abandon();
+      for (let i = 0; i < 5; i++) {
+        global.gc();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.throws(() => jobs.acquire(process.cwd()), /already running/);
+    `], { cwd: dir, timeout: 10000 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('Roam session programs preserve the image as the first video frame', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-media-roam-'));
@@ -43,6 +64,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     'frag_keyframe+empty_moov',
     'pipe:1',
   ]);
+  let imageRequests = 0;
   let hold, submitted;
   let submissions = 0;
   let failDownload = true;
@@ -64,8 +86,13 @@ test('Roam session programs preserve the image as the first video frame', async 
     }
     if (req.url === '/v1/images')
       return json({ data: [{ b64_json: 'data:image/jpeg;base64,' + photo.toString('base64') }] });
-    if (req.url === '/v1/images/generations')
+    if (req.url.startsWith('/v1/')) imageRequests++;
+    if (req.url === '/v1/images/generations') {
+      let body = '';
+      for await (const part of req) body += part;
+      if (JSON.parse(body).prompt === 'limited') return res.writeHead(429).end('Slow down');
       return json({ data: [{ b64_json: photo.toString('base64') }] });
+    }
     if (req.url === '/api/v3/contents/generations/tasks') {
       submissions++;
       let body = '';
@@ -121,20 +148,39 @@ test('Roam session programs preserve the image as the first video frame', async 
     assert.equal((await done)[0], 0);
     return JSON.parse(output);
   }
-  assert.match(
-    (await run(image, { prompt: 'test', outputDir: '../outside' })).error,
-    /image_generate_failed/,
-  );
+  const limited = await run(image, { prompt: 'limited' });
+  assert.equal(limited.data?.error.code, 'http_error');
+  assert.equal(limited.data.errorCategory, 'http_error');
+  assert.equal(limited.data.httpStatus, 429);
+  assert.equal(limited.data.error.cause.message, 'Slow down');
+  assert.match(limited.data.message, /^\[http_error\].*429/);
+  const outside = await run(image, { prompt: 'test', outputDir: '../outside' });
+  assert.equal(outside.data.error.code, 'image_generate_failed');
   const invalidQuality = await run(image, { prompt: 'sea', quality: 'bogus' });
-  assert.match(invalidQuality.error, /Unsupported quality/);
+  assert.match(invalidQuality.data.error.message, /Unsupported quality/);
   const result = await run(image, { prompt: 'sea', filename: 'hero (final)' });
   assert.equal(result.error, undefined);
   assert.equal(result.data.images[0].path, join(await realpath(cwd), 'art', 'hero_(final).jpg'));
   assert.equal(result.data.totalImages, 1);
   assert.deepEqual(await readFile(result.data.images[0].path), photo);
+  const selected = createHash('sha256').update(photo).digest('hex');
+  const draft = { firstFrame: 'art/hero_(final).jpg', firstFrameSha256: selected, prompt: { visuals: 'sea', action: 'waves roll' } };
+  // A stale client can still send the former Roam-only field. Never silently submit
+  // a text-only job to a provider that ignores general image references.
+  const unsupported = await run(video, {
+    action: 'video_generate',
+    args: { style: 'cinematic', prompt: { ...draft.prompt, scene: 'beach' }, referenceImages: [draft.firstFrame] },
+  });
+  assert.equal(submissions, 0);
+  assert.match(unsupported.data.error.message, /referenceImages/);
+  await writeFile(result.data.images[0].path, Buffer.concat([photo, Buffer.from('changed')]));
+  const stale = await run(video, { action: 'video_generate', args: draft });
+  assert.match(stale.data.message, /first frame changed/i);
+  assert.equal(submissions, 0);
+  await writeFile(result.data.images[0].path, photo);
   const failed = await run(video, {
     action: 'video_generate',
-    args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves roll' } },
+    args: draft,
   });
   assert.equal(failed.data?.state, 'polling_stopped');
   assert.equal(failed.data.taskId, 'test-job');
@@ -146,7 +192,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.equal(submissions, 1);
   assert.equal(firstFrame?.split(',')[1] === photo.toString('base64'), true);
   const jobs = join(cwd, '.video-gen', 'single');
-  const [id] = await readdir(jobs);
+  const id = failed.data.jobId;
   assert.equal(clip.data.jobId, id);
   const blocked = await run(video, {
     action: 'video_generate',
@@ -166,8 +212,19 @@ test('Roam session programs preserve the image as the first video frame', async 
   await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
   for (const option of [{ n: 4 }, { quality: 'high' }]) {
     const rejected = await run(image, { prompt: 'sea', ...option });
-    assert.match(rejected.error, /does not support .*No request was sent/);
+    assert.match(rejected.data.error.message, /does not support .*No request was sent/);
   }
+  const beforeInvalid = imageRequests;
+  settings['pi-image-gen'] = {
+    defaultModel: 'nano-banana-3',
+    providers: { gemini: { apiKey: 'test', baseUrl: base + '/v1' } },
+  };
+  await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
+  for (const key of ['aspectRatio', 'imageSize']) {
+    const invalid = await run(image, { prompt: 'sea', [key]: 'bogus' });
+    assert.match(invalid.data.error.message, new RegExp('Unsupported ' + key));
+  }
+  assert.equal(imageRequests, beforeInvalid);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
   await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
   const dir = join(cwd, '.video-gen', 'parallel');
@@ -215,6 +272,19 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.equal((await first).data.state, 'done');
   const release = join(agent, 'install', 'releases', 'test');
   await mkdir(release, { recursive: true });
+  await writeFile(join(agent, 'install', 'current-version'), 'removed');
+  const gateway = { api: 'openai', apiKey: 'test', baseUrl: base + '/v1' };
+  for (const config of [
+    { defaultModel: 'my-sd/sd-3-large', customProviders: { 'my-sd': gateway } },
+    { defaultModel: 'openai/gpt-image-2', providers: { openai: gateway } },
+    { defaultModel: 'alias/art', customProviders: { other: { ...gateway, models: [{ id: 'art', alias: 'alias/art' }] } } },
+  ]) {
+    await writeFile(join(agent, 'settings.json'), JSON.stringify({ ...settings, 'pi-image-gen': config }));
+    const direct = await run(image, { prompt: 'sea' });
+    assert.equal(direct.error, undefined);
+    assert.equal(direct.data.totalImages, 1);
+  }
+  await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
   await writeFile(join(agent, 'install', 'current-version'), 'test');
   await symlink(
     fileURLToPath(new URL('../packages/pi-image-gen/node_modules', import.meta.url)),

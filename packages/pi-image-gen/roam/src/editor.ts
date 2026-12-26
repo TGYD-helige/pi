@@ -4,6 +4,7 @@ type Reference = ImageInfo & { digest: string };
 type CanvasNode = {
   name: string;
   pic: string;
+  pixels: number;
   item: Reference;
   parent: number | null;
   a: number;
@@ -72,18 +73,18 @@ function notice(text: string) {
   timer = setTimeout(() => ($('notice').hidden = true), 4500);
 }
 function request(action: 'list'): Promise<Listing>;
-function request(action: 'load', args: { item: ImageInfo }): Promise<Blob>;
+function request(action: 'load', args: { item: ImageInfo }, timeoutMs: number): Promise<Blob>;
 function request(action: 'import', args: { file: File }): Promise<string>;
 function request(action: 'new'): Promise<Draft>;
 function request(action: ReferenceAction, args: { item: Reference }): Promise<Draft>;
-function request(action: string, args: object = {}): Promise<unknown> {
+function request(action: string, args: object = {}, timeoutMs = 31000): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
     const timeout = setTimeout(() => {
       port1.postMessage('cancel');
       port1.close();
       reject(Error('请求超时，请刷新检查结果'));
-    }, 31000);
+    }, timeoutMs);
     port1.onmessage = ({ data }) => {
       clearTimeout(timeout);
       port1.close();
@@ -121,11 +122,87 @@ function valid(pos: unknown): pos is Position {
     pos.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)
   );
 }
-async function refresh(preferred?: string, listing?: Listing) {
-  const { items, partial } = listing || (await request('list'));
-  const old = remembered(),
-    next: CanvasNode[] = [];
+const sameFile = (a: ImageInfo, b: ImageInfo) =>
+  a.name === b.name && a.modified === b.modified && a.size === b.size;
+let failed: ImageInfo[] = [];
+async function preview(info: ImageInfo, remaining: number, deadline: number) {
+  const file = await request('load', { item: info }, deadline - performance.now());
+  const pic = URL.createObjectURL(file);
+  const img = new Image();
+  let timer: number | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      timer = setTimeout(reject, deadline - performance.now());
+      img.onload = () => {
+        const pixels = img.naturalWidth * img.naturalHeight;
+        if (!pixels || pixels > Math.min(16 * 1024 ** 2, remaining)) reject(Error('图片像素过多'));
+        else img.decode().then(resolve, reject);
+      };
+      img.onerror = reject;
+      img.src = pic;
+    });
+    const pixels = img.naturalWidth * img.naturalHeight;
+    const item = { ...info, digest: await digest(file) };
+    return { item, pic, pixels };
+  } catch (error) {
+    URL.revokeObjectURL(pic);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    img.removeAttribute('src');
+  }
+}
+async function refresh(preferred?: string, watch = false) {
+  const deadline = performance.now() + 31000;
+  const initial = nodes[sel];
+  const { items, partial } = await request('list');
+  const reuse = watch || !!preferred;
+  const cached = (info: ImageInfo) => nodes.find((n) => !n.stale && sameFile(n.item, info));
+  const ignored = (info: ImageInfo) => failed.some((item) => sameFile(item, info));
+  if (watch) {
+    // Batch writes arrive individually. Follow new files without redrawing unchanged listings.
+    const stems = [...pending.keys()];
+    preferred = items
+      .filter(
+        (info) =>
+          !cached(info) && !ignored(info) && stems.some((stem) => info.name.startsWith(stem)),
+      )
+      .at(-1)?.name;
+    if (!preferred) return;
+  }
+  type Preview = Awaited<ReturnType<typeof preview>>;
+  const loaded = new Map<string, Preview>();
+  const skippedFiles: ImageInfo[] = [];
   let skipped = partial;
+  let remaining = 64 * 1024 ** 2;
+  // The host returns the most recent files last. Preserve original order for the layout.
+  for (const info of [...items].reverse()) {
+    const existing = cached(info);
+    const expired = performance.now() >= deadline;
+    try {
+      if (remaining === 0 || (reuse && ignored(info))) {
+        skippedFiles.push(info);
+        skipped = true;
+        continue;
+      }
+      let image: Preview | undefined = reuse || expired ? existing : undefined;
+      if (!image && !expired) image = await preview(info, remaining, deadline);
+      if (!image || image.pixels > remaining) {
+        skipped = true;
+        continue;
+      }
+      remaining -= image.pixels;
+      loaded.set(info.name, image);
+    } catch {
+      skipped = true;
+      skippedFiles.push(info);
+    }
+  }
+  failed = skippedFiles;
+  if (nodes[sel] !== initial || (preferred && !loaded.has(preferred))) preferred = nodes[sel]?.name;
+  // Loading can span several drags and edits. Apply the latest layout in one synchronous pass.
+  const old = remembered();
+  const next: CanvasNode[] = [];
   if (valid(old.brief)) [brief.a, brief.b] = old.brief;
   if (typeof old.copy === 'string') copy = old.copy.slice(0, 1000);
   // A reference may have been touched after its children. Place parents first.
@@ -144,36 +221,10 @@ async function refresh(preferred?: string, listing?: Listing) {
     ordered.push(item);
   }
   items.forEach(visit);
-  for (const info of ordered) {
-    const { name } = info;
-    const cached =
-      listing &&
-      nodes.find(
-        (n) =>
-          n.name === name &&
-          n.item.modified === info.modified &&
-          n.item.size === info.size &&
-          !n.stale,
-      );
-    let pic: string | undefined;
-    let item: Reference;
-    if (cached) {
-      pic = cached.pic;
-      item = cached.item;
-    } else {
-      try {
-        const file = await request('load', { item: info });
-        item = { ...info, digest: await digest(file) };
-        pic = URL.createObjectURL(file);
-        const img = new Image();
-        img.src = pic;
-        await img.decode();
-      } catch {
-        if (pic) URL.revokeObjectURL(pic);
-        skipped = true;
-        continue;
-      }
-    }
+  for (const { name } of ordered) {
+    const image = loaded.get(name);
+    if (!image) continue;
+    const { item, pic, pixels } = image;
     const source = sourceOf(name);
     const idx = source
       ? next.findIndex((n) => n.name === source[1] && n.item.digest === source[2])
@@ -191,7 +242,7 @@ async function refresh(preferred?: string, listing?: Listing) {
           b = 0;
         }
       }
-    next.push({ name, pic, item, parent, a, b });
+    next.push({ name, pic, pixels, item, parent, a, b });
   }
   for (const node of nodes)
     if (!next.some((n) => n.pic === node.pic)) URL.revokeObjectURL(node.pic);
@@ -211,7 +262,7 @@ async function refresh(preferred?: string, listing?: Listing) {
   draw();
   fitCanvas();
   if (preferred) saveSelection();
-  if (skipped) notice('部分文件未显示，请检查文件名、大小、数量或读取权限');
+  if (skipped) notice('部分文件未显示，请检查文件名、大小、像素、数量或读取权限');
 }
 const label = (i: number) => String(i + 1).padStart(2, '0'),
   esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -451,12 +502,11 @@ function sync() {
   document.body.classList.toggle('side', side);
   $('frame').hidden = !selected && !side;
   mini();
-  if (!nodes.length) {
+  if (!side || !nodes.length) {
     $('choices').replaceChildren();
     $('hero').style.backgroundImage = '';
     return;
   }
-  if (!side) return;
   const n = nodes[sel];
   $('hero').style.backgroundImage = `url(${n.pic})`;
   $('caption').textContent = `V${label(sel)} · ${title(n)}`;
@@ -575,18 +625,7 @@ function follow(stem: string) {
       (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
     )
       return;
-    await run(async () => {
-      const listing = await request('list');
-      const found = listing.items.filter((item) =>
-        [...pending.keys()].some((stem) => item.name.startsWith(stem)),
-      );
-      if (!found.length) return;
-      await refresh(found.at(-1)!.name, listing);
-      for (const item of found)
-        if (nodes.some((n) => n.name === item.name)) {
-          for (const stem of pending.keys()) if (item.name.startsWith(stem)) pending.delete(stem);
-        }
-    });
+    await run(() => refresh(undefined, true));
   }, 8000);
 }
 $('new').onclick = () => run(() => draft('new'));
@@ -608,6 +647,9 @@ $('theme').onclick = () => {
 $('refresh').onclick = () => run(() => refresh());
 $('toggle').onclick = $('expand').onclick = switchMode;
 $('close').onclick = () => modal.close();
+modal.onclose = () => {
+  if (!modal.open) $('stage').replaceChildren();
+};
 $('out').onclick = () => zoom(0.85);
 $('in').onclick = () => zoom(1.18);
 $('fit').onclick = $('pct').onclick = $('canvas').onclick = fitCanvas;

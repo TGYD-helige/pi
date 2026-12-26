@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { VideoGenError } from '../src/errors.js';
-import { RateLimiter } from '../src/task.js';
 
 function open(name: string) {
   const root = join(resolveHome(), 'pi-video-gen', 'roam');
@@ -14,14 +13,12 @@ function open(name: string) {
   return new DatabaseSync(join(root, name));
 }
 
-export class RoamQuota extends RateLimiter {
+export class RoamQuota {
   constructor(
     private readonly minute?: number,
     private readonly day?: number,
-  ) {
-    super();
-  }
-  override async acquire(signal?: AbortSignal) {
+  ) {}
+  async acquire(signal?: AbortSignal) {
     if (!this.minute && !this.day) return;
     const db = open('requests.sqlite');
     try {
