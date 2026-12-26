@@ -13,6 +13,7 @@ export function sessionStore(
 ) {
   type Saved = { type: 'custom'; id: string; customType: string; data: unknown };
   const entries: Saved[] = [];
+  const partitions = new Map<string, string>();
   let db: DatabaseSync | undefined;
   const scope = createHash('sha256')
     .update(JSON.stringify([id, sessionId, cwd]))
@@ -37,6 +38,21 @@ export function sessionStore(
     entries,
     restore,
     close: () => db?.close(),
+    selectSnapshot(kind: string, partition: string) {
+      if (!db) return;
+      // Only read the active partition. Legacy snapshots remain available until
+      // superseded, and the feature checks their original scope before replay.
+      const key = `${scope}:${partition}`;
+      const row = db
+        .prepare(
+          'SELECT body FROM snapshots WHERE scope IN (?,?) AND kind=? AND length(cast(body as blob))<=8388608 ORDER BY scope DESC LIMIT 1',
+        )
+        .get(key, scope, kind);
+      const index = entries.findIndex((e) => e.customType === kind);
+      if (index >= 0) entries.splice(index, 1);
+      if (row) entries.push(JSON.parse(String(row.body)));
+      partitions.set(kind, key);
+    },
     appendEntry(customType: string, data: unknown) {
       const entry: Saved = { type: 'custom', id: randomUUID(), customType, data };
       if (db) {
@@ -56,7 +72,7 @@ export function sessionStore(
         if (Buffer.byteLength(body) > 8388608)
           throw Error('Session snapshot exceeds the storage limit');
         db.prepare('INSERT OR REPLACE INTO snapshots(scope,kind,body) VALUES(?,?,?)').run(
-          scope,
+          partitions.get(customType) ?? scope,
           customType,
           body,
         );

@@ -339,20 +339,8 @@ export function createPool(
     sessions.set(key, session);
     session.ready = session.feature
       .start(lifetime)
-      .then(async ({ skills, disposable, notices }) => {
+      .then(async ({ skills, disposable }) => {
         if (sessions.get(key) !== session || !enabled()) return;
-        if (notices?.includes('wecom-sign-in'))
-          console.error(
-            `[${id}] Sign-in required. Run wecom-cli auth init --noninteractive on the Work machine.`,
-          );
-        if (notices?.includes('cli-init'))
-          console.error(
-            `[${id}] CLI initialization failed. Check the configuration and file permissions on the Work machine.`,
-          );
-        if (notices?.includes('warning'))
-          console.error(
-            `[${id}] Startup warning. Check extension settings and dependencies on the Work machine.`,
-          );
         session.skills = skills;
         // Keep a snapshot only when its files outlive the machine process.
         if (!session.tools.length && disposable) {

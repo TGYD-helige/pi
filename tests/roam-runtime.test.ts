@@ -11,7 +11,9 @@ import * as mem0 from '../packages/pi-memory-mem0/src/command-policy.ts';
 import * as cron from '../packages/pi-task-scheduler/src/command-policy.ts';
 import * as issues from '../packages/pi-teamwork/src/command-policy.ts';
 import { extensionPackageNames } from './fixtures/extension-packages.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { sessionStore } from '../packages/shared/roam/extension/persistence.ts';
 import { resolve } from 'node:path';
 import { readProfile } from '../packages/shared/roam/extension/build.mjs';
 
@@ -133,6 +135,36 @@ describe('Roam Work runtime', () => {
     expect(commandOperation('pi_memory__tools__memory', 'read user extra')?.input.target).toBe(
       'memory',
     );
+  });
+});
+
+describe('Work snapshots', () => {
+  it('keeps legacy captures readable and prefers a newer partition even when it is empty', async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'pi-mem0-snapshots-'));
+    const open = () => sessionStore(dir, 'fixture', 'conversation', dir, true);
+    let store = open();
+    try {
+      await store.restore();
+      store.appendEntry('pending', { scopeKey: 'A', turns: ['legacy'] });
+      store.close();
+      store = open();
+      await store.restore();
+      store.selectSnapshot('pending', 'B');
+      store.appendEntry('pending', { scopeKey: 'B', turns: ['new'] });
+      store.selectSnapshot('pending', 'A');
+      expect(store.entries.map((entry) => entry.data)).toEqual([{ scopeKey: 'A', turns: ['legacy'] }]);
+      store.appendEntry('pending', { scopeKey: 'A', turns: [] });
+      store.close();
+      store = open();
+      await store.restore();
+      store.selectSnapshot('pending', 'A');
+      expect(store.entries.map((entry) => entry.data)).toEqual([{ scopeKey: 'A', turns: [] }]);
+      store.selectSnapshot('pending', 'B');
+      expect(store.entries.map((entry) => entry.data)).toEqual([{ scopeKey: 'B', turns: ['new'] }]);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

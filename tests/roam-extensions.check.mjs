@@ -695,6 +695,29 @@ esac
         assert(path && existsSync(path), 'Missing skill file on a later turn: ' + name);
         assert(readFileSync(path, 'utf8').includes('description:'), name);
       }
+      const later = 'Fixture prefers apricots.';
+      await call('pi_memory__tools__memory_add', { ...add, content: later });
+      async function inspectSnapshot(expected) {
+        harness.respond([(input) => {
+          const system = JSON.stringify(input.messages.filter((m) => m.role === 'system'));
+          assert(system.includes(add.content));
+          assert.equal(system.includes(later), expected, 'Only a new head marker refreshes the snapshot');
+          return fauxAssistantMessage([fauxText('inspected')]);
+        }]);
+        assert.equal((await harness.ask('check memory', ctx)).status, 'done');
+      }
+      await inspectSnapshot(false);
+      await harness.restart(ctx);
+      await inspectSnapshot(false);
+      const current = (await harness.harness(ctx)).durable;
+      await current.commit((tx) => tx.appendEntry(root.id, {
+        kind: CompactionEntry.kind,
+        head: 'self',
+        data: { reason: 'manual' },
+        model: [{ role: 'user', content: 'New summary', timestamp: Date.now() }],
+      }), ctx);
+      await harness.restart(ctx);
+      await inspectSnapshot(true);
       // A file mention alone doesn't exercise the profile's inline image forwarding.
       harness.respond([
         ({ messages }) => {
@@ -704,7 +727,8 @@ esac
           return fauxAssistantMessage([fauxText('upload checked')]);
         },
       ]);
-      const submission = await root.submit(
+      const activeRoot = await (await harness.harness(ctx)).durable.root(ctx);
+      const submission = await activeRoot.submit(
         { type: 'input', content: [{ type: 'text', text: 'trace image' }, upload] },
         ctx,
       );
@@ -828,12 +852,52 @@ esac
 
       if (remote)
         assert.equal(readFileSync(join(target, 'late-process-closed'), 'utf8'), 'unclaimed');
+      const snapshots = join(agent, 'roam', 'pi-memory-mem0', 'sessions.sqlite');
+      const warnings = [];
+      const log = console.error;
+      try {
+        console.error = (...args) => warnings.push(args.join(' '));
+        for (let i = 0; i < 2; i++) {
+          harness.respond([fauxAssistantMessage([fauxText('oversized turn')])]);
+          const start = warnings.length;
+          assert.equal((await harness.ask('private-fixture'.repeat(4500), ctx)).status, 'done');
+          assert(warnings.slice(start).some((line) =>
+            line.includes('[pi-memory-mem0] Automatic capture skipped')));
+        }
+        const db = new DatabaseSync(snapshots);
+        try {
+          db.exec(`CREATE TRIGGER reject_capture BEFORE INSERT ON snapshots
+            WHEN NEW.kind='mem0-pending-capture'
+            BEGIN SELECT RAISE(ABORT, 'private-fixture'); END`);
+          harness.respond([fauxAssistantMessage([fauxText('storage failure')])]);
+          assert.equal((await harness.ask('private-fixture', ctx)).status, 'done');
+          assert(warnings.some((line) =>
+            line.includes('[pi-memory-mem0] Automatic capture could not be saved')));
+          assert(!captures.some((turn) => turn[1]?.content === 'storage failure'));
+        } finally {
+          db.exec('DROP TRIGGER IF EXISTS reject_capture');
+          db.close();
+        }
+      } finally {
+        console.error = log;
+      }
+      assert(!warnings.join('').includes('private-fixture'));
       // Leave an unconfirmed write in the self-hosted outbox. The restart replaces
       // its snapshot, so the archived messages must be readable without it.
       const sent = captures.length;
       harness.respond([fauxAssistantMessage([fauxText('pending archive')])]);
       assert.equal((await harness.ask('archive fixture', ctx)).status, 'done');
       await expectCapture(sent, 'pending archive', 'archive fixture');
+      const config = settings['pi-memory-mem0'];
+      config.userId = 'second-scope';
+      save();
+      await harness.restart(ctx);
+      const second = captures.length;
+      harness.respond([fauxAssistantMessage([fauxText('second capture')])]);
+      assert.equal((await harness.ask('scope B', ctx)).status, 'done');
+      await expectCapture(second, 'second capture', 'scope B');
+      config.userId = 'fixture';
+      save();
       const beforeRestart = recalls;
       await harness.restart(ctx);
       let restored;
@@ -848,7 +912,7 @@ esac
       ]);
       assert.equal((await harness.ask('resume', ctx)).status, 'done');
       assert.match(restored, /Memory Guidance/);
-      const outbox = new DatabaseSync(join(agent, 'roam', 'pi-memory-mem0', 'sessions.sqlite'), {
+      const outbox = new DatabaseSync(snapshots, {
         readOnly: true,
       });
       try {

@@ -14,6 +14,8 @@ export interface FeatureServices {
   getActiveTools(): string[];
   setActiveTools(names: string[]): void;
   getAllTools(): ReadonlyArray<{ name: string; description: string; parameters: unknown }>;
+  /** Select the snapshot partition before reading or updating a replaceable entry. */
+  selectSnapshot?(type: string, partition: string): void;
   appendEntry(type: string, data: unknown): void;
   sendUserMessage(text: string, options?: { deliverAs: 'followUp' }): void | Promise<void>;
   events: {
@@ -128,7 +130,7 @@ export interface FeatureEvents {
   resources_discover: unknown;
   session_before_compact: unknown;
   session_before_tree: unknown;
-  session_compact: { compactionEntry: Summary };
+  session_compact: { compactionEntry: Summary; headMarker?: number };
   session_compact_failed: { aborted: boolean; errorMessage?: string };
   session_tree: { summaryEntry?: Summary };
   input: { text: string; images?: ImageContent[]; streamingBehavior?: 'steer' | 'followUp' };
@@ -202,6 +204,8 @@ export interface RoamProfile {
   authorize?: boolean;
   commandPolicies?: string[];
   skills?: boolean;
+  /** Only the index crosses Work. Text is supplied by the installed plugin. */
+  warnings?: [prefix: string, diagnostic: string][];
   history?: 'text' | 'turns' | 'all';
   continuation?: boolean;
   compaction?: boolean;

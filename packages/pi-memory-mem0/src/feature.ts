@@ -205,12 +205,13 @@ export function registerFeature(
       const sessionId = ctx.sessionManager.getSessionId();
       activeAutoCapture = config.autoCapture ?? memoryMode !== 'active';
       const autoRecall = config.autoRecall ?? memoryMode !== 'active';
-      const entries = activeAutoCapture || autoRecall ? ctx.sessionManager.getEntries() : [];
       const scopeKey = activeAutoCapture
         ? createHash('sha256')
             .update(JSON.stringify([config, userId, agentId]))
             .digest('hex')
         : undefined;
+      if (scopeKey) host.selectSnapshot?.(CAPTURE_ENTRY, scopeKey);
+      const entries = activeAutoCapture || autoRecall ? ctx.sessionManager.getEntries() : [];
       let restored: CapturedTurn[] = [];
       let captureEntryId: string | null | undefined;
       recallQueuedThisSession = false;

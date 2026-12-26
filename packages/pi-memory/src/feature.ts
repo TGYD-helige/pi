@@ -29,7 +29,7 @@ function captureSnapshot(store: MemoryStore): string {
   return `${memoryPart}\n\n${user.slice(0, MAX_SNAPSHOT_CHARS - 2 - memoryPart.length)}`;
 }
 
-function savedSnapshot(ctx: FeatureContext): string | undefined {
+function savedSnapshot(ctx: FeatureContext) {
   const sessionId = ctx.sessionManager.getSessionId();
   const isSnapshot = (entry: { type: string; customType?: string; data?: unknown }) => {
     const data = entry.data;
@@ -53,7 +53,11 @@ function savedSnapshot(ctx: FeatureContext): string | undefined {
   return typeof snapshot === 'string' &&
     snapshot.length <= MAX_SNAPSHOT_CHARS &&
     scanForThreats(snapshot, 'strict').length === 0
-    ? snapshot
+    ? {
+        snapshot,
+        headMarker:
+          'headMarker' in data && typeof data.headMarker === 'number' ? data.headMarker : undefined,
+      }
     : undefined;
 }
 
@@ -140,7 +144,7 @@ export function registerFeature(
       const snapshot = captureSnapshot(store);
       const saved = savedSnapshot(ctx);
       if (saved !== undefined) {
-        systemPromptSnapshot = saved;
+        systemPromptSnapshot = saved.snapshot;
       } else {
         systemPromptSnapshot = snapshot;
         host.appendEntry(SNAPSHOT_ENTRY, {
@@ -206,19 +210,25 @@ export function registerFeature(
     return { systemPrompt: event.systemPrompt ? `${event.systemPrompt}\n\n${block}` : block };
   });
 
-  host.listen('session_compact', async (_event, ctx) => {
+  host.listen('session_compact', async ({ headMarker }, ctx) => {
     if (!store) return;
+    // Roam can present the same durable marker again after Work restarts.
+    if (headMarker !== undefined && savedSnapshot(ctx)?.headMarker === headMarker) return;
     await store.loadFromDisk();
     const snapshot = captureSnapshot(store);
-    if (snapshot === systemPromptSnapshot) return;
-    host.appendEntry(SNAPSHOT_ENTRY, { sessionId: ctx.sessionManager.getSessionId(), snapshot });
+    if (headMarker === undefined && snapshot === systemPromptSnapshot) return;
+    host.appendEntry(SNAPSHOT_ENTRY, {
+      sessionId: ctx.sessionManager.getSessionId(),
+      snapshot,
+      ...(headMarker !== undefined ? { headMarker } : {}),
+    });
     systemPromptSnapshot = snapshot;
     ctx.ui.setStatus(STATUS_KEY, snapshot ? 'memory: loaded' : 'memory: empty');
   });
 
   host.listen('session_tree', (_event, ctx) => {
     if (!store) return;
-    systemPromptSnapshot = savedSnapshot(ctx) ?? captureSnapshot(store);
+    systemPromptSnapshot = savedSnapshot(ctx)?.snapshot ?? captureSnapshot(store);
     ctx.ui.setStatus(STATUS_KEY, systemPromptSnapshot ? 'memory: loaded' : 'memory: empty');
   });
 

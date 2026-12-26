@@ -80,6 +80,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
               compact ? 'session_compact' : 'session_tree',
               compact
                 ? {
+                    headMarker: change.id,
                     compactionEntry: {
                       summary:
                         typeof summary === 'string'

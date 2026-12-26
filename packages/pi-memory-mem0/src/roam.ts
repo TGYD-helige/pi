@@ -6,6 +6,16 @@ import type { ResolvedProviderInfo } from './provider.js';
 
 export const profile = {
   approval: 'mem0',
+  warnings: [
+    [
+      'Mem0 automatic capture skipped',
+      'Automatic capture skipped. Check the pending outbox and turn size.',
+    ],
+    [
+      'Mem0 capture could not be saved',
+      'Automatic capture could not be saved. Check storage on the Work machine.',
+    ],
+  ],
   persist: true,
   archive: 'mem0-deferred-capture',
   external: ['mem0ai'],

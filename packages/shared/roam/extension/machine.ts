@@ -34,6 +34,7 @@ type ModelRequest = {
 >;
 type Frame = {
   ready?: boolean;
+  warning?: number;
   retained?: boolean;
   id: number;
   tools?: Tool[];
@@ -183,6 +184,17 @@ export function createSession(
     }
   }
   function receive(frame: Frame) {
+    if (frame.warning !== undefined) {
+      const diagnostic =
+        profile.warnings?.[frame.warning]?.[1] ??
+        (started
+          ? 'Runtime warning. Check extension settings and storage on the Work machine.'
+          : profile.skills
+            ? 'CLI initialization failed. Check the configuration and file permissions on the Work machine.'
+            : 'Startup warning. Check extension settings and dependencies on the Work machine.');
+      console.error(`[${id}] ${diagnostic.slice(0, 512)}`);
+      return;
+    }
     if (frame.ready) {
       listening.resolve();
       return;
