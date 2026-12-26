@@ -18,13 +18,7 @@ import {
   resolveSearchProvider,
 } from './config.js';
 import { webFetch } from './fetch.js';
-import {
-  type ImageSearchParams,
-  imageCommand,
-  reverseImageSearchParameters,
-  supportsLocalImages,
-} from './image-search.js';
-import type { SearchParams, SearchResponse } from './providers/index.js';
+import type { ImageSearchParams, SearchParams, SearchResponse } from './providers/index.js';
 import { getProvider } from './providers/index.js';
 import type { XaiProvider } from './providers/xai.js';
 import { search } from './search.js';
@@ -37,6 +31,7 @@ import {
   searchOutputSchema,
 } from './tool-output.js';
 import type { WebToolSettings } from './types.js';
+import { supportsLocalImages } from './utils/image.js';
 
 export {
   loadWebToolSettings,
@@ -61,6 +56,35 @@ export type {
   ProviderConfig,
   WebToolSettings,
 } from './types.js';
+
+const coordinate = Type.Optional(Type.Number({ minimum: 0, maximum: 1 }));
+const region = Type.Object(
+  { x_min: coordinate, y_min: coordinate, x_max: coordinate, y_max: coordinate },
+  { additionalProperties: false },
+);
+const referenceImage = Type.Object(
+  {
+    path: Type.String({ minLength: 1 }),
+    region: Type.Optional(region),
+  },
+  {
+    additionalProperties: false,
+    description:
+      'Local image file inside the workspace. Optional crop coordinates range from 0 to 1.',
+  },
+);
+
+const reverseImageSearchParameters = Type.Object({
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 10000 })),
+  image: Type.Optional(referenceImage),
+});
+
+function imageCommand(args: string): ImageSearchParams {
+  const match = /^--image(?:\s+(?:"([^"]+)"|(\S+)))?(?:\s+([\s\S]+))?$/.exec(args);
+  if (!match) return { query: args };
+  const path = match[1] ?? match[2] ?? '';
+  return { image: { path }, ...(match[3] && { query: match[3] }) };
+}
 
 function formatImageSearch(response: SearchResponse): string {
   const lines: string[] = [];

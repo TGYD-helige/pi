@@ -244,7 +244,7 @@ Provider API requests reject HTTP redirects and limit each successful response t
 
 ## Adding a provider
 
-All reverse image search providers use the same [local file input](src/image-search.ts). Accept only `image.path` as the image source. The agent handles authentication and downloads remote images to the workspace before calling the tool. Keep URLs, cookies and inline Base64 out of tool arguments. Encode the file for the provider inside the plugin.
+All reverse image search providers use the same [local file reader](src/utils/image.ts). Accept only `image.path` as the image source. The agent handles authentication and downloads remote images to the workspace before calling the tool. Keep URLs, cookies and inline Base64 out of tool arguments. Encode the file for the provider inside the plugin.
 
 1. Add the ID to [BuiltInProviderId](src/types.ts), set its endpoint, credentials and defaults in [providerDefaults](src/config.ts), and register it in the [provider registry](src/providers/index.ts). Add it to an automatic selection list only when intended.
 2. Extend [BaseProvider](src/providers/base.ts). Implement `runSearch` for web searches, `fetch` for page extraction or `imageSearch` for images. The public `search` method validates domains and selects sources. Use `params.limit` for the outgoing count, set `resultCap` for a lower provider maximum and use the original `params.maxResults` for strict validation when required.

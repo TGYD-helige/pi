@@ -1,5 +1,4 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import type { ImageSearchParams } from '../image-search.js';
 import type { BuiltInProviderId, ProviderConfig } from '../types.js';
 import {
   type NormalizedSearch,
@@ -75,7 +74,15 @@ export interface FetchResponse {
   content: string;
 }
 
-export type { ImageSearchParams };
+export type ImageSearchParams =
+  | { query: string; image?: never }
+  | {
+      query?: string;
+      image: {
+        path: string;
+        region?: Partial<Record<'x_min' | 'x_max' | 'y_min' | 'y_max', number>>;
+      };
+    };
 
 export function textImageQuery(params: ImageSearchParams) {
   if (params.image) {

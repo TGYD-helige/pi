@@ -1,6 +1,12 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import { type ImageSearchParams, resolveImageSearch } from '../image-search.js';
-import type { FetchResponse, ResolvedProvider, SearchResponse, SearchResult } from './base.js';
+import { readImageAsBase64 } from '../utils/image.js';
+import type {
+  FetchResponse,
+  ImageSearchParams,
+  ResolvedProvider,
+  SearchResponse,
+  SearchResult,
+} from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
 import { providerTimeoutMs, records, requestJson, v1ToolUrl } from './http.js';
 import {
@@ -91,8 +97,38 @@ export class DeepSeekProvider extends BaseProvider {
     cwd?: string,
   ): Promise<SearchResponse> {
     const deadline = timeoutSignal(providerTimeoutMs(provider), signal);
-    const query = params.query;
-    const image = await resolveImageSearch(params, cwd, deadline);
+    const { query, image: reference } = params;
+    if (
+      query === undefined
+        ? !reference
+        : !query.trim() || query.length > 20000 || Array.from(query).length > 10000
+    ) {
+      throw new ValidationError(
+        'Supply a 1–10,000 character query or a reference image.',
+        'invalid_request',
+      );
+    }
+    if (reference && ('url' in reference || 'base64' in reference)) {
+      throw new ValidationError(
+        'Save the image in the workspace first, then supply image.path.',
+        'invalid_request',
+      );
+    }
+    const region = reference?.region;
+    if (region) {
+      const { x_min = 0, y_min = 0, x_max = 1, y_max = 1 } = region;
+      if (
+        !(0 <= x_min && x_min < x_max && x_max <= 1 && 0 <= y_min && y_min < y_max && y_max <= 1)
+      ) {
+        throw new ValidationError(
+          'Image region requires 0 ≤ min < max ≤ 1 on both axes.',
+          'invalid_request',
+        );
+      }
+    }
+    const image = reference
+      ? { base64: await readImageAsBase64(reference.path, cwd, deadline), region }
+      : undefined;
     deadline.throwIfAborted();
     const type = image ? 'image_to_image' : 'text_to_image';
     const data = await this.post<{
