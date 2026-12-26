@@ -10,7 +10,13 @@ import {
   VideoGenError,
 } from '../errors.js';
 import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from '../request.js';
-import { CancelledError, downloadTo, readProviderJson, sleep } from '../task.js';
+import {
+  CancelledError,
+  downloadTo,
+  readProviderJson,
+  readTaskStatusJson,
+  sleep,
+} from '../task.js';
 import type {
   ProviderModel,
   RemoteTaskHandle,
@@ -39,6 +45,7 @@ import type {
  */
 
 const SUBMIT_RETRY_DELAYS_MS = [2000, 8000];
+const MAX_JSON_BYTES = 64 * 1024;
 const MIN_POLL_INTERVAL_MS = 5000;
 const DEADLINE_GRACE_MS = 60_000;
 
@@ -52,7 +59,7 @@ type LooplingTask = {
 };
 
 async function readPayload(res: Response): Promise<LooplingTask> {
-  return (await readProviderJson(res, 64 * 1024)) as LooplingTask;
+  return (await readProviderJson(res, MAX_JSON_BYTES)) as LooplingTask;
 }
 
 /** Redirects are refused so the key never follows one to another host. */
@@ -242,16 +249,15 @@ export const adapter: VideoProviderAdapter = {
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     let res: Response;
-    let task: LooplingTask | null = null;
     try {
       const path = `/video/generations/${encodeURIComponent(handle.taskId)}`;
       res = await send(provider, path, {}, fetchImpl, signal);
-      if (res.ok) task = await readPayload(res);
     } catch (error) {
       throw error instanceof VideoGenError ? error : networkError('loopling', 'inspect', error);
     }
     if (!res.ok) throw httpStatusError('loopling', 'inspect', res.status, await readRefusal(res));
 
+    const task = (await readTaskStatusJson(res, MAX_JSON_BYTES)) as LooplingTask;
     switch (task?.status) {
       case 'queued':
       case 'running': {

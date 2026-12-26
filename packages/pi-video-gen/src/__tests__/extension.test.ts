@@ -495,7 +495,7 @@ describe('pi-video-gen extension', () => {
     expect(result.content[0]!.text).toMatch(/api key/i);
   });
 
-  it('video_generate parks an ambiguous submit and refuses to submit it again', async () => {
+  it('video_generate parks an ambiguous submit and resumes a confirmed task without resubmitting', async () => {
     mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
     writeFileSync(
       join(home, '.pi', 'agent', 'settings.json'),
@@ -511,6 +511,14 @@ describe('pi-video-gen extension', () => {
           submits++;
           return new Response(JSON.stringify({}), { status: 200 });
         }
+        if (String(_url).endsWith('/tasks/paid-1')) {
+          return Response.json({
+            status: 'succeeded',
+            content: { video_url: 'https://93.184.216.34/video.mp4' },
+          });
+        }
+        if (String(_url).endsWith('/video.mp4'))
+          return new Response(Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
         throw new Error('unexpected request');
       }),
     );
@@ -541,6 +549,35 @@ describe('pi-video-gen extension', () => {
       expect(
         Value.Check(tools.get('video_generate')!.outputSchema as never, resumed.structuredContent),
       ).toBe(true);
+      const ctx = fakeCtx(cwd);
+      const recover = commands.get('video-gen')!.handler;
+      const path = join(cwd, '.video-gen', 'single', jobId, 'manifest.json');
+      await recover(`recover ${jobId} adopt <taskId>`, ctx);
+      expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual(manifest);
+      const inputPath = join(cwd, '.video-gen', 'single', jobId, 'input.json');
+      writeFileSync(inputPath, JSON.stringify({ ...input, prompt: 'changed' }));
+      await recover(`recover ${jobId} adopt other`, ctx);
+      expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual(manifest);
+      writeFileSync(inputPath, JSON.stringify(input));
+
+      await recover(`recover ${jobId} adopt paid-1`, ctx);
+      expect(notifiedText(ctx)).toContain('paid-1');
+      const adopted = JSON.parse(readFileSync(path, 'utf-8'));
+      expect(adopted).toMatchObject({
+        state: 'submitted',
+        handle: { taskId: 'paid-1', requestFingerprint: manifest.requestFingerprint },
+      });
+      expect(adopted.error).toBeUndefined();
+      await recover(`recover ${jobId} adopt replacement`, ctx);
+      expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual(adopted);
+      expect(first.content[0]!.text).toContain(`recover ${jobId} adopt`);
+
+      const collected = await tools
+        .get('video_generate')!
+        .execute('c3', { jobId }, undefined, undefined, ctx);
+      expect(collected.isError).toBeFalsy();
+      expect(collected.details?.taskId).toBe('paid-1');
+      expect(JSON.parse(readFileSync(path, 'utf-8')).state).toBe('done');
       expect(submits).toBe(1);
     } finally {
       vi.unstubAllGlobals();
@@ -2060,6 +2097,7 @@ describe('pi-video-gen extension', () => {
           s1: { state: 'ambiguous' },
           s2: { state: 'pending' },
           s3: { state: 'cancelled', error: 'cancelled remotely', attempt: 2 },
+          adopt: { state: 'ambiguous' },
         },
         updatedAt: 'x',
       }),
@@ -2074,6 +2112,7 @@ describe('pi-video-gen extension', () => {
 
     expect(notifiedText(ctx)).toContain('recover job-rec s3 reset');
     await commands.get('video-gen')!.handler('recover job-rec s3 reset', ctx);
+    await commands.get('video-gen')!.handler('recover job-rec adopt reset', ctx);
     // reset
     ctx = fakeCtx(cwd);
     await commands.get('video-gen')!.handler('recover job-rec s1 reset', ctx);
@@ -2081,6 +2120,7 @@ describe('pi-video-gen extension', () => {
       (await import('node:fs')).readFileSync(join(jobDir, 'manifest.json'), 'utf-8'),
     );
     expect(afterReset.shots.s1.state).toBe('pending');
+    expect(afterReset.shots.adopt.state).toBe('pending');
     expect(afterReset.shots.s3).toEqual({ state: 'pending', attempt: 2 });
     expect(notifiedText(ctx)).toContain('reset to pending');
 

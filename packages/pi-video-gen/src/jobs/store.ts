@@ -10,8 +10,9 @@ import {
 import { lstat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { safeBasename, VideoGenError } from '../errors.js';
+import { isTaskId, requestFingerprint } from '../request.js';
 import { CancelledError } from '../task.js';
-import type { RemoteTaskHandle } from '../types.js';
+import type { GenerateVideoParams, RemoteTaskHandle } from '../types.js';
 
 /**
  * Job directory layout + manifest persistence.
@@ -590,6 +591,64 @@ export function saveRenderJob(jobDir: string, manifest: RenderJobManifest): void
     ...manifest,
     updatedAt: new Date().toISOString(),
   });
+}
+
+export function matchesSingleInput(jobDir: string, manifest: SingleJobManifest): boolean {
+  const input = readJsonFile<Partial<GenerateVideoParams> & { model?: string }>(
+    join(jobDir, 'input.json'),
+  );
+  return (
+    !!input &&
+    typeof input.model === 'string' &&
+    input.model === manifest.modelId &&
+    input.requestId === manifest.jobId &&
+    typeof input.prompt === 'string' &&
+    requestFingerprint(input.model, input as GenerateVideoParams) === manifest.requestFingerprint
+  );
+}
+
+/** Attach only a console-confirmed ID. Resume still checks the endpoint and frame snapshots. */
+export function adoptSingleTask(
+  outputDir: string,
+  jobId: string,
+  taskId: string,
+  activeJobs: ActiveJobs,
+): void {
+  if (!isTaskId(taskId) || taskId === '.' || taskId === '..' || /[<>]/.test(taskId)) {
+    throw new VideoGenError('Invalid remote task ID.', 'recover: invalid task id');
+  }
+  const dir = resolveJobDirInsideOutput(outputDir, singleJobDir(outputDir, jobId));
+  const release = activeJobs.acquire(dir);
+  try {
+    const job = loadSingleJob(outputDir, jobId);
+    if (job?.state !== 'ambiguous' || job.handle) {
+      throw new VideoGenError(
+        'Only an ambiguous single job without a task ID can be adopted.',
+        'recover: not adoptable',
+      );
+    }
+    if (
+      !job.providerStyle ||
+      !job.providerBaseUrl ||
+      !job.requestFingerprint ||
+      !matchesSingleInput(dir, job)
+    ) {
+      throw new VideoGenError(
+        'Cannot verify the original provider or frozen input. No changes made.',
+        'recover: unknown request',
+      );
+    }
+    job.state = 'submitted';
+    job.handle = {
+      taskId,
+      submittedAt: new Date().toISOString(),
+      requestFingerprint: job.requestFingerprint,
+    };
+    delete job.error;
+    saveSingleJob(outputDir, job);
+  } finally {
+    release();
+  }
 }
 
 export function saveSingleJob(outputDir: string, manifest: SingleJobManifest): void {

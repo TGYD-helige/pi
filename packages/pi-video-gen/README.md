@@ -159,7 +159,7 @@ Models with discrete clip durations expose `capabilities.durationValues` alongsi
 
 **Frame formats**: Kling accepts PNG and JPEG. The other video adapters accept PNG, JPEG and WebP inputs. Pi checks the file signature before submitting a new batch. Loopling uploads the original files and uses their file IDs. The other adapters encode local images as data URLs in their own request fields.
 
-**Request limits**: each generation submission has a five-minute budget including provider uploads and retries. After a submission timeout, Kling can spend up to ten additional seconds looking up the external task ID. Wait for recovery to finish. An empty lookup does not rule out a paid task. Each status check has up to 30 seconds (120 seconds for NewAPI), bounded by the remaining polling budget. Submission and status responses accept up to 8 MiB to accommodate relay metadata. Loopling keeps its 64 KiB limit for both. If a successful response cannot confirm a task ID, check the provider console before authorizing another submission.
+**Request limits**: each generation submission has a five-minute budget including provider uploads and retries. After a submission timeout, Kling can spend up to ten additional seconds looking up the external task ID. Wait for recovery to finish. An empty lookup does not rule out a paid task. Each status check has up to 30 seconds (120 seconds for NewAPI), bounded by the remaining polling budget. Submission and status responses accept up to 8 MiB to accommodate relay metadata. Loopling keeps its 64 KiB limit for both. If a status response stalls or the connection drops while reading it, polling retries the same task within the existing budget. If submission cannot confirm a task ID, check the provider console before authorizing another submission.
 
 ## Tools
 
@@ -199,6 +199,7 @@ Both paid tools take structured prompt fields, never a pre-joined string. The pl
 | `/video-gen compose <spec>` | Same as the `video_compose` tool |
 | `/video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]` | Structured-prompt flags for `video_generate` (also `--effects/--audio/--consistency/--negative/--first-frame/--last-frame/--asset-images/--asset-videos/--asset-audios/--duration/--ratio`). Asset flags take comma-separated current-account IDs; request order is images, videos, then audios. The `characters` registry is tool/render-spec only. |
 | `/video-gen render <spec>` | Same as the `video_render` tool |
+| `/video-gen recover <jobId> adopt <taskId>` | For an ambiguous single clip with no saved task ID, verify the remote task belongs to this request in the provider console first. This command saves the confirmed ID locally. Resume `video_generate` with the same `jobId` to poll and download without another paid submission. |
 | `/video-gen recover <jobId>` | List cancelled and ambiguous render shots; use `reset` on a cancelled shot to authorize a new paid generation; explicitly `reset` a confirmed-absent task or `adopt <taskId>` found in the provider console |
 | `/video-gen models` | List registered models + key readiness |
 | `/video-gen reload` | Reload settings |

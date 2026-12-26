@@ -38,11 +38,21 @@ export async function readProviderJson(
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export async function readTaskStatusJson(res: Response): Promise<unknown> {
-  const { bytes, truncated } = await readResponsePrefix(res, MAX_PROVIDER_JSON_BYTES);
+export async function readTaskStatusJson(
+  res: Response,
+  limit = MAX_PROVIDER_JSON_BYTES,
+): Promise<unknown> {
+  const { bytes, truncated } = await readResponsePrefix(res, limit).catch((cause) => {
+    throw new RetryableProviderError(
+      'The task status response was interrupted.',
+      'inspect: status body interrupted',
+      cause,
+    );
+  });
   if (truncated) {
+    const size = limit === MAX_PROVIDER_JSON_BYTES ? '8 MiB' : `${limit / 1024} KiB`;
     throw new VideoGenError(
-      'The task status exceeds 8 MiB. Ask the provider to omit extra metadata and resume the saved job, or retrieve the clip from the provider console. Do not resubmit.',
+      `The task status exceeds ${size}. Ask the provider to omit extra metadata and resume the saved job, or retrieve the clip from the provider console. Do not resubmit.`,
       'inspect: oversized task status',
     );
   }
@@ -154,7 +164,8 @@ export async function pollTask(opts: {
       status = await check();
       consecutiveErrors = 0;
     } catch (error) {
-      if (!opts.signal?.aborted && Date.now() >= (pollUntil ?? hardStop)) break;
+      if (opts.signal?.aborted) throw new CancelledError();
+      if (Date.now() >= (pollUntil ?? hardStop)) break;
       if (error instanceof VideoGenError && error.logSummary === 'cancelled') throw error;
       if (!(error instanceof RetryableProviderError)) throw error;
       consecutiveErrors++;

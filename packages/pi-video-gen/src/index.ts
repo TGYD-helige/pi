@@ -46,14 +46,16 @@ import { type FrameFormat, readApprovedFrame } from './frame-input.js';
 import { cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import {
   ActiveJobs,
+  adoptSingleTask,
   assertSafeId,
   ensureSingleJobDir,
   loadComposeJob,
   loadRenderJob,
   loadSingleJob,
   loadTimelineJob,
+  manifestPathFor,
+  matchesSingleInput,
   newJobId,
-  readJsonFile,
   resolveJobDirInsideOutput,
   type SingleJobManifest,
   saveRenderJob,
@@ -68,7 +70,6 @@ import { parseRenderSpec, runRender } from './render.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
-  requestFingerprint,
   supportsReferenceAssets,
 } from './request.js';
 import { CancelledError, RateLimiter } from './task.js';
@@ -328,6 +329,10 @@ function buildGenerateParams(caps: VideoModelCapabilities | null, formats: strin
   });
 }
 
+function adoptionHint(jobId: string): string {
+  return `If the provider console confirms the task for this request, run /video-gen recover ${jobId} adopt <taskId> and resume with the same jobId. Do not resubmit.`;
+}
+
 export default function piVideoGenExtension(pi: ExtensionAPI): void {
   const registerTool = (tool: ToolDefinition) =>
     pi.registerTool({ ...tool, execute: withAgentToolErrors(tool, pi, 'pi-video-gen') });
@@ -511,8 +516,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         taskId: manifest?.handle?.taskId,
       };
       if (manifest?.state === 'ambiguous') {
+        const guidance = manifest.handle
+          ? 'Check the provider console. The saved task ID has been preserved.'
+          : adoptionHint(toolParams.jobId);
         return errResult(
-          `Job "${toolParams.jobId}" has an ambiguous submit — a paid task MAY exist. Check the provider console before starting another generation; this job will not submit again automatically.`,
+          `Job "${toolParams.jobId}" has an ambiguous submit — a paid task MAY exist. ${guidance}`,
           recovery,
         );
       }
@@ -571,17 +579,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         );
       }
       const jobDir = resolveJobDirInsideOutput(outputDir, singleJobDir(outputDir, manifest.jobId));
-      const frozenInput = readJsonFile<
-        Partial<GenerateVideoParams> & { model?: string | undefined }
-      >(join(jobDir, 'input.json'));
-      if (
-        !frozenInput ||
-        frozenInput.model !== manifest.modelId ||
-        frozenInput.requestId !== manifest.jobId ||
-        typeof frozenInput.prompt !== 'string' ||
-        requestFingerprint(frozenInput.model, frozenInput as GenerateVideoParams) !==
-          manifest.requestFingerprint
-      ) {
+      if (!matchesSingleInput(jobDir, manifest)) {
         return errResult(
           `Job ${toolParams.jobId} no longer matches its frozen input snapshot. Refusing to poll a task whose request identity cannot be verified.`,
           recovery,
@@ -777,7 +775,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     return errResult(
       error instanceof RemoteTaskNotFoundError
         ? `Job ${jobId} is no longer visible to the provider, but the paid task may still exist. Its handle was preserved and this job will not resubmit automatically; check the provider console before starting another generation.`
-        : errorMessageForUser(error),
+        : existing?.state === 'ambiguous' && !existing.handle
+          ? `${errorMessageForUser(error)} ${adoptionHint(jobId)}`
+          : errorMessageForUser(error),
       errorDetails(error, {
         jobId,
         state: loadSingleJob(outputDir, jobId)?.state,
@@ -1027,7 +1027,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         active ? PROVIDERS[active.provider.style].imageFormats.join('/') : 'png/jpg/webp',
       ),
       promptSnippet:
-        'Generate one short video clip (paid, minutes) from a structured prompt via the active video model',
+        'Generate one short video clip from a structured prompt (paid, minutes) or resume a saved clip by jobId',
       promptGuidelines: [
         "Before composing prompts for video_generate or video_render, read the video-gen skill, then call video_capabilities to learn the active model's duration range, aspect ratios, audio support, and first/last-frame support — do not assume.",
         'Fill the structured prompt fields; never a pre-joined string. visuals + action are always required; style + scene are required when no firstFrame anchors the clip; use effects for transformations or lighting shifts a static frame cannot carry.',
@@ -1037,7 +1037,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         'For Seedance references containing recognizable real people, use a preset-avatar or authorized-person Asset ID from the current account/project. Pass it through referenceAssets and refer to it in the prompt as Image 1, Video 1, or Audio 1 — never as the Asset ID.',
         'Treat user approval as scoped to the exact asset list, provider/account context, model, clip count, and duration; ask again when any of those change.',
         'If a call is interrupted, resume with the returned jobId instead of submitting a new task (avoids double billing); prompt is not needed on resume.',
-        'If submit is reported as ambiguous, do not start another generation until the provider console confirms that no paid task exists.',
+        'If video_generate reports an ambiguous submission, do not resubmit. Ask the user to verify the task in the provider console and use the recovery command with the confirmed task ID.',
       ],
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
         try {
@@ -1284,7 +1284,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const jobId = tokens[1];
         if (!jobId) {
           ctx.ui.notify(
-            'Usage: /video-gen recover <jobId> [shotId reset|adopt <taskId>]\nWithout arguments, lists ambiguous and cancelled shots of the job.',
+            'Usage: /video-gen recover <jobId> adopt <taskId> (single) or /video-gen recover <jobId> [shotId reset|adopt <taskId>] (render)\nWithout arguments, lists ambiguous and cancelled shots of the job.',
             'error',
           );
           return;
@@ -1297,6 +1297,22 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         }
         const outputDir = resolveOutputDir(settings, ctx.cwd);
         const requestedJobDir = join(outputDir, jobId);
+        const singleTaskId = tokens[3];
+        // Preserve "recover <jobId> adopt reset" for a render shot named "adopt".
+        const renderReset =
+          singleTaskId === 'reset' && existsSync(manifestPathFor(requestedJobDir));
+        if (tokens[2] === 'adopt' && tokens.length === 4 && singleTaskId && !renderReset) {
+          try {
+            adoptSingleTask(outputDir, jobId, singleTaskId, activeJobs);
+            ctx.ui.notify(
+              `Job ${jobId} now tracks task ${singleTaskId}. Resume video_generate with jobId "${jobId}".`,
+              'info',
+            );
+          } catch (error) {
+            ctx.ui.notify(errorMessageForUser(error), 'error');
+          }
+          return;
+        }
         let manifest: ReturnType<typeof loadRenderJob>;
         try {
           manifest = loadRenderJob(requestedJobDir);
@@ -1446,7 +1462,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       ctx.ui.notify(
-        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt) or authorize paid replacement of cancelled shots (reset)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
+        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Adopt a confirmed single task with adopt <taskId> or resolve render shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
     },

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CancelledError } from '../errors.js';
 import { collectTask } from '../jobs/remote-task.js';
 import { adapter as ark } from '../providers/ark.js';
 import { adapter as newapi } from '../providers/newapi.js';
@@ -47,6 +48,53 @@ describe('paid task status deadlines', () => {
     await expect(result).resolves.toEqual({ path: 'clip.mp4', bytes: 42 });
     expect(submit).not.toHaveBeenCalled();
     expect(downloadTo).toHaveBeenCalledOnce();
+  });
+
+  function interruptedBody(init: RequestInit, reset = false) {
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"status":'));
+          if (reset) return controller.error(new TypeError('terminated'));
+          init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason), {
+            once: true,
+          });
+        },
+      }),
+    );
+  }
+
+  it.each(['timeout', 'reset'])('retries the same task after a status body %s', async (failure) => {
+    const fetch = vi
+      .fn()
+      .mockImplementationOnce((_url, init) => interruptedBody(init, failure === 'reset'))
+      .mockResolvedValueOnce(
+        Response.json({ status: 'succeeded', url: 'https://fixture.example/clip.mp4' }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const downloadTo = vi.fn().mockResolvedValue({ path: 'clip.mp4', bytes: 42 });
+    const result = expect(collect('newapi', { ...newapi, downloadTo })).resolves.toMatchObject({
+      bytes: 42,
+    });
+    await vi.advanceTimersByTimeAsync(122_000);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]![0]).toBe(fetch.mock.calls[0]![0]);
+    expect(downloadTo).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry when cancelled during a status body read', async () => {
+    const fetch = vi.fn((_url, init) => interruptedBody(init));
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const result = expect(collect('ark', ark, controller.signal)).rejects.toBeInstanceOf(
+      CancelledError,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await result;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each([

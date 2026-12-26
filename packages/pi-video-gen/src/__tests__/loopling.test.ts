@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
 import { adapter as looplingAdapter } from '../providers/loopling.js';
-import { CancelledError } from '../task.js';
+import { CancelledError, pollTask } from '../task.js';
 import type { GenerateVideoParams, ResolvedProvider } from '../types.js';
 
 const suiteDir = mkdtempSync(join(tmpdir(), 'pi-video-gen-loopling-'));
@@ -290,8 +290,18 @@ describe('looplingAdapter.inspect', () => {
   const inspect = (body: unknown) =>
     looplingAdapter.inspect(provider, handle, api(() => Response.json(body)).fetchImpl);
 
-  it('rejects oversized status responses', async () => {
-    await expect(inspect({ ...queued, extra: 'x'.repeat(100_000) })).rejects.toThrow();
+  it.each([
+    ['oversized', () => Response.json({ ...queued, extra: 'x'.repeat(100_000) }), /64 KiB/],
+    ['malformed', () => new Response('{'), /JSON/],
+  ] as const)('does not retry %s status responses', async (_, response, message) => {
+    const { calls, fetchImpl } = api(response);
+    await expect(
+      pollTask({
+        check: (signal) => looplingAdapter.inspect(provider, handle, fetchImpl, signal),
+        intervalMs: 0,
+      }),
+    ).rejects.toThrow(message);
+    expect(calls).toHaveLength(1);
   });
 
   it('paces polls by the estimate and follows the deadline', async () => {
