@@ -1100,13 +1100,13 @@ export async function runRender(opts: {
 
     // 4. per-shot render loop (resume-aware)
     const concat = opts.concatImpl ?? concatVideos;
-    let cancelledShot = spec.shots.find((shot) => manifest!.shots[shot.id]?.state === 'cancelled');
+    let cancelledShot = spec.shots.find((shot) => manifest!.shots[shot.id]?.cancelled);
     const renderShot = async (shot: RenderShotInput): Promise<void> => {
       const shotState = manifest!.shots[shot.id]!;
       const videoPath = join(realShotsDir, shot.id, 'video.mp4');
       if (shot.videoPath) return;
       // While replacement is blocked, finish existing handles without buying any new shots.
-      if (shotState.state === 'cancelled' || (cancelledShot && !shotState.handle)) return;
+      if (shotState.cancelled || (cancelledShot && !shotState.handle)) return;
       if (shotState.state === 'done' && existsSync(videoPath)) return;
 
       const firstSnap = shot.firstFramePath
@@ -1214,11 +1214,11 @@ export async function runRender(opts: {
           );
         }
         if (error instanceof RemoteTaskFailedError) {
-          manifest!.shots[shot.id] = {
-            state: error instanceof RemoteTaskCancelledError ? 'cancelled' : 'failed',
-            attempt: currentAttempt,
-            error: error.providerMessage,
-          };
+          const failure = { attempt: currentAttempt, error: error.providerMessage };
+          manifest!.shots[shot.id] =
+            error instanceof RemoteTaskCancelledError
+              ? { ...failure, state: 'ambiguous', cancelled: true }
+              : { ...failure, state: 'failed', requestFingerprint: activeFingerprint };
           saveRenderJob(jobDir, manifest!);
           if (error instanceof RemoteTaskCancelledError) {
             cancelledShot ??= shot;
@@ -1299,7 +1299,8 @@ export async function runRender(opts: {
           if (cancelled) {
             cancelledRemotely++;
             manifest.shots[shotId] = {
-              state: 'cancelled',
+              state: 'ambiguous',
+              cancelled: true,
               attempt: shotState.attempt,
               error: 'cancelled remotely',
             };

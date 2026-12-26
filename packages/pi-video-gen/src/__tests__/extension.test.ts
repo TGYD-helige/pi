@@ -2007,7 +2007,7 @@ describe('pi-video-gen extension', () => {
         shots: {
           s1: { state: 'ambiguous' },
           s2: { state: 'pending' },
-          s3: { state: 'failed', error: 'cancelled remotely', attempt: 2 },
+          s3: { state: 'cancelled', error: 'cancelled remotely', attempt: 2 },
         },
         updatedAt: 'x',
       }),

@@ -1633,7 +1633,7 @@ describe('runRender', () => {
       },
       async inspect(_provider, handle) {
         return handle.taskId === 'task-1'
-          ? { phase: 'failed', message: 'rejected' }
+          ? { phase: 'failed', message: 'cancelled remotely' }
           : { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' };
       },
       async downloadTo(_provider, _handle, _url, destPath) {
@@ -1775,6 +1775,11 @@ describe('runRender', () => {
       ...baseOpts(cwd, adapter, concatCalls),
     };
     await expect(runRender(opts)).rejects.toThrow(/Stopped locally/);
+    if (ack) {
+      const raw = JSON.parse(readFileSync(join(jobDir, 'manifest.json'), 'utf8'));
+      expect(raw.shots.s1).toMatchObject({ state: 'ambiguous', cancelled: true });
+      expect(raw.shots.s2.handle.taskId).toBeTruthy();
+    }
     stopping = false;
     // A previously confirmed cancellation stays blocked even if cancel support is removed.
     if (ack) delete adapter.cancel;
@@ -1784,7 +1789,10 @@ describe('runRender', () => {
       );
       expect(calls.submit).toBe(2);
       expect(calls.download).toBe(1);
-      expect(loadRenderJob(jobDir)!.shots.s1!.state).toBe('cancelled');
+      expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({
+        state: 'ambiguous',
+        cancelled: true,
+      });
       expect(concatCalls.inputs).toHaveLength(0);
     }
   });
@@ -1823,7 +1831,8 @@ describe('runRender', () => {
     ).rejects.toThrow(/cancelled 1 remote task/);
     expect(cancelSignal?.aborted).toBe(false);
     expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({
-      state: 'cancelled',
+      state: 'ambiguous',
+      cancelled: true,
       error: 'cancelled remotely',
     });
     expect(loadRenderJob(jobDir)!.shots.s1!.handle).toBeUndefined();

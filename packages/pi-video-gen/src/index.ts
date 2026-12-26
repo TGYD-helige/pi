@@ -1419,7 +1419,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const shotId = tokens[2];
         if (!shotId) {
           const blocked = Object.entries(manifest.shots).filter(
-            ([, st]) => st.state === 'ambiguous' || st.state === 'cancelled',
+            ([, st]) => st.state === 'ambiguous',
           );
           if (blocked.length === 0) {
             ctx.ui.notify(`Job ${jobId} has no ambiguous or cancelled shots.`, 'info');
@@ -1427,7 +1427,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           }
           const lines = [`Job ${jobId}: ${blocked.length} shot(s) need a decision.`];
           for (const [shotId, shot] of blocked) {
-            if (shot.state === 'cancelled') {
+            if (shot.cancelled) {
               lines.push(
                 `  ${shotId}: cancelled. To authorize a new paid generation: /video-gen recover ${jobId} ${shotId} reset`,
               );
@@ -1472,11 +1472,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
             ctx.ui.notify(`No shot "${shotId}" in job ${jobId}.`, 'error');
             return;
           }
-          if (shot.state === 'cancelled' && action !== 'reset') {
+          if (shot.cancelled && action !== 'reset') {
             ctx.ui.notify('A cancelled shot can only be reset for a new paid generation.', 'error');
             return;
           }
-          if (shot.state !== 'ambiguous' && shot.state !== 'cancelled') {
+          if (shot.state !== 'ambiguous') {
             ctx.ui.notify(
               `Shot "${shotId}" is not ambiguous (state: ${shot.state}). Nothing to resolve.`,
               'info',
