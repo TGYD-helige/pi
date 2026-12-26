@@ -1,35 +1,61 @@
-'use strict';
-const $ = (id) => document.getElementById(id);
+type ImageInfo = { name: string; size: number; modified: number };
+type Listing = { items: ImageInfo[]; partial: boolean };
+type Reference = ImageInfo & { digest: string };
+type CanvasNode = {
+  name: string;
+  pic: string;
+  item: Reference;
+  parent: number | null;
+  a: number;
+  b: number;
+  stale?: boolean;
+};
+type Position = [number, number];
+type Lineage = [stem: string, name: string, digest: string];
+type Layout = {
+  selected?: string;
+  brief?: Position;
+  copy?: string;
+  positions?: Record<string, Position>;
+  parents?: Lineage[];
+};
+type ReferenceAction = 'edit' | 'quote' | 'video';
+type Draft = { stem: string; text: string };
+type Drag = { pointerId: number; id: number | null; a: number; b: number; moved?: boolean };
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.querySelector<T>(`#${id}`)!;
 const view = $('view'),
   world = $('world'),
   mapBox = $('mapBox'),
-  track = $('track'),
+  track = $<HTMLInputElement>('track'),
+  fileInput = $<HTMLInputElement>('file'),
+  modal = $<HTMLDialogElement>('modal'),
   moveTool = $('moveTool'),
   selectTool = $('selectTool');
 const [key, pane] = location.hash.slice(1).split('&');
 const scope = decodeURIComponent(key),
-  storageKey = 'pi-image:' + scope;
+  storageKey = `pi-image:${scope}`;
 let hand = false,
   wire = '默认',
   side = !!pane,
   brief = { a: 0, b: 0 },
   copy = '写下画面主题、构图和光线…',
-  nodes = [],
+  nodes: CanvasNode[] = [],
   sel = 0,
   z = 1,
   x = 0,
   y = 0,
-  drag;
+  drag: Drag | null = null;
 let busy = false,
-  timer;
-const remembered = () => {
+  timer: number | undefined;
+const remembered = (): Layout => {
   try {
     return JSON.parse(localStorage.getItem(storageKey) || '{}') || {};
   } catch {
     return {};
   }
 };
-const store = (value) => {
+const store = (value: Layout) => {
   try {
     localStorage.setItem(storageKey, JSON.stringify({ ...remembered(), ...value }));
   } catch {
@@ -39,13 +65,18 @@ const store = (value) => {
 function saveSelection() {
   if (nodes[sel]) store({ selected: nodes[sel].name });
 }
-function notice(text) {
+function notice(text: string) {
   clearTimeout(timer);
   $('notice').hidden = false;
   $('notice').textContent = text;
   timer = setTimeout(() => ($('notice').hidden = true), 4500);
 }
-function request(action, args = {}) {
+function request(action: 'list'): Promise<Listing>;
+function request(action: 'load', args: { item: ImageInfo }): Promise<Blob>;
+function request(action: 'import', args: { file: File }): Promise<string>;
+function request(action: 'new'): Promise<Draft>;
+function request(action: ReferenceAction, args: { item: Reference }): Promise<Draft>;
+function request(action: string, args: object = {}): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
     const timeout = setTimeout(() => {
@@ -64,7 +95,7 @@ function request(action, args = {}) {
     ]);
   });
 }
-async function run(fn) {
+async function run(fn: () => Promise<void>) {
   if (busy) {
     notice('正在读取图片，请稍候');
     return;
@@ -73,39 +104,39 @@ async function run(fn) {
   try {
     await fn();
   } catch (e) {
-    notice(e.message);
+    notice(e instanceof Error ? e.message : '操作失败，请重试');
     if (!nodes.length) $('empty').textContent = '无法加载，请刷新重试';
   } finally {
     busy = false;
   }
 }
-async function digest(file) {
+async function digest(file: Blob) {
   const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(hash), (v) => v.toString(16).padStart(2, '0')).join('');
 }
-function valid(pos) {
+function valid(pos: unknown): pos is Position {
   return (
     Array.isArray(pos) &&
     pos.length === 2 &&
     pos.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)
   );
 }
-async function refresh(preferred, listing) {
+async function refresh(preferred?: string, listing?: Listing) {
   const { items, partial } = listing || (await request('list'));
   const old = remembered(),
-    next = [];
+    next: CanvasNode[] = [];
   let skipped = partial;
   if (valid(old.brief)) [brief.a, brief.b] = old.brief;
   if (typeof old.copy === 'string') copy = old.copy.slice(0, 1000);
   // A reference may have been touched after its children. Place parents first.
   const parents = Array.isArray(old.parents) ? old.parents : [];
-  const sourceOf = (name) =>
+  const sourceOf = (name: string) =>
     parents.find(
       (pair) => Array.isArray(pair) && typeof pair[0] === 'string' && name.startsWith(pair[0]),
     );
-  const ordered = [];
-  const visited = new Set();
-  function visit(item) {
+  const ordered: ImageInfo[] = [];
+  const visited = new Set<string>();
+  function visit(item: ImageInfo | undefined) {
     if (!item || visited.has(item.name)) return;
     visited.add(item.name);
     const source = sourceOf(item.name)?.[1];
@@ -113,22 +144,26 @@ async function refresh(preferred, listing) {
     ordered.push(item);
   }
   items.forEach(visit);
-  for (const item of ordered) {
-    const { name } = item;
+  for (const info of ordered) {
+    const { name } = info;
     const cached =
       listing &&
       nodes.find(
         (n) =>
           n.name === name &&
-          n.item.modified === item.modified &&
-          n.item.size === item.size &&
+          n.item.modified === info.modified &&
+          n.item.size === info.size &&
           !n.stale,
       );
-    let pic = cached?.pic;
-    if (!pic) {
+    let pic: string | undefined;
+    let item: Reference;
+    if (cached) {
+      pic = cached.pic;
+      item = cached.item;
+    } else {
       try {
-        const file = await request('load', { item });
-        item.digest = await digest(file);
+        const file = await request('load', { item: info });
+        item = { ...info, digest: await digest(file) };
         pic = URL.createObjectURL(file);
         const img = new Image();
         img.src = pic;
@@ -139,9 +174,10 @@ async function refresh(preferred, listing) {
         continue;
       }
     }
-    if (cached) item.digest = cached.item.digest;
     const source = sourceOf(name);
-    const idx = next.findIndex((n) => n.name === source?.[1] && n.item.digest === source[2]);
+    const idx = source
+      ? next.findIndex((n) => n.name === source[1] && n.item.digest === source[2])
+      : -1;
     const parent = idx < 0 ? null : idx;
     let a = idx < 0 ? 388 : next[idx].a + 388,
       b = idx < 0 ? 0 : next[idx].b;
@@ -173,17 +209,17 @@ async function refresh(preferred, listing) {
   $('empty').hidden = !!nodes.length;
   document.body.classList.toggle('loaded', !!nodes.length);
   draw();
-  fit();
+  fitCanvas();
   if (preferred) saveSelection();
   if (skipped) notice('部分文件未显示，请检查文件名、大小、数量或读取权限');
 }
-const label = (i) => String(i + 1).padStart(2, '0'),
-  esc = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-function fit() {
+const label = (i: number) => String(i + 1).padStart(2, '0'),
+  esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+function fitCanvas() {
   if (side || !view.clientWidth) {
     return;
   }
-  let l = Math.min(brief.a, ...nodes.map((n) => n.a)),
+  const l = Math.min(brief.a, ...nodes.map((n) => n.a)),
     t = Math.min(brief.b, ...nodes.map((n) => n.b)),
     w = Math.max(brief.a, ...nodes.map((n) => n.a)) + 300 - l,
     h = Math.max(brief.b, ...nodes.map((n) => n.b)) + 235 - t;
@@ -194,12 +230,12 @@ function fit() {
 }
 function transform() {
   mini();
-  world.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + z + ')';
-  $('pct').textContent = Math.round(z * 100) + '%';
-  view.style.backgroundPosition = x + 'px ' + y + 'px';
+  world.style.transform = `translate(${x}px,${y}px) scale(${z})`;
+  $('pct').textContent = `${Math.round(z * 100)}%`;
+  view.style.backgroundPosition = `${x}px ${y}px`;
 }
-function zoom(k, a = view.clientWidth / 2, b = view.clientHeight / 2) {
-  let v = Math.max(0.08, Math.min(4, z * k));
+function zoom(k: number, a = view.clientWidth / 2, b = view.clientHeight / 2) {
+  const v = Math.max(0.08, Math.min(4, z * k));
   x = a - ((a - x) * v) / z;
   y = b - ((b - y) * v) / z;
   z = v;
@@ -208,11 +244,12 @@ function zoom(k, a = view.clientWidth / 2, b = view.clientHeight / 2) {
 let selected = true;
 const colors = ['#3da2ff', '#4abaff', '#57d8ff', '#77efef', '#b1ffdf', '#fff1a3'];
 function positionEdges() {
-  const cards = world.querySelectorAll('.card');
-  for (const edge of world.querySelectorAll('[data-edge]')) {
-    const i = +edge.dataset.edge,
-      n = nodes[i],
-      p = nodes[n.parent];
+  const cards = world.querySelectorAll<HTMLElement>('.card');
+  for (const edge of world.querySelectorAll<SVGGElement>('[data-edge]')) {
+    const i = Number(edge.dataset.edge);
+    const n = nodes[i];
+    if (n.parent === null) continue;
+    const p = nodes[n.parent];
     const x = p.a + 305.5,
       y = p.b + cards[n.parent + 1].offsetHeight * 0.56;
     const u = n.a - 5.5,
@@ -223,13 +260,11 @@ function positionEdges() {
       x +
       ',' +
       y +
-      (wire === '折线'
-        ? ' H' + (x + 32) + ' V' + v + ' H' + u
-        : ' C' + (x + k) + ',' + y + ' ' + (u - k) + ',' + v + ' ' + u + ',' + v);
-    edge.querySelectorAll('path').forEach((path) => path.setAttribute('d', d));
+      (wire === '折线' ? ` H${x + 32} V${v} H${u}` : ` C${x + k},${y} ${u - k},${v} ${u},${v}`);
+    for (const path of edge.querySelectorAll('path')) path.setAttribute('d', d);
   }
 }
-function title(n) {
+function title(n: CanvasNode) {
   if (/^ref-[a-f0-9-]{36}\./.test(n.name)) return '导入参考图';
   if (/^studio-[a-f0-9-]{36}/.test(n.name)) return '生成版本';
   return n.name;
@@ -238,7 +273,7 @@ function draw() {
   let paths = '',
     cards = '';
   nodes.forEach((n, i) => {
-    if (nodes[n.parent] && wire !== '隐藏') {
+    if (n.parent !== null && wire !== '隐藏') {
       const active = selected && (i === sel || n.parent === sel);
       paths +=
         '<g data-edge="' +
@@ -305,14 +340,16 @@ function draw() {
   positionEdges();
 }
 view.onpointerdown = (e) => {
-  if (e.target.closest('button,.bar,.brief,#settings,#mapBox')) return;
-  let card = !hand && e.target.closest('.card');
-  drag = { pointerId: e.pointerId, id: card ? +card.dataset.i : null, a: e.clientX, b: e.clientY };
+  if (!(e.target instanceof Element) || e.target.closest('button,.bar,.brief,#settings,#mapBox'))
+    return;
+  const card = !hand && e.target.closest<HTMLElement>('.card');
+  const id = card ? Number(card.dataset.i) : null;
+  drag = { pointerId: e.pointerId, id, a: e.clientX, b: e.clientY };
   if (!hand) {
-    const next = card && drag.id >= 0;
-    if (next !== selected || (next && sel !== drag.id)) {
-      selected = !!next;
-      if (next) sel = drag.id;
+    const next = id !== null && id >= 0;
+    if (next !== selected || (next && sel !== id)) {
+      selected = next;
+      if (next) sel = id;
       draw();
     }
   }
@@ -320,7 +357,7 @@ view.onpointerdown = (e) => {
 };
 view.onpointermove = (e) => {
   if (!drag) return;
-  let dx = e.clientX - drag.a,
+  const dx = e.clientX - drag.a,
     dy = e.clientY - drag.b;
   drag.a = e.clientX;
   drag.b = e.clientY;
@@ -330,12 +367,13 @@ view.onpointermove = (e) => {
     transform();
   } else {
     drag.moved = true;
-    let n = drag.id < 0 ? brief : nodes[sel];
+    const n = drag.id < 0 ? brief : nodes[sel];
     n.a += dx / z;
     n.b += dy / z;
-    let el = world.querySelector('[data-i="' + drag.id + '"]');
-    el.style.left = n.a + 'px';
-    el.style.top = n.b + 'px';
+    const el = world.querySelector<HTMLElement>(`[data-i="${drag.id}"]`);
+    if (!el) return;
+    el.style.left = `${n.a}px`;
+    el.style.top = `${n.b}px`;
     positionEdges();
     mini();
   }
@@ -373,14 +411,14 @@ view.onwheel = (e) => {
     e.clientY - view.getBoundingClientRect().top,
   );
 };
-function tool(v) {
+function tool(v: boolean) {
   hand = v;
   moveTool.classList.toggle('active', v);
   selectTool.classList.toggle('active', !v);
 }
 function mini() {
   if (side || mapBox.hidden) return;
-  let l = Math.min(-x / z, brief.a, ...nodes.map((n) => n.a)),
+  const l = Math.min(-x / z, brief.a, ...nodes.map((n) => n.a)),
     t = Math.min(-y / z, brief.b, ...nodes.map((n) => n.b)),
     w = Math.max((view.clientWidth - x) / z, ...[brief, ...nodes].map((n) => n.a + 300)) - l,
     h = Math.max((view.clientHeight - y) / z, ...[brief, ...nodes].map((n) => n.b + 235)) - t;
@@ -401,14 +439,14 @@ function mini() {
     )
     .join('');
   mapBox.onclick = (e) => {
-    let r = mapBox.getBoundingClientRect();
+    const r = mapBox.getBoundingClientRect();
     x = view.clientWidth / 2 - z * (l + (w * (e.clientX - r.left)) / r.width);
     y = view.clientHeight / 2 - z * (t + (h * (e.clientY - r.top)) / r.height);
     transform();
   };
 }
 function sync() {
-  $('count').textContent = nodes.length + ' 张图片';
+  $('count').textContent = `${nodes.length} 张图片`;
   $('toggle').textContent = side ? '展开工作台' : '侧栏预览';
   document.body.classList.toggle('side', side);
   $('frame').hidden = !selected && !side;
@@ -420,14 +458,14 @@ function sync() {
   }
   if (!side) return;
   const n = nodes[sel];
-  $('hero').style.backgroundImage = 'url(' + n.pic + ')';
-  $('caption').textContent = 'V' + label(sel) + ' · ' + title(n);
+  $('hero').style.backgroundImage = `url(${n.pic})`;
+  $('caption').textContent = `V${label(sel)} · ${title(n)}`;
   $('choices').replaceChildren(
     ...nodes.map((node, i) => {
       const b = document.createElement('button'),
         img = new Image();
       img.src = node.pic;
-      b.append(img, 'V' + label(i));
+      b.append(img, `V${label(i)}`);
       b.title = node.name;
       if (sel === i) b.className = 'active';
       b.onclick = () => {
@@ -444,12 +482,12 @@ function switchMode() {
   side = !side;
   selected = true;
   draw();
-  fit();
+  fitCanvas();
 }
-function show(compare) {
+function show(compare: boolean) {
   const n = nodes[sel];
   const other = compare
-    ? (nodes[n.parent] ??
+    ? ((n.parent === null ? undefined : nodes[n.parent]) ??
       nodes.find((node) => node.parent === sel) ??
       nodes[sel === 0 ? 1 : sel - 1])
     : null;
@@ -461,8 +499,8 @@ function show(compare) {
     img = new Image();
   img.src = n.pic;
   stage.replaceChildren(img);
-  $('heading').textContent = other ? title(other) + ' / ' + title(n) : n.name;
-  $('hint').textContent = other ? '拖动分割线对比版本' : '当前版本 V' + label(sel);
+  $('heading').textContent = other ? `${title(other)} / ${title(n)}` : n.name;
+  $('hint').textContent = other ? '拖动分割线对比版本' : `当前版本 V${label(sel)}`;
   if (other) {
     const left = new Image(),
       line = document.createElement('div'),
@@ -471,23 +509,24 @@ function show(compare) {
     line.id = 'line';
     slider.type = 'range';
     slider.setAttribute('aria-label', '对比分割线');
-    slider.oninput = () => {
-      line.style.left = slider.value + '%';
-      left.style.clipPath = 'inset(0 ' + (100 - slider.value) + '% 0 0)';
+    const updateSplit = () => {
+      line.style.left = `${slider.value}%`;
+      left.style.clipPath = `inset(0 ${100 - slider.valueAsNumber}% 0 0)`;
     };
     stage.append(left, line, slider);
-    slider.oninput();
+    slider.oninput = updateSplit;
+    updateSplit();
   }
-  $('modal').showModal();
+  modal.showModal();
 }
-async function draft(action) {
+async function draft(action: 'new' | ReferenceAction) {
   const node = nodes[sel];
-  const { item, name } = node || {};
-  let result;
+  if (action !== 'new' && !node) return;
+  let result: Draft;
   try {
-    result = await request(action, { item });
+    result = action === 'new' ? await request('new') : await request(action, { item: node.item });
   } catch (e) {
-    if (node) node.stale = true;
+    if (action !== 'new') node.stale = true;
     throw e;
   }
   const { stem, text } = result;
@@ -495,7 +534,7 @@ async function draft(action) {
     const old = remembered();
     store({
       parents: [
-        [stem, name, item.digest],
+        [stem, node.name, node.item.digest] satisfies Lineage,
         ...(Array.isArray(old.parents) ? old.parents : []),
       ].slice(0, 100),
     });
@@ -511,29 +550,29 @@ async function draft(action) {
   area.value = text;
   area.readOnly = true;
   $('stage').replaceChildren(area);
-  $('modal').showModal();
+  modal.showModal();
   area.select();
 }
 // Only watch for requested stems. The composer can be left unsent.
-const pending = new Map();
-let watcher;
-function follow(stem) {
+const pending = new Map<string, number>();
+let watcher: number | undefined;
+function follow(stem: string) {
   pending.set(stem, Date.now() + 300000);
-  if (pending.size > 8) pending.delete(pending.keys().next().value);
+  if (pending.size > 8) pending.delete(pending.keys().next().value!);
   if (watcher) return;
   watcher = setInterval(async () => {
     for (const [id, end] of pending) if (Date.now() > end) pending.delete(id);
     if (!pending.size) {
       clearInterval(watcher);
-      watcher = null;
+      watcher = undefined;
       return;
     }
     if (
       busy ||
       document.hidden ||
       drag ||
-      $('modal').open ||
-      document.activeElement?.isContentEditable
+      modal.open ||
+      (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
     )
       return;
     await run(async () => {
@@ -542,7 +581,7 @@ function follow(stem) {
         [...pending.keys()].some((stem) => item.name.startsWith(stem)),
       );
       if (!found.length) return;
-      await refresh(found.at(-1).name, listing);
+      await refresh(found.at(-1)!.name, listing);
       for (const item of found)
         if (nodes.some((n) => n.name === item.name)) {
           for (const stem of pending.keys()) if (item.name.startsWith(stem)) pending.delete(stem);
@@ -551,10 +590,10 @@ function follow(stem) {
   }, 8000);
 }
 $('new').onclick = () => run(() => draft('new'));
-$('import').onclick = () => $('file').click();
-$('file').onchange = () => {
-  const file = $('file').files[0];
-  $('file').value = '';
+$('import').onclick = () => fileInput.click();
+fileInput.onchange = () => {
+  const file = fileInput.files?.[0];
+  fileInput.value = '';
   if (!file) return;
   if (file.size > 12 * 1024 ** 2) {
     notice('图片不能超过 12 MiB');
@@ -563,20 +602,22 @@ $('file').onchange = () => {
   run(async () => refresh(await request('import', { file })));
 };
 $('theme').onclick = () => {
-  let root = document.documentElement;
+  const root = document.documentElement;
   root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
 };
 $('refresh').onclick = () => run(() => refresh());
 $('toggle').onclick = $('expand').onclick = switchMode;
-$('close').onclick = () => $('modal').close();
+$('close').onclick = () => modal.close();
 $('out').onclick = () => zoom(0.85);
 $('in').onclick = () => zoom(1.18);
-$('fit').onclick = $('pct').onclick = $('canvas').onclick = fit;
+$('fit').onclick = $('pct').onclick = $('canvas').onclick = fitCanvas;
 selectTool.onclick = () => tool(false);
 moveTool.onclick = () => tool(true);
-$('grid').onchange = (e) => (view.style.backgroundImage = e.target.checked ? '' : 'none');
-$('wire').onchange = (e) => {
-  wire = e.target.value;
+const grid = $<HTMLInputElement>('grid');
+grid.onchange = () => (view.style.backgroundImage = grid.checked ? '' : 'none');
+const wireSelect = $<HTMLSelectElement>('wire');
+wireSelect.onchange = () => {
+  wire = wireSelect.value;
   draw();
 };
 $('map').onclick = () => {
@@ -585,6 +626,7 @@ $('map').onclick = () => {
 };
 $('options').onclick = () => ($('settings').hidden = !$('settings').hidden);
 world.oninput = (e) => {
+  if (!(e.target instanceof HTMLElement)) return;
   copy = e.target.innerText.slice(0, 1000);
   store({ copy });
 };
@@ -593,13 +635,14 @@ view.ondblclick = (e) => {
   const card = document.elementFromPoint(e.clientX, e.clientY)?.closest('.card.sel .photo');
   if (card && world.contains(card)) show(false);
 };
-for (const button of document.querySelectorAll('[data-action]'))
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action]'))
   button.onclick = () => {
     if (!nodes.length) return;
     const action = button.dataset.action;
     if (action === 'preview' || action === 'compare') show(action === 'compare');
-    else run(() => draft(action));
+    else if (action === 'quote' || action === 'edit' || action === 'video')
+      run(() => draft(action));
   };
-window.onresize = fit;
+window.onresize = fitCanvas;
 sync();
 run(() => refresh());
