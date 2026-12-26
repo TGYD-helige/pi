@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { readErrorBodyText } from '@amaster.ai/pi-shared';
+import { readErrorBodyText, readResponseBytes } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -40,6 +40,11 @@ import { CancelledError, downloadFile, sleep } from './task.js';
 
 export const LOOPLING_DEFAULT_BASE_URL = 'https://loopling.ai/v1';
 
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 const SUBMIT_RETRY_DELAYS_MS = [2000, 8000];
 const MIN_POLL_INTERVAL_MS = 5000;
 const DEADLINE_GRACE_MS = 60_000;
@@ -52,6 +57,11 @@ type LooplingTask = {
   video?: { url?: string };
   error?: { message?: string };
 };
+
+async function readPayload(res: Response): Promise<LooplingTask> {
+  const bytes = await readResponseBytes(res, 64 * 1024);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
 
 /** Redirects are refused so the key never follows one to another host. */
 async function send(
@@ -90,7 +100,15 @@ let lastUpload: Promise<unknown> = Promise.resolve();
 function orCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new CancelledError());
+    const onAbort = () =>
+      reject(
+        signal.reason?.name === 'TimeoutError'
+          ? new VideoGenError(
+              'Frame upload timed out. No clip was submitted.',
+              'loopling: upload timeout',
+            )
+          : new CancelledError(),
+      );
     if (signal.aborted) onAbort();
     signal.addEventListener('abort', onAbort, { once: true });
     void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
@@ -112,10 +130,10 @@ function uploadFrame(
     let res: Response;
     try {
       const body = new FormData();
-      body.append('file', new Blob([await readFile(path)]), 'frame');
+      body.append('file', new Blob([await readFile(path, { signal })]), 'frame');
       res = await send(provider, '/files', { method: 'POST', body }, fetchImpl, signal);
       if (res.ok) {
-        const { id } = (await res.json()) as { id?: unknown };
+        const { id } = await readPayload(res);
         if (typeof id === 'string' && id) return id;
         throw new Error('no file id');
       }
@@ -159,7 +177,7 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
     }
     throw httpStatusError('loopling', 'submit', res.status, refusal);
   }
-  const task = (await res.json().catch(() => null)) as LooplingTask | null;
+  const task = await readPayload(res).catch(() => null);
   if (typeof task?.id !== 'string' || !task.id) throw ambiguous(new Error('no task id'));
   return task.id;
 }
@@ -179,6 +197,8 @@ export const looplingAdapter: VideoProviderAdapter = {
       );
     }
 
+    // One budget covers queueing, both frames, submission and idempotent retries.
+    signal = withTimeout(signal, 5 * 60_000);
     const model = remoteModelId.replace(/^loopling\//, '');
     const upload = (path: string) => uploadFrame(provider, path, fetchImpl, signal);
     const body = JSON.stringify({
@@ -220,11 +240,12 @@ export const looplingAdapter: VideoProviderAdapter = {
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     let res: Response;
+    signal = withTimeout(signal, 30_000);
     let task: LooplingTask | null = null;
     try {
       const path = `/video/generations/${encodeURIComponent(handle.taskId)}`;
       res = await send(provider, path, {}, fetchImpl, signal);
-      if (res.ok) task = (await res.json()) as LooplingTask;
+      if (res.ok) task = await readPayload(res);
     } catch (error) {
       throw error instanceof VideoGenError ? error : networkError('loopling', 'inspect', error);
     }
@@ -232,13 +253,17 @@ export const looplingAdapter: VideoProviderAdapter = {
 
     switch (task?.status) {
       case 'queued':
-      case 'running':
+      case 'running': {
+        const estimate = task.estimated_seconds;
+        const delay =
+          typeof estimate === 'number' && Number.isFinite(estimate) ? estimate * 100 : 0;
         return {
           phase: task.status === 'queued' ? 'pending' : 'running',
           // The API asks for 5 s between polls, or a tenth of its estimate when that is longer.
-          pollAfterMs: Math.max(MIN_POLL_INTERVAL_MS, (task.estimated_seconds ?? 0) * 100),
+          pollAfterMs: Math.min(60_000, Math.max(MIN_POLL_INTERVAL_MS, delay)),
           pollUntil: Date.parse(task.deadline_at ?? '') + DEADLINE_GRACE_MS || undefined,
         };
+      }
       case 'succeeded':
         if (!task.video?.url) {
           throw new VideoGenError(
@@ -273,7 +298,14 @@ export const looplingAdapter: VideoProviderAdapter = {
   /** Only a clip still waiting for its render can be cancelled; any other answer means it runs on. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     const path = `/video/generations/${encodeURIComponent(handle.taskId)}/cancel`;
-    const res = await send(provider, path, { method: 'POST' }, fetchImpl, signal);
+    const res = await send(
+      provider,
+      path,
+      { method: 'POST' },
+      fetchImpl,
+      withTimeout(signal, 10_000),
+    );
+    await res.body?.cancel().catch(() => {});
     return { cancelled: res.ok };
   },
 };

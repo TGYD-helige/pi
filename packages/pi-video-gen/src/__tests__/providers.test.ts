@@ -550,6 +550,80 @@ describe('pollTask', () => {
     }
   });
 
+  it.each([
+    [-1, 1, 0],
+    [7500, 2, 7500],
+  ])('stops at the first provider deadline (%i ms) even with attempts left', async (remaining, calls, elapsed) => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const check = vi.fn(
+        async (): Promise<RemoteTaskStatus> => ({
+          phase: 'running',
+          pollAfterMs: 5000,
+          pollUntil: Date.now() + remaining,
+        }),
+      );
+      const poll = pollTask({ check }).catch((error) => error);
+      await vi.runAllTimersAsync();
+      expect((await poll).message).toMatch(/polling budget/);
+      expect(check).toHaveBeenCalledTimes(calls);
+      expect(Date.now() - start).toBe(elapsed);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a status request still in flight at the provider deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const deadline = Date.now() + 6000;
+      let aborted = false;
+      const poll = pollTask({
+        check: async (signal?: AbortSignal): Promise<RemoteTaskStatus> => {
+          if (Date.now() < deadline - 1000) {
+            return { phase: 'running', pollUntil: deadline, pollAfterMs: 5000 };
+          }
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve({ phase: 'running' }), 20_000);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              aborted = true;
+              reject(signal.reason);
+            });
+          });
+        },
+      }).catch((error) => error);
+      await vi.runAllTimersAsync();
+      expect((await poll).message).toMatch(/polling budget/);
+      expect(Date.now()).toBe(deadline);
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds provider waits even without a usable deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const check = vi.fn(
+        async (): Promise<RemoteTaskStatus> => ({
+          phase: 'pending',
+          pollAfterMs: 100_000_000,
+          pollUntil: Number.NaN,
+        }),
+      );
+      const poll = pollTask({ check }).catch((error) => error);
+      await vi.runAllTimersAsync();
+      expect((await poll).message).toMatch(/polling budget/);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(Date.now() - start).toBe(86_400_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('throws on provider-side failure (generic LLM message, reason in logSummary only)', async () => {
     const nasty = `fail see https://signed.example/t.mp4?token=secret123 ${'x'.repeat(400)}\nsecond line ignored`;
     try {

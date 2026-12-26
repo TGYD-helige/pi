@@ -1191,7 +1191,7 @@ export async function runRender(opts: {
 
       opts.onUpdate?.(`Shot ${shot.id}: polling task ${handle.taskId}…`);
       const succeeded = await pollTask({
-        check: () => adapter!.inspect(resolved!.provider, handle!, fetch, opts.signal),
+        check: (pollSignal) => adapter!.inspect(resolved!.provider, handle!, fetch, pollSignal),
         signal: opts.signal,
       }).catch((error: unknown) => {
         if (error instanceof RemoteTaskNotFoundError) {

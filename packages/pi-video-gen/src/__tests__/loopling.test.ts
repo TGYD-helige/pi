@@ -62,6 +62,7 @@ beforeEach(() => {
   writeFileSync(last, 'last');
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   rmSync(suiteDir, { recursive: true, force: true });
 });
@@ -134,6 +135,26 @@ describe('looplingAdapter.submit', () => {
     expect(most).toBe(1);
   });
 
+  it('times out a stalled upload and lets the next clip through', async () => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    const { calls, fetchImpl } = api(({ url, init }, earlier) => {
+      if (!url.endsWith('/files')) return accepted();
+      if (earlier) return Response.json({ id: FIRST_ID });
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    });
+    const submit = () =>
+      looplingAdapter.submit(provider, 'happywan', { ...params, firstFramePath: first }, fetchImpl);
+    const stalled = submit().catch((error) => error);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const next = submit();
+    deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+    expect((await stalled).message).toMatch(/timed out/i);
+    expect((await next).taskId).toBe(TASK_ID);
+  });
+
   it('lets a cancelled clip leave the upload queue while another upload runs', async () => {
     let finish = () => {};
     const { calls, fetchImpl } = api((call) =>
@@ -184,6 +205,7 @@ describe('looplingAdapter.submit', () => {
       'a simultaneous submit',
       () => refusal(409, 'invalid_request_error', 'idempotency_conflict', 'Send it again.'),
     ],
+    ['an oversized success', () => Response.json({ id: TASK_ID, extra: 'x'.repeat(100_000) })],
     ['a 2xx without an id', () => new Response('', { status: 202 })],
   ])('repeats the same request under the same key after %s', async (_name, unclear) => {
     const { calls, fetchImpl } = api((_call, earlier) => (earlier ? accepted() : unclear()));
@@ -261,6 +283,10 @@ describe('looplingAdapter.inspect', () => {
   const inspect = (body: unknown) =>
     looplingAdapter.inspect(provider, handle, api(() => Response.json(body)).fetchImpl);
 
+  it('rejects oversized status responses', async () => {
+    await expect(inspect({ ...queued, extra: 'x'.repeat(100_000) })).rejects.toThrow();
+  });
+
   it('paces polls by the estimate and follows the deadline', async () => {
     const pollUntil = Date.parse('2026-12-23T08:31:00.000Z');
     expect(await inspect(queued)).toEqual({ phase: 'pending', pollAfterMs: 13_800, pollUntil });
@@ -268,6 +294,15 @@ describe('looplingAdapter.inspect', () => {
       phase: 'running',
       pollAfterMs: 5000,
       pollUntil,
+    });
+  });
+
+  it('keeps malformed estimates from causing immediate retries or timer overflow', async () => {
+    expect(await inspect({ ...queued, estimated_seconds: 'unknown' })).toMatchObject({
+      pollAfterMs: 5000,
+    });
+    expect(await inspect({ ...queued, estimated_seconds: 1e12 })).toMatchObject({
+      pollAfterMs: 60_000,
     });
   });
 

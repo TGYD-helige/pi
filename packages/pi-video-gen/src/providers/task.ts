@@ -36,6 +36,7 @@ export function sanitizeProviderMessage(raw: string): string {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2000;
+const MAX_PROVIDER_POLL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_POLL_ATTEMPTS = 300;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 
@@ -66,11 +67,11 @@ export class CancelledError extends VideoGenError {
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.
  * Defaults to a 2s interval, 300 attempts, and at most 5 consecutive
- * transport errors. A status may slow the interval (`pollAfterMs`) and extend
- * the budget to the provider's own deadline (`pollUntil`).
+ * transport errors. A status may slow the interval (`pollAfterMs`) and replace
+ * the attempt budget with a deadline (`pollUntil`) that can only move earlier.
  */
 export async function pollTask(opts: {
-  check: () => Promise<RemoteTaskStatus>;
+  check: (signal?: AbortSignal) => Promise<RemoteTaskStatus>;
   signal?: AbortSignal | undefined;
   intervalMs?: number | undefined;
   maxAttempts?: number | undefined;
@@ -82,15 +83,34 @@ export async function pollTask(opts: {
   const maxConsecutiveErrors = opts.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_ERRORS;
 
   let consecutiveErrors = 0;
-  let pollUntil = 0;
-  for (let attempt = 1; attempt <= maxAttempts || Date.now() < pollUntil; attempt++) {
+  const hardStop = Date.now() + MAX_PROVIDER_POLL_MS;
+  let pollUntil: number | undefined;
+  const check = async () => {
+    if (pollUntil === undefined) return opts.check(opts.signal);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), pollUntil - Date.now());
+    try {
+      return await opts.check(
+        opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const wait = async () => {
+    const delay = Math.min(intervalMs, (pollUntil ?? hardStop) - Date.now());
+    if (delay > 0) await sleep(delay, opts.signal);
+  };
+  for (let attempt = 1; Date.now() < (pollUntil ?? hardStop); attempt++) {
+    if (pollUntil === undefined && attempt > maxAttempts) break;
     if (opts.signal?.aborted) throw new CancelledError();
 
     let status: RemoteTaskStatus;
     try {
-      status = await opts.check();
+      status = await check();
       consecutiveErrors = 0;
     } catch (error) {
+      if (pollUntil !== undefined && !opts.signal?.aborted && Date.now() >= pollUntil) break;
       if (error instanceof VideoGenError && error.logSummary === 'cancelled') throw error;
       if (!(error instanceof RetryableProviderError)) throw error;
       consecutiveErrors++;
@@ -101,7 +121,7 @@ export async function pollTask(opts: {
           error,
         );
       }
-      await sleep(intervalMs, opts.signal);
+      await wait();
       continue;
     }
 
@@ -118,8 +138,10 @@ export async function pollTask(opts: {
       );
     }
     intervalMs = opts.intervalMs ?? status.pollAfterMs ?? intervalMs;
-    pollUntil = status.pollUntil ?? pollUntil;
-    await sleep(intervalMs, opts.signal);
+    if (status.pollUntil !== undefined && Number.isFinite(status.pollUntil)) {
+      pollUntil = Math.min(pollUntil ?? hardStop, status.pollUntil);
+    }
+    await wait();
   }
 
   throw new VideoGenError(

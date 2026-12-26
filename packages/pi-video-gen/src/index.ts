@@ -772,7 +772,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       const startedAt = Date.now();
       let reports = 1;
       const succeeded = await pollTask({
-        check: () => adapter.inspect(provider, handle, fetch, signal),
+        check: (pollSignal) => adapter.inspect(provider, handle, fetch, pollSignal),
         signal,
         onTick: (_attempt, phase) => {
           const elapsedMs = Date.now() - startedAt;
