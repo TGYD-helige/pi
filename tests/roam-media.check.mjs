@@ -270,6 +270,22 @@ test('Roam session programs preserve the image as the first video frame', async 
   await mkdir(restricted);
   const renderSpecPath = join(restricted, 'render-input.json');
   const composeSpecPath = join(restricted, 'compose-input.json');
+  for (const kind of ['render', 'compose']) {
+    const name = kind + '-input.json';
+    const externalSpec = join(outsideDir, name);
+    const linkedSpec = join(restricted, name);
+    await writeFile(externalSpec, JSON.stringify({
+      shots: [{ id: 'private-marker', videoPath: '' }],
+      clips: [{}, {}], output: { mode: 'private-marker' },
+    }));
+    await symlink(externalSpec, linkedSpec);
+    for (const path of [externalSpec, linkedSpec]) {
+      const rejected = await run(video, { action: 'video_' + kind, args: { [kind + 'SpecPath']: path } });
+      assert.doesNotMatch(JSON.stringify(rejected.data), /private-marker/);
+      assert.match(rejected.data.error.message, /must live under/);
+    }
+    await rm(linkedSpec);
+  }
   const beforeClipCheck = submissions;
   for (const videoPath of [external, 'linked-dir/clip.mp4']) {
     await writeFile(renderSpecPath, JSON.stringify({

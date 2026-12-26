@@ -1439,6 +1439,30 @@ describe('pi-video-gen extension', () => {
     }
   });
 
+  it.each([
+    'render',
+    'compose',
+  ])('refuses unauthorized %s specs before reading them', async (kind) => {
+    const dir = join(cwd, '.video-gen', 'job');
+    mkdirSync(dir, { recursive: true });
+    const name = `${kind}-input.json`;
+    const outside = join(cwd, name);
+    const linked = join(dir, name);
+    writeFileSync(outside, 'not JSON');
+    symlinkSync(outside, linked);
+    for (const path of [outside, linked]) {
+      vi.mocked(readFile).mockClear();
+      const result = await tools
+        .get(`video_${kind}`)!
+        .execute('denied', { [`${kind}SpecPath`]: path }, undefined, undefined, fakeCtx(cwd));
+      expect(result.isError).toBe(true);
+      expect(vi.mocked(readFile).mock.calls.map(([file]) => String(file))).not.toEqual(
+        expect.arrayContaining([expect.stringContaining(name)]),
+      );
+      expect(result.content[0]?.text).toMatch(/must live under/);
+    }
+  });
+
   it('runs an all-local render without a model API key', async () => {
     const { createRequire } = await import('node:module');
     const { execFileSync } = await import('node:child_process');
@@ -1462,6 +1486,13 @@ describe('pi-video-gen extension', () => {
       );
     expect(result.isError).toBeUndefined();
     expect(result.content[0]!.text).toContain('Final video ready');
+    expect(
+      vi
+        .mocked(readFile)
+        .mock.calls.filter(([path]) =>
+          String(path).endsWith(join('local-job', 'render-input.json')),
+        ),
+    ).toHaveLength(1);
   });
 
   it('/video-gen doctor reports ffmpeg by source, not internal absolute paths', async () => {

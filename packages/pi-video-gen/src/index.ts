@@ -33,7 +33,6 @@ import {
   RemoteTaskNotFoundError,
   redactUrl,
   toLogSummary,
-  VideoGenError,
 } from './errors.js';
 import {
   NATIVE_TEXT_FILTERS,
@@ -69,7 +68,7 @@ import { timelineOptions } from './media-tools.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
 import { PROVIDERS } from './registry.js';
-import { parseRenderSpec, runRender } from './render.js';
+import { readRenderInput, runRender } from './render.js';
 import {
   isTaskId,
   normalizeReferenceAssets,
@@ -953,14 +952,8 @@ export function createVideoRuntime(
     onUpdate?: (partial: TextResult) => void,
   ): Promise<TextResult> => {
     try {
-      const specRaw = await readFile(resolve(ctx.cwd, p.renderSpecPath), 'utf-8').catch(() => {
-        throw new VideoGenError(
-          'Render spec not readable. Expected <jobDir>/render-input.json.',
-          'render: spec unreadable',
-        );
-      });
-      const spec = parseRenderSpec(specRaw);
-      const needsModel = spec.shots.some((shot) => !shot.videoPath);
+      const input = await readRenderInput(p.renderSpecPath, { cwd: ctx.cwd, settings, signal });
+      const needsModel = input.spec.shots.some((shot) => !shot.videoPath);
       const resolved = needsModel ? (resolveModel(settings) ?? undefined) : undefined;
       if (needsModel && !resolved) {
         return errResult(
@@ -986,7 +979,7 @@ export function createVideoRuntime(
       }
       const result = await runRender({
         requireWorkspaceMedia: ctx.requireWorkspaceMedia === true,
-        renderSpecPath: p.renderSpecPath,
+        input,
         allowDegradations: p.allowDegradations,
         settings,
         cwd: ctx.cwd,

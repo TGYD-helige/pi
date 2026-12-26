@@ -1,8 +1,7 @@
 import { COPYFILE_EXCL } from 'node:constants';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import { resolveOutputDir } from './config.js';
+import { copyFile, lstat, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
 import { safeBasename, VideoGenError } from './errors.js';
 import {
   concatVideos,
@@ -11,6 +10,7 @@ import {
   resolveFfprobe,
   type StreamInfo,
 } from './ffmpeg.js';
+import { readJobSpec } from './jobs/spec.js';
 import {
   type ActiveJobs,
   assertSafeId,
@@ -175,42 +175,9 @@ export async function runCompose(opts: {
   signal?: AbortSignal | undefined;
   onUpdate?: ((msg: string) => void) | undefined;
 }): Promise<ComposeRunResult> {
-  const outputDir = resolveOutputDir(opts.settings, opts.cwd);
-
-  // 1. job identity FIRST (realpath resolves any symlinks), spec read SECOND.
-  const absSpecPath = resolve(opts.cwd, opts.composeSpecPath);
-  const realSpecPath = await realpath(absSpecPath).catch(() => {
-    throw new VideoGenError(
-      'Compose spec not readable. Expected <jobDir>/compose-input.json under the video-gen output directory (.video-gen).',
-      'compose: spec unreadable',
-    );
-  });
-  const realOutput = await realpath(outputDir).catch(() => resolve(outputDir));
-  const jobDir = dirname(realSpecPath);
-  const realJobDir = jobDir;
-
-  const specRaw = await readFile(realSpecPath).catch(() => {
-    throw new VideoGenError(
-      'Compose spec not readable. Expected <jobDir>/compose-input.json under the video-gen output directory (.video-gen).',
-      'compose: spec unreadable',
-    );
-  });
-  const spec = parseComposeSpec(specRaw.toString('utf-8'));
-  if (realJobDir !== realOutput && !realJobDir.startsWith(`${realOutput}${sep}`)) {
-    throw new VideoGenError(
-      'The compose job directory must live under the video-gen output directory (.video-gen). Move your spec there.',
-      'compose: job outside outputDir',
-    );
-  }
-  const jobId = basename(jobDir);
+  const { jobDir, jobId, specRaw } = await readJobSpec('compose', opts.composeSpecPath, opts);
+  const spec = parseComposeSpec(specRaw);
   const finalVideoPath = join(jobDir, 'final_video.mp4');
-  assertSafeId(jobId, 'job');
-  if (basename(realSpecPath) !== 'compose-input.json') {
-    throw new VideoGenError(
-      'The compose spec file must be named compose-input.json inside the job directory.',
-      'compose: spec name',
-    );
-  }
 
   if (opts.requireWorkspaceMedia) {
     for (const clip of spec.clips) {
@@ -218,7 +185,7 @@ export async function runCompose(opts: {
       clip.path = await approvedMediaPath(clip.path, opts.cwd, `Clip "${clip.id}"`);
     }
   }
-  const release = opts.activeJobs.acquire(realJobDir);
+  const release = opts.activeJobs.acquire(jobDir);
   try {
     // 2. foreign-manifest guard FIRST: a directory holding a render/single
     // manifest is NOT a fresh compose job — refuse before touching clips/.
@@ -283,7 +250,7 @@ export async function runCompose(opts: {
         clipHashes[clip.id] = await hashFileSha256(stagedPath, opts.signal);
       }
 
-      fingerprint = specFingerprint(specRaw.toString('utf-8'), clipHashes);
+      fingerprint = specFingerprint(specRaw, clipHashes);
       if (existing && existing.fingerprint !== fingerprint) {
         throw new VideoGenError(
           'compose-input.json or one of the clips changed since this job was created. Revisions require a NEW job directory (rerunning the same path only resumes identical input).',
@@ -300,7 +267,7 @@ export async function runCompose(opts: {
       }
       if (clipsStat) {
         const realClips = await realpath(clipsDir);
-        if (!realClips.startsWith(`${realJobDir}${sep}`)) {
+        if (!realClips.startsWith(`${jobDir}${sep}`)) {
           throw new VideoGenError(
             'clips/ resolves outside the job directory (symlink?). Remove it and retry.',
             'compose: dir escapes',
