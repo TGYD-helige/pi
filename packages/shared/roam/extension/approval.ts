@@ -3,6 +3,37 @@ import type { JsonObject } from '@earendil-works/pi-roam/v1/worker';
 import type { FeatureContext, FeatureTool, FeatureToolResult as Result } from './contracts.ts';
 
 export function createApprovals() {
+  // Hold the slot through a confirmation, until the underlying action settles.
+  let running = false;
+  const queue = new Set<() => void>();
+  async function sequential(signal: AbortSignal, run: () => Promise<Result>) {
+    signal.throwIfAborted();
+    if (running) {
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          queue.delete(start);
+          reject(signal.reason);
+        };
+        const start = () => {
+          signal.removeEventListener('abort', cancel);
+          queue.delete(start);
+          resolve();
+        };
+        queue.add(start);
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+    }
+    running = true;
+    try {
+      signal.throwIfAborted();
+      return await run();
+    } finally {
+      const next = queue.values().next().value;
+      if (next) next();
+      else running = false;
+    }
+  }
+
   // Preserve the exact candidate set (or the derived goal) across a human
   // confirmation. Never rerun a destructive command to reconstruct its preview.
   const waiting = new Map<
@@ -10,7 +41,8 @@ export function createApprovals() {
     { call: string; finish: (allow: boolean, signal: AbortSignal) => Promise<Result> }
   >();
   return {
-    pending: () => waiting.size > 0,
+    sequential,
+    pending: () => running || waiting.size > 0,
     async resume(call: string, token: string, allow: boolean, signal: AbortSignal) {
       const approval = waiting.get(token);
       if (!approval || approval.call !== call)
@@ -73,12 +105,14 @@ export function createApprovals() {
       let asked = false;
       const controller = new AbortController();
       const workSignal = AbortSignal.any([signal, controller.signal]);
-      const result = tool.execute(call, args, workSignal, undefined, {
-        ...base,
-        signal: workSignal,
-        hasUI: true,
-        ui: { ...base.ui, confirm },
-      });
+      const run = () =>
+        tool.execute(call, args, workSignal, undefined, {
+          ...base,
+          signal: workSignal,
+          hasUI: true,
+          ui: { ...base.ui, confirm },
+        });
+      const result = tool.executionMode === 'sequential' ? sequential(workSignal, run) : run();
       return Promise.race([result, pending.promise]);
     },
   };

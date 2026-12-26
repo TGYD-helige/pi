@@ -308,7 +308,10 @@ export function createSession(
       if (profile.approval === true || profile.approval === tool.name) {
         return approvals.execute(tool, call, args, signal, context(signal));
       }
-      const result = await tool.execute(call, args, signal, undefined, context(signal));
+      const run = () => tool.execute(call, args, signal, undefined, context(signal));
+      const result = await (tool.executionMode === 'sequential'
+        ? approvals.sequential(signal, run)
+        : run());
       if (profile.trackWrites && !result.isError && writes.length < 32) {
         const name =
           commandOperation(`${id.replaceAll('-', '_')}__tools__${tool.name}`, args.args)

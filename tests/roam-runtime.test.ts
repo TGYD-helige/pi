@@ -230,6 +230,35 @@ describe('Work lifecycle listeners', () => {
 });
 
 describe('Work approvals', () => {
+  it('cancels queued desktop input before dispatch and keeps the next action behind approval', async () => {
+    const approvals = createApprovals();
+    const life = new AbortController();
+    const cancel = new AbortController();
+    const order: string[] = [];
+    const tool: FeatureTool = {
+      name: 'input', label: 'Input', description: 'test', parameters: {},
+      executionMode: 'sequential',
+      async execute(call, _args, _signal, _update, ctx) {
+        order.push(call);
+        if (call === 'first') await ctx.ui.confirm?.('confirm', call);
+        return { content: [], details: undefined };
+      },
+    };
+    const issue = (call: string, signal = life.signal) =>
+      approvals.execute(tool, call, {}, signal, { ui: {} } as FeatureContext);
+    const first = await issue('first');
+    if (!('token' in first)) throw Error('Expected an approval');
+    const skipped = issue('cancelled', cancel.signal);
+    const last = issue('last');
+    cancel.abort();
+    await expect(skipped).rejects.toMatchObject({ name: 'AbortError' });
+    expect(order).toEqual(['first']);
+    await approvals.resume('first', first.token, true, life.signal);
+    await last;
+    expect(order).toEqual(['first', 'last']);
+    expect(approvals.pending()).toBe(false);
+  });
+
   it('isolates simultaneous prompts, cancels on shutdown and never replays a decision', async () => {
     const approvals = createApprovals();
     const lifetime = new AbortController();

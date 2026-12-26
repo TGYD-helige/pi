@@ -270,6 +270,11 @@ esac
     'pi-web-access': { fetch: { provider: 'local' } },
     'pi-teamwork': { enabled: true, multica: { token: 'fixture' } },
   };
+  const driver = join(home, 'desktop-driver.mjs');
+  if (contracts) {
+    writeFileSync(driver, readFileSync(new URL('./fixtures/roam-cases/desktop-driver.mjs', import.meta.url)), { mode: 0o700 });
+    settings['pi-computer-use'] = { mode: 'path', binaryPath: driver };
+  }
   const save = () => writeFileSync(join(agent, 'settings.json'), JSON.stringify(settings));
   save();
   writeFileSync(
@@ -690,11 +695,20 @@ esac
       assert.match(instructions, /Do not retry an accepted write/);
       assert.match(JSON.stringify(activation), /A goal is now active with condition/);
       assert(imageTrace, 'Roam trace must mark an omitted image');
-      for (const name of ['lark-im', 'wecomcli-calendar', 'dws-fixture']) {
+      for (const name of ['lark-im', 'wecomcli-calendar', 'dws-fixture', 'computer-use']) {
         const path = instructions.match(new RegExp('\\(([^()]*?/' + name + '/SKILL.md)\\)'))?.[1];
         assert(path && existsSync(path), 'Missing skill file on a later turn: ' + name);
         assert(readFileSync(path, 'utf8').includes('description:'), name);
       }
+      const typed = await run(`return await Promise.all([
+        tools.pi_computer_use__tools__computer_use_type_text({ text: "first", session: "named" }),
+        tools.pi_computer_use__tools__computer_use_type_text({ text: "second" })
+      ])`);
+      for (const result of typed) assert.match(JSON.stringify(result), /accepted/);
+      const actions = readFileSync(driver + '.log', 'utf8').trim().split('\n');
+      assert.deepEqual(actions.map((line) => line.split(' ').slice(0, 2).join(' ')),
+        ['begin first', 'end first', 'begin second', 'end second']);
+      assert.notEqual(actions[0].split(' ')[2], actions[2].split(' ')[2], 'Expected two driver proxies');
       const later = 'Fixture prefers apricots.';
       await call('pi_memory__tools__memory_add', { ...add, content: later });
       async function inspectSnapshot(expected) {
