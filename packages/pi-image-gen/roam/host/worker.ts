@@ -3,8 +3,10 @@ import {
   arr,
   bool,
   defineFacet,
+  contribute,
   int,
   obj,
+  oneOf,
   opt,
   str,
   union,
@@ -17,10 +19,35 @@ import {
 } from '@earendil-works/pi-roam/v1/worker/harness';
 import { machineRunner, mediaFailureReply } from './machine.ts';
 import { image_generate } from './media-tools.ts';
-import { names, Tools } from './plugin.ts';
+import { TypedModels, type TypedModelAccess } from '@earendil-works/pi-roam/v1/worker/providers';
+import { names, Tools, studio } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
+  let catalog: () => TypedModelAccess | undefined = () => undefined;
+  contribute(host, studio.id('models'), (part) => {
+    const current = part.registry(TypedModels);
+    catalog = () => current.value;
+  });
   switchedTools(self, Tools, [
+    defineTool({
+      name: agentTool(Tools.name, 'image_gen'),
+      description:
+        'List image providers and models or reload settings. Use image_generate for generation.',
+      parameters: obj({ args: opt(oneOf('list', 'reload')) }),
+      structuredOutputSchema: obj({}, { open: true }),
+      replay: 'safe',
+      execute: async (args, api, ctx) => {
+        const value = await run(
+          api.env,
+          { command: args.args ?? 'list' },
+          ctx,
+          300000,
+          api.models,
+          catalog(),
+        );
+        return value.error ? mediaFailureReply(value) : answered(value);
+      },
+    }),
     defineTool({
       name: agentTool(Tools.name, image_generate.name),
       description: image_generate.description,
@@ -55,7 +82,7 @@ export default defineFacet((host, self) => {
       ]),
       replay: 'unsafe',
       execute: async (args, api, ctx) => {
-        const value = await run(api.env, args, ctx, 300000);
+        const value = await run(api.env, args, ctx, 300000, api.models, catalog());
         return value.error ? mediaFailureReply(value) : answered(value);
       },
     }),

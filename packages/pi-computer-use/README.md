@@ -227,3 +227,11 @@ Each platform package ships a generated `bin/tools.json` alongside the driver. F
 Apache-2.0 for this extension package. Bundled Cua Driver assets retain the upstream MIT license and release metadata in each platform package.
 
 When native `tool_search` is active, the plugin hides its group-activation tool declaration and guidance from the model. Disabling `tool_search` restores that fallback. Group-activation tools are model-only management tools on native runtimes, so codemode scripts use native discovery instead. The corresponding slash command remains available in both cases; older runtimes keep the existing activation behavior.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_computer_use__tools__computer_use_tools` to inspect the available driver tools on the selected machine. OS permissions still apply. Launch and high-risk actions that require confirmation use Roam’s built-in approval requests. A signed-in admin must approve. If the worker is replaced while waiting, retry the operation to obtain a fresh approval.
+
+Install the driver on the machine with the desktop. For example, on macOS run `npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-computer-use-cua-driver-darwin-universal`. A headless SSH session may lack desktop access.

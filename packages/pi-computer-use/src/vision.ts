@@ -1,7 +1,7 @@
+import type { FeatureContext } from '@amaster.ai/pi-shared';
 import { createModelErrorCapture, ValidationError } from '@amaster.ai/pi-shared';
 import { completeModelRequest } from '@amaster.ai/pi-shared/models';
 import type { TextContent as AiTextContent } from '@earendil-works/pi-ai';
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { VisionModelConfig } from './config.js';
 
 export const VISUAL_SYSTEM_PROMPT = `You are a Visual Analysis Agent for computer-use automation.
@@ -29,7 +29,7 @@ export type VisionCaller = (
 
 export function createPiVisionCaller(
   visionConfig: VisionModelConfig,
-  ctx: ExtensionContext,
+  ctx: FeatureContext,
 ): VisionCaller {
   return async (
     instruction: string,

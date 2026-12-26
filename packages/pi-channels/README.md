@@ -229,3 +229,13 @@ cid_xxx
 /channel bridge off
 /channel bridge status
 ```
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_channels__tools__channel` for channel status and `pi_channels__tools__notify` to send notifications. Adapter connections run on the selected machine. With `bridge.enabled`, inbound messages use the configured Roam model or the selected conversation model after the first model request. By default, the latest 12 text messages per sender persist in `roam/pi-channels/sessions.sqlite` under the machine’s Pi home. The key includes the workspace, conversation and sender. Use `/new` to clear a sender’s context. With `bridge.persistSessions: false`, context stays in memory for up to 64 senders and is cleared on restart. In this mode `/new` leaves previously saved conversations unchanged. The shared queue, session API, `/status`, `/abort` and `/new` remain available. Inbound senders have no access to owner tools. CLI subprocess options (`piBin`, `env`, `extensions`) and CLI session files do not apply.
+
+WeCom allows one connection per bot. Work sessions sharing a Pi home reserve the bot for the first session that connects. A second session cannot open another socket, including for outgoing messages. Close the owning session, then run the channel command with `reload` to reconnect. This coordination is local to the Work machine and Pi home.
+
+The CLI bridge can load its own `anthropic-compatible` provider from the child process environment. In Roam, configure the provider in the model catalog available to the conversation and select it with the bridge settings. CLI event-bus callbacks registered by other extensions cannot run across isolated Work processes.

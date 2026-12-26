@@ -152,3 +152,9 @@ for (const task of result.tasks.filter(t => t.enabled && t.name === "Daily check
 ```
 
 Structured output is limited to 12 KiB and top-level lists to 100 complete records. `truncated: true` indicates omitted records; `total` retains the original count where available. Oversized records with an `id` retain that complete ID and small scalar metadata, omit large fields, and carry `truncated: true` both on the record and envelope; callers must check that flag before reusing content for an update. Oversized results without a record ID return a typed output-limit error instead of clipped paths or content. A write may already have completed when that happens: inspect saved state before retrying. Readable text and renderer details are independently bounded.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_task_scheduler__tools__scheduler_list` and the other scheduler tools. Pass `list`, `get <id>`, `enable <id>`, `disable <id>`, `run <id>` or `delete <id>` in the `cron` tool’s `args`. Scheduled prompts are submitted back to their Roam conversation. Tasks persist by session and conversation on that machine. Delivery requires a running worker with Work access. Stopping Roam suspends scheduling until the session reopens.

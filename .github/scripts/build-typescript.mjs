@@ -1,4 +1,6 @@
 import '../../packages/pi-video-gen/scripts/generate-providers.mjs';
+import { buildRoamExtension } from '../../packages/shared/roam/extension/build.mjs';
+import { dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -12,4 +14,5 @@ const result = spawnSync(process.execPath, [
 ], { stdio: 'inherit' });
 
 if (result.error) throw result.error;
-process.exit(result.status ?? 1);
+if (result.status !== 0) process.exit(result.status ?? 1);
+for (const file of globSync('packages/pi-*/package.json')) await buildRoamExtension(dirname(file));

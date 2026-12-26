@@ -263,7 +263,12 @@ export function resolveConfig(config?: BrowserUseConfig): BrowserUseConfig {
       }
       break;
     default:
-      if (!resolved.userDataDir && !resolved.browserUrl && !resolved.wsEndpoint) {
+      if (
+        !resolved.isolated &&
+        !resolved.userDataDir &&
+        !resolved.browserUrl &&
+        !resolved.wsEndpoint
+      ) {
         resolved.userDataDir = DEFAULT_PROFILE_DIR;
       }
       break;

@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -362,6 +365,109 @@ describe('piChannelsExtension', () => {
         }),
       });
     });
+  });
+
+  test('an idle outgoing-only Work session is reclaimable', async () => {
+    const { registerFeature } = await import('../roam.js');
+    let retained!: () => boolean;
+    registerFeature({
+      sessionId: 'outgoing',
+      listen: mockPi.on,
+      events: mockPi.events,
+      tool: mockPi.registerTool,
+      command: mockPi.registerCommand,
+      retainWhile(fn: () => boolean) {
+        retained = fn;
+      },
+    } as never);
+    vi.mocked(configModule.loadChannelConfig).mockReturnValueOnce({
+      adapters: { webhook: { type: 'webhook' } },
+      routes: {},
+      bridge: { enabled: true },
+    });
+    try {
+      await handlers.get('session_start')?.({}, mockCtx(false));
+      expect(retained()).toBe(false);
+    } finally {
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    }
+  });
+
+  test('Roam isolates incoming channel histories and clears the sender on /new', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'pi-channels-roam-'));
+    vi.stubEnv('PI_AGENT_HOME', home);
+    const start = (persistSessions: boolean) => {
+      vi.mocked(configModule.loadChannelConfig).mockReturnValueOnce({
+        adapters: {},
+        routes: {},
+        bridge: { enabled: true, persistSessions },
+      });
+    };
+    const { registerFeature } = await import('../roam.js');
+    const model = { provider: 'fixture', id: 'test' };
+    const streamSimple = vi.fn((_model: unknown, _context: unknown) => ({
+      result: async () => ({
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'model reply' }],
+      }),
+    }));
+    const boot = async (persist = true) => {
+      start(persist);
+      registerFeature({
+        sessionId: 'test',
+        listen: mockPi.on,
+        events: mockPi.events,
+        tool: mockPi.registerTool,
+        command: mockPi.registerCommand,
+        modelContext: () => ({ registry: { getAll: () => [model], streamSimple }, model }),
+      } as never);
+      await handlers.get('session_start')?.({}, mockCtx(false));
+
+      events.get('channel:register')?.({
+        name: 'custom',
+        adapter: {
+          direction: 'bidirectional',
+          send,
+          start: async (fn: typeof receive) => {
+            receive = fn;
+          },
+        },
+      });
+    };
+    const send = vi.fn(async () => {});
+    let receive!: (msg: unknown) => void;
+    const ask = async (sender: string, text: string) => {
+      const expected = send.mock.calls.length + 1;
+      receive({ adapter: 'custom', sender, text });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(expected));
+    };
+    try {
+      await boot();
+      await ask('alice', 'first question');
+      expect(JSON.stringify(send.mock.calls)).toContain('model reply');
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      await boot();
+      await ask('bob', 'second question');
+      expect(JSON.stringify(streamSimple.mock.calls[1])).not.toContain('first question');
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      await boot(false);
+      await ask('alice', '/new');
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      await boot();
+      await ask('alice', 'follow up');
+      expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first question');
+      await ask('alice', '/new');
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      await boot();
+      await ask('alice', 'another question');
+      expect(streamSimple).toHaveBeenCalledTimes(4);
+      expect(JSON.stringify(streamSimple.mock.calls[3])).not.toContain('first question');
+    } finally {
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   test('emits channel:turn for incoming bridge messages', async () => {

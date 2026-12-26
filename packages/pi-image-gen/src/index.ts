@@ -167,46 +167,50 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
         }
         return;
       }
-      const providers = listConfiguredProviders(settings);
-      const defaultModel = settings.defaultModel?.trim();
-      let activeLine = `Default model: ${defaultModel ?? '(not set — configure pi-image-gen.defaultModel in settings.json)'}`;
-      if (defaultModel) {
-        const resolved = resolveModel(defaultModel, settings, ctx.modelRegistry);
-        if ('registry' in resolved) {
-          const { model } = resolved;
-          activeLine += `\n  routes to: Pi registry ${model.provider} [${model.api}]`;
-        } else if ('error' in resolved) {
-          activeLine += `\n  ! ${resolved.error}`;
-        } else {
-          const provider = resolved.provider;
-          const keyOk = Boolean(provider.apiKey);
-          activeLine += `\n  routes to: ${provider.id} [${provider.api}] ${provider.builtIn ? '' : '(custom) '}${keyOk ? 'apiKey: set' : 'apiKey: MISSING'}`;
-        }
-      }
-      const lines = [
-        activeLine,
-        `Output dir: ${settings.outputDir ?? '.pi/images'}`,
-        '',
-        'Configured providers:',
-        ...(providers.length
-          ? providers.map((p) => {
-              const tags: string[] = [`[${p.api}]`];
-              if (!p.builtIn) tags.push('(custom)');
-              if (p.catchAll) tags.push('(catch-all — accepts any model)');
-              else if (p.modelCount > 0)
-                tags.push(`(${p.modelCount} model${p.modelCount === 1 ? '' : 's'})`);
-              return `  - ${p.id} ${tags.join(' ')}`;
-            })
-          : [
-              '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY)',
-            ]),
-        '',
-        'Built-in models:',
-        ...listKnownModelIds().map((m) => `  - ${m}`),
-      ];
-      ctx.ui.notify(lines.join('\n'), 'info');
+      ctx.ui.notify(describeImageSettings(settings, ctx.modelRegistry), 'info');
     },
   });
+}
+
+export function describeImageSettings(settings: ImageGenSettings, registry?: ImageRegistry) {
+  const providers = listConfiguredProviders(settings);
+  const defaultModel = settings.defaultModel?.trim();
+  let activeLine = `Default model: ${defaultModel ?? '(not set — configure pi-image-gen.defaultModel in settings.json)'}`;
+  if (defaultModel) {
+    const resolved = resolveModel(defaultModel, settings, registry);
+    if ('registry' in resolved) {
+      const { model } = resolved;
+      activeLine += `\n  routes to: Pi registry ${model.provider} [${model.api}]`;
+    } else if ('error' in resolved) {
+      activeLine += `\n  ! ${resolved.error}`;
+    } else {
+      const provider = resolved.provider;
+      const keyOk = Boolean(provider.apiKey);
+      activeLine += `\n  routes to: ${provider.id} [${provider.api}] ${provider.builtIn ? '' : '(custom) '}${keyOk ? 'apiKey: set' : 'apiKey: MISSING'}`;
+    }
+  }
+  const lines = [
+    activeLine,
+    `Output dir: ${settings.outputDir ?? '.pi/images'}`,
+    '',
+    'Configured providers:',
+    ...(providers.length
+      ? providers.map((p) => {
+          const tags: string[] = [`[${p.api}]`];
+          if (!p.builtIn) tags.push('(custom)');
+          if (p.catchAll) tags.push('(catch-all — accepts any model)');
+          else if (p.modelCount > 0)
+            tags.push(`(${p.modelCount} model${p.modelCount === 1 ? '' : 's'})`);
+          return `  - ${p.id} ${tags.join(' ')}`;
+        })
+      : [
+          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY)',
+        ]),
+    '',
+    'Built-in models:',
+    ...listKnownModelIds().map((m) => `  - ${m}`),
+  ];
+  return lines.join('\n');
 }
 
 /**

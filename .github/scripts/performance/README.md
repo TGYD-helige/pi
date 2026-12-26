@@ -77,3 +77,31 @@ If local `tsup` builds have replaced the TypeScript outputs for the browser/comp
 Normal suites alternate revisions across seven fresh worker processes per revision and compare medians. Together they provide 139 engineering metrics, plus eight separately reported sustained-load metrics. Each runtime worker additionally starts one fresh import process per extension to prevent shared module-cache contamination. A metric fails above `baseline × 1.30 + max(configured margin, 3 × baseline MAD)`; MAD is the median absolute deviation of the seven baseline measurements; candidate variability never increases the allowance. The report and JSON expose the configured floor, baseline MAD, and effective allowance so runner noise can be reviewed. The long job has one process per revision and therefore uses its configured floor. Exit code 1 indicates a regression or a failed correctness assertion. Reports and raw samples are saved as `report.md` and `results.json`, and uploaded by CI even when a measured regression fails the job.
 
 These initial margins need calibration on hosted runners. File I/O uses warm filesystem caches. Concurrent memory timing includes lock contention, readback, and cleanup. Retained heap measures growth after 100 exporter lifecycle cycles, following warmup and forced GC; it is a short regression probe, not proof of absence of leaks. Coverage of a package means only the listed local paths: these tests exclude external-service latency, desktop/browser automation, model tasks, and sustained production load.
+
+## Packed Roam Work
+
+Use Node 26.15.1 and the [Roam integration setup](../../../README.md#pi-cli-and-pi-roam). Preserve a directory per revision containing the extracted packages, one subdirectory per tarball named after its archive. Run the same script with both directories.
+
+```sh
+node .github/scripts/performance/roam.mjs /tmp/base-unpacked /tmp/candidate-unpacked > results.json
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" /tmp/packs --benchmark
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" /tmp/packs --benchmark --remote
+```
+
+The first command alternates revisions over seven rounds. Each round starts two independent pi-memory processes sharing a temporary home. Each process verifies the registered tool, warms up with ten reads and checks the empty memory result on each of 100 timed calls. The report includes all samples and the median of each per-process statistic. The single-directory CI run also rejects unchanged tool definitions sent after startup. Timings are diagnostic. This measures the Work process and JSON transport without a Roam server.
+
+The other commands use all packed plugins. Repeat with the second revision’s tarballs. They measure server creation through the first successful memory read, then 20 scripted Agent turns against the same empty memory. The process counts and summed RSS cover the harness and descendants on macOS or Linux. Shared pages may be counted more than once. Remote mode uses the local pi-env fixture. These short samples do not establish steady-state memory growth or real network latency.
+
+### Local recovery and native smoke tests
+
+Use the same Node, SDK and package directories as above. Run these commands separately so process measurements exclude unrelated test load.
+
+```sh
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" /tmp/packs --lifecycle
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" /tmp/packs --many
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" /tmp/packs --native
+```
+
+The lifecycle case reads the composed WorkerBusy count after idle, scheduling, restart, deletion and automatic delivery. The recovery benchmark loads only Channels and Scheduler with 18 conversation locations on one local machine. It seeds tasks in the first and last locations using the SDK fixture and a persisted task copy. It measures restart to last lock and restart to two retained tasks, checks both locks and reports the settled process tree and summed RSS. A missing task invalidates the comparison. These cases exercise the SDK worker with scripted model responses and do not time the desktop app's idle shutdown.
+
+The optional native case needs Chrome and the packaged desktop driver with access to enumerate applications. It opens an isolated headless page, reads the page list and enumerates applications through both hosts. It does not click or type into desktop apps.

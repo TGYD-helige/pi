@@ -1083,7 +1083,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
   const registerTool = (tool: ToolDefinition) =>
     pi.registerTool({ ...tool, execute: withAgentToolErrors(tool, pi, 'pi-video-gen') });
   const runtime = createVideoRuntime((job) => pi.appendEntry('video-gen:last-job', job));
-  const { runGenerate, runComposeTool, runRenderTool, reloadSettings, activeJobs } = runtime;
+  const { runGenerate, runComposeTool, runRenderTool, reloadSettings } = runtime;
   const registerTools = () => {
     const active = resolveModel(runtime.settings);
     const caps = active?.entry.capabilities ?? null;
@@ -1212,10 +1212,24 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     registerTools();
   });
 
-  pi.registerCommand('video-gen', {
+  pi.registerCommand('video-gen', videoCommand(runtime, registerTools, pi));
+}
+
+type CommandContext = VideoContext & {
+  signal?: AbortSignal | undefined;
+  ui: Pick<ExtensionContext['ui'], 'notify'>;
+};
+
+export function videoCommand(
+  runtime: ReturnType<typeof createVideoRuntime>,
+  registerTools: () => void,
+  pi: Partial<Pick<ExtensionAPI, 'getActiveTools' | 'getAllTools'>>,
+) {
+  const { runGenerate, runComposeTool, runRenderTool, reloadSettings, activeJobs } = runtime;
+  return {
     description:
       'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|recover <jobId-or-recoveryPath>|models|reload|doctor]',
-    handler: async (args: string | undefined, ctx: ExtensionContext) => {
+    handler: async (args: string | undefined, ctx: CommandContext) => {
       const tokens = (args ?? '').trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0];
 
@@ -1524,9 +1538,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         'info',
       );
     },
-  });
+  };
 
-  async function runDoctor(ctx: ExtensionContext): Promise<TextResult> {
+  async function runDoctor(ctx: CommandContext): Promise<TextResult> {
     const checks: string[] = [];
 
     // 1. video provider key + model resolution
@@ -1595,8 +1609,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
     // 4. image_generate presence (image stages live in pi-image-gen)
     try {
-      const all = pi.getAllTools?.() ?? [];
-      const active = pi.getActiveTools?.() ?? [];
+      if (!pi.getAllTools || !pi.getActiveTools) throw Error('Tool inventory unavailable');
+      const all = pi.getAllTools();
+      const active = pi.getActiveTools();
       const registered = all.some((t) => t.name === 'image_generate');
       const enabled = active.includes('image_generate');
       checks.push(
@@ -1605,7 +1620,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           : `⚠️ image_generate ${registered ? 'registered but inactive' : 'not found'} — multi-shot workflows need pi-image-gen installed; check its config with /image-gen list`,
       );
     } catch {
-      checks.push('⚠️ could not query registered tools on this runtime');
+      checks.push('⚠️ could not check image_generate availability on this runtime');
     }
 
     // 5. output dir writable

@@ -157,6 +157,7 @@ function normalizeWeComError(error: Error): Error {
 export function createWeComAdapter(
   config: AdapterConfig,
   context: {
+    claimWeCom?: (botId: string) => () => void;
     log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
   } = {},
 ): ChannelAdapter {
@@ -182,6 +183,7 @@ export function createWeComAdapter(
   const client = new WSClient(clientOptions);
 
   let authenticated = false;
+  let release: (() => void) | undefined;
   let connectPromise: Promise<void> | null = null;
   let started = false;
 
@@ -213,6 +215,7 @@ export function createWeComAdapter(
     if (client.isConnected && authenticated) return;
     if (connectPromise) return connectPromise;
 
+    release ??= context.claimWeCom?.(cfg.botId);
     connectPromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();
@@ -238,7 +241,23 @@ export function createWeComAdapter(
       client.connect();
     });
 
-    return connectPromise;
+    try {
+      await connectPromise;
+    } catch (error) {
+      if (release) disconnect();
+      throw error;
+    }
+  }
+
+  function disconnect() {
+    authenticated = false;
+    connectPromise = null;
+    try {
+      client.disconnect();
+    } finally {
+      release?.();
+      release = undefined;
+    }
   }
 
   async function sendText(message: ChannelMessage): Promise<void> {
@@ -289,9 +308,7 @@ export function createWeComAdapter(
     start,
     async stop(): Promise<void> {
       started = false;
-      authenticated = false;
-      connectPromise = null;
-      client.disconnect();
+      disconnect();
     },
   };
 }

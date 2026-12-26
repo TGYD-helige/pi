@@ -1,0 +1,77 @@
+name: Pi Roam integration
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packed-extensions:
+    name: Packed Pi CLI and Roam extensions
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pi-build
+        with:
+          install-video-tools: 'true'
+      - name: Pack every extension with both host entries
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/packs"
+          for pkg in packages/pi-*; do
+            echo "::group::Pack $pkg"
+            pnpm --dir "$pkg" pack --pack-destination "$RUNNER_TEMP/packs"
+            echo "::endgroup::"
+          done
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Install the standalone Roam runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund @earendil-works/pi-roam@1.12.0
+          echo "PI_ROAM_ROOT=$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" >> "$GITHUB_ENV"
+      - name: Type check packaged Work extensions against the standalone SDK
+        run: |
+          set -euo pipefail
+          for archive in "$RUNNER_TEMP"/packs/*.tgz; do
+            dir="$RUNNER_TEMP/roam/$(basename "$archive" .tgz)"
+            mkdir -p "$dir"
+            tar -xzf "$archive" --strip-components=1 -C "$dir"
+          done
+          echo '{"extends":"@earendil-works/pi-roam/tsconfig.plugin.json","include":["*/dist/roam/*.ts"]}' > "$RUNNER_TEMP/roam/tsconfig.json"
+          pnpm exec tsc -p "$RUNNER_TEMP/roam/tsconfig.json"
+      - name: Measure concurrent Work reads and check tool catalog reuse
+        timeout-minutes: 2
+        run: node .github/scripts/performance/roam.mjs "$RUNNER_TEMP/roam"
+      - name: Compare CLI with local Roam Work
+        timeout-minutes: 4
+        run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs"
+      - name: Verify local command failures, tool guidance and image telemetry
+        timeout-minutes: 2
+        run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --contracts
+      - name: Check local idle shutdown, scheduled delivery and recovery footprint
+        timeout-minutes: 4
+        run: |
+          node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --lifecycle
+          node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --many
+      - name: Compare CLI with remote Roam Work over pi-env
+        timeout-minutes: 4
+        run: node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --remote
+      - name: Verify approvals and revocation on a server-owned worker
+        timeout-minutes: 4
+        run: node tests/roam-approval.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs"
+      - name: Verify image to video output and job locking
+        run: node --test tests/roam-media.check.mjs

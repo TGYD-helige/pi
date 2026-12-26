@@ -230,6 +230,12 @@ export class PersistentTaskScheduler implements TaskScheduler {
     };
   }
 
+  hasPendingWork(): boolean {
+    return (
+      !this.active || this.timers.size > 0 || this.crons.size > 0 || this.runningTaskIds.size > 0
+    );
+  }
+
   isActive(): boolean {
     return this.active;
   }
@@ -455,6 +461,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const delayMs = at - Date.now();
     const timer = setTimeout(
       () => {
+        if (this.timers.get(taskId) !== timer) return;
+        this.timers.delete(taskId);
         if (delayMs > MAX_TIMER_DELAY_MS) {
           this.setTimerAt(taskId, at, onDue);
         } else {
@@ -471,11 +479,20 @@ export class PersistentTaskScheduler implements TaskScheduler {
     if (!this.active || this.runningTaskIds.has(taskId)) {
       return;
     }
-    const task = await this.options.store.get(taskId, this.scope);
-    if (!task?.enabled) {
-      return;
-    }
+    // Pin before the first read so a due timer and runNow cannot both dispatch.
     this.runningTaskIds.add(taskId);
+    try {
+      await this.runTask(taskId);
+    } catch {
+      console.error('[pi-task-scheduler] Task state could not be read or persisted.');
+    } finally {
+      this.runningTaskIds.delete(taskId);
+    }
+  }
+
+  private async runTask(taskId: string): Promise<void> {
+    const task = await this.options.store.get(taskId, this.scope);
+    if (!this.active || !task?.enabled) return;
     const startedAt = new Date().toISOString();
     const runningEntry = createTaskHistoryEntry('running', 'Run started', {
       createdAt: startedAt,
@@ -551,8 +568,6 @@ export class PersistentTaskScheduler implements TaskScheduler {
           error: message,
         }),
       );
-    } finally {
-      this.runningTaskIds.delete(taskId);
     }
   }
 

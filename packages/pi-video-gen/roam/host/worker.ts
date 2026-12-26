@@ -39,6 +39,14 @@ export default defineFacet((host, self) => {
         jobId: opt(str()),
       }),
     ],
+    [
+      {
+        name: 'video_gen',
+        description:
+          'Video command: models, reload, doctor or recover <job> [shot] [reset|adopt <taskId>]. Use the dedicated tools for generate, compose and render.',
+      },
+      obj({ args: opt(str()) }),
+    ],
     [media.video_capabilities, obj({})],
     [media.video_compose, obj({ composeSpecPath: str() })],
     [media.video_render, obj({ renderSpecPath: str(), allowDegradations: opt(arr(str())) })],

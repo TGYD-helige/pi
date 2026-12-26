@@ -540,3 +540,11 @@ None. Previously excluded upstream tools (`lighthouse_audit`, performance traces
 Apache-2.0
 
 When native `tool_search` is active, the plugin hides its group-activation tool declaration and guidance from the model. Disabling `tool_search` restores that fallback. Group-activation tools are model-only management tools on native runtimes, so codemode scripts use native discovery instead. The corresponding slash command remains available in both cases; older runtimes keep the existing activation behavior.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_browser_use__tools__browser_tools` to inspect and enable groups. The browser and MCP process run on the selected machine. Moving the conversation releases live browser bindings.
+
+Install Chrome and make the MCP server available on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" chrome-devtools-mcp@^1.14.0`.

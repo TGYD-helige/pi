@@ -8,9 +8,11 @@ import { ImageGenError } from '../src/errors.js';
 import { generateImage } from '../src/generate.js';
 import {
   buildImageToolParameters,
+  describeImageSettings,
   markdownImageUrl,
   resolveImageToolCapabilities,
 } from '../src/index.js';
+import type { ImageRegistry } from '../src/pi-model.js';
 import { imageOutput, imageToolFailure } from '../src/tool-output.js';
 import type { GenerateImageParams } from '../src/types.js';
 
@@ -99,20 +101,38 @@ async function outputDirectory(cwd: string, explicit?: string, configured?: stri
   return dir;
 }
 
-export async function main(params: GenerateImageParams, stop: AbortSignal) {
+export async function main(
+  params: GenerateImageParams | { command: string },
+  stop: AbortSignal,
+  native?: ImageRegistry,
+) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
     const cwd = process.cwd();
     const settings = loadImageGenSettings(cwd, false);
-    if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
-    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
+    let registry: ImageRegistry | undefined;
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
-      if ('providerKey' in route && route.providerKey && route.remoteId)
-        models = await imageRegistry(signal);
+      if ('providerKey' in route && route.providerKey && route.remoteId) {
+        if (native?.findOfType('image', route.providerKey, route.remoteId)) registry = native;
+        else {
+          models = await imageRegistry(signal);
+          registry = models?.registry;
+        }
+      }
     }
-    const caps = resolveImageToolCapabilities(settings, models?.registry);
+    if ('command' in params) {
+      const message =
+        params.command === 'reload'
+          ? 'pi-image-gen settings reloaded.'
+          : describeImageSettings(settings, registry);
+      console.log(JSON.stringify({ data: { message } }));
+      return;
+    }
+    if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
+    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
+    const caps = resolveImageToolCapabilities(settings, registry);
     const fields = buildImageToolParameters(caps).properties;
     for (const [key, value] of Object.entries(params)) {
       if (!Object.hasOwn(fields, key))
@@ -129,10 +149,7 @@ export async function main(params: GenerateImageParams, stop: AbortSignal) {
         );
     }
     const result = imageOutput(
-      await generateImage(
-        { ...params, outputDir: target },
-        { cwd, settings, signal, registry: models?.registry },
-      ),
+      await generateImage({ ...params, outputDir: target }, { cwd, settings, signal, registry }),
     );
     const data = {
       ...result,

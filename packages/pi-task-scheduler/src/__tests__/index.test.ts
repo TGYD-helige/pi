@@ -93,6 +93,37 @@ describe('task scheduler', () => {
     });
   });
 
+  it('releases the last timer after a failed one-shot run', async () => {
+    vi.useFakeTimers();
+    const scheduler = new PersistentTaskScheduler({
+      store: new MemoryScheduledTaskStore(),
+      lock: new MemorySchedulerLock(),
+      runner: async () => {
+        throw Error('fixture');
+      },
+    });
+    try {
+      await scheduler.start();
+      const task = await scheduler.create({
+        type: 'once',
+        intervalSeconds: 0,
+        schedule: new Date(Date.now() + 1000).toISOString(),
+        enabled: true,
+        sessionId: 'fixture',
+        toolPolicyProfile: 'scheduled',
+        prompt: 'fixture',
+        model,
+      });
+      expect(scheduler.hasPendingWork()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await scheduler.get(task.id))?.lastStatus).toBe('error');
+      expect(scheduler.hasPendingWork()).toBe(false);
+    } finally {
+      await scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('normalizes interval, once, cron, and RRULE schedules', () => {
     expect(resolveScheduledTaskDefinition({ type: 'interval', schedule: '10m' })).toMatchObject({
       type: 'interval',

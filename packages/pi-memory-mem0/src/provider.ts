@@ -599,7 +599,15 @@ export function mapApiToMem0Provider(api: string | undefined, fallback: string):
 
 class OSSProvider implements Mem0Provider {
   private memory: unknown;
-  readonly ready: Promise<void>;
+  private initializing: Promise<void>;
+  private retryAt = Infinity;
+  private retryDelay = 1000;
+
+  // Only a new caller can trigger a retry. Never replay a user operation.
+  get ready(): Promise<void> {
+    if (Date.now() >= this.retryAt) this.initializing = this.initialize();
+    return this.initializing;
+  }
   /**
    * mem0's Memory instance shares one LLM object across all add() calls. To
    * honor observedAt we temporarily wrap `llm.generateResponse` (see add), and
@@ -619,10 +627,27 @@ class OSSProvider implements Mem0Provider {
     private readonly resolveKey?: KeyResolver,
     private readonly resolveProvider?: ProviderResolver,
   ) {
-    this.ready = this._init();
-    void this.ready.catch(() => {
+    this.initializing = this.initialize();
+  }
+
+  private initialize() {
+    this.retryAt = Infinity;
+    const attempt = this.warmup();
+    void attempt.catch(() => {
+      this.retryAt = Date.now() + this.retryDelay;
+      this.retryDelay = Math.min(30000, this.retryDelay * 2);
       console.error('[pi-memory-mem0] embedded initialization failed');
     });
+    return attempt;
+  }
+
+  private async warmup() {
+    // Reuse the SDK's own initialization retry and its existing database handles.
+    if (!this.memory) this.memory = await this._init();
+    const memory = this.memory as {
+      getAll(opts: { filters: { user_id: string } }): Promise<unknown>;
+    };
+    await memory.getAll({ filters: { user_id: '__warmup__' } });
   }
 
   private async _buildConfig(): Promise<Record<string, unknown>> {
@@ -734,7 +759,7 @@ class OSSProvider implements Mem0Provider {
     return config;
   }
 
-  private async _init(): Promise<void> {
+  private async _init(): Promise<unknown> {
     const mod = await import('mem0ai/oss');
     // biome-ignore lint/suspicious/noExplicitAny: mem0ai/oss lacks type definitions
     const Memory = (mod as any).Memory ?? (mod as any).default;
@@ -795,9 +820,7 @@ class OSSProvider implements Mem0Provider {
         create({ ...extraBody, ...body }, ...options);
     }
 
-    this.memory = mem;
-
-    await mem.getAll({ filters: { user_id: '__warmup__' } });
+    return mem;
   }
 
   async add(

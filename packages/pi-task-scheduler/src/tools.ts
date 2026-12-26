@@ -1,3 +1,4 @@
+import type { FeatureContext, FeatureTool, FeatureToolResult } from '@amaster.ai/pi-shared';
 import {
   type AgentToolError,
   agentToolErrorResult,
@@ -5,12 +6,6 @@ import {
   boundStructuredContent,
   describeToolError,
 } from '@amaster.ai/pi-shared';
-import type {
-  AgentToolResult,
-  AgentToolUpdateCallback,
-  ExtensionContext,
-  ToolDefinition,
-} from '@earendil-works/pi-coding-agent';
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
@@ -22,7 +17,7 @@ import {
   type TaskScheduler,
 } from './index.js';
 
-function textResult(text: string, value: object): AgentToolResult<unknown> {
+function textResult(text: string, value: object): FeatureToolResult {
   const data = boundStructuredContent(value);
   if (typeof data.error === 'string')
     return errorResult(data.error, 'scheduler_output_limit', true);
@@ -39,7 +34,7 @@ function errorResult(
   text: string,
   errorCode = 'task_not_found',
   truncated = false,
-): AgentToolResult<unknown> {
+): FeatureToolResult {
   const result = agentToolErrorResult({ code: errorCode, message: text });
   return {
     ...result,
@@ -119,7 +114,7 @@ function formatTaskSummary(task: ScheduledTask) {
   };
 }
 
-function sessionScope(ctx: ExtensionContext) {
+function sessionScope(ctx: FeatureContext) {
   return { sessionId: ctx.sessionManager.getSessionId() };
 }
 
@@ -129,8 +124,8 @@ const taskTypeSchema = Type.Union([
   Type.Literal('interval'),
 ]);
 
-export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[] {
-  const tools: ToolDefinition[] = [
+export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
+  const tools: FeatureTool[] = [
     {
       name: 'scheduler_create',
       label: 'Scheduler',
@@ -165,9 +160,9 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         _toolCallId: string,
         params: Record<string, unknown>,
         _signal: AbortSignal | undefined,
-        _onUpdate: AgentToolUpdateCallback | undefined,
-        ctx: ExtensionContext,
-      ): Promise<AgentToolResult<unknown>> {
+        _onUpdate: Parameters<FeatureTool['execute']>[3],
+        ctx: FeatureContext,
+      ): Promise<FeatureToolResult> {
         const definition = resolveScheduledTaskDefinition({
           type: params.type as ScheduledTaskType,
           schedule: params.schedule as string,
@@ -201,7 +196,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
       promptSnippet: 'List all scheduled prompts.',
       outputSchema: listOutputSchema,
       parameters: Type.Object({}),
-      async execute(_id, _params, _signal, _onUpdate, ctx): Promise<AgentToolResult<unknown>> {
+      async execute(_id, _params, _signal, _onUpdate, ctx): Promise<FeatureToolResult> {
         const tasks = await scheduler.list(sessionScope(ctx));
         if (tasks.length === 0) {
           return textResult('No scheduled tasks.', { tasks: [], total: 0 });
@@ -228,7 +223,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         _signal,
         _onUpdate,
         ctx,
-      ): Promise<AgentToolResult<unknown>> {
+      ): Promise<FeatureToolResult> {
         const task = await scheduler.get(params.taskId as string, sessionScope(ctx));
         if (!task) {
           return errorResult(`Task not found: ${params.taskId}`);
@@ -264,7 +259,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         _signal,
         _onUpdate,
         ctx,
-      ): Promise<AgentToolResult<unknown>> {
+      ): Promise<FeatureToolResult> {
         const { taskId, type, schedule, prompt, name, description, enabled } = params as {
           taskId: string;
           type?: string;
@@ -312,7 +307,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         _signal,
         _onUpdate,
         ctx,
-      ): Promise<AgentToolResult<unknown>> {
+      ): Promise<FeatureToolResult> {
         const taskId = params.taskId as string;
         const deleted = await scheduler.delete(taskId, sessionScope(ctx));
         return deleted
@@ -334,7 +329,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
         _signal,
         _onUpdate,
         ctx,
-      ): Promise<AgentToolResult<unknown>> {
+      ): Promise<FeatureToolResult> {
         const taskId = params.taskId as string;
         const task = await scheduler.runNow(taskId, sessionScope(ctx));
         if (!task) {
@@ -348,7 +343,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): ToolDefinition[]
   ];
   return tools.map((tool) => ({
     ...tool,
-    async execute(...args: Parameters<ToolDefinition['execute']>) {
+    async execute(...args: Parameters<FeatureTool['execute']>) {
       try {
         return await tool.execute(...args);
       } catch (error) {

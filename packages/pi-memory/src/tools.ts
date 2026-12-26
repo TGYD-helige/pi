@@ -1,3 +1,4 @@
+import type { FeatureContext, FeatureTool, FeatureToolResult } from '@amaster.ai/pi-shared';
 import {
   type AgentToolError,
   agentToolErrorResult,
@@ -5,12 +6,6 @@ import {
   boundStructuredContent,
   describeToolError,
 } from '@amaster.ai/pi-shared';
-import type {
-  AgentToolResult,
-  AgentToolUpdateCallback,
-  ExtensionContext,
-  ToolDefinition,
-} from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { MEMORY_GUIDANCE } from './guidance.js';
 import type { MemoryResult, MemoryStore, MemoryTarget } from './store.js';
@@ -48,9 +43,7 @@ const memoryOutputSchema = Type.Union([
   }),
 ]);
 
-function jsonResult(
-  value: MemoryResult | { entries: string[]; usage: string },
-): AgentToolResult<unknown> {
+function jsonResult(value: MemoryResult | { entries: string[]; usage: string }): FeatureToolResult {
   const data = boundStructuredContent(value);
   if ('success' in value && value.success === false) {
     const code =
@@ -91,8 +84,8 @@ function asTarget(raw: unknown): MemoryTarget {
   return raw === 'user' ? 'user' : 'memory';
 }
 
-export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
-  const addTool: ToolDefinition = {
+export function createMemoryTools(store: MemoryStore): FeatureTool[] {
+  const addTool: FeatureTool = {
     name: 'memory_add',
     label: 'Memory',
     description:
@@ -113,9 +106,9 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
       _toolCallId: string,
       params: Record<string, unknown>,
       _signal: AbortSignal | undefined,
-      _onUpdate: AgentToolUpdateCallback | undefined,
-      _ctx: ExtensionContext,
-    ): Promise<AgentToolResult<unknown>> {
+      _onUpdate: Parameters<FeatureTool['execute']>[3],
+      _ctx: FeatureContext,
+    ): Promise<FeatureToolResult> {
       const target = asTarget(params.target);
       const content = String(params.content ?? '');
       const result = await store.add(target, content);
@@ -123,7 +116,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     },
   };
 
-  const replaceTool: ToolDefinition = {
+  const replaceTool: FeatureTool = {
     name: 'memory_replace',
     label: 'Memory',
     description:
@@ -146,7 +139,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
-    ): Promise<AgentToolResult<unknown>> {
+    ): Promise<FeatureToolResult> {
       const target = asTarget(params.target);
       const oldText = String(params.oldText ?? '');
       const newContent = String(params.newContent ?? '');
@@ -155,7 +148,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     },
   };
 
-  const removeTool: ToolDefinition = {
+  const removeTool: FeatureTool = {
     name: 'memory_remove',
     label: 'Memory',
     description:
@@ -177,7 +170,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
-    ): Promise<AgentToolResult<unknown>> {
+    ): Promise<FeatureToolResult> {
       const target = asTarget(params.target);
       const oldText = String(params.oldText ?? '');
       const result = await store.remove(target, oldText);
@@ -185,7 +178,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     },
   };
 
-  const readTool: ToolDefinition = {
+  const readTool: FeatureTool = {
     name: 'memory_read',
     label: 'Memory',
     description:
@@ -201,7 +194,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
     async execute(
       _toolCallId: string,
       params: Record<string, unknown>,
-    ): Promise<AgentToolResult<unknown>> {
+    ): Promise<FeatureToolResult> {
       const target = asTarget(params.target);
       const result = await store.read(target);
       return jsonResult(result);
@@ -210,7 +203,7 @@ export function createMemoryTools(store: MemoryStore): ToolDefinition[] {
 
   return [addTool, replaceTool, removeTool, readTool].map((tool) => ({
     ...tool,
-    async execute(...args: Parameters<ToolDefinition['execute']>) {
+    async execute(...args: Parameters<FeatureTool['execute']>) {
       try {
         return await tool.execute(...args);
       } catch (error) {

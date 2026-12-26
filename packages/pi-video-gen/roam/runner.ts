@@ -2,11 +2,12 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { VideoGenError } from '../src/errors.js';
-import { createVideoRuntime } from '../src/index.js';
+import { createVideoRuntime, videoCommand } from '../src/index.js';
 import { RoamQuota } from './coordination.ts';
 
 type Runtime = ReturnType<typeof createVideoRuntime>;
 type Input =
+  | { action: 'video_gen'; args: { args?: string } }
   | { action: 'video_generate'; args: Parameters<Runtime['runGenerate']>[0] }
   | { action: 'video_compose'; args: { composeSpecPath: string } }
   | { action: 'video_render'; args: { renderSpecPath: string; allowDegradations?: string[] } }
@@ -49,6 +50,36 @@ export async function main(input: Input, stop: AbortSignal) {
         };
         const runtime = createVideoRuntime(undefined, RoamQuota);
         runtime.reloadSettings(ctx);
+        if (input.action === 'video_gen') {
+          const args = input.args.args?.trim() ?? '';
+          const action = args.split(/\s+/)[0];
+          if (!['', 'doctor', 'models', 'reload', 'recover'].includes(action ?? ''))
+            throw new VideoGenError(
+              'Use the corresponding video tool for this operation.',
+              'invalid command',
+            );
+          if (action === 'recover' || action === 'doctor')
+            await checkOutputDirectory(ctx.cwd, runtime.settings.outputDir);
+          let message = '';
+          let isError = false;
+          await videoCommand(runtime, () => {}, {}).handler(args, {
+            ...ctx,
+            signal: stop,
+            ui: {
+              notify(text, level) {
+                message = text.slice(0, 16384);
+                isError = level === 'error';
+              },
+            },
+          });
+          if (isError) throw new VideoGenError(message, 'command failed');
+          return {
+            content: [{ type: 'text' as const, text: message }],
+            details: { message },
+            structuredContent: { message },
+            isError: false,
+          };
+        }
         if (input.action === 'video_capabilities') return runtime.capabilities();
         await checkOutputDirectory(ctx.cwd, runtime.settings.outputDir);
         const signal = AbortSignal.any([stop, AbortSignal.timeout(3585000)]);
