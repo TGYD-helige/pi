@@ -9,6 +9,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
+  cp,
   mkdtemp,
   symlink,
   realpath,
@@ -237,6 +238,21 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.deepEqual(await readFile(join(jobs, id, 'video.mp4')), movie);
 
   const settings = JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8'));
+  const copiedRoot = join(cwd, 'copied-jobs');
+  await cp(join(cwd, '.video-gen'), copiedRoot, { recursive: true });
+  settings['pi-video-gen'].outputDir = copiedRoot;
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const copiedClip = join(copiedRoot, 'single', id, 'video.mp4');
+  const resume = { action: 'video_generate', args: { jobId: id } };
+  const cached = await run(video, resume);
+  assert.equal(cached.data.videoPath, await realpath(copiedClip));
+  await writeFile(copiedClip, '');
+  const repaired = await run(video, resume);
+  assert.equal(repaired.data.taskId, 'test-job');
+  assert.equal(repaired.data.videoPath, await realpath(copiedClip));
+  assert.deepEqual(await readFile(copiedClip), movie);
+  assert.equal(submissions, 1);
+  delete settings['pi-video-gen'].outputDir;
   delete settings['pi-video-gen'].rateLimit;
   settings['pi-image-gen'] = {
     defaultModel: 'seedream',
@@ -338,8 +354,8 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.ok(local.data.finalVideoPath, local.data.message);
   assert.deepEqual(await readFile(join(restricted, 'shots', 'local', 'video.mp4')), movie);
 
-  const dir = join(cwd, '.video-gen', 'parallel');
-  await mkdir(dir);
+  const dir = join(cwd, '.video-gen', 'campaign', 'parallel');
+  await mkdir(dir, { recursive: true });
   const spec = join(dir, 'render-input.json');
   const sharedSpec = join(cwd, '.video-gen', 'templates', 'promo.json');
   await mkdir(join(cwd, '.video-gen', 'templates'));
@@ -370,7 +386,7 @@ test('Roam session programs preserve the image as the first video frame', async 
       import register from ${JSON.stringify(entry.href)};
       let command;
       register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
-      await command.handler('recover parallel a adopt other-task', {
+      await command.handler('recover campaign/parallel a adopt other-task', {
         cwd: process.cwd(), ui: { notify: message => console.log(message) },
       });
     `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
@@ -379,6 +395,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     const second = await run(video, render);
     assert.match(second.data.message, /lock|running/);
     assert.equal(second.data.jobId, 'parallel');
+    assert.equal(second.data.recoveryPath, 'campaign/parallel');
     assert.equal(submissions, 2);
   } finally {
     hold.resolve();

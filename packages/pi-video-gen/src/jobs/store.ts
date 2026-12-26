@@ -209,7 +209,11 @@ export function ensureSingleJobDir(outputDir: string, jobId: string): string {
 }
 
 /** Resolve an existing job to its canonical path and keep it below the configured output root. */
-export function resolveJobDirInsideOutput(outputDir: string, jobDir: string): string {
+export function resolveJobDirInsideOutput(
+  outputDir: string,
+  jobDir: string,
+  allowRoot = false,
+): string {
   let realOutput: string;
   let realJob: string;
   try {
@@ -218,7 +222,7 @@ export function resolveJobDirInsideOutput(outputDir: string, jobDir: string): st
   } catch {
     throw new VideoGenError('The job directory does not exist.', 'store: job path missing');
   }
-  if (!realJob.startsWith(`${realOutput}${sep}`)) {
+  if (!(allowRoot && realJob === realOutput) && !realJob.startsWith(`${realOutput}${sep}`)) {
     throw new VideoGenError(
       'The job directory resolves outside the configured video-gen output directory. Refusing to read or write it.',
       'store: job path escapes output',

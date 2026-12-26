@@ -43,6 +43,7 @@ import {
 } from './ffmpeg.js';
 import { type FrameFormat, readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
 import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
+import { recoveryPathParts, renderRecoveryPath } from './jobs/spec.js';
 import {
   ActiveJobs,
   adoptSingleTask,
@@ -75,7 +76,7 @@ import {
   referenceAssetPreflightError,
   supportsReferenceAssets,
 } from './request.js';
-import { CancelledError, RateLimiter, type SubmissionLimiter } from './task.js';
+import { CancelledError, cachedClipBytes, RateLimiter, type SubmissionLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import { videoCapabilitiesOutputSchema, videoJobOutputSchema } from './tool-output.js';
@@ -535,17 +536,21 @@ export function createVideoRuntime(
           recovery,
         );
       }
-      // Terminal states have no business re-polling: a finished job returns
-      // its clip; a failed one refuses (permanent failures don't heal).
-      if (manifest?.state === 'done' && manifest.videoPath && existsSync(manifest.videoPath)) {
-        return okResult(
-          `Video clip already rendered: ${manifest.videoPath}. Job id: ${manifest.jobId}.`,
-          {
-            jobId: manifest.jobId,
-            videoPath: manifest.videoPath,
-            taskId: manifest.handle?.taskId,
-          },
-        );
+      // Absolute paths in old manifests can still point at the workspace we copied from.
+      if (manifest?.state === 'done') {
+        const videoPath = join(jobDir, 'video.mp4');
+        try {
+          const bytes = await cachedClipBytes(videoPath);
+          if (bytes)
+            return okResult(`Video clip already rendered: ${videoPath}. Job id: ${jobId}.`, {
+              jobId,
+              videoPath,
+              bytes,
+              taskId: manifest.handle?.taskId,
+            });
+        } catch (error) {
+          return errResult(errorMessageForUser(error), errorDetails(error, recovery));
+        }
       }
       if (manifest?.state === 'failed') {
         return errResult(
@@ -833,10 +838,8 @@ export function createVideoRuntime(
       const jobSpec = kind === 'render' ? requested : realpathSync(requested);
       const timeline = kind === 'compose' && basename(requested) === 'timeline-input.json';
       if (basename(jobSpec) !== `${timeline ? 'timeline' : kind}-input.json`) return {};
-      const jobDir = resolveJobDirInsideOutput(
-        resolveOutputDir(settings, ctx.cwd),
-        dirname(jobSpec),
-      );
+      const outputDir = resolveOutputDir(settings, ctx.cwd);
+      const jobDir = resolveJobDirInsideOutput(outputDir, dirname(jobSpec), kind === 'render');
       const manifest =
         kind === 'render'
           ? loadRenderJob(jobDir)
@@ -849,6 +852,7 @@ export function createVideoRuntime(
         state: manifest.state,
         ...('shots' in manifest
           ? {
+              recoveryPath: renderRecoveryPath(realpathSync(outputDir), jobDir),
               shots: Object.entries(manifest.shots).map(([id, shot]) => ({
                 id,
                 state: shot.state,
@@ -1177,6 +1181,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         'For each shot, either generate required local frames via image_generate and record their returned paths, or pass current-account provider assets in referenceAssets. Recognizable real-person references sent to Seedance must use preset-avatar or authorized-person assets.',
         'render-input.json carries structured prompts: film-level style/characters/consistency/negative, per-shot prompt.{scene,visuals,action,effects,audio,visibleCharacters} — the plugin assembles the labeled prompt text; never pre-join a prompt string.',
         'The spec is immutable per job directory: rerunning the same path resumes identical input; revisions go in a NEW job directory.',
+        'For manual recovery, use the returned recoveryPath relative to the output directory. A nested job can share its jobId with a different top-level job.',
         'Interrupting may cancel queued shots. Rerun the same spec to collect surviving tasks. Get explicit approval for a new charge before resetting a cancelled shot.',
       ],
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -1209,7 +1214,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
   pi.registerCommand('video-gen', {
     description:
-      'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|recover <jobId>|models|reload|doctor]',
+      'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|recover <jobId-or-recoveryPath>|models|reload|doctor]',
     handler: async (args: string | undefined, ctx: ExtensionContext) => {
       const tokens = (args ?? '').trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0];
@@ -1336,24 +1341,34 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const jobId = tokens[1];
         if (!jobId) {
           ctx.ui.notify(
-            'Usage: /video-gen recover <jobId> adopt <taskId> (single) or /video-gen recover <jobId> [shotId reset|adopt <taskId>] (render)\nWithout arguments, lists ambiguous and cancelled shots of the job.',
+            'Usage: /video-gen recover <jobId> adopt <taskId> (single) or /video-gen recover <recoveryPath> [shotId reset|adopt <taskId>] (render)\nWithout arguments, lists ambiguous and cancelled shots of the job.',
             'error',
           );
           return;
         }
+        // A bare ID still selects a top-level job. Never search by basename.
+        let parts: string[];
         try {
-          assertSafeId(jobId, 'job');
+          parts = recoveryPathParts(jobId);
         } catch {
           ctx.ui.notify(`Invalid job id "${jobId}".`, 'error');
           return;
         }
         const outputDir = resolveOutputDir(runtime.settings, ctx.cwd);
-        const requestedJobDir = join(outputDir, jobId);
+        const requestedJobDir = join(outputDir, ...parts);
         const singleTaskId = tokens[3];
         // Preserve "recover <jobId> adopt reset" for a render shot named "adopt".
         const renderReset =
-          singleTaskId === 'reset' && existsSync(manifestPathFor(requestedJobDir));
-        if (tokens[2] === 'adopt' && tokens.length === 4 && singleTaskId && !renderReset) {
+          parts.length === 1 &&
+          singleTaskId === 'reset' &&
+          existsSync(manifestPathFor(requestedJobDir));
+        if (
+          parts.length === 1 &&
+          tokens[2] === 'adopt' &&
+          tokens.length === 4 &&
+          singleTaskId &&
+          !renderReset
+        ) {
           try {
             adoptSingleTask(outputDir, jobId, singleTaskId, activeJobs);
             ctx.ui.notify(
@@ -1366,22 +1381,13 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           return;
         }
         let manifest: ReturnType<typeof loadRenderJob>;
-        try {
-          manifest = loadRenderJob(requestedJobDir);
-        } catch (error) {
-          ctx.ui.notify(errorMessageForUser(error), 'error');
-          return;
-        }
-        if (!manifest) {
-          ctx.ui.notify(
-            `No render job found with id "${jobId}" under the video-gen output directory.`,
-            'error',
-          );
-          return;
-        }
         let jobDir: string;
         try {
-          jobDir = resolveJobDirInsideOutput(outputDir, requestedJobDir);
+          if (await pathIsMissing(requestedJobDir)) {
+            ctx.ui.notify(`No render job found with id "${jobId}".`, 'error');
+            return;
+          }
+          jobDir = resolveJobDirInsideOutput(outputDir, requestedJobDir, jobId === '.');
           manifest = loadRenderJob(jobDir);
         } catch (error) {
           ctx.ui.notify(errorMessageForUser(error), 'error');
@@ -1392,7 +1398,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           return;
         }
 
-        // tokens: recover <jobId> [shotId] [reset|adopt <taskId>]
+        // tokens: recover <recoveryPath> [shotId] [reset|adopt <taskId>]
         const shotId = tokens[2];
         if (!shotId) {
           const blocked = Object.entries(manifest.shots).filter(
@@ -1420,7 +1426,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           return;
         }
 
-        // Form: /video-gen recover <jobId> <shotId> reset|adopt <taskId>
+        // Form: /video-gen recover <recoveryPath> <shotId> reset|adopt <taskId>
         const action = tokens[3];
         if (!action) {
           ctx.ui.notify(
@@ -1514,7 +1520,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       ctx.ui.notify(
-        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Adopt a confirmed single task with adopt <taskId> or resolve render shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
+        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId> adopt <taskId>  Adopt a confirmed single task\n  /video-gen recover <recoveryPath>  List or resolve render shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
     },

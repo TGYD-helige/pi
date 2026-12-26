@@ -2140,9 +2140,14 @@ describe('runRender', () => {
 
   it('parks a provider-missing task for explicit recover instead of looping forever', async () => {
     const frame = makeFrame(cwd, 'a.png');
-    const jobDir = makeJob(cwd, {
-      shots: [{ id: 's1', prompt: { visuals: 'v1', action: 'm1' }, firstFramePath: frame }],
-    });
+    const jobDir = join(cwd, '.video-gen', 'my campaign', 'job-x');
+    mkdirSync(jobDir, { recursive: true });
+    writeFileSync(
+      join(jobDir, 'render-input.json'),
+      JSON.stringify({
+        shots: [{ id: 's1', prompt: { visuals: 'v1', action: 'm1' }, firstFramePath: frame }],
+      }),
+    );
     let submits = 0;
     const adapter: VideoProviderAdapter = {
       async submit(_provider, model, params) {
@@ -2163,7 +2168,7 @@ describe('runRender', () => {
     const opts = baseOpts(cwd, adapter, concatCalls);
     await expect(
       runRender({ renderSpecPath: join(jobDir, 'render-input.json'), ...opts }),
-    ).rejects.toThrow('/video-gen recover job-x s1');
+    ).rejects.toThrow('/video-gen recover my%20campaign/job-x s1');
     expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({
       state: 'ambiguous',
       handle: { taskId: 'gone-task' },

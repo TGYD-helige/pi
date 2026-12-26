@@ -1776,7 +1776,10 @@ describe('pi-video-gen extension', () => {
     const jobDir = join(cwd, '.video-gen', 'single', jobId);
     mkdirSync(jobDir, { recursive: true });
     const videoPath = join(jobDir, 'video.mp4');
-    writeFileSync(videoPath, 'mp4-bytes');
+    const clip = Buffer.from('0000ftypcached');
+    writeFileSync(videoPath, clip);
+    const oldPath = join(cwd, 'old-video.mp4');
+    writeFileSync(oldPath, clip);
     writeFileSync(
       join(jobDir, 'manifest.json'),
       JSON.stringify({
@@ -1785,7 +1788,7 @@ describe('pi-video-gen extension', () => {
         state: 'done',
         handle: { taskId: 't-1', submittedAt: 'x', requestFingerprint: 'fp' },
         requestFingerprint: 'fp',
-        videoPath,
+        videoPath: oldPath,
         modelId: 'doubao-seedance-2-0-260128',
         providerStyle: 'ark',
         providerBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
@@ -1810,6 +1813,20 @@ describe('pi-video-gen extension', () => {
       expect(
         Value.Check(tools.get('video_generate')!.outputSchema as never, result.structuredContent),
       ).toBe(true);
+      expect(result.details?.videoPath).toBe(realpathSync(videoPath));
+      writeFileSync(videoPath, 'user content');
+      const invalid = await tools
+        .get('video_generate')!
+        .execute('invalid', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(invalid.isError).toBe(true);
+      expect(readFileSync(videoPath, 'utf8')).toBe('user content');
+      rmSync(videoPath);
+      symlinkSync(oldPath, videoPath);
+      const unsafe = await tools
+        .get('video_generate')!
+        .execute('link', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(unsafe.isError).toBe(true);
+      expect(fetch).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2315,6 +2332,72 @@ describe('pi-video-gen extension', () => {
     ctx = fakeCtx(cwd);
     await commands.get('video-gen')!.handler('recover no-such-job', ctx);
     expect(notifiedText(ctx)).toContain('No render job found');
+  });
+
+  it('targets only the requested nested render when two jobs share an ID', async () => {
+    const root = join(cwd, '.video-gen');
+    const top = join(root, 'demo');
+    const parent = process.platform === 'win32' ? 'my campaign' : 'campaign 12:30';
+    const nested = join(root, parent, 'demo');
+    const key = `${encodeURIComponent(parent)}/demo`;
+    const manifest = JSON.stringify({
+      jobId: 'demo',
+      kind: 'render',
+      state: 'polling_stopped',
+      specFingerprint: 'fp',
+      frameHashes: {},
+      shots: { s1: { state: 'ambiguous' } },
+      updatedAt: 'x',
+    });
+    for (const dir of [top, nested]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'manifest.json'), manifest);
+    }
+    const recover = commands.get('video-gen')!.handler;
+    const ctx = fakeCtx(cwd);
+    await recover(`recover ${key}`, ctx);
+    expect(notifiedText(ctx)).toContain(`recover ${key} s1 reset`);
+    await recover(`recover ${key} s1 adopt paid-1`, ctx);
+    const read = (dir: string) => readFileSync(join(dir, 'manifest.json'), 'utf8');
+    expect(JSON.parse(read(nested)).shots.s1.handle.taskId).toBe('paid-1');
+    await recover('recover my%20campaign/../demo s1 reset', ctx);
+    expect(read(top)).toBe(manifest);
+  });
+
+  it('returns recovery details for a render at the configured output root', async () => {
+    const root = join(cwd, 'videos');
+    mkdirSync(root);
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({ 'pi-video-gen': { outputDir: 'videos' } }),
+    );
+    await startSession(cwd);
+    writeFileSync(
+      join(root, 'manifest.json'),
+      JSON.stringify({
+        jobId: 'videos',
+        kind: 'render',
+        state: 'polling_stopped',
+        specFingerprint: 'fp',
+        frameHashes: {},
+        shots: { s1: { state: 'ambiguous' } },
+        updatedAt: 'x',
+      }),
+    );
+    const ctx = fakeCtx(cwd);
+    const result = await tools
+      .get('video_render')!
+      .execute(
+        'resume',
+        { renderSpecPath: join(root, 'render-input.json') },
+        undefined,
+        undefined,
+        ctx,
+      );
+    expect(result.structuredContent).toMatchObject({ jobId: 'videos', recoveryPath: '.' });
+    await commands.get('video-gen')!.handler('recover .', ctx);
+    expect(notifiedText(ctx)).toContain('recover . s1 reset');
   });
 
   it('/video-gen recover refuses a job symlink that escapes the output directory', async () => {

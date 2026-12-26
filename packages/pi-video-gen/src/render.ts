@@ -22,7 +22,7 @@ import {
 } from './ffmpeg.js';
 import { readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
 import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
-import { readJobSpec } from './jobs/spec.js';
+import { readJobSpec, renderRecoveryPath } from './jobs/spec.js';
 import {
   type ActiveJobs,
   assertSafeId,
@@ -434,8 +434,9 @@ export async function runRender(
   const { settings, cwd, resolved, adapter } = opts;
   const outputDir = resolveOutputDir(settings, cwd);
 
-  const { jobDir, jobId, specRaw, spec } =
+  const { jobDir, jobId, root, specRaw, spec } =
     'input' in opts ? opts.input : await readRenderInput(opts.renderSpecPath, opts);
+  const recoveryPath = renderRecoveryPath(root, jobDir);
   const generated = spec.shots.filter((shot) => !shot.videoPath);
   if (generated.length && (!resolved || !adapter)) {
     throw new VideoGenError(
@@ -1150,7 +1151,7 @@ export async function runRender(
           };
           saveRenderJob(jobDir, manifest!);
           throw new VideoGenError(
-            `Shot "${shot.id}" is no longer found by the provider. Check the provider console, then run /video-gen recover ${jobId} ${shot.id} reset if the task is gone, or adopt its current task id.`,
+            `Shot "${shot.id}" is no longer found by the provider. Check the provider console, then run /video-gen recover ${recoveryPath} ${shot.id} reset if the task is gone, or adopt its current task id.`,
             toLogSummary(error),
           );
         }
@@ -1216,12 +1217,12 @@ export async function runRender(
         const shotId = blockedShot.id;
         if (!manifest.shots[shotId]!.cancelled) {
           throw new VideoGenError(
-            `Shot "${shotId}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${jobId} ${shotId} reset only to authorize a new generation, or /video-gen recover ${jobId} ${shotId} adopt <taskId> to resume an existing task.`,
+            `Shot "${shotId}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${recoveryPath} ${shotId} reset only to authorize a new generation, or /video-gen recover ${recoveryPath} ${shotId} adopt <taskId> to resume an existing task.`,
             'render: ambiguous shot',
           );
         }
         throw new VideoGenError(
-          `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${jobId} ${shotId} reset and rerun the same spec.`,
+          `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${recoveryPath} ${shotId} reset and rerun the same spec.`,
           'render: cancelled shot requires reset',
         );
       }
@@ -1256,7 +1257,7 @@ export async function runRender(
         saveRenderJob(jobDir, { ...manifest, state: 'polling_stopped' });
         throw new VideoGenError(
           cancelledRemotely > 0
-            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them. Use /video-gen recover ${jobId} to review cancelled shots before authorizing paid replacements.`
+            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them. Use /video-gen recover ${recoveryPath} to review cancelled shots before authorizing paid replacements.`
             : `Stopped locally. Remote tasks may still be running and billable. Rerun the same render-input.json to resume after they finish.`,
           'render: polling_stopped',
         );

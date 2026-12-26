@@ -7,6 +7,7 @@ const errorSchema = Type.Object({
   httpStatus: Type.Optional(Type.Integer()),
   truncated: Type.Boolean(),
   jobId: Type.Optional(Type.String()),
+  recoveryPath: Type.Optional(Type.String()),
   taskId: Type.Optional(Type.String()),
   state: Type.Optional(Type.String()),
   shots: Type.Optional(
