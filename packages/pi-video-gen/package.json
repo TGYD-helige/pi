@@ -63,7 +63,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run src",
-    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b --force && npm --prefix roam ci --ignore-scripts --no-audit --no-fund && npm --prefix roam run build"
+    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b --force && pnpm --dir roam run build"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*",

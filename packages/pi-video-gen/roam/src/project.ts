@@ -55,6 +55,27 @@ export function removeUnused(shots: Shot[], references: Reference[]) {
       files.delete(key);
     }
 }
+function checkVideo(src: string, signal?: AbortSignal) {
+  return new Promise<void>((ok, fail) => {
+    const video = document.createElement('video');
+    const timer = setTimeout(() => finish(false), 10000);
+    function finish(pass: boolean) {
+      signal?.removeEventListener('abort', abort);
+      clearTimeout(timer);
+      video.onloadeddata = video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+      if (pass) ok();
+      else fail(Error('浏览器无法解码镜头，请检查视频文件。'));
+    }
+    const abort = () => finish(false);
+    signal?.addEventListener('abort', abort, { once: true });
+    video.muted = true;
+    video.onloadeddata = () => finish(video.videoWidth > 0);
+    video.onerror = () => finish(false);
+    video.src = src;
+  });
+}
 export async function importFile(f: File) {
   if (!['video/mp4', 'video/webm', 'image/png', 'image/jpeg', 'image/webp'].includes(f.type))
     throw Error('请使用 JPG、PNG、WebP、MP4 或 WebM');
@@ -65,23 +86,7 @@ export async function importFile(f: File) {
     throw Error('单个素材限 64 MB，项目画面素材共限 256 MB');
   const src = URL.createObjectURL(f);
   try {
-    if (f.type.startsWith('video/'))
-      await new Promise<void>((ok, fail) => {
-        const video = document.createElement('video');
-        const timer = setTimeout(() => finish(false), 10000);
-        function finish(pass: boolean) {
-          clearTimeout(timer);
-          video.onloadeddata = video.onerror = null;
-          video.removeAttribute('src');
-          video.load();
-          if (pass) ok();
-          else fail();
-        }
-        video.muted = true;
-        video.onloadeddata = () => finish(video.videoWidth > 0);
-        video.onerror = () => finish(false);
-        video.src = src;
-      });
+    if (f.type.startsWith('video/')) await checkVideo(src);
     else {
       const image = new Image();
       const timer = setTimeout(() => image.removeAttribute('src'), 10000);
@@ -100,37 +105,132 @@ export async function importFile(f: File) {
   }
 }
 // The session is itself a Roam workspace. Both views share the original draft key.
-const key = location.hash.slice(1).replace(/&pane$/, '') || 'local';
-export async function load() {
+const workspace = location.hash.slice(1).replace(/&pane$/, '') || 'local';
+export function jobKey(scope: string, name: string) {
+  return name ? JSON.stringify([scope, name]) : '';
+}
+export async function load(
+  name = '',
+  scope = '',
+  retrieve?: () => Promise<File[]>,
+  signal?: AbortSignal,
+) {
+  const job = jobKey(scope, name);
+  const key = job ? [workspace, job] : workspace;
+  // A deleted job keeps only its revision under a separate key. Read either
+  // record in one transaction so a stale editor never sees revision zero again.
+  const deletedKey = [workspace, job, 0];
+  const record = job ? IDBKeyRange.bound(key, deletedKey) : key;
   const db = await new Promise<IDBDatabase>((ok, fail) => {
     const r = indexedDB.open('amaster.video-studio', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('projects');
     r.onsuccess = () => ok(r.result);
     r.onerror = () => fail(r.error);
   });
-  const project = await new Promise<Project | undefined>((ok, fail) => {
-    const r = db.transaction('projects').objectStore('projects').get(key);
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => fail(r.error);
-  });
-  if (project) {
-    const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
-    const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
-    project.shots.forEach((shot, i) => {
-      shot.pics = shot.pics.map(resolve);
-      shot.sources ??= [i === 0 ? 'brief' : 'ref'];
-    });
-    for (const ref of project.references ?? []) ref.src = resolve(ref.src);
+  let project: Project | undefined;
+  let revision = 0;
+  try {
+    db.onversionchange = () => db.close();
+    const stored = await new Promise<Project | { deleted: true; revision: number } | undefined>(
+      (ok, fail) => {
+        const r = db.transaction('projects').objectStore('projects').get(record);
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+      },
+    );
+    revision = stored?.revision ?? 0;
+    project = stored && !('deleted' in stored) ? stored : undefined;
+    if (!project && job && retrieve) {
+      const clips = await retrieve();
+      for (const clip of clips) {
+        signal?.throwIfAborted();
+        const url = URL.createObjectURL(clip);
+        try {
+          await checkVideo(url, signal);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      project = {
+        revision,
+        title: name.split('/').at(-1)!.slice(0, 28),
+        brief: '',
+        engine: 'HyperFrames',
+        positions: {},
+        files: new Map(clips.map((f) => [f.name, f])),
+        mix: [0, 1, 2].map(() => ({ name: '', level: 100, muted: true, offset: 0 })),
+        shots: clips.map((file, id) => ({
+          id,
+          title: file.name,
+          note: '',
+          take: 0,
+          pics: [file.name],
+          sources: [],
+        })),
+      };
+    }
+    signal?.throwIfAborted();
+    if (project) {
+      const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
+      const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
+      project.shots.forEach((shot, i) => {
+        shot.pics = shot.pics.map(resolve);
+        shot.sources ??= [i === 0 ? 'brief' : 'ref'];
+      });
+      for (const ref of project.references ?? []) ref.src = resolve(ref.src);
+    }
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  let revision = project?.revision ?? 0;
+  // Array keys belong to job drafts. The workspace board has a string key.
+  function draftKeys() {
+    return new Promise<string[]>((ok, fail) => {
+      const range = IDBKeyRange.bound([workspace], [workspace, []], false, true);
+      const r = db.transaction('projects').objectStore('projects').getAllKeys(range);
+      r.onsuccess = () =>
+        ok(
+          r.result.flatMap((k) =>
+            Array.isArray(k) && k.length === 2 && typeof k[1] === 'string' ? [k[1]] : [],
+          ),
+        );
+      r.onerror = () => fail(r.error);
+    });
+  }
+  async function prepareDelete(target: string) {
+    if (!target || target === job) throw Error('请先切换到其他任务');
+    const draftKey = [workspace, target];
+    const expected = await readRevision(draftKey);
+    if (!expected) throw Error('草稿已被删除，请重新打开任务列表');
+    return () =>
+      new Promise<void>((ok, fail) => {
+        const tx = db.transaction('projects', 'readwrite');
+        const store = tx.objectStore('projects');
+        const r = store.get(draftKey);
+        tx.oncomplete = () => ok();
+        tx.onabort = () => fail(Error('删除失败，请重新打开任务列表'));
+        r.onsuccess = () => {
+          if (r.result?.revision !== expected) {
+            fail(Error('草稿已变化，请重新确认删除'));
+            tx.abort();
+            return;
+          }
+          store.put({ deleted: true, revision: expected + 1 }, [...draftKey, 0]);
+          store.delete(draftKey);
+        };
+      });
+  }
+  function readRevision(target: IDBValidKey | IDBKeyRange) {
+    return new Promise<number>((ok, fail) => {
+      const r = db.transaction('projects').objectStore('projects').get(target);
+      r.onsuccess = () => ok(r.result?.revision ?? 0);
+      r.onerror = () => fail(r.error);
+    });
+  }
   function snapshotCheck() {
     const expected = revision;
     return async (): Promise<'current' | 'local' | 'external'> => {
-      const stored = await new Promise<number>((ok, fail) => {
-        const r = db.transaction('projects').objectStore('projects').get(key);
-        r.onsuccess = () => ok(r.result?.revision ?? 0);
-        r.onerror = () => fail(r.error);
-      });
+      const stored = await readRevision(record);
       if (stored !== revision) return 'external';
       return revision === expected ? 'current' : 'local';
     };
@@ -150,12 +250,13 @@ export async function load() {
     const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
     const shots = data.shots.map((shot) => ({ ...shot, pics: shot.pics.map(encode) }));
     return new Promise<void>((ok, fail) => {
+      let nextRevision: number;
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
-        r = store.get(key);
+        r = store.get(record);
       tx.onabort = () => fail(Error('无法写入本地存储，请检查可用空间'));
       tx.oncomplete = () => {
-        revision++;
+        revision = nextRevision;
         ok();
       };
       r.onsuccess = () => {
@@ -165,12 +266,22 @@ export async function load() {
           return;
         }
         try {
-          store.put({ ...data, references, revision: revision + 1, shots, files: assets }, key);
+          nextRevision = (r.result?.revision ?? 0) + 1;
+          if (r.result?.deleted) store.delete(deletedKey);
+          store.put({ ...data, references, revision: nextRevision, shots, files: assets }, key);
         } catch {
           tx.abort();
         }
       };
     });
   }
-  return { project, save, snapshotCheck };
+  return {
+    job,
+    jobName: name,
+    project,
+    save,
+    snapshotCheck,
+    drafts: { draftKeys, prepareDelete },
+    close: () => db.close(),
+  };
 }
