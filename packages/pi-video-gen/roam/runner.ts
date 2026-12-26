@@ -1,4 +1,5 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { VideoGenError } from '../src/errors.js';
 import { createVideoRuntime } from '../src/index.js';
@@ -10,6 +11,26 @@ type Input =
   | { action: 'video_compose'; args: { composeSpecPath: string } }
   | { action: 'video_render'; args: { renderSpecPath: string; allowDegradations?: string[] } }
   | { action: 'video_capabilities' };
+
+async function checkOutputDirectory(cwd: string, configured = '.video-gen') {
+  const target = resolve(cwd, configured);
+  const outside = (rel: string) => rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  const path = relative(cwd, target);
+  // As in Image Studio, a trusted setting can explicitly select an external destination.
+  const parts = outside(path) ? [target] : path.split(sep);
+  let dir = cwd;
+  for (const part of parts) {
+    dir = resolve(dir, part);
+    const entry = await lstat(dir).catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
+    if (!entry) return;
+    if (entry.isDirectory()) continue;
+    if (dir === target || !entry.isSymbolicLink()) throw Error('Unsafe job directory');
+    if (outside(relative(cwd, await realpath(dir)))) throw Error('Unsafe job directory');
+  }
+}
+
 export async function main(input: Input, stop: AbortSignal) {
   const execute = withAgentToolErrors(
     {
@@ -29,10 +50,7 @@ export async function main(input: Input, stop: AbortSignal) {
         const runtime = createVideoRuntime(undefined, RoamQuota);
         runtime.reloadSettings(ctx);
         if (input.action === 'video_capabilities') return runtime.capabilities();
-        const dir = await lstat(runtime.settings.outputDir ?? '.video-gen').catch((e) => {
-          if (e.code !== 'ENOENT') throw e;
-        });
-        if (dir && !dir.isDirectory()) throw Error('Unsafe job directory');
+        await checkOutputDirectory(ctx.cwd, runtime.settings.outputDir);
         const signal = AbortSignal.any([stop, AbortSignal.timeout(3585000)]);
         return input.action === 'video_generate'
           ? runtime.runGenerate(input.args, ctx, signal)

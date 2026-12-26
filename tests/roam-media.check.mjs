@@ -286,6 +286,25 @@ test('Roam session programs preserve the image as the first video frame', async 
     }
     await rm(linkedSpec);
   }
+  settings['pi-video-gen'].outputDir = 'linked-dir/jobs';
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const redirected = join(outsideDir, 'jobs', 'redirected');
+  await mkdir(redirected, { recursive: true });
+  const redirectedSpec = join(redirected, 'render-input.json');
+  await writeFile(redirectedSpec, JSON.stringify({ shots: [{ id: 'private-marker', videoPath: '' }] }));
+  const redirectedResult = await run(video, { action: 'video_render', args: { renderSpecPath: redirectedSpec } });
+  assert.doesNotMatch(JSON.stringify(redirectedResult.data), /private-marker/);
+  assert.match(redirectedResult.data.message, /Unsafe job directory/);
+  settings['pi-video-gen'].outputDir = 'gallery/jobs';
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const nestedDir = join(cwd, 'gallery', 'jobs', 'nested');
+  await mkdir(nestedDir, { recursive: true });
+  const nestedSpec = join(nestedDir, 'render-input.json');
+  await writeFile(nestedSpec, JSON.stringify({ shots: [{ id: 'local', videoPath: 'local.mp4' }] }));
+  const nested = await run(video, { action: 'video_render', args: { renderSpecPath: nestedSpec } });
+  assert.equal(nested.data.jobId, 'nested');
+  delete settings['pi-video-gen'].outputDir;
+  await writeFile(settingsFile, JSON.stringify(settings));
   const beforeClipCheck = submissions;
   for (const videoPath of [external, 'linked-dir/clip.mp4']) {
     await writeFile(renderSpecPath, JSON.stringify({
@@ -322,8 +341,11 @@ test('Roam session programs preserve the image as the first video frame', async 
   const dir = join(cwd, '.video-gen', 'parallel');
   await mkdir(dir);
   const spec = join(dir, 'render-input.json');
+  const sharedSpec = join(cwd, '.video-gen', 'templates', 'promo.json');
+  await mkdir(join(cwd, '.video-gen', 'templates'));
+  await symlink(sharedSpec, spec);
   await writeFile(
-    spec,
+    sharedSpec,
     JSON.stringify({
       shots: [
         {
@@ -356,12 +378,22 @@ test('Roam session programs preserve the image as the first video frame', async 
     assert.equal(await readFile(manifest, 'utf8'), before);
     const second = await run(video, render);
     assert.match(second.data.message, /lock|running/);
+    assert.equal(second.data.jobId, 'parallel');
     assert.equal(submissions, 2);
   } finally {
     hold.resolve();
     await first;
   }
   assert.equal((await first).data.state, 'done');
+  // A matching job ID in a different directory does not authorize its recovery handles.
+  const otherJob = join(cwd, '.video-gen', 'other', 'parallel');
+  await mkdir(otherJob, { recursive: true });
+  await symlink(join(dir, 'manifest.json'), join(otherJob, 'manifest.json'));
+  const missingSpec = join(otherJob, 'render-input.json');
+  const linkedRecovery = await run(video, { action: 'video_render', args: { renderSpecPath: missingSpec } });
+  assert.ok(linkedRecovery.data.error);
+  assert.equal(linkedRecovery.data.shots, undefined);
+  assert.equal(linkedRecovery.data.jobId, undefined);
   const release = join(agent, 'install', 'releases', 'test');
   await mkdir(release, { recursive: true });
   await writeFile(join(agent, 'install', 'current-version'), 'removed');

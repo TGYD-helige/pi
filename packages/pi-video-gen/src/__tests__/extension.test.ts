@@ -1493,6 +1493,18 @@ describe('pi-video-gen extension', () => {
           String(path).endsWith(join('local-job', 'render-input.json')),
         ),
     ).toHaveLength(1);
+
+    // A shared input file must not move the requesting job's lock, outputs or recovery state.
+    const alias = join(cwd, '.video-gen', 'other-job');
+    mkdirSync(alias);
+    const renderSpecPath = join(alias, 'render-input.json');
+    symlinkSync(join(jobDir, 'render-input.json'), renderSpecPath);
+    const linked = await tools
+      .get('video_render')!
+      .execute('linked', { renderSpecPath }, undefined, undefined, fakeCtx(cwd));
+    expect(linked.isError).toBeUndefined();
+    expect(linked.details).toMatchObject({ jobId: 'other-job' });
+    expect(JSON.parse(readFileSync(join(alias, 'manifest.json'), 'utf8')).jobId).toBe('other-job');
   });
 
   it('/video-gen doctor reports ffmpeg by source, not internal absolute paths', async () => {

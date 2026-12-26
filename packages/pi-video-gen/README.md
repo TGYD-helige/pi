@@ -16,6 +16,8 @@ The worker runs Node on the session machine with global and agent settings. It i
 
 In Roam, existing clips and assembly media for `video_render` and `video_compose` must be regular files inside the session working folder. Move external clips into that folder before rendering. Symlinked files and directories leading outside the folder are rejected before staging or model submission.
 
+For a workspace output directory, Roam checks existing parent links before starting a job. To store jobs elsewhere, set an absolute `outputDir` in global or agent settings. Keep `manifest.json` as a regular file. A linked `render-input.json` can share a template within the output directory, but the folder containing the link owns the job and its recovery state.
+
 **Long-running jobs.** Roam stops polling shortly before its one-hour tool deadline. A submitted remote task can keep running and incurring charges. Resume a single clip with the same `video_generate` job ID or rerun `video_render` with the same spec to collect pending shots. Explicitly stopping the tool requests remote cancellation where the provider supports it.
 
 **Recover a Roam job.** Use the original session machine, working folder and Pi agent home. Match the global or agent-level `outputDir` (default `.video-gen`), model, endpoint and provider account. Check for trusted project overrides in the CLI before running `/video-gen recover`. Confirm the original manifest at `<outputDir>/single/<jobId>/manifest.json` for a clip or `<outputDir>/<jobId>/manifest.json` for a batch. A missing job in another configuration does not mean the paid task failed. Check the provider console before taking further action.

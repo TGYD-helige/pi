@@ -26,9 +26,13 @@ export async function readJobSpec(
     );
   };
   const file = await realpath(requested).catch(unreadable);
-  const jobDir = dirname(file);
+  // Render owns state beside the requested spec, even when the file is shared.
+  // Lossless concat has always stored state beside the resolved file.
+  const jobDir =
+    kind === 'render' ? await realpath(dirname(requested)).catch(unreadable) : dirname(file);
   const root = await realpath(resolveOutputDir(settings, cwd)).catch(() => undefined);
-  if (!root || (jobDir !== root && !jobDir.startsWith(`${root}${sep}`))) {
+  const inside = (dir: string) => root && (dir === root || dir.startsWith(`${root}${sep}`));
+  if (!inside(jobDir) || !inside(dirname(file))) {
     throw new VideoGenError(
       `The ${kind} job directory must live under the video-gen output directory (.video-gen).`,
       `${kind}: job outside outputDir`,
@@ -36,7 +40,7 @@ export async function readJobSpec(
   }
   const jobId = basename(jobDir);
   assertSafeId(jobId, 'job');
-  if (basename(file) !== name || basename(requested) !== name)
+  if (basename(kind === 'render' ? requested : file) !== name)
     throw new VideoGenError(
       `The ${kind} spec file must be named ${name} inside the job directory.`,
       `${kind}: spec name`,

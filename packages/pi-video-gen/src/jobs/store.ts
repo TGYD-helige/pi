@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   createReadStream,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { join, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { safeBasename, VideoGenError } from '../errors.js';
 import { isTaskId, requestFingerprint } from '../request.js';
 import { CancelledError } from '../task.js';
@@ -137,6 +138,9 @@ export function writeJsonAtomic(path: string, data: unknown): void {
 export function readJsonFile<T>(path: string): T | undefined {
   let raw: string;
   try {
+    // A linked manifest (even a dangling one) must never supply or reset paid task state.
+    if (basename(path) === 'manifest.json' && !lstatSync(path).isFile())
+      throw new Error('Expected a regular manifest');
     raw = readFileSync(path, 'utf-8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;

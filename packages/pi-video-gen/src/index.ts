@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
@@ -823,19 +823,26 @@ export function createVideoRuntime(
     );
   };
 
-  const savedJobDetails = (specPath: string, ctx: VideoContext): Record<string, unknown> => {
+  const savedJobDetails = (
+    kind: 'render' | 'compose',
+    specPath: string,
+    ctx: VideoContext,
+  ): Record<string, unknown> => {
     try {
+      const requested = resolve(ctx.cwd, specPath);
+      const jobSpec = kind === 'render' ? requested : realpathSync(requested);
+      const timeline = kind === 'compose' && basename(requested) === 'timeline-input.json';
+      if (basename(jobSpec) !== `${timeline ? 'timeline' : kind}-input.json`) return {};
       const jobDir = resolveJobDirInsideOutput(
         resolveOutputDir(settings, ctx.cwd),
-        dirname(resolve(ctx.cwd, specPath)),
+        dirname(jobSpec),
       );
-      const manifest = specPath.endsWith('timeline-input.json')
-        ? loadTimelineJob(jobDir)
-        : specPath.endsWith('compose-input.json')
-          ? loadComposeJob(jobDir)
-          : specPath.endsWith('render-input.json')
-            ? loadRenderJob(jobDir)
-            : undefined;
+      const manifest =
+        kind === 'render'
+          ? loadRenderJob(jobDir)
+          : timeline
+            ? loadTimelineJob(jobDir)
+            : loadComposeJob(jobDir);
       if (!manifest) return {};
       return {
         jobId: manifest.jobId,
@@ -939,7 +946,7 @@ export function createVideoRuntime(
       );
       return errResult(
         errorMessageForUser(error),
-        errorDetails(error, savedJobDetails(p.composeSpecPath, ctx)),
+        errorDetails(error, savedJobDetails('compose', p.composeSpecPath, ctx)),
       );
     }
   };
@@ -1012,7 +1019,7 @@ export function createVideoRuntime(
       );
       return errResult(
         errorMessageForUser(error),
-        errorDetails(error, savedJobDetails(p.renderSpecPath, ctx)),
+        errorDetails(error, savedJobDetails('render', p.renderSpecPath, ctx)),
       );
     }
   };
