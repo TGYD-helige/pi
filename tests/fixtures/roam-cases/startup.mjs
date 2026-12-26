@@ -45,48 +45,56 @@ exec "${process.execPath}" "$@"
     save();
     writeFileSync(join(home, '.lark-cli/config.json'), '{invalid-fixture-secret');
     writeFileSync(join(home, 'signed-out'), '');
-    server.on('connection', (socket) => {
-      socket.on('message', (raw) => {
-        const { cmd, headers, body } = JSON.parse(raw);
-        socket.send(JSON.stringify({ headers, errcode: 0, errmsg: 'ok' }));
-        if (cmd === 'aibot_subscribe') server.emit('ready', socket);
-        if (body?.stream?.finish) server.emit('reply', body.stream.content);
-      });
-    });
-    const signal = AbortSignal.timeout(30000);
     for (const phase of ['restart', 'recovery']) {
-      const ready = once(server, 'ready', { signal });
+      const signal = AbortSignal.timeout(30000);
+      const reply = once(server, 'reply', { signal }).catch(() => []);
+      let subscribed = false;
+      server.once('connection', (socket, request) => {
+        socket.on('message', (raw) => {
+          const { cmd, headers, body } = JSON.parse(raw);
+          const ack = JSON.stringify({ headers, errcode: 0, errmsg: 'ok' });
+          if (cmd !== 'aibot_subscribe') {
+            socket.send(ack);
+            if (body?.stream?.finish) server.emit('reply', body.stream.content);
+            return;
+          }
+          subscribed = true;
+          harness.respond([
+            (input) => {
+              assert.match(JSON.stringify(input.messages), new RegExp('hello after ' + phase));
+              assert.equal(input.tools?.length ?? 0, 0);
+              return fauxAssistantMessage([fauxText('unattended ' + phase)]);
+            },
+          ]);
+          // Deliver the first callback in the same TCP write as the subscribe ACK.
+          request.socket.cork();
+          socket.send(ack);
+          socket.send(
+            JSON.stringify({
+              cmd: 'aibot_msg_callback',
+              headers: { req_id: phase },
+              body: {
+                msgid: phase,
+                aibotid: 'fixture',
+                chattype: 'single',
+                from: { userid: 'sender' },
+                msgtype: 'text',
+                text: { content: 'hello after ' + phase },
+              },
+            }),
+          );
+          request.socket.uncork();
+        });
+      });
       if (phase === 'restart') await harness.restart(ctx);
       else {
         const pid = Number(readFileSync(pidFile, 'utf8'));
         assert(Number.isInteger(pid) && pid > 1);
         process.kill(pid, 'SIGKILL');
       }
-      const [socket] = await ready;
-      await (await harness.harness(ctx)).ready(ctx);
-      harness.respond([
-        (input) => {
-          assert.match(JSON.stringify(input.messages), new RegExp('hello after ' + phase));
-          assert.equal(input.tools?.length ?? 0, 0);
-          return fauxAssistantMessage([fauxText('unattended ' + phase)]);
-        },
-      ]);
-      const reply = once(server, 'reply', { signal });
-      socket.send(
-        JSON.stringify({
-          cmd: 'aibot_msg_callback',
-          headers: { req_id: phase },
-          body: {
-            msgid: phase,
-            aibotid: 'fixture',
-            chattype: 'single',
-            from: { userid: 'sender' },
-            msgtype: 'text',
-            text: { content: 'hello after ' + phase },
-          },
-        }),
-      );
-      assert.equal((await reply)[0], 'unattended ' + phase);
+      const [content] = await reply;
+      assert(subscribed, 'Missing WeCom subscription after ' + phase);
+      assert.equal(content, 'unattended ' + phase, 'Missing or incorrect WeCom reply after ' + phase);
     }
     assert(
       notices.some((line) => line.includes('[pi-wecom]') && line.includes('wecom-cli auth init')),

@@ -168,8 +168,9 @@ export function registerFeature(
       });
       bridge = Bridge ? new Bridge(config.bridge, ctx.cwd, registry) : null;
       if (bridge && config.bridge?.enabled) {
-        await registry.startListening();
+        // A callback may arrive in the same packet as the subscription acknowledgement.
         bridge.start();
+        await registry.startListening();
       }
 
       const errors = registry.getErrors();
