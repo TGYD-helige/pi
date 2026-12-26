@@ -66,6 +66,7 @@ async function expectCapture(after, text, input = 'fixture.txt') {
   }
 }
 const contracts = process.argv.includes('--contracts');
+let failSearch = false;
 let imageTrace = false;
 let cliGoalTrace = false;
 let toolTrace = false;
@@ -90,6 +91,10 @@ const mem0 = createServer((req, res) => {
       res.end('{}');
     });
     return;
+  }
+  if (failSearch && req.url === '/search') {
+    res.statusCode = 503;
+    return res.end('Fixture search unavailable ' + '界'.repeat(18000));
   }
   if (req.url === '/search') recalls++;
   if (req.url === '/memories' && req.method === 'POST') {
@@ -644,6 +649,16 @@ esac
         harness, ctx, home, source, settings, save, provider, model, fauxAssistantMessage, fauxText,
       });
     } else if (contracts) {
+      failSearch = true;
+      const search = await call('pi_memory_mem0__tools__mem0_memory', { action: 'search', query: 'abc' });
+      const command = await call('pi_memory_mem0__tools__mem0', { args: 'search abc' });
+      failSearch = false;
+      for (const result of [search, command]) {
+        assert.equal(result.error.code, 'http_error');
+        assert.equal(result.httpStatus, 503);
+        assert.match(result.error.cause.message, /Fixture search unavailable/);
+        assert(Buffer.byteLength(result.error.cause.message) <= 4096);
+      }
       const failure = await call('pi_memory__tools__memory', {
         args: 'replace memory absent -> new',
       });

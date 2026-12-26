@@ -64,6 +64,7 @@ export function createSession(
   submit: (text: string) => Promise<void>,
   home: string,
   registerFeature: (host: WorkHost) => void,
+  wrapCommand: (execute: Tool['execute']) => Tool['execute'],
   warn: (index: number) => void,
   loadModels?: (signal: AbortSignal) => Promise<void>,
 ) {
@@ -204,7 +205,7 @@ export function createSession(
           properties: { args: { type: 'string' } },
           additionalProperties: false,
         },
-        async execute(_call, args, _signal, _update, toolContext) {
+        execute: wrapCommand(async (_call, args, _signal, _update, toolContext) => {
           let notice = '';
           let isError = false;
           const notify = (text: string, level?: string) => {
@@ -223,7 +224,7 @@ export function createSession(
               { type: 'text', text: truncateUtf8Bytes(notice, 51200) || 'Command completed.' },
             ],
           };
-        },
+        }),
       });
     }
     published = items;

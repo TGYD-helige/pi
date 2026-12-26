@@ -97,6 +97,7 @@ export async function buildRoamExtension(root) {
     stdin: {
       contents:
         "export {resolveHome} from '@amaster.ai/pi-shared/settings';\n" +
+        "export {withAgentToolErrors} from '@amaster.ai/pi-shared';\n" +
         (profile.skills
           ? `import { registerFeature as register } from './src/roam.ts';
              import { resolve } from 'node:path';

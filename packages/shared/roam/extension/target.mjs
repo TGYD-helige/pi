@@ -1,5 +1,5 @@
-import { frameLimit, profile } from './identity.ts';
-import { registerFeature, resolveHome } from './feature.js';
+import { frameLimit, id, profile } from './identity.ts';
+import { registerFeature, resolveHome, withAgentToolErrors } from './feature.js';
 import { validateToolArguments } from '@earendil-works/pi-ai/validation';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/event-stream';
 import { createSession } from './session.ts';
@@ -38,6 +38,7 @@ export async function run(lines, key, start) {
     (text) => ask('submit', text, AbortSignal.timeout(30000)),
     resolveHome(),
     registerFeature,
+    (execute) => withAgentToolErrors({ name: 'command', execute }, undefined, id),
     (warning) => send({ warning }),
     (signal) => ask('loadModels', null, signal),
   );
