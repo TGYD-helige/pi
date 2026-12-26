@@ -151,7 +151,10 @@ describe('looplingAdapter.submit', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const next = submit();
     deadline.abort(new DOMException('Timed out', 'TimeoutError'));
-    expect((await stalled).message).toMatch(/timed out/i);
+    expect(await stalled).toMatchObject({
+      message: expect.stringMatching(/timed out/i),
+      errorCategory: 'timeout',
+    });
     expect((await next).taskId).toBe(TASK_ID);
   });
 
@@ -317,9 +320,9 @@ describe('looplingAdapter.inspect', () => {
       phase: 'failed',
       message: error.message,
     });
-    expect(await inspect({ ...queued, status: 'cancelled' })).toMatchObject({ phase: 'failed' });
+    expect(await inspect({ ...queued, status: 'cancelled' })).toMatchObject({ phase: 'cancelled' });
     await expect(inspect({ ...queued, status: 'succeeded', result_expired: true })).rejects.toThrow(
-      /no longer holds its file/,
+      /no download URL/,
     );
     await expect(inspect({ ...queued, status: 'other' })).rejects.toThrow(/unknown task status/);
   });

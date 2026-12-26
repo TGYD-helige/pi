@@ -221,6 +221,7 @@ export type RemoteTaskStatus =
       pollUntil?: number | undefined;
     }
   | { phase: 'succeeded'; videoUrl: string }
+  | { phase: 'cancelled' }
   | { phase: 'failed'; message: string };
 
 export type VideoFileMeta = {

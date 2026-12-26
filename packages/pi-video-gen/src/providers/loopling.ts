@@ -106,6 +106,7 @@ function orCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
           ? new VideoGenError(
               'Frame upload timed out. No clip was submitted.',
               'loopling: upload timeout',
+              signal.reason,
             )
           : new CancelledError(),
       );
@@ -267,7 +268,7 @@ export const looplingAdapter: VideoProviderAdapter = {
       case 'succeeded':
         if (!task.video?.url) {
           throw new VideoGenError(
-            'The clip was made, but loopling no longer holds its file.',
+            'The clip was made, but loopling returned no download URL. Check the provider console. If the file expired, start a new job only after approving a new charge and reuse any saved clips.',
             'loopling inspect: succeeded without url',
           );
         }
@@ -275,7 +276,7 @@ export const looplingAdapter: VideoProviderAdapter = {
       case 'failed':
         return { phase: 'failed', message: task.error?.message ?? 'unknown provider error' };
       case 'cancelled':
-        return { phase: 'failed', message: 'task was cancelled on the provider' };
+        return { phase: 'cancelled' };
       default:
         throw new VideoGenError(
           `The provider returned an unknown task status. Task id kept for support: ${handle.taskId}.`,
@@ -292,7 +293,14 @@ export const looplingAdapter: VideoProviderAdapter = {
     fetchImpl,
     signal,
   ): Promise<VideoFileMeta> {
-    return downloadFile({ url: videoUrl, destPath, fetchImpl, provider, signal });
+    return downloadFile({
+      url: videoUrl,
+      destPath,
+      fetchImpl,
+      provider,
+      signal,
+      trustMediaHost: false,
+    });
   },
 
   /** Only a clip still waiting for its render can be cancelled; any other answer means it runs on. */

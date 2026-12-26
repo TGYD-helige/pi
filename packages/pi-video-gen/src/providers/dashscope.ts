@@ -244,7 +244,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       case 'FAILED':
         return { phase: 'failed', message: json.output?.message ?? 'unknown provider error' };
       case 'CANCELED':
-        return { phase: 'failed', message: 'task was cancelled on the provider' };
+        return { phase: 'cancelled' };
       case 'UNKNOWN':
         return { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' };
       default:

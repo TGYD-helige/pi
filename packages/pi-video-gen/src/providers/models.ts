@@ -581,6 +581,7 @@ export const BUILT_IN_VIDEO_MODELS: BuiltInVideoModel[] = [
       id: `loopling/${id}`,
       aliases: [],
       provider: 'loopling',
+      preferCustomProvider: true,
       capabilities: {
         maxReferenceImages: frames,
         durations,

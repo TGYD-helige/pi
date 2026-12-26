@@ -397,8 +397,12 @@ function resolveCustomModel(settings: VideoGenSettings, wanted: string): Resolve
         (model.alias != null && model.alias.toLowerCase() === needle);
       if (!matches) continue;
       const registered = findBuiltInModel(model.id);
-      // A legacy relay may expose an unrelated MAGI-2 request contract.
-      const builtIn = registered?.provider === 'sand' && cp.api !== 'sand' ? undefined : registered;
+      // Existing relay IDs may predate the Sand and Loopling contracts.
+      const builtIn =
+        (registered?.provider === 'sand' || registered?.provider === 'loopling') &&
+        cp.api !== registered.provider
+          ? undefined
+          : registered;
       const capabilities = {
         ...(builtIn?.capabilities ?? CONSERVATIVE_CUSTOM_CAPABILITIES),
         ...(model.capabilities ?? {}),

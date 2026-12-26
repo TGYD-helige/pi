@@ -10,6 +10,7 @@ import {
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
 import {
+  RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RetryableProviderError,
   safeBasename,
@@ -86,9 +87,9 @@ export async function pollTask(opts: {
   const hardStop = Date.now() + MAX_PROVIDER_POLL_MS;
   let pollUntil: number | undefined;
   const check = async () => {
-    if (pollUntil === undefined) return opts.check(opts.signal);
+    const until = pollUntil ?? hardStop;
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), pollUntil - Date.now());
+    const timer = setTimeout(() => deadline.abort(), until - Date.now());
     try {
       return await opts.check(
         opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
@@ -110,7 +111,7 @@ export async function pollTask(opts: {
       status = await check();
       consecutiveErrors = 0;
     } catch (error) {
-      if (pollUntil !== undefined && !opts.signal?.aborted && Date.now() >= pollUntil) break;
+      if (!opts.signal?.aborted && Date.now() >= (pollUntil ?? hardStop)) break;
       if (error instanceof VideoGenError && error.logSummary === 'cancelled') throw error;
       if (!(error instanceof RetryableProviderError)) throw error;
       consecutiveErrors++;
@@ -127,6 +128,7 @@ export async function pollTask(opts: {
 
     opts.onTick?.(attempt, status.phase);
     if (status.phase === 'succeeded') return status;
+    if (status.phase === 'cancelled') throw new RemoteTaskCancelledError();
     if (status.phase === 'failed') {
       // Provider text is UNTRUSTED: it stays off the LLM channel entirely
       // (errors.ts contract). The sanitized one-liner goes to stderr/manifest

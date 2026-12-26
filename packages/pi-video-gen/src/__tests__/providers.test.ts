@@ -12,6 +12,7 @@ import {
   VideoGenError,
 } from '../errors.js';
 import { arkAdapter } from '../providers/ark.js';
+import { looplingAdapter } from '../providers/loopling.js';
 import { requestFingerprint } from '../providers/request.js';
 import { pollTask, sanitizeProviderMessage } from '../providers/task.js';
 import type { RemoteTaskStatus, ResolvedProvider } from '../types.js';
@@ -450,20 +451,22 @@ describe('arkAdapter.downloadTo', () => {
     );
   });
 
-  it('keeps address validation for Sand response media hosts', async () => {
+  it.each([
+    ['sand', arkAdapter, 'api.sand.ai'],
+    ['loopling', looplingAdapter, 'loopling.ai'],
+  ] as const)('keeps address validation for %s response media hosts', async (style, adapter, host) => {
     safeFetchMock.mockImplementation(mockFetch(mp4Response));
-    const sand = { ...provider, style: 'sand' as const, baseUrl: 'https://api.sand.ai' };
-    await arkAdapter.downloadTo(
-      sand,
+    await adapter.downloadTo(
+      { ...provider, style, baseUrl: `https://${host}` },
       handle,
       'https://cdn.example/v.mp4',
-      join(suiteDir, 'sand.mp4'),
+      join(suiteDir, `${style}.mp4`),
       vi.fn<typeof fetch>(),
     );
     expect(safeFetchMock).toHaveBeenCalledWith(
       'https://cdn.example/v.mp4',
       expect.anything(),
-      expect.objectContaining({ trustedHosts: ['api.sand.ai'] }),
+      expect.objectContaining({ trustedHosts: [host] }),
     );
   });
 
@@ -574,15 +577,22 @@ describe('pollTask', () => {
     }
   });
 
-  it('aborts a status request still in flight at the provider deadline', async () => {
+  it.each([
+    6000,
+    undefined,
+  ])('aborts an in-flight check at the deadline (provider budget %s)', async (budget) => {
     vi.useFakeTimers();
     try {
-      const deadline = Date.now() + 6000;
+      const deadline = Date.now() + (budget ?? 86_400_000);
       let aborted = false;
       const poll = pollTask({
         check: async (signal?: AbortSignal): Promise<RemoteTaskStatus> => {
           if (Date.now() < deadline - 1000) {
-            return { phase: 'running', pollUntil: deadline, pollAfterMs: 5000 };
+            return {
+              phase: 'running',
+              pollUntil: budget ? deadline : undefined,
+              pollAfterMs: (budget ?? 86_400_000) - 1000,
+            };
           }
           return new Promise((resolve, reject) => {
             const timer = setTimeout(() => resolve({ phase: 'running' }), 20_000);

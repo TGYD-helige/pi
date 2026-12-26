@@ -220,6 +220,21 @@ describe('manifest persistence', () => {
       JSON.stringify({ ...base, shots: { s1: { state: 'ambiguous' } } }),
     );
     expect(loadRenderJob(jobDir)?.shots.s1?.state).toBe('ambiguous');
+    // Resetting a cancelled shot must never discard a live handle.
+    writeFileSync(
+      join(jobDir, 'manifest.json'),
+      JSON.stringify({
+        ...base,
+        shots: {
+          s1: {
+            state: 'cancelled',
+            handle: { taskId: 't', submittedAt: 'x', requestFingerprint: 'fp' },
+            requestFingerprint: 'fp',
+          },
+        },
+      }),
+    );
+    expect(() => loadRenderJob(jobDir)).toThrow(/broken entry/);
     // submitted WITH handle is valid
     writeFileSync(
       join(jobDir, 'manifest.json'),

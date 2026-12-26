@@ -1193,14 +1193,14 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         ),
       }),
       promptSnippet:
-        'Execute a prepared multi-shot script with existing or paid generated clips and resumable assembly',
+        'Run a multi-shot video script and resume existing tasks without replacing cancelled shots',
       promptGuidelines: [
         'Read the video-gen skill. Use video_render for a prepared batch needing automation or recovery. Paid approval applies only to generated shots; all-local scripts need no model key or paid confirmation.',
         'Each shot chooses videoPath for existing media or prompt plus firstFramePath/referenceAssets for generation. Optional assembly selects timeline, HyperFrames (default for new animation), or Remotion; editable projects are preflighted before the first model submit.',
         'For each shot, either generate required local frames via image_generate and record their returned paths, or pass current-account provider assets in referenceAssets. Recognizable real-person references sent to Seedance must use preset-avatar or authorized-person assets.',
         'render-input.json carries structured prompts: film-level style/characters/consistency/negative, per-shot prompt.{scene,visuals,action,effects,audio,visibleCharacters} — the plugin assembles the labeled prompt text; never pre-join a prompt string.',
         'The spec is immutable per job directory: rerunning the same path resumes identical input; revisions go in a NEW job directory.',
-        'Interrupting stops locally only — remote tasks may keep billing; rerun the same spec path to resume after they finish.',
+        'Interrupting may cancel queued shots. Rerun the same spec to collect surviving tasks. Get explicit approval for a new charge before resetting a cancelled shot.',
       ],
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
         return runRenderTool(
@@ -1369,13 +1369,13 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       if (sub === 'recover') {
-        // Manual resolution of ambiguous shots. Paths:
-        //   reset → nothing was created, re-render the shot from scratch
+        // Manual resolution of ambiguous or cancelled shots. Paths:
+        //   reset → explicitly authorize generation of an absent or cancelled shot
         //   adopt → the task exists remotely, track it and resume polling
         const jobId = tokens[1];
         if (!jobId) {
           ctx.ui.notify(
-            'Usage: /video-gen recover <jobId> [shotId reset|adopt <taskId>]\nWithout arguments, lists ambiguous shots of the job.',
+            'Usage: /video-gen recover <jobId> [shotId reset|adopt <taskId>]\nWithout arguments, lists ambiguous and cancelled shots of the job.',
             'error',
           );
           return;
@@ -1419,18 +1419,22 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         const shotId = tokens[2];
         if (!shotId) {
           const blocked = Object.entries(manifest.shots).filter(
-            ([, st]) => st.state === 'ambiguous',
+            ([, st]) => st.state === 'ambiguous' || st.state === 'cancelled',
           );
           if (blocked.length === 0) {
-            ctx.ui.notify(`Job ${jobId} has no ambiguous shots.`, 'info');
+            ctx.ui.notify(`Job ${jobId} has no ambiguous or cancelled shots.`, 'info');
             return;
           }
-          const lines = [
-            `Job ${jobId}: ${blocked.length} ambiguous shot(s) — a paid task MAY exist per shot.`,
-          ];
-          for (const [shotId] of blocked) {
+          const lines = [`Job ${jobId}: ${blocked.length} shot(s) need a decision.`];
+          for (const [shotId, shot] of blocked) {
+            if (shot.state === 'cancelled') {
+              lines.push(
+                `  ${shotId}: cancelled. To authorize a new paid generation: /video-gen recover ${jobId} ${shotId} reset`,
+              );
+              continue;
+            }
             lines.push(
-              `  ${shotId}: check the provider console, then either`,
+              `  ${shotId}: a paid task MAY exist. Check the provider console, then either`,
               `    /video-gen recover ${jobId} ${shotId} reset            (nothing was created → re-render)`,
               `    /video-gen recover ${jobId} ${shotId} adopt <taskId>  (task exists → resume polling)`,
             );
@@ -1468,7 +1472,11 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
             ctx.ui.notify(`No shot "${shotId}" in job ${jobId}.`, 'error');
             return;
           }
-          if (shot.state !== 'ambiguous') {
+          if (shot.state === 'cancelled' && action !== 'reset') {
+            ctx.ui.notify('A cancelled shot can only be reset for a new paid generation.', 'error');
+            return;
+          }
+          if (shot.state !== 'ambiguous' && shot.state !== 'cancelled') {
             ctx.ui.notify(
               `Shot "${shotId}" is not ambiguous (state: ${shot.state}). Nothing to resolve.`,
               'info',
@@ -1529,7 +1537,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       ctx.ui.notify(
-        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
+        'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId>    Resolve ambiguous shots (reset/adopt) or authorize paid replacement of cancelled shots (reset)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
     },

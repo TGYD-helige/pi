@@ -418,6 +418,28 @@ describe('resolveModel', () => {
     );
   });
 
+  it.each([
+    { id: 'loopling/happywan' },
+    { id: 'relay-video', alias: 'loopling/happywan' },
+  ])('preserves explicit relay routes for Loopling name collisions ($id)', (model) => {
+    const settings = {
+      providers: { loopling: { apiKey: 'direct' } },
+      customProviders: {
+        relay: {
+          api: 'newapi' as const,
+          baseUrl: 'https://relay.example',
+          apiKey: 'relay',
+          models: [model],
+        },
+      },
+    };
+    const resolved = resolveModel(settings, 'LOOPLING/happywan');
+    expect(resolved?.provider).toMatchObject({ style: 'newapi', apiKey: 'relay' });
+    expect(resolved?.remoteId).toBe(model.id);
+    expect(resolved?.entry.capabilities.nativeAudio).toBe(false);
+    expect(resolveModel(settings, 'loopling/kling-4.0')?.provider.style).toBe('loopling');
+  });
+
   it('resolves loopling with its own key and sends that key to no other endpoint', () => {
     vi.stubEnv('LOOPLING_API_KEY', 'from-env');
     const resolved = resolveModel(

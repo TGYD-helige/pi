@@ -44,7 +44,14 @@ export function newJobId(prefix: string): string {
 
 export type RenderShotState = {
   /** 'ambiguous' = submit outcome unknown (possible paid task); resume refuses until resolved. */
-  state: 'pending' | 'submitted' | 'done' | 'failed' | 'polling_stopped' | 'ambiguous';
+  state:
+    | 'pending'
+    | 'submitted'
+    | 'done'
+    | 'failed'
+    | 'polling_stopped'
+    | 'ambiguous'
+    | 'cancelled';
   /** Monotonic submit attempt, used to keep provider idempotency keys unique on retries. */
   attempt?: number | undefined;
   handle?: RemoteTaskHandle | undefined;
@@ -342,6 +349,7 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
     'failed',
     'polling_stopped',
     'ambiguous',
+    'cancelled',
   ]);
   const HANDLE_REQUIRED = new Set(['submitted', 'done', 'polling_stopped']);
   for (const [shotId, shot] of Object.entries(m.shots as Record<string, RenderShotState>)) {
@@ -349,6 +357,7 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
       !shot ||
       typeof shot !== 'object' ||
       !VALID_STATES.has(shot.state) ||
+      (shot.state === 'cancelled' && shot.handle !== undefined) ||
       (shot.attempt !== undefined && (!Number.isSafeInteger(shot.attempt) || shot.attempt < 1)) ||
       (HANDLE_REQUIRED.has(shot.state) &&
         shot.source !== 'local' &&
@@ -366,6 +375,14 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
         `${safeBasename(path)} has a broken entry for shot "${shotId}" (invalid state, attempt, or task handle). Refusing to resume — fix or discard the manifest.`,
         'store: manifest shot invalid',
       );
+    }
+    // Older manifests recorded confirmed cancellations as ordinary failures.
+    if (
+      shot.state === 'failed' &&
+      !shot.handle &&
+      (shot.error === 'cancelled remotely' || shot.error === 'task was cancelled on the provider')
+    ) {
+      shot.state = 'cancelled';
     }
   }
   if (m.assemblyAssetHashes !== undefined && !hasSha256Values(m.assemblyAssetHashes))

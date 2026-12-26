@@ -2004,7 +2004,11 @@ describe('pi-video-gen extension', () => {
         state: 'polling_stopped',
         specFingerprint: 'fp',
         frameHashes: { 'shots/s1/first_frame.png': h64, 'shots/s2/first_frame.png': h64 },
-        shots: { s1: { state: 'ambiguous' }, s2: { state: 'pending' } },
+        shots: {
+          s1: { state: 'ambiguous' },
+          s2: { state: 'pending' },
+          s3: { state: 'failed', error: 'cancelled remotely', attempt: 2 },
+        },
         updatedAt: 'x',
       }),
     );
@@ -2016,6 +2020,8 @@ describe('pi-video-gen extension', () => {
     expect(notifiedText(ctx)).toContain('reset');
     expect(notifiedText(ctx)).toContain('adopt');
 
+    expect(notifiedText(ctx)).toContain('recover job-rec s3 reset');
+    await commands.get('video-gen')!.handler('recover job-rec s3 reset', ctx);
     // reset
     ctx = fakeCtx(cwd);
     await commands.get('video-gen')!.handler('recover job-rec s1 reset', ctx);
@@ -2023,6 +2029,7 @@ describe('pi-video-gen extension', () => {
       (await import('node:fs')).readFileSync(join(jobDir, 'manifest.json'), 'utf-8'),
     );
     expect(afterReset.shots.s1.state).toBe('pending');
+    expect(afterReset.shots.s3).toEqual({ state: 'pending', attempt: 2 });
     expect(notifiedText(ctx)).toContain('reset to pending');
 
     // adopt
