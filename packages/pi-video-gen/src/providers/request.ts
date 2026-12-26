@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { AmbiguousSubmitError, providerLabel, VideoGenError } from '../errors.js';
+import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
+import {
+  AmbiguousSubmitError,
+  CancelledError,
+  providerLabel,
+  safeBasename,
+  VideoGenError,
+} from '../errors.js';
 import type {
   GenerateVideoParams,
   ReferenceAsset,
@@ -160,4 +168,50 @@ export function taskHandle(
     requestFingerprint: fingerprint,
     ...(meta && { meta }),
   };
+}
+
+export function checkBeforeSubmit(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason?.name === 'TimeoutError') {
+    throw new VideoGenError(
+      'Timed out before the video request was sent.',
+      'submit: preparation timed out',
+      signal.reason,
+    );
+  }
+  throw new CancelledError();
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+export async function imageFileToDataUri(
+  path: string,
+  signal?: AbortSignal,
+  { webp = true } = {},
+): Promise<string> {
+  checkBeforeSubmit(signal);
+  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
+  if (!mime || (!webp && mime === 'image/webp')) {
+    throw new VideoGenError(
+      `Reference image must be ${webp ? 'png/jpg/webp' : 'png/jpg'}: ${safeBasename(path)}`,
+      'submit: unsupported image extension',
+    );
+  }
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path, { signal });
+  } catch {
+    checkBeforeSubmit(signal);
+    throw new VideoGenError(
+      `Reference image is not readable: ${safeBasename(path)}`,
+      'submit: image unreadable',
+    );
+  }
+  checkBeforeSubmit(signal);
+  return `data:${mime};base64,${bytes.toString('base64')}`;
 }

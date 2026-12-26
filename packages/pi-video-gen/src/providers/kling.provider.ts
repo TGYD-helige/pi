@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
@@ -7,13 +5,18 @@ import {
   missingKeyError,
   networkError,
   RemoteTaskNotFoundError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
-import { isTaskId, requestFingerprint, taskHandle } from './request.js';
-import { CancelledError, downloadTo, readProviderJson } from './task.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  isTaskId,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
+import { downloadTo, readProviderJson } from './task.js';
 
 /**
  * Kling (Kuaishou) video generation — official Kling API 2.0.
@@ -38,45 +41,7 @@ import { CancelledError, downloadTo, readProviderJson } from './task.js';
  *   China-region accounts can point baseUrl at their regional endpoint.
  */
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg (Kling accepts no webp): ${safeBasename(path)}`,
-      'kling: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'kling: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
-type RecoverResult =
-  | { outcome: 'found'; handle: RemoteTaskHandle }
-  | { outcome: 'not-found' }
-  | { outcome: 'unknown' };
-
-/**
- * Shared ambiguous-outcome resolver with THREE honest results:
- * - found: the task exists — adopt its handle (no double billing);
- * - not-found: lookup CONFIRMED nothing was created — safe to retry;
- * - unknown: lookup itself failed/timed out — a paid task MAY exist;
- *   the message must warn, not reassure. On user-cancel the same
- *   distinction applies instead of a bare CancelledError.
- */
+// An empty lookup can race task creation. Only a recovered handle settles an ambiguous submit.
 async function resolveAmbiguous(
   provider: { apiKey?: string | undefined; baseUrl: string },
   fp: string,
@@ -86,24 +51,16 @@ async function resolveAmbiguous(
   cause?: unknown,
 ): Promise<RemoteTaskHandle> {
   const r = await tryRecoverByExternalId(provider, fp, taskType, fetchImpl);
-  if (r.outcome === 'found') return r.handle;
+  if (r) return r;
   if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
-    if (r.outcome === 'not-found') throw new CancelledError();
     throw new AmbiguousSubmitError(
       'Cancelled before we could verify whether the task was created. A paid task MAY exist — check the Kling console for this external id before retrying, or you may be billed twice.',
       'kling submit: aborted, recovery unknown',
       signal?.reason ?? cause,
     );
   }
-  if (r.outcome === 'not-found') {
-    throw new VideoGenError(
-      'Task creation failed, but a lookup by external id confirmed NO task was created — nothing was billed. Safe to retry once.',
-      'kling submit: failed, verified not created',
-      cause,
-    );
-  }
   throw new AmbiguousSubmitError(
-    'Task creation failed with an ambiguous result and the idempotency lookup could not complete. A paid task MAY exist — check the Kling console before retrying to avoid double billing.',
+    'The external id lookup could not confirm task creation. A paid task MAY exist — check the Kling console before retrying to avoid double billing.',
     'kling submit: ambiguous, recovery unknown',
     cause,
   );
@@ -154,7 +111,11 @@ function mapTask(task: KlingTask, handle: RemoteTaskHandle): RemoteTaskStatus {
   }
 }
 
-export const klingAdapter: VideoProviderAdapter = {
+export const label = 'Kling';
+export const baseUrl = 'https://api-singapore.klingai.com';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
 
@@ -190,19 +151,20 @@ export const klingAdapter: VideoProviderAdapter = {
       const contents: Record<string, unknown>[] = [{ type: 'prompt', text: params.prompt }];
       contents.push({
         type: 'first_frame',
-        url: await imageFileToDataUri(params.firstFramePath!),
+        url: await imageFileToDataUri(params.firstFramePath!, signal, { webp: false }),
         ...(isV4 ? { id: 'first_frame' } : {}),
       });
       if (params.lastFramePath) {
         contents.push({
           type: 'last_frame',
-          url: await imageFileToDataUri(params.lastFramePath),
+          url: await imageFileToDataUri(params.lastFramePath, signal, { webp: false }),
           ...(isV4 ? { id: 'last_frame' } : {}),
         });
       }
       body.contents = contents;
     }
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/${taskType}/${remoteModelId}`, {
@@ -281,41 +243,25 @@ export const klingAdapter: VideoProviderAdapter = {
   // cancel: no documented task-cancellation endpoint on Kling API 2.0.
 };
 
-/**
- * Best-effort idempotency lookup with its OWN short timeout — the caller's
- * signal may already be aborted (that's why we're here), and the lookup must
- * still run to tell whether a paid task exists. Returns null on any failure;
- * callers decide between CancelledError (user aborted) and ambiguous error.
- */
-/** Exported for tests: the lookup deadline is injectable (default 10s). */
+// The submission signal may already be aborted. Bound this independent lookup separately.
 export async function tryRecoverByExternalId(
   provider: { apiKey?: string | undefined; baseUrl: string },
   fp: string,
   taskType: string,
   fetchImpl: typeof fetch,
   timeoutMs = 10_000,
-): Promise<RecoverResult> {
+): Promise<RemoteTaskHandle | undefined> {
   try {
     const res = await fetchImpl(`${provider.baseUrl}/tasks?external_task_ids=${fp}`, {
       headers: { authorization: `Bearer ${provider.apiKey!}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { outcome: 'unknown' };
-    let json: KlingEnvelope<KlingTask[]>;
-    try {
-      json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
-    } catch {
-      return { outcome: 'unknown' };
-    }
-    // STRICT shape: a provider-side error envelope ({code: 50001, message:
-    // "busy"}) or a data payload that is not a task list tells us NOTHING
-    // about task existence — it must read as 'unknown', never as the
-    // confident 'not-found' (which green-lights a retry).
-    if (json.code !== 0 || !Array.isArray(json.data)) return { outcome: 'unknown' };
-    if (json.data.length === 0) return { outcome: 'not-found' };
-    if (json.data.length !== 1 || !isTaskId(json.data[0]?.id)) return { outcome: 'unknown' };
-    return { outcome: 'found', handle: taskHandle('kling', json.data[0].id, fp, { taskType }) };
+    if (!res.ok) return;
+    const json = (await readProviderJson(res)) as KlingEnvelope<KlingTask[]>;
+    if (json?.code !== 0 || !Array.isArray(json.data) || json.data.length !== 1) return;
+    const id = json.data[0]?.id;
+    if (isTaskId(id)) return taskHandle('kling', id, fp, { taskType });
   } catch {
-    return { outcome: 'unknown' };
+    return;
   }
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { classifyError } from '@amaster.ai/pi-shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
-import { minimaxAdapter } from '../providers/minimax.js';
+import { adapter as minimaxAdapter } from '../providers/minimax.provider.js';
 import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-minimax');

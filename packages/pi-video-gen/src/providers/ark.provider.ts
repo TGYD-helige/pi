@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
@@ -8,7 +6,6 @@ import {
   networkError,
   providerLabel,
   redactUrl,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
@@ -19,7 +16,12 @@ import type {
   VideoProviderAdapter,
 } from '../types.js';
 import { findBuiltInModel } from './models.js';
-import { requestFingerprint, taskHandle } from './request.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
 import { downloadFile, readProviderJson } from './task.js';
 
 /**
@@ -42,33 +44,6 @@ import { downloadFile, readProviderJson } from './task.js';
  * AMBIGUOUS error that tells the user to check the console for a possibly
  * created paid task before retrying.
  */
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'ark: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'ark: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
 
 function bearerHeaders(apiKey: string): Record<string, string> {
   return { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' };
@@ -109,7 +84,11 @@ function portraitPrivacyError(bodyText: string | undefined): VideoGenError | und
   );
 }
 
-export const arkAdapter: VideoProviderAdapter = {
+export const label = 'Volcengine Ark';
+export const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
@@ -128,21 +107,21 @@ export const arkAdapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, signal) },
         role: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, signal) },
         role: 'last_frame',
       });
     }
     for (const path of params.referenceImagePaths ?? []) {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path) },
+        image_url: { url: await imageFileToDataUri(path, signal) },
         role: 'reference_image',
       });
     }
@@ -180,6 +159,7 @@ export const arkAdapter: VideoProviderAdapter = {
     if (params.durationSec != null) body.duration = params.durationSec;
     if (params.generateAudio != null) body.generate_audio = params.generateAudio;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/contents/generations/tasks`, {

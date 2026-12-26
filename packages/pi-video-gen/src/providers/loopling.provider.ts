@@ -15,7 +15,7 @@ import type {
   ResolvedProvider,
   VideoProviderAdapter,
 } from '../types.js';
-import { isTaskId, requestFingerprint, taskHandle } from './request.js';
+import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from './request.js';
 import { CancelledError, downloadTo, readProviderJson, sleep } from './task.js';
 
 /**
@@ -174,7 +174,19 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
   return task.id;
 }
 
-export const looplingAdapter: VideoProviderAdapter = {
+export const label = 'loopling';
+export const baseUrl = 'https://loopling.ai/v1';
+
+export function validateBaseUrl(url: string, settingsPath: string): void {
+  if (url !== baseUrl) {
+    throw new VideoGenError(
+      `Remove "${settingsPath}": the loopling API key is only sent to ${baseUrl}.`,
+      'config: loopling endpoint is fixed',
+    );
+  }
+}
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -202,6 +214,7 @@ export const looplingAdapter: VideoProviderAdapter = {
       last_frame_url: params.lastFramePath && (await upload(params.lastFramePath)),
       metadata: { client: 'pi-video-gen' },
     });
+    checkBeforeSubmit(signal);
     const idempotencyKey = randomUUID();
     const headers = { 'content-type': 'application/json', 'idempotency-key': idempotencyKey };
     const post = () =>

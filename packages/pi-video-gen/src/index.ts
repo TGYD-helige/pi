@@ -63,7 +63,7 @@ import {
 } from './jobs/store.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
-import { ADAPTERS } from './providers/adapters.js';
+import { PROVIDERS } from './providers/registry.js';
 import {
   normalizeReferenceAssets,
   referenceAssetPreflightError,
@@ -411,7 +411,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       );
     }
     const caps = resolved.entry.capabilities;
-    const adapter = ADAPTERS[resolved.provider.style];
+    const adapter = PROVIDERS[resolved.provider.style].adapter;
     if (!adapter) {
       return errResult(
         `Provider adapter "${resolved.provider.style}" is unavailable in this build. Run /video-gen models or reinstall pi-video-gen.`,
@@ -937,7 +937,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           `Cannot resolve model "${settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID}". Run /video-gen models, or fix pi-video-gen.defaultModel.`,
         );
       }
-      const adapter = resolved ? ADAPTERS[resolved.provider.style] : undefined;
+      const adapter = resolved ? PROVIDERS[resolved.provider.style].adapter : undefined;
       if (needsModel && !adapter) {
         return errResult(
           `Provider adapter "${resolved!.provider.style}" is unavailable in this build. Run /video-gen models or reinstall pi-video-gen.`,

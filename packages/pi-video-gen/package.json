@@ -60,10 +60,10 @@
     "directory": "packages/pi-video-gen"
   },
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc -b --pretty false",
+    "build": "node scripts/generate-providers.mjs && tsc -b",
+    "typecheck": "pnpm run build --pretty false",
     "test": "vitest run src",
-    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b --force && pnpm --dir roam run build"
+    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && pnpm run build --force && pnpm --dir roam run build"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*",

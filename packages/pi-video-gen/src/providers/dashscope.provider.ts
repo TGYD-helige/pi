@@ -1,18 +1,20 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
 import { findBuiltInModel } from './models.js';
-import { requestFingerprint, taskHandle } from './request.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
 import { downloadTo, readProviderJson } from './task.js';
 
 /**
@@ -40,33 +42,6 @@ import { downloadTo, readProviderJson } from './task.js';
  * (and the image-to-video / reference-to-video siblings)
  */
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'dashscope: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'dashscope: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
     'Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check the DashScope console before retrying to avoid double billing.',
@@ -75,7 +50,11 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const dashscopeAdapter: VideoProviderAdapter = {
+export const label = 'DashScope';
+export const baseUrl = 'https://dashscope.aliyuncs.com';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
       throw missingKeyError('dashscope', provider.apiKeyPath);
@@ -123,13 +102,19 @@ export const dashscopeAdapter: VideoProviderAdapter = {
     if (params.referenceImagePaths?.length) {
       model = isUnifiedModel ? remoteModelId : `${family}-r2v`;
       for (const path of params.referenceImagePaths) {
-        media.push({ type: 'reference_image', url: await imageFileToDataUri(path) });
+        media.push({ type: 'reference_image', url: await imageFileToDataUri(path, signal) });
       }
     } else if (params.firstFramePath) {
       model = isUnifiedModel ? remoteModelId : `${family}-i2v`;
-      media.push({ type: 'first_frame', url: await imageFileToDataUri(params.firstFramePath) });
+      media.push({
+        type: 'first_frame',
+        url: await imageFileToDataUri(params.firstFramePath, signal),
+      });
       if (params.lastFramePath)
-        media.push({ type: 'last_frame', url: await imageFileToDataUri(params.lastFramePath) });
+        media.push({
+          type: 'last_frame',
+          url: await imageFileToDataUri(params.lastFramePath, signal),
+        });
     } else {
       model = isUnifiedModel ? remoteModelId : `${family}-t2v`;
     }
@@ -148,6 +133,7 @@ export const dashscopeAdapter: VideoProviderAdapter = {
       parameters,
     };
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(

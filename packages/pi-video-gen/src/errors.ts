@@ -5,7 +5,7 @@ import {
   readErrorBodyText,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
-import { PROVIDERS } from './providers/catalog.js';
+import { PROVIDERS } from './providers/registry.js';
 import type { VideoApiStyle } from './types.js';
 
 /**
@@ -33,6 +33,12 @@ export class AmbiguousSubmitError extends VideoGenError {
   constructor(message: string, logSummary: string, cause?: unknown) {
     super(message, logSummary, cause);
     if (this.errorCategory === 'timeout') this.message = `The request timed out. ${message}`;
+  }
+}
+
+export class CancelledError extends VideoGenError {
+  constructor() {
+    super('Cancelled.', 'cancelled', new DOMException('Cancelled', 'AbortError'));
   }
 }
 

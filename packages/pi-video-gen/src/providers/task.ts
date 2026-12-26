@@ -11,6 +11,7 @@ import {
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
 import {
+  CancelledError,
   RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RetryableProviderError,
@@ -18,26 +19,28 @@ import {
   VideoGenError,
 } from '../errors.js';
 import type {
+  RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
   VideoFileMeta,
-  VideoProviderAdapter,
 } from '../types.js';
-import { PROVIDERS } from './catalog.js';
+import { PROVIDERS } from './registry.js';
 
 export async function readProviderJson(res: Response, limit = 1024 * 1024): Promise<unknown> {
   const bytes = await readResponseBytes(res, limit);
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export const downloadTo: VideoProviderAdapter['downloadTo'] = (
-  provider,
-  _handle,
-  url,
-  destPath,
-  _fetchImpl,
-  signal,
-) => downloadFile({ provider, url, destPath, signal });
+export function downloadTo(
+  provider: ResolvedProvider,
+  _handle: RemoteTaskHandle,
+  url: string,
+  destPath: string,
+  _fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<VideoFileMeta> {
+  return downloadFile({ provider, url, destPath, signal });
+}
 
 /**
  * Shared machinery for task-style video APIs: poll-with-limits, streaming
@@ -80,11 +83,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export class CancelledError extends VideoGenError {
-  constructor() {
-    super('Cancelled.', 'cancelled', new DOMException('Cancelled', 'AbortError'));
-  }
-}
+export { CancelledError } from '../errors.js';
 
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.
@@ -236,10 +235,7 @@ export async function downloadFile(opts: {
   const mediaHost = hostFromUrl(opts.url);
   const trustedHosts = trustedHostsFromUrls(
     opts.provider.baseUrl,
-    'trustMediaHost' in policy &&
-      policy.trustMediaHost &&
-      mediaHost &&
-      !isIP(mediaHost.replace(/^\[|\]$/g, ''))
+    policy.trustMediaHost && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
       ? opts.url
       : undefined,
   );

@@ -1,3 +1,5 @@
+import type { VideoApiStyle } from './providers/registry.js';
+
 /**
  * Shared types for pi-video-gen.
  *
@@ -11,7 +13,7 @@
  */
 
 /** Wire format, NOT vendor — the same model via official or proxy endpoints differs only in baseUrl. */
-export type VideoApiStyle = keyof typeof import('./providers/catalog.js').PROVIDERS;
+export type { VideoApiStyle };
 
 export type ReferenceAssetModality = 'image' | 'video' | 'audio';
 

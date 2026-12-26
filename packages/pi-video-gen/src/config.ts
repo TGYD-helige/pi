@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
-import { providerLabel, VideoGenError } from './errors.js';
-import { PROVIDERS } from './providers/catalog.js';
+import { VideoGenError } from './errors.js';
 import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './providers/models.js';
+import { PROVIDERS } from './providers/registry.js';
 import type {
   CustomVideoModel,
   ResolvedModel,
@@ -36,25 +36,15 @@ function requireBaseUrl(
   configured: string | undefined,
   settingsPath: string,
 ): string {
-  const baseUrl = configured ?? PROVIDERS[style].baseUrl;
+  const provider = PROVIDERS[style];
+  const baseUrl = configured ?? provider.baseUrl;
   if (!baseUrl) {
     throw new VideoGenError(
-      `${providerLabel(style)} is a self-hosted relay with no default endpoint. Set "${settingsPath}" to your server address (e.g. "https://newapi.example.com") in global or agent-dir Pi settings, then retry.`,
+      `${provider.label} is a self-hosted relay with no default endpoint. Set "${settingsPath}" to your server address (e.g. "https://newapi.example.com") in global or agent-dir Pi settings, then retry.`,
       `config: ${style} requires baseUrl`,
     );
   }
-  if (style === 'sand' && URL.parse(baseUrl)?.protocol !== 'https:') {
-    throw new VideoGenError(
-      `"${settingsPath}" must use HTTPS for Sand AI.`,
-      'config: Sand AI requires HTTPS',
-    );
-  }
-  if (style === 'loopling' && baseUrl !== PROVIDERS.loopling.baseUrl) {
-    throw new VideoGenError(
-      `Remove "${settingsPath}": the loopling API key is only sent to ${PROVIDERS.loopling.baseUrl}.`,
-      'config: loopling endpoint is fixed',
-    );
-  }
+  provider.validateBaseUrl?.(baseUrl, settingsPath);
   return baseUrl;
 }
 

@@ -1,17 +1,19 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
-import { requestFingerprint, taskHandle } from './request.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
 import { downloadTo, readProviderJson } from './task.js';
 
 /**
@@ -32,33 +34,6 @@ import { downloadTo, readProviderJson } from './task.js';
  *   the "check the console before retrying" treatment (same as Ark/DashScope).
  */
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'openrouter: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'openrouter: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
     'Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check OpenRouter activity before retrying to avoid double billing.',
@@ -67,7 +42,11 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const openrouterAdapter: VideoProviderAdapter = {
+export const label = 'OpenRouter';
+export const baseUrl = 'https://openrouter.ai/api/v1';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
       throw missingKeyError('openrouter', provider.apiKeyPath);
@@ -83,14 +62,14 @@ export const openrouterAdapter: VideoProviderAdapter = {
     if (params.firstFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.firstFramePath) },
+        image_url: { url: await imageFileToDataUri(params.firstFramePath, signal) },
         frame_type: 'first_frame',
       });
     }
     if (params.lastFramePath) {
       frameImages.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(params.lastFramePath) },
+        image_url: { url: await imageFileToDataUri(params.lastFramePath, signal) },
         frame_type: 'last_frame',
       });
     }
@@ -100,11 +79,12 @@ export const openrouterAdapter: VideoProviderAdapter = {
       body.input_references = await Promise.all(
         params.referenceImagePaths.map(async (path) => ({
           type: 'image_url',
-          image_url: { url: await imageFileToDataUri(path) },
+          image_url: { url: await imageFileToDataUri(path, signal) },
         })),
       );
     }
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/videos`, {

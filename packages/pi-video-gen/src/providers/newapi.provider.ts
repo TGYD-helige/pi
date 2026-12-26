@@ -1,17 +1,19 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
-import { requestFingerprint, taskHandle } from './request.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
 import { downloadTo, readProviderJson } from './task.js';
 
 /**
@@ -58,33 +60,6 @@ import { downloadTo, readProviderJson } from './task.js';
  * parse identically.
  */
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'newapi: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'newapi: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
-
 /** Server root for the API paths: trims trailing slashes and one trailing /v1. */
 function serverRoot(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
@@ -113,29 +88,34 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
-export const newapiAdapter: VideoProviderAdapter = {
+export const label = 'NewAPI';
+export const baseUrl = undefined;
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 
     const body: Record<string, unknown> = { model: remoteModelId, prompt: params.prompt };
     if (params.durationSec != null) body.duration = params.durationSec;
     if (params.firstFramePath) {
-      body.image = await imageFileToDataUri(params.firstFramePath);
+      body.image = await imageFileToDataUri(params.firstFramePath, signal);
     }
 
     const metadata: Record<string, unknown> = {};
     if (params.aspectRatio) metadata.aspect_ratio = params.aspectRatio;
     if (params.resolution) metadata.resolution = params.resolution;
     if (params.lastFramePath) {
-      metadata.image_tail = await imageFileToDataUri(params.lastFramePath);
+      metadata.image_tail = await imageFileToDataUri(params.lastFramePath, signal);
     }
     if (params.referenceImagePaths?.length) {
       metadata.image_urls = await Promise.all(
-        params.referenceImagePaths.map((path) => imageFileToDataUri(path)),
+        params.referenceImagePaths.map((path) => imageFileToDataUri(path, signal)),
       );
     }
     if (Object.keys(metadata).length > 0) body.metadata = metadata;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${serverRoot(provider.baseUrl)}/v1/video/generations`, {

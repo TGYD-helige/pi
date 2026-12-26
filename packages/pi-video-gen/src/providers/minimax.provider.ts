@@ -1,17 +1,19 @@
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { readErrorBodyText } from '@amaster.ai/pi-shared';
 import {
   AmbiguousSubmitError,
   httpStatusError,
   missingKeyError,
   networkError,
-  safeBasename,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
 import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
-import { requestFingerprint, taskHandle } from './request.js';
+import {
+  checkBeforeSubmit,
+  imageFileToDataUri,
+  requestFingerprint,
+  taskHandle,
+} from './request.js';
 import { downloadTo, readProviderJson } from './task.js';
 
 /**
@@ -40,33 +42,6 @@ import { downloadTo, readProviderJson } from './task.js';
 
 // International default; mainland-China accounts set baseUrl to
 // https://api.minimaxi.com (keys do not work cross-region).
-
-const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-async function imageFileToDataUri(path: string): Promise<string> {
-  const mime = MIME_BY_EXT[extname(path).toLowerCase()];
-  if (!mime) {
-    throw new VideoGenError(
-      `Reference image must be png/jpg/webp: ${safeBasename(path)}`,
-      'minimax: unsupported image extension',
-    );
-  }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch {
-    throw new VideoGenError(
-      `Reference image is not readable: ${safeBasename(path)}`,
-      'minimax: image unreadable',
-    );
-  }
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-}
 
 function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
@@ -111,7 +86,11 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
   }
 }
 
-export const minimaxAdapter: VideoProviderAdapter = {
+export const label = 'MiniMax';
+export const baseUrl = 'https://api.minimax.io';
+export const trustMediaHost = true;
+
+export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
       throw missingKeyError('minimax', provider.apiKeyPath);
@@ -133,7 +112,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     const pushImage = async (role: string, path: string) => {
       content.push({
         type: 'image_url',
-        image_url: { url: await imageFileToDataUri(path) },
+        image_url: { url: await imageFileToDataUri(path, signal) },
         role,
       });
     };
@@ -153,6 +132,7 @@ export const minimaxAdapter: VideoProviderAdapter = {
     // t2v requires a concrete ratio, reference-only takes it optionally.
     if (params.aspectRatio && !params.firstFramePath) body.ratio = params.aspectRatio;
 
+    checkBeforeSubmit(signal);
     let res: Response;
     try {
       res = await fetchImpl(`${provider.baseUrl}/v2/video_generation`, {

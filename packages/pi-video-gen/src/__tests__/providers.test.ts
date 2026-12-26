@@ -11,8 +11,8 @@ import {
   safeBasename,
   VideoGenError,
 } from '../errors.js';
-import { arkAdapter } from '../providers/ark.js';
-import { looplingAdapter } from '../providers/loopling.js';
+import { adapter as arkAdapter } from '../providers/ark.provider.js';
+import { adapter as looplingAdapter } from '../providers/loopling.provider.js';
 import { requestFingerprint } from '../providers/request.js';
 import { pollTask, sanitizeProviderMessage } from '../providers/task.js';
 import type { RemoteTaskStatus, ResolvedProvider } from '../types.js';
