@@ -19,7 +19,11 @@ import {
   resolveSearchProvider,
 } from './config.js';
 import { webFetch } from './fetch.js';
-import { deepSeekImageParameters, type ImageSearchInput, imageCommand } from './image-search.js';
+import {
+  type ImageSearchInput,
+  imageCommand,
+  reverseImageSearchParameters,
+} from './image-search.js';
 import type { SearchParams, SearchResponse } from './providers/index.js';
 import { getProvider } from './providers/index.js';
 import type { XaiProvider } from './providers/xai.js';
@@ -534,7 +538,7 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           ? 'Find image URLs by text, reference image, or both.'
           : 'Find image URLs by text description.',
         parameters: reverse
-          ? deepSeekImageParameters
+          ? reverseImageSearchParameters
           : Type.Object({
               query: Type.String({ description: 'Description of the images to search for.' }),
             }),

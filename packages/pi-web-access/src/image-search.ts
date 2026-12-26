@@ -22,7 +22,7 @@ const reference = Type.Object(
   },
 );
 
-export const deepSeekImageParameters = Type.Object({
+export const reverseImageSearchParameters = Type.Object({
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 10000 })),
   image: Type.Optional(reference),
 });
