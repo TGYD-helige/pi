@@ -60,6 +60,10 @@ const DESKTOP_INPUT_TOOLS = new Set([
   'scroll',
   'bring_to_front',
   'move_cursor',
+  // A batch can change focus before the next input, including across approval.
+  'run_steps',
+  'run_script',
+  'replay_trajectory',
 ]);
 
 const OPTIONAL_EXTENSION_HINTS: Record<string, string> = {

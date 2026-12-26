@@ -1,11 +1,13 @@
 // Use a full server-owned worker. The in-process testHarness deliberately omits
 // the sessions plugin's delivery of signed-in answers to parked tool tasks.
+import { desktopActions, installDriver } from './fixtures/roam-cases/desktop.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
+  symlinkSync,
   realpathSync,
   mkdtempSync,
   existsSync,
@@ -46,7 +48,7 @@ const mem0 = createServer((req, res) => {
 });
 let server;
 try {
-  const plugins = ['pi-security', 'pi-memory-mem0'].map((id) => {
+  const plugins = ['pi-security', 'pi-memory-mem0', 'pi-computer-use'].map((id) => {
     const version = JSON.parse(readFileSync(resolve('packages', id, 'package.json'))).version;
     const plugin = join(home, id);
     mkdirSync(plugin);
@@ -67,11 +69,20 @@ try {
     userId: 'fixture',
     baseUrl: 'http://127.0.0.1:' + mem0.address().port,
   };
+  const driver = installDriver(home);
+  if (process.platform === 'darwin') {
+    // macOS uses the signed catalog even when the MCP process is a fixture.
+    const native = join(home, '.pi/roam-packages/node_modules/@amaster.ai');
+    mkdirSync(native, { recursive: true });
+    const dep = 'pi-computer-use-cua-driver-darwin-universal';
+    symlinkSync(resolve('packages/pi-computer-use/node_modules/@amaster.ai', dep), join(native, dep));
+  }
   const policy = (kind) =>
     writeFileSync(
       join(agent, 'settings.json'),
       JSON.stringify({
         'pi-memory-mem0': config,
+        'pi-computer-use': { mode: 'path', binaryPath: driver, toolProfile: 'full' },
         'pi-security': {
           profile: 'fixture',
           security: {
@@ -130,7 +141,8 @@ try {
       )
     ).workspace;
   }, ctx);
-  for (const mode of ['reject', 'allow', 'grant', 'revoke', 'dedup-reject', 'dedup-allow']) {
+  for (const mode of ['desktop', 'reject', 'allow', 'grant', 'revoke', 'dedup-reject', 'dedup-allow']) {
+    const desktop = mode === 'desktop';
     const dedup = mode.startsWith('dedup');
     const path = join(folder, mode + '.txt');
     const provider = await testModelProvider(
@@ -139,9 +151,15 @@ try {
         workspace: project,
         by: person,
         script: [
-          dedup
+          desktop || dedup
             ? callAnswer('codemode', {
-                code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
+                code: desktop
+                  ? `return await Promise.all([
+                      tools.pi_computer_use__tools__computer_use_run_steps({session:"named",steps:[{tool:"click",args:{x:3,y:3}}]}),
+                      tools.pi_computer_use__tools__computer_use_type_text({text:"second"}),
+                      tools.pi_computer_use__tools__computer_use_list_apps({})
+                    ])`
+                  : 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
               })
             : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
           ...(mode === 'grant'
@@ -192,11 +210,19 @@ try {
         }
         assert.equal(existsSync(path), false);
         assert.deepEqual(deleted, []);
+        if (desktop) {
+          const deadline = AbortSignal.timeout(8000);
+          while (!desktopActions(driver).includes('end list_apps')) {
+            deadline.throwIfAborted();
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          assert.deepEqual(desktopActions(driver), ['begin list_apps', 'end list_apps']);
+        }
         if (mode === 'revoke') policy('deny');
         await (await c.get(Request, { request: item.request })).answer(
           {
-            answer: dedup
-              ? { allow: mode === 'dedup-allow' }
+            answer: desktop || dedup
+              ? { allow: desktop || mode === 'dedup-allow' }
               : {
                   choice:
                     mode === 'grant'
@@ -217,6 +243,14 @@ try {
           within('answer', c),
         );
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
+        if (desktop) {
+          assert(!result.isError);
+          assert.deepEqual(desktopActions(driver), [
+            'begin list_apps', 'end list_apps', 'begin run_steps', 'end run_steps', 'begin second', 'end second',
+          ]);
+          console.log('Verified mixed desktop approval and concurrent reads');
+          return;
+        }
         if (dedup) {
           assert.match(JSON.stringify(result), mode === 'dedup-allow' ? /removed 1/ : /cancelled/);
           assert.deepEqual(deleted, mode === 'dedup-allow' ? ['/memories/first'] : []);

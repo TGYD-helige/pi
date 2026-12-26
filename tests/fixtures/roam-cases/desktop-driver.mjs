@@ -16,15 +16,24 @@ if (process.argv[2] === 'serve') {
     if (method === 'initialize') {
       result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
     } else if (method === 'tools/list') {
-      result = { tools: ['type_text', 'check_permissions'].map((name) => ({
-        name, description: name, inputSchema: { type: 'object', properties: { text: { type: 'string' }, session: { type: 'string' } } },
+      result = { tools: ['type_text', 'run_steps', 'list_apps', 'check_permissions'].map((name) => ({
+        name,
+        description: name,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            text: { type: 'string' },
+            session: { type: 'string' },
+            steps: { type: 'array', items: { type: 'object' } },
+          },
+        },
       })) };
     } else if (method === 'tools/call') {
-      if (params.name === 'type_text') {
-        const { text } = params.arguments;
+      if (['type_text', 'run_steps', 'list_apps'].includes(params.name)) {
+        const text = params.arguments?.text ?? params.name;
         const record = (event) => appendFileSync(process.argv[1] + '.log', event + ' ' + text + ' ' + process.pid + '\n');
         record('begin');
-        if (text === 'first') await delay(500);
+        if (text === 'first' || params.name === 'run_steps') await delay(500);
         record('end');
       }
       result = { content: [{ type: 'text', text: 'accepted' }] };

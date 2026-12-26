@@ -49,6 +49,7 @@ const bundledTools: LiveTool[] = [
   'list_apps',
   'list_sessions',
   'list_windows',
+  'replay_trajectory',
   'run_script',
   'run_steps',
   'start_recording',
@@ -377,7 +378,17 @@ describe('computerUseExtension', () => {
 
   it('orders desktop input without serializing independent window reads', async () => {
     await start();
-    for (const name of ['click', 'type_text', 'press_key', 'drag', 'scroll', 'set_value']) {
+    for (const name of [
+      'click',
+      'type_text',
+      'press_key',
+      'drag',
+      'scroll',
+      'set_value',
+      'run_steps',
+      'run_script',
+      'replay_trajectory',
+    ]) {
       expect(tools.get(`computer_use_${name}`), name).toMatchObject({
         executionMode: 'sequential',
       });

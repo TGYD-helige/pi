@@ -26,6 +26,7 @@ import { checkLifecycle } from './fixtures/roam-cases/lifecycle.mjs';
 import { benchmark } from './fixtures/roam-cases/benchmark.mjs';
 import { checkScheduler } from './fixtures/roam-cases/scheduler.mjs';
 import { checkGoal } from './fixtures/roam-cases/goal.mjs';
+import { checkCliDesktop, installDriver } from './fixtures/roam-cases/desktop.mjs';
 import { checkMem0 } from './fixtures/roam-cases/mem0.mjs';
 import { add, read, checks, commands, comparePaired } from './fixtures/roam-cases/paired.mjs';
 import { extensionPackageNames } from './fixtures/extension-packages.ts';
@@ -270,11 +271,8 @@ esac
     'pi-web-access': { fetch: { provider: 'local' } },
     'pi-teamwork': { enabled: true, multica: { token: 'fixture' } },
   };
-  const driver = join(home, 'desktop-driver.mjs');
-  if (contracts) {
-    writeFileSync(driver, readFileSync(new URL('./fixtures/roam-cases/desktop-driver.mjs', import.meta.url)), { mode: 0o700 });
-    settings['pi-computer-use'] = { mode: 'path', binaryPath: driver };
-  }
+  const driver = contracts && installDriver(home);
+  if (driver) settings['pi-computer-use'] = { mode: 'path', binaryPath: driver };
   const save = () => writeFileSync(join(agent, 'settings.json'), JSON.stringify(settings));
   save();
   writeFileSync(
@@ -485,6 +483,7 @@ esac
     delete settings['pi-goal'];
     save();
     if (contracts) {
+      await checkCliDesktop(session, scripted, ai, driver);
       const notices = [];
       await runner.getCommand('memory').handler('replace memory absent -> new', {
         ...runner.createCommandContext(),
