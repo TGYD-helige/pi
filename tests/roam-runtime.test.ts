@@ -5,13 +5,18 @@ import { idleKey } from '../packages/shared/roam/extension/capacity.ts';
 import { describe, expect, it } from 'vitest';
 import { historyWindow } from '../packages/shared/roam/extension/history.ts';
 import { catalog } from '../packages/shared/roam/extension/catalog.ts';
-import { commandOperation } from '../packages/shared/src/command-policy.ts';
+import { commandPolicy } from '../packages/shared/src/command-policy.ts';
+import * as memory from '../packages/pi-memory/src/command-policy.ts';
+import * as mem0 from '../packages/pi-memory-mem0/src/command-policy.ts';
+import * as cron from '../packages/pi-task-scheduler/src/command-policy.ts';
+import * as issues from '../packages/pi-teamwork/src/command-policy.ts';
 import { extensionPackageNames } from './fixtures/extension-packages.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readProfile } from '../packages/shared/roam/extension/build.mjs';
 
 describe('Roam Work runtime', () => {
+  const commandOperation = commandPolicy([memory, mem0, cron, issues]);
   it('reads capabilities without evaluating the Roam entry or importing feature code', () => {
     expect(readProfile('roam.ts', `
       import { registerFeature } from './missing.js';
@@ -23,6 +28,8 @@ describe('Roam Work runtime', () => {
 
   it('uses the three shared Work entry files and subscribes to every model producer', async () => {
     const producers = [];
+    const policies = [];
+    let security;
     let telemetry;
     for (const pkg of extensionPackageNames) {
       const root = resolve(import.meta.dirname, '../packages', pkg);
@@ -36,8 +43,12 @@ describe('Roam Work runtime', () => {
       const file = resolve(root, 'src/roam.ts');
       expect(readProfile(file, readFileSync(file, 'utf8')), pkg).toEqual(entry.profile);
       if (entry.profile.models) producers.push(pkg);
+      if (existsSync(resolve(root, 'src/command-policy.ts'))) policies.push(pkg);
+      if (entry.profile.authorize) security = entry.profile;
+      if (entry.profile.trackWrites) expect(entry.profile.commandPolicies).toContain(pkg);
       if (pkg === 'pi-telemetry') telemetry = entry.profile;
     }
+    expect(security.commandPolicies.toSorted()).toEqual(policies.toSorted());
     expect(telemetry.producers).toEqual(producers);
   });
 

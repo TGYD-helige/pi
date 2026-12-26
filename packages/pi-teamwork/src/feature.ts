@@ -7,7 +7,6 @@ import {
   boundStructuredContent,
   describeToolError,
   type FeatureHost,
-  parseIssueCommand,
   SafeToolError,
   withAgentToolErrors,
 } from '@amaster.ai/pi-shared';
@@ -15,6 +14,7 @@ import { isProjectTrusted, loadPiSettings } from '@amaster.ai/pi-shared/settings
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { type Static, type TSchema, Type } from 'typebox';
 import { initMulticaProvider, MulticaExitError } from './adapters/multica.js';
+import { parseIssueCommand } from './command-policy.js';
 import type { ExecFn, TeamworkConfig, TeamworkProvider } from './types.js';
 
 const SETTINGS_KEY = 'pi-teamwork';

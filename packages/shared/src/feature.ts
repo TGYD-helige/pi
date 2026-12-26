@@ -200,6 +200,7 @@ export interface RoamProfile {
   background?: true | 'submit';
   approval?: true | string;
   authorize?: boolean;
+  commandPolicies?: string[];
   skills?: boolean;
   history?: 'text' | 'turns' | 'all';
   continuation?: boolean;

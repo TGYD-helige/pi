@@ -11,6 +11,7 @@ export const profile = {
   history: 'turns',
   compaction: true,
   persist: true,
+  commandPolicies: ['pi-memory'],
   trackWrites: ['memory_add', 'memory_replace', 'memory_remove'],
   sessionFiles: true,
 } satisfies RoamProfile;

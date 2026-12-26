@@ -1,12 +1,8 @@
 import path from 'node:path';
 import type { FeatureContext } from '@amaster.ai/pi-shared';
-import {
-  describeToolError,
-  type FeatureHost,
-  parseMemoryCommand,
-  withAgentToolErrors,
-} from '@amaster.ai/pi-shared';
+import { describeToolError, type FeatureHost, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted, loadPiSettings, resolveHome } from '@amaster.ai/pi-shared/settings';
+import { parseMemoryCommand } from './command-policy.js';
 import type { DreamingConfig, runDream } from './dream.js';
 import { MEMORY_GUIDANCE } from './guidance.js';
 import {

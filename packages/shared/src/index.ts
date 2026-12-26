@@ -494,7 +494,7 @@ export type SandboxFileEntry = {
 };
 
 export { cliFeatureHost } from './cli.js';
-export { parseIssueCommand, parseMemoryCommand, parseSubcommand } from './command-policy.js';
+export { parseSubcommand } from './command-policy.js';
 export type {
   FeatureContext,
   FeatureEvents,

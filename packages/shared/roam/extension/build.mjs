@@ -63,7 +63,19 @@ export async function buildRoamExtension(root) {
   const entry = resolve(root, 'src/roam.ts');
   const profile = readProfile(entry, await readFile(entry, 'utf8'));
   const external = profile.external ?? [];
-  await cp(source('../../src/command-policy.ts'), join(dir, 'policies.ts'));
+  // Only authorization and write tracking need command mappings.
+  const policies = profile.commandPolicies ?? [];
+  const imports = [];
+  for (const [index, pkg] of policies.entries()) {
+    if (!/^pi-[a-z0-9-]+$/.test(pkg)) throw Error('Invalid command policy package');
+    await cp(resolve(root, '..', pkg, 'src/command-policy.ts'), join(dir, pkg + '-policy.ts'));
+    imports.push(`import * as p${index} from './${pkg}-policy.ts';`);
+  }
+  await write('policies.ts', [
+    ...imports,
+    await read('../../src/command-policy.ts'),
+    `export const commandOperation = commandPolicy([${policies.map((_, i) => 'p' + i).join(', ')}]);`,
+  ].join('\n'));
   // The retained browser has its own lifecycle, independent of the Roam worker.
   let browser;
   if (profile.sessionWorker) {
