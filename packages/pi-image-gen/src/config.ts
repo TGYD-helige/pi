@@ -144,17 +144,11 @@ function customModels(
 
 type PluginResolution = ResolvedModel | { error: string };
 
-export function resolveModel(modelOrAlias: string, settings: ImageGenSettings): PluginResolution;
-export function resolveModel(
+// Explicit plugin routes take precedence over the managed Pi registry.
+export function resolveConfiguredImage(
   modelOrAlias: string,
   settings: ImageGenSettings,
-  registry: ImageRegistry | undefined,
-): PluginResolution | PiImageTarget;
-export function resolveModel(
-  modelOrAlias: string,
-  settings: ImageGenSettings,
-  registry?: ImageRegistry,
-): PluginResolution | PiImageTarget {
+): PluginResolution | { providerKey: string; remoteId: string } {
   const requested = modelOrAlias.trim();
   if (!requested) return { error: 'Model id is empty.' };
 
@@ -191,6 +185,26 @@ export function resolveModel(
       if (provider) return { provider, remoteId, requestedId: requested };
       return { error: 'Invalid custom image provider configuration.' };
     }
+  }
+  return { providerKey, remoteId };
+}
+
+export function resolveModel(modelOrAlias: string, settings: ImageGenSettings): PluginResolution;
+export function resolveModel(
+  modelOrAlias: string,
+  settings: ImageGenSettings,
+  registry: ImageRegistry | undefined,
+): PluginResolution | PiImageTarget;
+export function resolveModel(
+  modelOrAlias: string,
+  settings: ImageGenSettings,
+  registry?: ImageRegistry,
+): PluginResolution | PiImageTarget {
+  const route = resolveConfiguredImage(modelOrAlias, settings);
+  if (!('providerKey' in route)) return route;
+  const { providerKey, remoteId } = route;
+  const requested = modelOrAlias.trim();
+  if (providerKey && remoteId) {
     if (
       typeof registry?.findOfType === 'function' &&
       typeof registry.generateImages === 'function'

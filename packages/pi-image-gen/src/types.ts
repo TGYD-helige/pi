@@ -79,6 +79,7 @@ export type GenerateImageParams = {
    * If you have raw image bytes, write them to a file first.
    */
   image?: string[];
+  imageSha256?: string;
   /** Number of images to generate. Default 1. */
   n?: number;
   /** Image size hint (e.g. "1024x1024"). Provider may ignore. */

@@ -1,11 +1,10 @@
-import { classifyError, extractErrorCause, withAgentToolErrors } from '@amaster.ai/pi-shared';
+import { classifyError, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { StringEnum } from '@earendil-works/pi-ai';
-import {
-  type ExtensionAPI,
-  type ExtensionContext,
-  type ToolDefinition,
-  truncateHead,
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
@@ -22,8 +21,9 @@ import {
 } from './config.js';
 import { errorMessageForUser, toLogSummary } from './errors.js';
 import { generateImage } from './generate.js';
+import * as mediaTools from './media-tools.js';
 import type { ImageRegistry } from './pi-model.js';
-import { imageOutput, imageOutputSchema } from './tool-output.js';
+import { imageOutput, imageOutputSchema, imageToolFailure } from './tool-output.js';
 import type {
   ApiStyle,
   GenerateImageParams,
@@ -94,12 +94,12 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   const registerImageTool = (registry: ImageRegistry): void => {
     const caps = resolveImageToolCapabilities(settings, registry);
     registerTool({
-      name: 'image_generate',
+      name: mediaTools.image_generate.name,
       outputSchema: imageOutputSchema,
       label: 'ImageGen',
       description: caps.textOnly
         ? 'Generate an image from text. This model cannot edit or accept reference images. Show the saved image using the inline markdown from the result.'
-        : 'Generate or edit images. The image model is fixed by pi-image-gen.defaultModel in settings (this tool does not accept a model parameter). Pass `image` to do image-to-image / edit / style transfer / character preservation: a regular image file inside the session cwd (absolute or relative) or a public http(s) URL. To iterate on a previous result, pass its file path back when it is inside cwd. Do NOT pass base64 or data: URIs — write bytes to a file under cwd first. Saves the output to disk and returns the absolute path(s). When reporting the result to the user, render each generated image as inline markdown — copy the `![alt](…)` line(s) from the tool result verbatim so the UI can display it; do not just paste the bare path. Run /image-gen list to see the active model.',
+        : mediaTools.image_generate.description,
       promptSnippet: caps.textOnly
         ? 'Generate raster images from text only.'
         : 'Generate or edit raster images (photos, illustrations, textures, mockups). Not for icons/logos/diagrams that should be repo-native SVG/CSS/canvas.',
@@ -119,26 +119,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
           console.error(
             `[pi-image-gen] image_generate failed: ${toLogSummary(error)} (category=${classifyError(error).errorCategory})`,
           );
-          const errorText = truncateHead(`image_generate failed: ${errorMessageForUser(error)}`, {
-            maxBytes: 2048,
-            maxLines: 100,
-          }).content;
-          const cause = extractErrorCause(error);
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: errorText,
-              },
-            ],
-            details: undefined,
-            structuredContent: {
-              error: errorText,
-              ...(cause && cause !== errorText ? { cause } : {}),
-              ...classifyError(error),
-            },
-            isError: true,
-          };
+          return imageToolFailure(error);
         }
       },
     });
@@ -340,6 +321,12 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
     ...(caps.textOnly
       ? {}
       : {
+          imageSha256: Type.Optional(
+            Type.String({
+              description:
+                'SHA-256 of image[0] from an Image Studio edit draft. Keep the supplied digest unchanged.',
+            }),
+          ),
           image: Type.Optional(
             Type.Array(Type.String(), {
               description: model
@@ -443,6 +430,7 @@ export function buildImageGuidelines(caps: ImageToolCapabilities): string[] {
     ...(caps.textOnly
       ? []
       : [
+          'When an Image Studio edit supplies imageSha256, keep the selected image first and pass the digest unchanged to image_generate. If it changed, ask for a fresh selection.',
           'For edits and multi-image conditioning, label each reference by role (e.g. "Image 1: edit target; Image 2: style reference") and restate invariants every iteration ("change only X; keep Y unchanged") to reduce drift.',
         ]),
     'Inspect generated images with an available image-viewing tool before claiming requirements passed; report what remains unverified if inspection is unavailable.',

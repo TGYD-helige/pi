@@ -199,7 +199,7 @@ const fakeTts: TtsProvider = {
 };
 
 function baseOpts(cwd: string) {
-  return { cwd, settings: {}, activeJobs: new ActiveJobs(), tts: fakeTts };
+  return { cwd, settings: {}, activeJobs: new ActiveJobs(cwd), tts: fakeTts };
 }
 
 function parseSrtTimestamp(value: string): number {

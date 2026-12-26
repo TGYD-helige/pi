@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   createReadStream,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { join, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { safeBasename, VideoGenError } from '../errors.js';
 import { isTaskId, requestFingerprint } from '../request.js';
 import { CancelledError } from '../task.js';
@@ -137,6 +138,9 @@ export function writeJsonAtomic(path: string, data: unknown): void {
 export function readJsonFile<T>(path: string): T | undefined {
   let raw: string;
   try {
+    // A linked manifest (even a dangling one) must never supply or reset paid task state.
+    if (basename(path) === 'manifest.json' && !lstatSync(path).isFile())
+      throw new Error('Expected a regular manifest');
     raw = readFileSync(path, 'utf-8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -205,7 +209,11 @@ export function ensureSingleJobDir(outputDir: string, jobId: string): string {
 }
 
 /** Resolve an existing job to its canonical path and keep it below the configured output root. */
-export function resolveJobDirInsideOutput(outputDir: string, jobDir: string): string {
+export function resolveJobDirInsideOutput(
+  outputDir: string,
+  jobDir: string,
+  allowRoot = false,
+): string {
   let realOutput: string;
   let realJob: string;
   try {
@@ -214,7 +222,7 @@ export function resolveJobDirInsideOutput(outputDir: string, jobDir: string): st
   } catch {
     throw new VideoGenError('The job directory does not exist.', 'store: job path missing');
   }
-  if (!realJob.startsWith(`${realOutput}${sep}`)) {
+  if (!(allowRoot && realJob === realOutput) && !realJob.startsWith(`${realOutput}${sep}`)) {
     throw new VideoGenError(
       'The job directory resolves outside the configured video-gen output directory. Refusing to read or write it.',
       'store: job path escapes output',
@@ -662,25 +670,59 @@ export function saveSingleJob(outputDir: string, manifest: SingleJobManifest): v
   writeJsonAtomic(manifestPathFor(realDir), { ...manifest, updatedAt: new Date().toISOString() });
 }
 
-/**
- * Guard against concurrent writes to the same job directory. Process-local:
- * two tool executions in one extension instance cannot interleave manifest
- * updates for the same job.
- */
-export class ActiveJobs {
-  private readonly active = new Set<string>();
+type Lock = Pick<import('node:sqlite').DatabaseSync, 'exec' | 'close'>;
 
-  /** Mark a job dir active; throws if already active. Returns a release fn. */
+// CLI recovery and Roam workers must exclude each other even during a paid submit.
+// Keep SQLite files outside the untrusted workspace. Process exit releases the transaction.
+export class ActiveJobs {
+  // A renderer whose cleanup failed deliberately abandons the release callback.
+  // Keep its transaction alive until this runtime exits, even across GC.
+  private readonly locks = new Set<Lock>();
+
+  constructor(private readonly home: string) {}
+
   acquire(jobDir: string): () => void {
-    if (this.active.has(jobDir)) {
+    const root = join(this.home, 'pi-video-gen', 'roam');
+    // Standalone Pi CLI uses Bun. Both SQLite implementations lock the same file.
+    const Database = process.versions.bun
+      ? (
+          process.getBuiltinModule('bun:sqlite') as
+            | { Database: new (file: string) => Lock }
+            | undefined
+        )?.Database
+      : process.getBuiltinModule('node:sqlite')?.DatabaseSync;
+    if (!Database) {
       throw new VideoGenError(
-        'That job is already running in this session. Wait for it to finish (or cancel it) before rerunning.',
-        'store: job already active',
+        'Video job locking requires SQLite. Enable built-in SQLite or use Node 24 or newer.',
+        'job locking unavailable',
       );
     }
-    this.active.add(jobDir);
+    let db: Lock;
+    try {
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      const key = createHash('sha256').update(realpathSync(jobDir)).digest('hex');
+      db = new Database(join(root, `${key}.lock`));
+    } catch (error) {
+      throw new VideoGenError(
+        'Cannot open the video job lock. Check the job directory and write access to the Pi agent home.',
+        'job lock unavailable',
+        error,
+      );
+    }
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch {
+      db.close();
+      throw new VideoGenError(
+        'Cannot lock this video job. Check whether it is already running in Pi CLI or Roam.',
+        'job lock unavailable',
+      );
+    }
+    this.locks.add(db);
     return () => {
-      this.active.delete(jobDir);
+      if (!this.locks.has(db)) return;
+      db.close();
+      this.locks.delete(db);
     };
   }
 }

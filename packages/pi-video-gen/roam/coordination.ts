@@ -1,0 +1,53 @@
+// Roam starts a fresh process for every tool call. Keep coordination outside the project.
+
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
+import { VideoGenError } from '../src/errors.js';
+
+function open(name: string) {
+  const root = join(resolveHome(), 'pi-video-gen', 'roam');
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return new DatabaseSync(join(root, name));
+}
+
+export class RoamQuota {
+  constructor(
+    private readonly minute?: number,
+    private readonly day?: number,
+  ) {}
+  async acquire(signal?: AbortSignal) {
+    if (!this.minute && !this.day) return;
+    const db = open('requests.sqlite');
+    try {
+      db.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS requests(ts INTEGER NOT NULL)');
+      for (;;) {
+        signal?.throwIfAborted();
+        db.exec('BEGIN IMMEDIATE');
+        const now = Date.now();
+        db.prepare('DELETE FROM requests WHERE ts <= ?').run(now - 86400000);
+        const row = db
+          .prepare(
+            'SELECT COUNT(*) AS total, COUNT(*) FILTER(WHERE ts>?) AS recent, MIN(ts) FILTER(WHERE ts>?) AS oldest FROM requests',
+          )
+          .get(now - 60000, now - 60000)!;
+        if (this.day && Number(row.total) >= this.day)
+          throw new VideoGenError(
+            'Daily video request limit reached. No task submitted.',
+            'daily rate limit',
+          );
+        if (!this.minute || Number(row.recent) < this.minute) {
+          db.prepare('INSERT INTO requests VALUES (?)').run(now);
+          db.exec('COMMIT');
+          return;
+        }
+        db.exec('COMMIT');
+        await sleep(Math.max(1, Number(row.oldest) + 60000 - now), undefined, { signal });
+      }
+    } finally {
+      db.close();
+    }
+  }
+}

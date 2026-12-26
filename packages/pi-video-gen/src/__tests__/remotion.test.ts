@@ -90,7 +90,7 @@ describe('runRemotion', () => {
       specPath: join(job, 'remotion-input.json'),
       cwd: root,
       settings: {},
-      activeJobs: new ActiveJobs(),
+      activeJobs: new ActiveJobs(root),
       trusted: true,
       ffmpegPath,
     };
@@ -242,7 +242,7 @@ describe('runRemotion', () => {
         browserExecutable: process.execPath,
       }),
     );
-    const activeJobs = new ActiveJobs();
+    const activeJobs = new ActiveJobs(root);
     const controller = new AbortController();
     const running = runRemotion({
       specPath: join(job, 'remotion-input.json'),
@@ -381,7 +381,7 @@ describe('runRemotion', () => {
       specPath: join(job, 'remotion-input.json'),
       cwd: root,
       settings: {},
-      activeJobs: new ActiveJobs(),
+      activeJobs: new ActiveJobs(root),
       trusted: true,
       frozenProjectHash: projectHash,
       ffmpegPath,
@@ -499,7 +499,7 @@ describe('runRemotion', () => {
       specPath: join(job, 'remotion-input.json'),
       cwd: root,
       settings: {},
-      activeJobs: new ActiveJobs(),
+      activeJobs: new ActiveJobs(root),
       trusted: true,
       ffmpegPath: (await resolveFfmpeg()).path,
       preflight: true,

@@ -1,6 +1,13 @@
-import { type AgentToolError, agentToolErrorSchema } from '@amaster.ai/pi-shared';
+import {
+  type AgentToolError,
+  agentToolErrorResult,
+  agentToolErrorSchema,
+  classifyError,
+  extractErrorCause,
+} from '@amaster.ai/pi-shared';
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { errorMessageForUser } from './errors.js';
 import type { ImageGenResult } from './types.js';
 
 export const imageOutputSchema = Type.Union([
@@ -57,4 +64,26 @@ export function imageOutput(result: ImageGenResult) {
   while (Buffer.byteLength(JSON.stringify(output)) > 6 * 1024 && output.images.length)
     output.images.pop();
   return output;
+}
+
+export function imageToolFailure(error: unknown) {
+  const category = classifyError(error);
+  const message = truncateHead(`image_generate failed: ${errorMessageForUser(error)}`, {
+    maxBytes: 2048,
+    maxLines: 100,
+  }).content;
+  const cause = extractErrorCause(error);
+  const result = agentToolErrorResult({
+    code:
+      category.errorCategory === 'request_failed'
+        ? 'image_generate_failed'
+        : category.errorCategory,
+    message,
+    ...(cause && cause !== message ? { cause: { message: cause } } : {}),
+  });
+  return {
+    ...result,
+    details: undefined,
+    structuredContent: { ...result.structuredContent, ...category },
+  };
 }

@@ -11,7 +11,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { resolveOutputDir } from './config.js';
 import { safeBasename, VideoGenError } from './errors.js';
@@ -32,6 +32,7 @@ import {
   saveTimelineJob,
   type TimelineJobManifest,
 } from './jobs/store.js';
+import { approvedMediaPath } from './media-input.js';
 import { renderBurnedSubtitle, renderTextOverlay } from './text-layer.js';
 import {
   type Motion,
@@ -79,37 +80,14 @@ export function assertNarrationOptIn(spec: TimelineSpec, hasInjectedTts = false)
 
 const AUTO_PAD_SEC = 0.6;
 
-function isInside(path: string): boolean {
-  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
-}
-
 async function copyApprovedMedia(
   sourcePath: string,
   cwd: string,
   destPath: string,
   label: string,
 ): Promise<void> {
-  const absolute = resolve(cwd, sourcePath);
-  if (!isInside(relative(resolve(cwd), absolute))) {
-    throw new VideoGenError(
-      `${label} must be inside the approved project directory.`,
-      'timeline: media outside cwd',
-    );
-  }
-  const info = await lstat(absolute).catch(() => null);
-  if (!info?.isFile() || info.isSymbolicLink()) {
-    throw new VideoGenError(`${label} is not readable.`, 'timeline: media unreadable');
-  }
-  const root = await realpath(cwd);
-  const canonical = await realpath(absolute);
-  if (!isInside(relative(root, canonical))) {
-    throw new VideoGenError(
-      `${label} must be inside the approved project directory.`,
-      'timeline: media outside cwd',
-    );
-  }
-
-  const source = await open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const canonical = await approvedMediaPath(sourcePath, cwd, label);
+  const source = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const [openedInfo, canonicalInfo] = await Promise.all([source.stat(), lstat(canonical)]);
     if (

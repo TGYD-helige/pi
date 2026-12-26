@@ -2,7 +2,7 @@ import { COPYFILE_EXCL } from 'node:constants';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { resolveOutputDir } from './config.js';
 import {
   errorMessageForUser,
@@ -22,6 +22,7 @@ import {
 } from './ffmpeg.js';
 import { readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
 import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
+import { readJobSpec, renderRecoveryPath } from './jobs/spec.js';
 import {
   type ActiveJobs,
   assertSafeId,
@@ -33,6 +34,7 @@ import {
   saveRenderJob,
   writeJsonAtomic,
 } from './jobs/store.js';
+import { approvedMediaPath } from './media-input.js';
 import { findBuiltInModel } from './models.js';
 import {
   type ProjectSpec,
@@ -47,7 +49,7 @@ import {
   referenceAssetPreflightError,
   requestFingerprint,
 } from './request.js';
-import { CancelledError, type RateLimiter } from './task.js';
+import { CancelledError, type SubmissionLimiter } from './task.js';
 import { hasCjkFont } from './text-layer.js';
 import { parseTimelineSpec, type TimelineSpec } from './timeline.js';
 import { assertNarrationOptIn, runTimeline } from './timeline-render.js';
@@ -399,34 +401,42 @@ async function runPool<T>(
   if (firstError !== undefined) throw firstError;
 }
 
-export async function runRender(opts: {
-  renderSpecPath: string;
-  allowDegradations?: string[] | undefined;
-  settings: VideoGenSettings;
-  cwd: string;
-  resolved?: ResolvedModel | undefined;
-  adapter?: VideoProviderAdapter | undefined;
-  activeJobs: ActiveJobs;
-  rateLimiter: RateLimiter;
-  ffmpegPath: string;
-  trusted?: boolean;
-  signal?: AbortSignal | undefined;
-  onUpdate?: ((msg: string) => void) | undefined;
-  concatImpl?: typeof concatVideos | undefined;
-  verifyMedia?: boolean | undefined;
-}): Promise<RenderRunResult> {
+export async function readRenderInput(
+  renderSpecPath: string,
+  opts: {
+    cwd: string;
+    settings: VideoGenSettings;
+    signal?: AbortSignal | undefined;
+  },
+) {
+  const job = await readJobSpec('render', renderSpecPath, opts);
+  return { ...job, spec: parseRenderSpec(job.specRaw) };
+}
+
+export async function runRender(
+  opts: ({ renderSpecPath: string } | { input: Awaited<ReturnType<typeof readRenderInput>> }) & {
+    allowDegradations?: string[] | undefined;
+    settings: VideoGenSettings;
+    cwd: string;
+    resolved?: ResolvedModel | undefined;
+    adapter?: VideoProviderAdapter | undefined;
+    activeJobs: ActiveJobs;
+    requireWorkspaceMedia?: boolean;
+    rateLimiter: SubmissionLimiter;
+    ffmpegPath: string;
+    trusted?: boolean;
+    signal?: AbortSignal | undefined;
+    onUpdate?: ((msg: string) => void) | undefined;
+    concatImpl?: typeof concatVideos | undefined;
+    verifyMedia?: boolean | undefined;
+  },
+): Promise<RenderRunResult> {
   const { settings, cwd, resolved, adapter } = opts;
   const outputDir = resolveOutputDir(settings, cwd);
 
-  // 1. spec + job identity
-  const absSpecPath = resolve(cwd, opts.renderSpecPath);
-  const specRaw = await readFile(absSpecPath, 'utf-8').catch(() => {
-    throw new VideoGenError(
-      'Render spec not readable. Expected <jobDir>/render-input.json under the video-gen output directory (.video-gen).',
-      'render: spec unreadable',
-    );
-  });
-  const spec = parseRenderSpec(specRaw);
+  const { jobDir, jobId, root, specRaw, spec } =
+    'input' in opts ? opts.input : await readRenderInput(opts.renderSpecPath, opts);
+  const recoveryPath = renderRecoveryPath(root, jobDir);
   const generated = spec.shots.filter((shot) => !shot.videoPath);
   if (generated.length && (!resolved || !adapter)) {
     throw new VideoGenError(
@@ -435,29 +445,6 @@ export async function runRender(opts: {
     );
   }
   const caps = resolved?.entry.capabilities;
-
-  // Containment must survive symlinks: compare REAL paths, not lexical
-  // prefixes — a symlinked jobDir would otherwise let writes escape outputDir.
-  const realOutput = await realpath(outputDir).catch(() => resolve(outputDir));
-  const requestedJobDir = dirname(absSpecPath);
-  const realJobDir = await realpath(requestedJobDir).catch(() => {
-    throw new VideoGenError('The job directory does not exist.', 'render: job missing');
-  });
-  if (realJobDir !== realOutput && !realJobDir.startsWith(`${realOutput}${sep}`)) {
-    throw new VideoGenError(
-      'The job directory must live under the video-gen output directory (.video-gen). Move your render spec there.',
-      'render: job outside outputDir',
-    );
-  }
-  const jobId = basename(requestedJobDir);
-  const jobDir = realJobDir;
-  assertSafeId(jobId, 'job');
-  if (basename(absSpecPath) !== 'render-input.json') {
-    throw new VideoGenError(
-      'The render spec file must be named render-input.json inside the job directory.',
-      'render: spec name',
-    );
-  }
 
   // 2. capability preflight — fail BEFORE anything paid
   const degraded: string[] = [];
@@ -500,8 +487,18 @@ export async function runRender(opts: {
       );
     }
   }
+  if (opts.requireWorkspaceMedia) {
+    for (const [id, path] of Object.entries(assemblySources(spec, cwd))) {
+      opts.signal?.throwIfAborted();
+      await approvedMediaPath(path, cwd, `Assembly asset "${id}"`);
+    }
+  }
   for (const shot of spec.shots) {
     if (!shot.videoPath) continue;
+    if (opts.requireWorkspaceMedia) {
+      opts.signal?.throwIfAborted();
+      shot.videoPath = await approvedMediaPath(shot.videoPath, cwd, `Local shot "${shot.id}"`);
+    }
     const source = await stat(resolve(cwd, shot.videoPath)).catch(() => null);
     if (!source?.isFile() || source.size === 0)
       throw new VideoGenError(
@@ -522,14 +519,14 @@ export async function runRender(opts: {
 
   // Key the concurrency lock on the REAL path: two lexical aliases of the
   // same job directory must collide here, not run concurrently.
-  const release = opts.activeJobs.acquire(realJobDir);
+  const release = opts.activeJobs.acquire(jobDir);
   try {
     // Validate the shared parent before creating per-shot directories. A
     // pre-placed `shots` symlink must not create `<outside>/<shotId>` first.
     const shotsDir = join(jobDir, 'shots');
     await mkdir(shotsDir, { recursive: true });
     const realShotsDir = await realpath(shotsDir);
-    if (!realShotsDir.startsWith(`${realJobDir}${sep}`)) {
+    if (!realShotsDir.startsWith(`${jobDir}${sep}`)) {
       throw new VideoGenError(
         'The shots directory resolves outside the job directory (symlink?). Remove it and retry.',
         'render: shots dir escapes',
@@ -538,7 +535,7 @@ export async function runRender(opts: {
     if (spec.assembly?.type === 'timeline') {
       const assemblyDir = join(jobDir, 'assembly');
       await mkdir(assemblyDir, { recursive: true });
-      if (!(await realpath(assemblyDir)).startsWith(`${realJobDir}${sep}`))
+      if (!(await realpath(assemblyDir)).startsWith(`${jobDir}${sep}`))
         throw new VideoGenError(
           'Timeline assembly directory escapes the render job.',
           'render: assembly escape',
@@ -619,7 +616,7 @@ export async function runRender(opts: {
         // swapped for an external symlink carrying a same-hash plant. Verify
         // the RESOLVED snapshot is still inside the job.
         const realSnap = await realpath(snapPath);
-        if (!realSnap.startsWith(`${realJobDir}${sep}`)) {
+        if (!realSnap.startsWith(`${jobDir}${sep}`)) {
           throw new VideoGenError(
             `${relSnap} resolves outside the job directory (swapped symlink?). Refusing to resume.`,
             'render: snapshot escapes',
@@ -653,7 +650,7 @@ export async function runRender(opts: {
         if (
           !finalStat?.isFile() ||
           finalStat.isSymbolicLink() ||
-          !(await realpath(expectedFinal)).startsWith(`${realJobDir}${sep}`)
+          !(await realpath(expectedFinal)).startsWith(`${jobDir}${sep}`)
         )
           throw new VideoGenError(
             'Completed final video is not a regular file inside the job.',
@@ -672,7 +669,7 @@ export async function runRender(opts: {
           if (
             !qcStat?.isFile() ||
             qcStat.isSymbolicLink() ||
-            !(await realpath(qcPath)).startsWith(`${realJobDir}${sep}`)
+            !(await realpath(qcPath)).startsWith(`${jobDir}${sep}`)
           )
             throw new VideoGenError(
               `QC artifact ${rel} is not a regular file inside the job.`,
@@ -696,7 +693,7 @@ export async function runRender(opts: {
             (videoStat &&
               (!videoStat.isFile() ||
                 videoStat.isSymbolicLink() ||
-                !(await realpath(storedVideo)).startsWith(`${realJobDir}${sep}`)))
+                !(await realpath(storedVideo)).startsWith(`${jobDir}${sep}`)))
           )
             throw new VideoGenError(
               `Shot "${shot.id}" video snapshot is missing or escapes the job.`,
@@ -867,7 +864,7 @@ export async function runRender(opts: {
         const shotDir = join(realShotsDir, shot.id);
         await mkdir(shotDir, { recursive: true });
         const realShotDir = await realpath(shotDir);
-        if (!realShotDir.startsWith(`${realJobDir}${sep}`)) {
+        if (!realShotDir.startsWith(`${jobDir}${sep}`)) {
           throw new VideoGenError(
             `shots/${shot.id} resolves outside the job directory (symlink?). Remove it and retry.`,
             'render: shot dir escapes',
@@ -1051,8 +1048,8 @@ export async function runRender(opts: {
         const temp = `${videoPath}.tmp-${randomUUID()}`;
         await copyFile(sourcePath, temp, COPYFILE_EXCL);
         await rename(temp, videoPath);
-        const localSourceHash = await hashFileSha256(sourcePath);
-        const videoHash = await hashFileSha256(videoPath);
+        const localSourceHash = await hashFileSha256(sourcePath, opts.signal);
+        const videoHash = await hashFileSha256(videoPath, opts.signal);
         if (localSourceHash !== videoHash)
           throw new VideoGenError(
             `Local shot "${shot.id}" changed while being copied. Start a new job.`,
@@ -1154,7 +1151,7 @@ export async function runRender(opts: {
           };
           saveRenderJob(jobDir, manifest!);
           throw new VideoGenError(
-            `Shot "${shot.id}" is no longer found by the provider. Check the provider console, then run /video-gen recover ${jobId} ${shot.id} reset if the task is gone, or adopt its current task id.`,
+            `Shot "${shot.id}" is no longer found by the provider. Check the provider console, then run /video-gen recover ${recoveryPath} ${shot.id} reset if the task is gone, or adopt its current task id.`,
             toLogSummary(error),
           );
         }
@@ -1178,7 +1175,7 @@ export async function runRender(opts: {
         throw error;
       });
       if (!clip) return;
-      const videoHash = await hashFileSha256(videoPath);
+      const videoHash = await hashFileSha256(videoPath, opts.signal);
       if (shotState.state === 'done' && shotState.videoHash && videoHash !== shotState.videoHash)
         throw new VideoGenError(
           `Recovered video for shot "${shot.id}" does not match its previously frozen hash.`,
@@ -1196,6 +1193,14 @@ export async function runRender(opts: {
       opts.onUpdate?.(`Shot ${shot.id}: done.`);
     };
 
+    // A cancelled preflight must not start collecting or cancelling saved remote jobs.
+    opts.signal?.throwIfAborted();
+    // Draining active shots also consumes the worker's shutdown grace.
+    let cleanup: AbortSignal | undefined;
+    const startCleanup = () => {
+      cleanup ??= AbortSignal.timeout(10_000);
+    };
+    opts.signal?.addEventListener('abort', startCleanup, { once: true });
     try {
       // Even providers without a cancel endpoint can report cancellation on resume.
       // Check existing tasks before allowing new charges.
@@ -1212,25 +1217,30 @@ export async function runRender(opts: {
         const shotId = blockedShot.id;
         if (!manifest.shots[shotId]!.cancelled) {
           throw new VideoGenError(
-            `Shot "${shotId}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${jobId} ${shotId} reset only to authorize a new generation, or /video-gen recover ${jobId} ${shotId} adopt <taskId> to resume an existing task.`,
+            `Shot "${shotId}" had an ambiguous submit — a paid task MAY exist on the provider. Check the provider console, then run /video-gen recover ${recoveryPath} ${shotId} reset only to authorize a new generation, or /video-gen recover ${recoveryPath} ${shotId} adopt <taskId> to resume an existing task.`,
             'render: ambiguous shot',
           );
         }
         throw new VideoGenError(
-          `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${jobId} ${shotId} reset and rerun the same spec.`,
+          `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${recoveryPath} ${shotId} reset and rerun the same spec.`,
           'render: cancelled shot requires reset',
         );
       }
     } catch (error) {
       if (error instanceof CancelledError || opts.signal?.aborted) {
+        startCleanup();
         let cancelledRemotely = 0;
         for (const [shotId, shotState] of Object.entries(manifest.shots)) {
           if (!shotState.handle || shotState.state === 'done' || shotState.state === 'ambiguous')
             continue;
           const cancelled =
+            opts.signal?.reason?.name !== 'TimeoutError' &&
             adapter &&
             resolved &&
-            (await cancelTask({ adapter, provider: resolved.provider, handle: shotState.handle }));
+            (await cancelTask(
+              { adapter, provider: resolved.provider, handle: shotState.handle },
+              cleanup,
+            ));
           if (cancelled) {
             cancelledRemotely++;
             manifest.shots[shotId] = {
@@ -1239,6 +1249,7 @@ export async function runRender(opts: {
               attempt: shotState.attempt,
               error: 'cancelled remotely',
             };
+            saveRenderJob(jobDir, { ...manifest, state: 'polling_stopped' });
           } else {
             manifest.shots[shotId] = { ...shotState, state: 'polling_stopped' };
           }
@@ -1246,13 +1257,15 @@ export async function runRender(opts: {
         saveRenderJob(jobDir, { ...manifest, state: 'polling_stopped' });
         throw new VideoGenError(
           cancelledRemotely > 0
-            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them. Use /video-gen recover ${jobId} to review cancelled shots before authorizing paid replacements.`
+            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them. Use /video-gen recover ${recoveryPath} to review cancelled shots before authorizing paid replacements.`
             : `Stopped locally. Remote tasks may still be running and billable. Rerun the same render-input.json to resume after they finish.`,
           'render: polling_stopped',
         );
       }
       saveRenderJob(jobDir, { ...manifest, state: 'failed', error: toLogSummary(error) });
       throw error;
+    } finally {
+      opts.signal?.removeEventListener('abort', startCleanup);
     }
 
     // 5. concat
@@ -1312,7 +1325,7 @@ export async function runRender(opts: {
       } else if (spec.assembly?.type === 'timeline') {
         const assemblyDir = join(jobDir, 'assembly');
         await mkdir(assemblyDir, { recursive: true });
-        if (!(await realpath(assemblyDir)).startsWith(`${realJobDir}${sep}`))
+        if (!(await realpath(assemblyDir)).startsWith(`${jobDir}${sep}`))
           throw new VideoGenError(
             'Timeline assembly directory escapes the render job.',
             'render: assembly escape',
@@ -1367,7 +1380,7 @@ export async function runRender(opts: {
       const qcDir = join(jobDir, 'qc');
       await mkdir(qcDir, { recursive: true });
       const realQc = await realpath(qcDir);
-      if (!realQc.startsWith(`${realJobDir}${sep}`))
+      if (!realQc.startsWith(`${jobDir}${sep}`))
         throw new VideoGenError('QC directory escapes the render job.', 'render: qc escape');
       const qcHashes: Record<string, string> = {};
       const finalSamples: { timeSec: number; path: string }[] = [];

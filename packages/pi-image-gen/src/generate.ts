@@ -66,7 +66,7 @@ export async function generateImage(
     // Config errors are ImageGenErrors so they survive the body-free log sink
     // with their actionable text — none of them carry secrets/user content.
     throw new ImageGenError(
-      'pi-image-gen.defaultModel is not set. Configure it in settings.json (e.g. "defaultModel": "nano-banana"). Run /image-gen list to see configured providers.',
+      'pi-image-gen.defaultModel is not set. Configure it in settings.json (e.g. "defaultModel": "nano-banana"). In Pi CLI, run /image-gen list to see configured providers.',
       'defaultModel not set',
     );
   }
@@ -199,7 +199,13 @@ async function requestImages(
   }
 
   const adapter = getAdapter(resolved.provider.api);
-  const inputs = await resolveImageInputs(params.image, options.cwd, safeFetch, options.signal);
+  const inputs = await resolveImageInputs(
+    params.image,
+    options.cwd,
+    safeFetch,
+    options.signal,
+    params.imageSha256,
+  );
   const raws = await adapter.generate(
     resolved.provider,
     resolved.remoteId,

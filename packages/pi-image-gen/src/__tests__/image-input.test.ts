@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +35,20 @@ describe('resolveImageInputs', () => {
   it('returns empty when no image given', async () => {
     expect(await resolveImageInputs(undefined, '/tmp', fetch)).toEqual([]);
     expect(await resolveImageInputs([], '/tmp', fetch)).toEqual([]);
+  });
+
+  it('pins the first edit input to the bytes selected in Image Studio', async () => {
+    const dir = makeTempDir();
+    const path = join(dir, 'edit.png');
+    const hash = createHash('sha256').update(PNG_BYTES).digest('hex');
+    const load = () => resolveImageInputs([path], dir, fetch, undefined, hash);
+    writeFileSync(path, PNG_BYTES);
+    expect((await load())[0]?.bytes).toEqual(PNG_BYTES);
+    writeFileSync(path, Buffer.concat([PNG_BYTES, Buffer.from('edited')]));
+    await expect(load()).rejects.toThrow(/reference image changed/i);
+    await expect(resolveImageInputs([], dir, fetch, undefined, hash)).rejects.toThrow(
+      /imageSha256/,
+    );
   });
 
   it('reads a local PNG file by absolute path and detects mime', async () => {

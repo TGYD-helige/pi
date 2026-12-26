@@ -48,7 +48,13 @@ export async function generatePiImages(
   const deadline = AbortSignal.timeout(300_000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (requestSignal.aborted) throw cancelledError('image generation');
-  const inputs = await resolveImageInputs(params.image, cwd, safeFetch, requestSignal);
+  const inputs = await resolveImageInputs(
+    params.image,
+    cwd,
+    safeFetch,
+    requestSignal,
+    params.imageSha256,
+  );
   if (requestSignal.aborted) throw cancelledError('image generation');
   const route = JSON.stringify([model.provider, model.id]);
   if (draining.get(registry)?.has(route))

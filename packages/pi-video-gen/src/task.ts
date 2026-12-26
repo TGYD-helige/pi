@@ -1,5 +1,5 @@
 import { createWriteStream, existsSync } from 'node:fs';
-import { lstat, rename, unlink } from 'node:fs/promises';
+import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -214,6 +214,33 @@ function looksLikeMp4(header: Buffer): boolean {
   return header.length >= 8 && header.subarray(4, 8).toString('ascii') === 'ftyp';
 }
 
+// Only missing or empty clips can be replaced automatically. Preserve other user files.
+export async function cachedClipBytes(path: string): Promise<number> {
+  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!entry) return 0;
+  if (!entry.isFile())
+    throw new VideoGenError(
+      'Expected a regular video.mp4 in the job directory. Move the existing entry aside and resume the same job.',
+      'cache: unsafe clip',
+    );
+  if (!entry.size) return 0;
+  const file = await open(path, 'r');
+  try {
+    const header = Buffer.alloc(8);
+    const { bytesRead } = await file.read(header);
+    if (!looksLikeMp4(header.subarray(0, bytesRead)))
+      throw new VideoGenError(
+        'Cached video.mp4 is not an MP4. Move it aside and resume the same job to download it again.',
+        'cache: invalid clip',
+      );
+    return entry.size;
+  } finally {
+    await file.close();
+  }
+}
+
 /**
  * Stream `url` to `destPath` with guards: temp file in the same directory,
  * byte ceiling, mp4 magic-byte check, atomic rename into place.
@@ -353,6 +380,8 @@ export async function downloadFile(opts: {
   await rename(tmpPath, opts.destPath);
   return { path: opts.destPath, bytes };
 }
+
+export type SubmissionLimiter = Pick<RateLimiter, 'acquire'>;
 
 /**
  * Process-local sliding-window rate limiter (per provider). Daily caps are

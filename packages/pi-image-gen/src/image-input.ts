@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
@@ -39,12 +40,30 @@ export async function resolveImageInputs(
   cwd: string,
   fetchImpl: (input: string | URL, init?: RequestInit) => Promise<Response>,
   signal?: AbortSignal,
+  imageSha256?: string,
 ): Promise<ResolvedImageInput[]> {
+  if (imageSha256 !== undefined && (!raw?.length || !/^[a-f0-9]{64}$/i.test(imageSha256))) {
+    throw new ImageGenError(
+      'Provide image and the original imageSha256 from Image Studio. No request was sent.',
+      'invalid image digest',
+    );
+  }
   if (!raw || raw.length === 0) return [];
   const out: ResolvedImageInput[] = [];
   for (let index = 0; index < raw.length; index++) {
     const inputLabel = raw.length > 1 ? `Image input #${index + 1}` : 'Image input';
-    out.push(await resolveOne(raw[index]!, inputLabel, cwd, fetchImpl, signal));
+    const input = await resolveOne(raw[index]!, inputLabel, cwd, fetchImpl, signal);
+    if (
+      index === 0 &&
+      imageSha256 &&
+      createHash('sha256').update(input.bytes).digest('hex') !== imageSha256.toLowerCase()
+    ) {
+      throw new ImageGenError(
+        'The reference image changed. No generation request was sent. Refresh Image Studio and select the image again.',
+        'reference image changed',
+      );
+    }
+    out.push(input);
   }
   return out;
 }

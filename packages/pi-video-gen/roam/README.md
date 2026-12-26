@@ -2,7 +2,7 @@
 
 ## Install from the published package
 
-If you already use Pi CLI, [register its installed package directory with Pi Roam](../README.md#use-one-installation-with-pi-cli-and-pi-roam). This shares one installation and one update path. Choose only one source for `amaster.video-studio`.
+If you already use Pi CLI, [register its installed package directory with Pi Roam](../README.md#use-one-installation-with-pi-cli-and-pi-roam). This shares one installation and one update path. Choose only one source for `pi-video-gen`.
 
 The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so skip dependency installation inside an installed package). From the installed package's `roam` directory:
 
@@ -16,7 +16,8 @@ pi-roam plugin install "$PWD/dist"
 To build only the companion, use Node 24 or later and pnpm 10.18.3. Run these commands from `packages/pi-video-gen/roam` to skip unrelated workspace dependencies and install scripts:
 
 ```sh
-pnpm --filter pi-video-roam-workbench install --frozen-lockfile --ignore-scripts
+pnpm --filter pi-video-roam-workbench --filter '@amaster.ai/pi-video-gen...' install --frozen-lockfile --ignore-scripts
+pnpm --filter @amaster.ai/pi-shared build
 pnpm run build
 pi-roam plugin check "$PWD/dist"
 pi-roam plugin install "$PWD/dist"
@@ -24,7 +25,7 @@ pi-roam plugin install "$PWD/dist"
 
 The generated `dist/plugin.json` and `dist/package.json` versions are read from the parent `packages/pi-video-gen/package.json`; do not maintain a separate Roam version. The parent package's `prepack` script uses the workspace dependencies to build the companion and packs only `roam/dist` through `chord.plugins`.
 
-Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep it in place or copy the complete build to a stable directory first. Check `pi-roam plugin sources` for an old `amaster.video-studio` before installing. Remove only its old source if necessary. For a linked build, rebuild and run `pi-roam apply` to update. The Roam SDK is supplied by the host. The plugin check may warn about the hyphenated legacy name and the absence of a development SDK in the distribution.
+Tested on macOS with Pi Roam 1.10.0. A local install links its directory. Keep it in place or copy the complete build to a stable directory first. Check `pi-roam plugin sources` for an old `pi-video-gen` before installing. Remove only its old source if necessary. For a linked build, rebuild and run `pi-roam apply` to update. The Roam SDK is supplied by the host. The plugin check may warn about the hyphenated legacy name and the absence of a development SDK in the distribution.
 
 As the owner, use either **Switch app → Video Studio / 视频工作台** (`appView`) or **+ → Video preview / 视频预览** in a Pi Coding session (`sidePart`). The composer video button also opens the same tab. The editor uses a signed frame with its own CSP. No secondary HTTP server, paid API call or external project script is needed. A development-only standalone view is available with `pnpm run dev`.
 

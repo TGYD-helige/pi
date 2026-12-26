@@ -1,0 +1,501 @@
+/* Workspace colors. Media overlays stay dark in both themes. */
+:root,
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121415;
+  --surface: #181a1b;
+  --raised: #202224;
+  --field: #0e1011;
+  --hover: #343639;
+  --text: #f3f4f3;
+  --subtle: #c4c8ca;
+  --muted: #acafb3;
+  --line: #393d3e;
+  --lime: #d3fe78;
+  --lime-hover: #e4ffac;
+  --on-lime: #151a0e;
+  --shadow: #0003;
+  --grid: #363839;
+  --wire: #60676e;
+}
+html[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f2f4f2;
+  --surface: #fafbf9;
+  --raised: #fff;
+  --field: #e8ede8;
+  --hover: #dbe5da;
+  --text: #1c241e;
+  --subtle: #364039;
+  --muted: #515d56;
+  --line: #ccd4cd;
+  --lime: #406315;
+  --lime-hover: #304f0d;
+  --on-lime: #fff;
+  --shadow: #1a281417;
+  --grid: #c2cbc2;
+  --wire: #b7bfc9;
+}
+.shot-flow path {
+  animation: shot-flow 1.71s linear infinite both;
+}
+@keyframes shot-flow {
+  from {
+    stroke-dashoffset: 44;
+  }
+  to {
+    stroke-dashoffset: -146;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shot-flow {
+    display: none;
+  }
+  .shot-flow path {
+    animation: none;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+  font:
+    14px -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    sans-serif;
+  color: var(--text);
+  background: var(--surface);
+}
+button,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  accent-color: var(--lime);
+}
+button {
+  padding: 9px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover,
+button.active {
+  background: var(--hover);
+}
+button.active {
+  color: var(--lime);
+}
+.dark,
+#frame button.dark {
+  background: var(--lime);
+  color: var(--on-lime);
+}
+.dark:hover,
+#frame button.dark:hover {
+  background: var(--lime-hover);
+}
+header,
+nav,
+.row,
+main,
+.bar,
+#frame,
+.tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header {
+  height: 66px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+  gap: 12px;
+}
+header b {
+  font-size: 18px;
+  letter-spacing: -0.8px;
+}
+.logo {
+  width: 30px;
+  height: 21px;
+  transform: skew(-21deg);
+  background: repeating-linear-gradient(90deg, var(--lime) 0 7px, transparent 7px 11px);
+}
+.grow {
+  flex: 1;
+}
+nav {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+nav button:first-child {
+  height: 65px;
+  border-radius: 0;
+  border-bottom: 2px solid var(--text);
+}
+main {
+  height: calc(100dvh - 66px);
+  align-items: stretch;
+}
+#view {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(var(--grid) 0.8px, transparent 0.9px) var(--bg);
+  background-size: 21px 21px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+#world {
+  position: absolute;
+  transform-origin: 0 0;
+}
+#world svg {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+.card {
+  position: absolute;
+  cursor: move;
+  width: 300px;
+}
+.photo,
+.brief,
+.bar,
+#settings,
+#mapBox,
+#frame {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--raised);
+  box-shadow: 0 7px 22px var(--shadow);
+}
+.photo {
+  height: 200px;
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+.brief {
+  display: block;
+  field-sizing: content;
+  width: 100%;
+  resize: none;
+  padding: 18px;
+  line-height: 1.8;
+  cursor: text;
+  max-height: 175px;
+  overflow: auto;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.tag {
+  font-size: 16px;
+  margin-bottom: 8px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tag b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.tag span {
+  font: 12px monospace;
+  margin-left: auto;
+}
+.card:hover,
+.card.sel {
+  outline: 1px solid var(--muted);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.card.sel {
+  outline: 2px solid #2787ff;
+}
+.port {
+  position: absolute;
+  top: 56%;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--muted);
+  background: var(--raised);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.port.left {
+  left: -1px;
+  transform: translate(-50%, -50%);
+}
+.port.right {
+  right: -1px;
+  transform: translate(50%, -50%);
+}
+.sel .port {
+  border-color: var(--lime);
+}
+.bar,
+#settings,
+#mapBox,
+#frame {
+  position: absolute;
+  padding: 5px;
+  cursor: default;
+  gap: 2px;
+}
+.tools {
+  left: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  flex-direction: column;
+}
+.tools hr {
+  width: 26px;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+.bottom {
+  left: 18px;
+  bottom: 20px;
+}
+.options {
+  bottom: 20px;
+  right: 18px;
+  padding-left: 13px;
+}
+#settings,
+#mapBox {
+  right: 18px;
+  padding: 14px;
+}
+#settings {
+  bottom: 80px;
+  line-height: 2.5;
+}
+#mapBox {
+  top: 18px;
+  width: 158px;
+  height: 106px;
+  cursor: crosshair;
+}
+#mapBox i {
+  position: absolute;
+  border-radius: 2px;
+}
+#frame {
+  width: max-content;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
+  justify-content: center;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+small,
+.muted,
+.tag span {
+  color: var(--muted);
+}
+.side #view,
+.side nav,
+.side #toggle,
+body:not(.loaded) main > *:not(#empty),
+body:not(.loaded) nav,
+body:not(.loaded) #toggle,
+[hidden] {
+  display: none !important;
+}
+.side #panel {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 16px 96px;
+  overflow: auto;
+  background: var(--bg);
+}
+#hero {
+  width: 100%;
+  aspect-ratio: 1.5;
+  max-height: 55vh;
+  background: var(--field) center/contain no-repeat;
+  border-radius: 12px;
+  flex: none;
+  cursor: zoom-in;
+}
+#caption,
+#heading {
+  overflow-wrap: anywhere;
+}
+#choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(85px, 1fr));
+  gap: 10px;
+}
+#choices button {
+  text-align: left;
+  padding: 4px;
+  font-size: 12px;
+}
+#choices img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.5;
+  object-fit: cover;
+  border-radius: 6px;
+  margin-bottom: 5px;
+}
+#choices .active {
+  outline: 2px solid var(--lime);
+}
+#empty,
+#notice {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  line-height: 1.7;
+  color: var(--muted);
+  width: min(380px, 90%);
+}
+#notice {
+  top: 18%;
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 12px;
+  padding: 10px;
+  pointer-events: none;
+}
+dialog {
+  border: none;
+  border-radius: 18px;
+  padding: 16px;
+  width: min(900px, 94vw);
+  background: var(--surface);
+  color: var(--text);
+}
+dialog::backdrop {
+  background: #121318bc;
+}
+#stage {
+  position: relative;
+  margin-top: 15px;
+  aspect-ratio: 1.5;
+  max-height: 68vh;
+  background: #141414;
+  overflow: hidden;
+  border-radius: 10px;
+}
+#stage img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #141414;
+}
+#stage input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+}
+#line {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-left: 2px solid white;
+  pointer-events: none;
+}
+#line:after {
+  content: '↔';
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: white;
+  color: black;
+  border-radius: 50%;
+  padding: 8px;
+}
+#stage:has(textarea) {
+  aspect-ratio: auto;
+  background: transparent;
+}
+#stage textarea {
+  width: 100%;
+  height: 160px;
+}
+@media (max-width: 900px) {
+  header {
+    height: 48px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  header button,
+  #frame button {
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+  main {
+    height: calc(100dvh - 48px);
+  }
+  header nav,
+  .logo {
+    display: none;
+  }
+  #frame {
+    bottom: 10px;
+  }
+  body:not(.side) #frame {
+    bottom: 74px;
+  }
+  .tools,
+  .bottom {
+    left: 5px;
+  }
+  .bar button {
+    padding: 6px;
+  }
+  .options {
+    right: 5px;
+  }
+  header b {
+    font-size: 14px;
+  }
+}
+@media (max-width: 290px) {
+  #frame {
+    width: 95%;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  header b {
+    display: none;
+  }
+}
+body:not(.side) #panel {
+  display: none;
+}
+@media (max-width: 400px) {
+  header b {
+    display: none;
+  }
+  header {
+    gap: 1px;
+  }
+  #frame button {
+    font-size: 11px;
+  }
+}

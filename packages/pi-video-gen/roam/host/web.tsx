@@ -1,3 +1,4 @@
+import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import { useEffect, useRef, useState } from "react";
 import {
   BACKGROUND_CONTEXT,
@@ -9,6 +10,7 @@ import {
   withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import {
+  CheckRow,
   appView,
   MonitoringIcon,
   useHeld,
@@ -33,10 +35,28 @@ import {
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { clips, listJobs, ShotIntegrityError } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
-import { Editor, studio } from "./plugin.ts";
+import { Editor, studio, Tools, names } from "./plugin.ts";
 const messages = studio.messages({
-  en: { title: "Video Studio", preview: "Video preview" },
-  "zh-Hans": { title: "视频工作台", preview: "视频预览" },
+  en: {
+    note: "Use the generation provider on the session machine. Charges may apply.",
+    hidden: "Generation is disabled here.",
+    generate: "Generate videos",
+    capabilities: "Model capabilities",
+    render: "Render shots",
+    compose: "Compose videos",
+    title: "Video Studio",
+    preview: "Video preview",
+  },
+  "zh-Hans": {
+    note: "使用会话机器配置的生成服务，可能产生费用。",
+    hidden: "此处已禁用生成。",
+    generate: "生成视频",
+    capabilities: "模型能力",
+    render: "渲染分镜",
+    compose: "合成视频",
+    title: "视频工作台",
+    preview: "视频预览",
+  },
 });
 const read = [] as const;
 // Multiple conversations can stay mounted. Never insert into a different draft.
@@ -102,21 +122,11 @@ function Studio({ path }: AppProps) {
 function ProjectFrame({ workspace }: { workspace: WorkspaceId }) {
   const defaults = useNearestDefaults(workspace);
   const loc = defaults.kind === "ready" ? defaults.defaults?.location : null;
-  return (
-    <EditorFrame
-      workspace={workspace}
-      place={loc?.kind === "folder" ? loc.location : null}
-    />
-  );
+  return <EditorFrame workspace={workspace} place={loc?.kind === "folder" ? loc.location : null} />;
 }
 function SessionFrame({ workspace }: { workspace: WorkspaceId }) {
   const loc = useConversationLocation(sessionOf(workspace), undefined);
-  return (
-    <EditorFrame
-      workspace={workspace}
-      place={loc.kind === "ready" ? loc.chosen : null}
-    />
-  );
+  return <EditorFrame workspace={workspace} place={loc.kind === "ready" ? loc.chosen : null} />;
 }
 function VideoPreview({ session, conversation }: SidePartProps<undefined>) {
   const side = useSessionSide();
@@ -153,11 +163,7 @@ async function readFolders(
   try {
     const watch = await listing.entries.watch(ctx);
     try {
-      const state = await until(
-        listing.status,
-        (s) => s.kind !== "reading",
-        ctx,
-      );
+      const state = await until(listing.status, (s) => s.kind !== "reading", ctx);
       if (state.kind !== "read") throw Error("Folder unavailable");
       return watch.value;
     } finally {
@@ -194,12 +200,7 @@ function EditorFrame({
     api.open({}, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)).then(
       (value) => {
         if (!controller.signal.aborted)
-          setUrl(
-            value +
-              "#" +
-              encodeURIComponent(workspace ?? "home") +
-              (draftKey ? "&pane" : ""),
-          );
+          setUrl(value + "#" + encodeURIComponent(workspace ?? "home") + (draftKey ? "&pane" : ""));
       },
       () => {
         if (!controller.signal.aborted) setUrl("error");
@@ -239,8 +240,7 @@ function EditorFrame({
         const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
         const key = event.data.key;
         const scope = JSON.stringify([place.machine, place.folder]);
-        if (typeof key === "string" && event.data.scope !== scope)
-          throw Error("Workspace changed");
+        if (typeof key === "string" && event.data.scope !== scope) throw Error("Workspace changed");
         const data =
           typeof key === "string"
             ? await clips(files, place.folder, key, ctx)
@@ -274,10 +274,7 @@ function EditorFrame({
     const frame = ref.current;
     if (!frame) return;
     const pause = () =>
-      frame.contentWindow?.postMessage(
-        { type: "pi-video:pause" },
-        location.origin,
-      );
+      frame.contentWindow?.postMessage({ type: "pi-video:pause" }, location.origin);
     const observer = new IntersectionObserver((entries) => {
       if (!entries.at(-1)?.isIntersecting) pause();
     });
@@ -298,8 +295,7 @@ function EditorFrame({
       if (!draft) return;
       if (event.data.type === "pi-video:node") {
         const { text } = event.data;
-        if (typeof text !== "string" || !text.trim() || text.length > 480)
-          return;
+        if (typeof text !== "string" || !text.trim() || text.length > 480) return;
         draft.insert(`【画布 · ${text.replace(/[\r\n【】]/g, " ")}】`);
         draft.focus();
         return;
@@ -315,8 +311,7 @@ function EditorFrame({
       )
         return;
       const name = jobName.replace(/[^\p{L}\p{N}._/-]/gu, "_");
-      const label =
-        name.length > 64 ? name.slice(0, 18) + "…" + name.slice(-45) : name;
+      const label = name.length > 64 ? name.slice(0, 18) + "…" + name.slice(-45) : name;
       const task = label ? `任务 ${label} · ` : "";
       const time = ((number - 1) / 30).toFixed(3);
       draft.insert(
@@ -353,6 +348,20 @@ function EditorFrame({
 }
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
+  switchesPage(self, Tools, {
+    title: messages.message("title"),
+    icon: MonitoringIcon,
+    makeRow: CheckRow,
+    note: messages.message("note"),
+    hiddenLine: messages.message("hidden"),
+    switches: names,
+    labels: {
+      video_generate: { label: messages.message("generate") },
+      video_capabilities: { label: messages.message("capabilities") },
+      video_compose: { label: messages.message("compose") },
+      video_render: { label: messages.message("render") },
+    },
+  });
   self.contribute(SessionParts, [
     sidePart({
       token: VideoPane,

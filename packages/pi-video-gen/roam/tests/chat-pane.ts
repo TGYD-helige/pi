@@ -8,7 +8,7 @@ assert.equal(app.hostname, '127.0.0.1');
 assert.ok(
   storageState && app.pathname.startsWith('/w/') && app.searchParams.get('app') === 'pi.coding.app',
 );
-app.searchParams.set('app', 'amaster.video-studio.studio');
+app.searchParams.set('app', 'pi-video-gen.studio');
 const b = await chromium.launch({ channel: 'chrome' });
 try {
   const page = await b.newPage({

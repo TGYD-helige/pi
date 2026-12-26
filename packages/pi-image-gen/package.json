@@ -30,7 +30,8 @@
     "dist",
     "skills",
     "preview.png",
-    "README.md"
+    "README.md",
+    "roam/dist"
   ],
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-image-gen/preview.png",
@@ -52,7 +53,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "prepack": "tsc -b --force && node roam/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"
@@ -78,5 +80,10 @@
     "@earendil-works/pi-coding-agent": "1.11.0",
     "typebox": "1.3.27",
     "vitest": "^4.1.12"
+  },
+  "chord": {
+    "plugins": [
+      "roam/dist"
+    ]
   }
 }

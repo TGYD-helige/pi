@@ -5,7 +5,7 @@ import {
   VideoGenError,
 } from '../errors.js';
 import { checkBeforeSubmit, isTaskId, requestFingerprint } from '../request.js';
-import { pollTask, type RateLimiter } from '../task.js';
+import { pollTask, type SubmissionLimiter } from '../task.js';
 import type {
   GenerateVideoParams,
   RemoteTaskHandle,
@@ -16,7 +16,7 @@ import type {
 
 // Queueing consumes the same deadline as preparation and the paid request.
 // Do not checkpoint an ambiguous submission until a slot has been acquired.
-export async function acquireSubmission(limiter: RateLimiter, signal?: AbortSignal) {
+export async function acquireSubmission(limiter: SubmissionLimiter, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(300_000);
   const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -113,10 +113,13 @@ export async function collectTask({
 }
 
 /** Only an affirmative response permits discarding the existing handle. */
-export async function cancelTask({ adapter, provider, handle }: ExistingTask): Promise<boolean> {
-  if (!adapter.cancel || !isTaskId(handle.taskId)) return false;
+export async function cancelTask(
+  { adapter, provider, handle }: ExistingTask,
+  signal = AbortSignal.timeout(10_000),
+): Promise<boolean> {
+  if (signal.aborted || !adapter.cancel || !isTaskId(handle.taskId)) return false;
   try {
-    const result = await adapter.cancel(provider, handle, fetch, AbortSignal.timeout(10_000));
+    const result = await adapter.cancel(provider, handle, fetch, signal);
     return result.cancelled === true;
   } catch {
     console.error('[pi-video-gen] remote cancel failed');

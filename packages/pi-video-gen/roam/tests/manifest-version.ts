@@ -9,5 +9,5 @@ const host = read(fileURLToPath(new URL('../dist/package.json', import.meta.url)
 
 assert.equal(plugin.version, parent.version);
 assert.equal(host.version, parent.version);
-assert.equal(plugin.name, 'amaster.video-studio');
+assert.equal(plugin.name, 'pi-video-gen');
 console.log(`Roam manifests follow pi-video-gen ${parent.version}`);

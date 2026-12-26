@@ -1,6 +1,7 @@
 import {
   chmodSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -960,6 +961,51 @@ describe('pi-video-gen extension', () => {
     expect(result.content[0]!.text).not.toContain('pi-video-gen.providers.kling.apiKey');
   });
 
+  it('rejects changed first frames before saving assets or submitting a paid clip', async () => {
+    const agent = join(home, '.pi', 'agent');
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(
+      join(agent, 'settings.json'),
+      JSON.stringify({
+        'pi-video-gen': { providers: { ark: { apiKey: 'fixture' } } },
+      }),
+    );
+    await startSession(cwd);
+    writeFileSync(join(cwd, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const result = await tools
+        .get('video_generate')!
+        .execute(
+          'stale',
+          { ...VALID_GENERATE_PARAMS, firstFrame: 'frame.png', firstFrameSha256: '0'.repeat(64) },
+          undefined,
+          undefined,
+          fakeCtx(cwd),
+        );
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toMatch(/first frame changed/);
+      const ctx = fakeCtx(cwd);
+      await commands
+        .get('video-gen')!
+        .handler(
+          `generate --visuals sea --action waves --first-frame frame.png --first-frame-sha256 ${'0'.repeat(64)}`,
+          ctx,
+        );
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringMatching(/first frame changed/),
+        'error',
+      );
+      expect(readdirSync(join(cwd, '.video-gen'), { recursive: true })).not.toContainEqual(
+        expect.stringContaining('assets'),
+      );
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('advertises and enforces Kling frame formats for both frames', async () => {
     expect(tools.get('video_generate')!.parameters.properties!.firstFrame).toMatchObject({
       description: expect.stringContaining('png/jpg/webp'),
@@ -1393,6 +1439,30 @@ describe('pi-video-gen extension', () => {
     }
   });
 
+  it.each([
+    'render',
+    'compose',
+  ])('refuses unauthorized %s specs before reading them', async (kind) => {
+    const dir = join(cwd, '.video-gen', 'job');
+    mkdirSync(dir, { recursive: true });
+    const name = `${kind}-input.json`;
+    const outside = join(cwd, name);
+    const linked = join(dir, name);
+    writeFileSync(outside, 'not JSON');
+    symlinkSync(outside, linked);
+    for (const path of [outside, linked]) {
+      vi.mocked(readFile).mockClear();
+      const result = await tools
+        .get(`video_${kind}`)!
+        .execute('denied', { [`${kind}SpecPath`]: path }, undefined, undefined, fakeCtx(cwd));
+      expect(result.isError).toBe(true);
+      expect(vi.mocked(readFile).mock.calls.map(([file]) => String(file))).not.toEqual(
+        expect.arrayContaining([expect.stringContaining(name)]),
+      );
+      expect(result.content[0]?.text).toMatch(/must live under/);
+    }
+  });
+
   it('runs an all-local render without a model API key', async () => {
     const { createRequire } = await import('node:module');
     const { execFileSync } = await import('node:child_process');
@@ -1416,6 +1486,25 @@ describe('pi-video-gen extension', () => {
       );
     expect(result.isError).toBeUndefined();
     expect(result.content[0]!.text).toContain('Final video ready');
+    expect(
+      vi
+        .mocked(readFile)
+        .mock.calls.filter(([path]) =>
+          String(path).endsWith(join('local-job', 'render-input.json')),
+        ),
+    ).toHaveLength(1);
+
+    // A shared input file must not move the requesting job's lock, outputs or recovery state.
+    const alias = join(cwd, '.video-gen', 'other-job');
+    mkdirSync(alias);
+    const renderSpecPath = join(alias, 'render-input.json');
+    symlinkSync(join(jobDir, 'render-input.json'), renderSpecPath);
+    const linked = await tools
+      .get('video_render')!
+      .execute('linked', { renderSpecPath }, undefined, undefined, fakeCtx(cwd));
+    expect(linked.isError).toBeUndefined();
+    expect(linked.details).toMatchObject({ jobId: 'other-job' });
+    expect(JSON.parse(readFileSync(join(alias, 'manifest.json'), 'utf8')).jobId).toBe('other-job');
   });
 
   it('/video-gen doctor reports ffmpeg by source, not internal absolute paths', async () => {
@@ -1687,7 +1776,10 @@ describe('pi-video-gen extension', () => {
     const jobDir = join(cwd, '.video-gen', 'single', jobId);
     mkdirSync(jobDir, { recursive: true });
     const videoPath = join(jobDir, 'video.mp4');
-    writeFileSync(videoPath, 'mp4-bytes');
+    const clip = Buffer.from('0000ftypcached');
+    writeFileSync(videoPath, clip);
+    const oldPath = join(cwd, 'old-video.mp4');
+    writeFileSync(oldPath, clip);
     writeFileSync(
       join(jobDir, 'manifest.json'),
       JSON.stringify({
@@ -1696,7 +1788,7 @@ describe('pi-video-gen extension', () => {
         state: 'done',
         handle: { taskId: 't-1', submittedAt: 'x', requestFingerprint: 'fp' },
         requestFingerprint: 'fp',
-        videoPath,
+        videoPath: oldPath,
         modelId: 'doubao-seedance-2-0-260128',
         providerStyle: 'ark',
         providerBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
@@ -1721,6 +1813,20 @@ describe('pi-video-gen extension', () => {
       expect(
         Value.Check(tools.get('video_generate')!.outputSchema as never, result.structuredContent),
       ).toBe(true);
+      expect(result.details?.videoPath).toBe(realpathSync(videoPath));
+      writeFileSync(videoPath, 'user content');
+      const invalid = await tools
+        .get('video_generate')!
+        .execute('invalid', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(invalid.isError).toBe(true);
+      expect(readFileSync(videoPath, 'utf8')).toBe('user content');
+      rmSync(videoPath);
+      symlinkSync(oldPath, videoPath);
+      const unsafe = await tools
+        .get('video_generate')!
+        .execute('link', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(unsafe.isError).toBe(true);
+      expect(fetch).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2226,6 +2332,72 @@ describe('pi-video-gen extension', () => {
     ctx = fakeCtx(cwd);
     await commands.get('video-gen')!.handler('recover no-such-job', ctx);
     expect(notifiedText(ctx)).toContain('No render job found');
+  });
+
+  it('targets only the requested nested render when two jobs share an ID', async () => {
+    const root = join(cwd, '.video-gen');
+    const top = join(root, 'demo');
+    const parent = process.platform === 'win32' ? 'my campaign' : 'campaign 12:30';
+    const nested = join(root, parent, 'demo');
+    const key = `${encodeURIComponent(parent)}/demo`;
+    const manifest = JSON.stringify({
+      jobId: 'demo',
+      kind: 'render',
+      state: 'polling_stopped',
+      specFingerprint: 'fp',
+      frameHashes: {},
+      shots: { s1: { state: 'ambiguous' } },
+      updatedAt: 'x',
+    });
+    for (const dir of [top, nested]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'manifest.json'), manifest);
+    }
+    const recover = commands.get('video-gen')!.handler;
+    const ctx = fakeCtx(cwd);
+    await recover(`recover ${key}`, ctx);
+    expect(notifiedText(ctx)).toContain(`recover ${key} s1 reset`);
+    await recover(`recover ${key} s1 adopt paid-1`, ctx);
+    const read = (dir: string) => readFileSync(join(dir, 'manifest.json'), 'utf8');
+    expect(JSON.parse(read(nested)).shots.s1.handle.taskId).toBe('paid-1');
+    await recover('recover my%20campaign/../demo s1 reset', ctx);
+    expect(read(top)).toBe(manifest);
+  });
+
+  it('returns recovery details for a render at the configured output root', async () => {
+    const root = join(cwd, 'videos');
+    mkdirSync(root);
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({ 'pi-video-gen': { outputDir: 'videos' } }),
+    );
+    await startSession(cwd);
+    writeFileSync(
+      join(root, 'manifest.json'),
+      JSON.stringify({
+        jobId: 'videos',
+        kind: 'render',
+        state: 'polling_stopped',
+        specFingerprint: 'fp',
+        frameHashes: {},
+        shots: { s1: { state: 'ambiguous' } },
+        updatedAt: 'x',
+      }),
+    );
+    const ctx = fakeCtx(cwd);
+    const result = await tools
+      .get('video_render')!
+      .execute(
+        'resume',
+        { renderSpecPath: join(root, 'render-input.json') },
+        undefined,
+        undefined,
+        ctx,
+      );
+    expect(result.structuredContent).toMatchObject({ jobId: 'videos', recoveryPath: '.' });
+    await commands.get('video-gen')!.handler('recover .', ctx);
+    expect(notifiedText(ctx)).toContain('recover . s1 reset');
   });
 
   it('/video-gen recover refuses a job symlink that escapes the output directory', async () => {

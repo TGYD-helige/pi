@@ -6,7 +6,7 @@ const [chat, storageState] = process.argv.slice(2);
 const app = new URL(chat);
 assert.equal(app.hostname, '127.0.0.1');
 assert.ok(storageState && app.searchParams.get('app') === 'pi.coding.app');
-app.searchParams.set('app', 'amaster.video-studio.studio');
+app.searchParams.set('app', 'pi-video-gen.studio');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   const context = await browser.newContext({

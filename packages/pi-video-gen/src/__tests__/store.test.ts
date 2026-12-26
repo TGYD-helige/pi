@@ -429,11 +429,18 @@ describe('ActiveJobs', () => {
   });
 
   it('rejects concurrent acquisition and allows reacquire after release', () => {
-    const jobs = new ActiveJobs();
-    const release = jobs.acquire('/tmp/job-a');
-    expect(() => jobs.acquire('/tmp/job-a')).toThrow(/already running/);
-    jobs.acquire('/tmp/job-b'); // different dir is fine
-    release();
-    expect(() => jobs.acquire('/tmp/job-a')).not.toThrow();
+    const a = join(suiteDir, 'job-a');
+    const b = join(suiteDir, 'job-b');
+    mkdirSync(a, { recursive: true });
+    mkdirSync(b);
+    const jobs = new ActiveJobs(suiteDir);
+    const release = jobs.acquire(a);
+    try {
+      expect(() => new ActiveJobs(suiteDir).acquire(a)).toThrow(/already running/);
+      jobs.acquire(b)();
+    } finally {
+      release();
+    }
+    jobs.acquire(a)();
   });
 });
