@@ -4,7 +4,13 @@ Pi extension for video creation. `video_generate` calls a video model directly f
 
 ## Use one installation with Pi CLI and Pi Roam
 
+The Roam plugin ID changed from `amaster.video-studio` to `pi-video-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
+
 The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`.
+
+In Roam, enable Video Studio tools in a Coding session with a working folder. The Agent calls `video_capabilities`, `video_generate`, `video_compose` and `video_render` under `pi_video_gen__tools__`. Image Studio can draft a first-frame request for the same folder. Opening a preview or preparing the draft does not start a paid call.
+
+The worker runs Node on the session machine with global and agent settings. It ignores project settings and does not grant project code execution. Use Pi CLI for trusted project renders, manual `/video-gen recover` decisions and `doctor`. Roam requires Node 24 or newer with built-in SQLite. Calls sharing a Pi agent home coordinate job locks and configured video submission limits under `pi-video-gen/roam` in that home. The minute limit queues requests. The daily limit refuses new submissions until capacity returns. CLI counters are independent. Timeline text and narration use the native dependencies from the default Pi CLI installation. FFmpeg can also come from PATH.
 
 On a machine running both Pi CLI and the Pi Roam server, install the package once with the CLI. Then register that directory with Roam. If you already have the CLI package, check that it contains `roam/dist` and update it first if necessary. Skip the install command if it is already up to date.
 
@@ -15,7 +21,7 @@ pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-video-ge
 pi-roam plugin list
 ```
 
-The example uses the default personal install path. If `pi list` shows a different directory, use that package root instead. Roam reads `chord.plugins` there and loads `roam/dist`. Check that `amaster.video-studio` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. If the Roam server runs on another machine, the directory must be accessible on that server.
+The example uses the default personal install path. If `pi list` shows a different directory, use that package root instead. Roam reads `chord.plugins` there and loads `roam/dist`. Check that `pi-video-gen` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. If the Roam server runs on another machine, the directory must be accessible on that server.
 
 To update the linked installation, keep the package in place and run the following commands.
 

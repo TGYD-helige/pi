@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh" data-theme="light">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pi Image Studio</title
+  ><style>
+    /* styles */
+  </style>
+  <header>
+    <span class="logo"></span><b>Pi Image</b>
+    <div class="grow"></div>
+    <nav>
+      <button id="canvas">画布</button><button data-action="compare">对比</button
+      ><button data-action="preview">预览</button>
+    </nav>
+    <button id="theme" title="切换主题">◐</button><button id="refresh">刷新</button>
+    <button id="import">＋ 导入</button
+    ><input hidden id="file" type="file" accept="image/jpeg,image/png,image/webp" />
+    <button id="new">文字创作</button><button id="toggle"></button>
+  </header>
+  <main>
+    <section id="view">
+      <div id="world"></div>
+      <div class="bar tools">
+        <button class="active" id="selectTool" title="选择">➤</button
+        ><button id="moveTool" title="平移">
+          <svg
+            viewBox="0 0 24 24"
+            width="17"
+            height="17"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          >
+            <path
+              d="M5 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7l2-2a1.6 1.6 0 0 1 2 2l-5 8Q14 22 10 22T5 17Z"
+            />
+          </svg>
+        </button>
+        <hr />
+        <button id="fit" title="适应画布">⛶</button>
+      </div>
+      <div class="bar bottom">
+        <button id="out">−</button><button id="pct"></button><button id="in">＋</button>
+      </div>
+      <div class="bar options">
+        <small id="count"></small><button title="画布小地图" id="map">◫</button
+        ><button title="画布设置" id="options">⚙</button>
+      </div>
+      <div hidden id="mapBox"></div>
+      <div hidden id="settings">
+        <label
+          >连线
+          <select id="wire">
+            <option>默认</option>
+            <option>折线</option>
+            <option>隐藏</option>
+          </select></label
+        ><br /><label>点阵背景 <input id="grid" type="checkbox" checked /></label><br /><label
+          >触摸板平移 <input id="track" type="checkbox"
+        /></label>
+      </div>
+    </section>
+    <section id="panel">
+      <button id="hero" data-action="preview"></button><strong id="caption"></strong>
+      <div class="row">
+        <button data-action="compare">对比版本</button
+        ><button id="expand" class="dark">展开工作台</button>
+      </div>
+      <small>全部版本</small>
+      <div id="choices"></div>
+    </section>
+    <div id="empty">从 .pi/images 读取图片…</div>
+    <div id="frame">
+      <button data-action="quote">引用到对话</button><button data-action="edit">继续创作</button
+      ><button class="dark" data-action="video">▷ 用作视频首帧</button>
+    </div>
+  </main>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="modal">
+    <div class="row">
+      <strong id="heading"></strong>
+      <div class="grow"></div>
+      <button id="close">关闭 ×</button>
+    </div>
+    <div id="stage"></div>
+    <p class="muted" id="hint"></p>
+  </dialog>
+  <script>
+    /* script */
+  </script>
+</html>

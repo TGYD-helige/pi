@@ -13,7 +13,7 @@ assert(
   'Expected test port, isolated storage state, and MP4 fixture',
 );
 const origin = `http://127.0.0.1:${port}`;
-assert.equal((await fetch(origin + '/x/amaster.video-studio/editor')).status, 401);
+assert.equal((await fetch(origin + '/x/pi-video-gen/editor')).status, 401);
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   const p = await browser.newPage({
@@ -26,7 +26,7 @@ try {
     if (msg.type() === 'error' && /content security policy/i.test(msg.text())) errors.push('CSP');
   });
   p.setDefaultTimeout(9000);
-  await p.goto(origin + '/?app=amaster.video-studio.studio');
+  await p.goto(origin + '/?app=pi-video-gen.studio');
   const editor = p.frameLocator('iframe[title="视频工作台"]');
   const click = (name: string) => editor.getByRole('button', { name, exact: true }).first().click();
   await click('跟随系统 · 切换浅色');

@@ -23,6 +23,13 @@ Trace input, callers, state, and side effects to the observable outcome before e
 
 **For public contracts**, preserve tool and slash-command names and parameters, settings keys, persisted session data, and documented lifecycle behavior, or handle an intentional change with a documented migration. Update tests and the package README when parameters change, and update `promptSnippet` and `promptGuidelines` when user-facing behavior or tool selection changes. Add test coverage for each new config key.
 
+### Pi CLI and Pi Roam parity
+
+- Every new and existing Pi extension must support both Pi CLI and Pi Roam. Use the full existing CLI feature set as the minimum for Roam. A custom Roam GUI is optional. Cover tools, command-only actions, hooks, providers and background behavior through equivalent host entry points.
+- Ship both entry points in the same package with `pi.extensions` and `chord.plugins`. Use the unscoped package name as the Roam plugin ID. For example, `pi-image-gen` exposes `pi_image_gen__tools__image_generate`. Let Roam add the namespace. Share CLI tool names, descriptions and execution logic across hosts. Preserve parameter meanings, defaults, results, errors, cancellation and permission checks.
+- Compare both hosts against the same inputs and expected effects. Exercise the CLI entry and invoke tools through a real Roam Agent with the packed plugin enabled. For features without tools, trigger the corresponding host event or action. Verify outputs, persisted changes and failure behavior. A manifest, tool listing or working preview alone cannot establish parity.
+- Document any host limitation and the affected CLI behavior in the package README and report it as an open parity gap. Keep existing CLI functionality intact.
+
 ### Tool registration
 
 - Give each new user-facing tool a matching slash command and share the implementation. See the `web_search` and `web-search` entry points in [pi-web-access](packages/pi-web-access/src/index.ts).

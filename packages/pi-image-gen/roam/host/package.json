@@ -1,0 +1,12 @@
+{
+  "name": "@amaster.ai/pi-image-studio",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    "./contract.web.ts": "./contract.web.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-roam": "^1.10.0"
+  }
+}

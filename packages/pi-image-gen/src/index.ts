@@ -22,6 +22,7 @@ import {
 } from './config.js';
 import { errorMessageForUser, toLogSummary } from './errors.js';
 import { generateImage } from './generate.js';
+import * as mediaTools from './media-tools.js';
 import type { ImageRegistry } from './pi-model.js';
 import { imageOutput, imageOutputSchema } from './tool-output.js';
 import type {
@@ -94,12 +95,12 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   const registerImageTool = (registry: ImageRegistry): void => {
     const caps = resolveImageToolCapabilities(settings, registry);
     registerTool({
-      name: 'image_generate',
+      name: mediaTools.image_generate.name,
       outputSchema: imageOutputSchema,
       label: 'ImageGen',
       description: caps.textOnly
         ? 'Generate an image from text. This model cannot edit or accept reference images. Show the saved image using the inline markdown from the result.'
-        : 'Generate or edit images. The image model is fixed by pi-image-gen.defaultModel in settings (this tool does not accept a model parameter). Pass `image` to do image-to-image / edit / style transfer / character preservation: a regular image file inside the session cwd (absolute or relative) or a public http(s) URL. To iterate on a previous result, pass its file path back when it is inside cwd. Do NOT pass base64 or data: URIs — write bytes to a file under cwd first. Saves the output to disk and returns the absolute path(s). When reporting the result to the user, render each generated image as inline markdown — copy the `![alt](…)` line(s) from the tool result verbatim so the UI can display it; do not just paste the bare path. Run /image-gen list to see the active model.',
+        : mediaTools.image_generate.description,
       promptSnippet: caps.textOnly
         ? 'Generate raster images from text only.'
         : 'Generate or edit raster images (photos, illustrations, textures, mockups). Not for icons/logos/diagrams that should be repo-native SVG/CSS/canvas.',

@@ -64,6 +64,8 @@ import {
   singleJobDir,
   writeJsonAtomic,
 } from './jobs/store.js';
+import * as mediaTools from './media-tools.js';
+import { timelineOptions } from './media-tools.js';
 import { runProject } from './project-render.js';
 import { assemblePrompt, validateFilmPrompt, validateShotPrompt } from './prompt.js';
 import { PROVIDERS } from './registry.js';
@@ -339,16 +341,32 @@ function adoptionHint(jobId: string): string {
   return `If the provider console confirms the task for this request, run /video-gen recover ${jobId} adopt <taskId> and resume with the same jobId. Do not resubmit.`;
 }
 
-export default function piVideoGenExtension(pi: ExtensionAPI): void {
-  const registerTool = (tool: ToolDefinition) =>
-    pi.registerTool({ ...tool, execute: withAgentToolErrors(tool, pi, 'pi-video-gen') });
-  let settings: VideoGenSettings = {};
-  let rateLimiter = new RateLimiter();
-  const activeJobs = new ActiveJobs();
+/** Tool-facing params (LLM names) — mapped explicitly to the internal shape. */
+type GenerateToolParams = FilmPrompt & {
+  /** Required for a fresh generation; unused on resume (jobId). */
+  prompt?: ShotPrompt | undefined;
+  firstFrame?: string | undefined;
+  lastFrame?: string | undefined;
+  referenceImages?: string[] | undefined;
+  referenceAssets?: ReferenceAsset[] | undefined;
+  durationSec?: number | undefined;
+  aspectRatio?: string | undefined;
+  jobId?: string | undefined;
+};
 
-  const reloadSettings = (ctx: ExtensionContext) => {
+type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'>;
+
+export function createVideoRuntime(
+  recordJob?: (job: Record<string, unknown>) => void,
+  activeJobs = new ActiveJobs(),
+  Limiter: typeof RateLimiter = RateLimiter,
+) {
+  let settings: VideoGenSettings = {};
+  let rateLimiter = new Limiter();
+
+  const reloadSettings = (ctx: VideoContext) => {
     settings = loadVideoGenSettings(ctx.cwd, isProjectTrusted(ctx));
-    rateLimiter = new RateLimiter(
+    rateLimiter = new Limiter(
       settings.rateLimit?.maxRequestsPerMinute,
       settings.rateLimit?.maxRequestsPerDay,
     );
@@ -377,23 +395,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     return { rel, hash: sha256hex(await writeFrameSnapshot(dest, bytes, signal)) };
   };
 
-  /** Tool-facing params (LLM names) — mapped explicitly to the internal shape. */
-  type GenerateToolParams = FilmPrompt & {
-    /** Required for a fresh generation; unused on resume (jobId). */
-    prompt?: ShotPrompt | undefined;
-    firstFrame?: string | undefined;
-    lastFrame?: string | undefined;
-    referenceImages?: string[] | undefined;
-    referenceAssets?: ReferenceAsset[] | undefined;
-    durationSec?: number | undefined;
-    aspectRatio?: string | undefined;
-    jobId?: string | undefined;
-  };
-
   /** Shared single-clip flow for the tool's execute() and `/video-gen generate`. */
   const runGenerate = async (
     toolParams: GenerateToolParams,
-    ctx: ExtensionContext,
+    ctx: VideoContext,
     signal?: AbortSignal,
     onUpdate?: (partial: TextResult) => void,
   ): Promise<TextResult> => {
@@ -719,7 +724,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       });
 
       saveSingleJob(outputDir, { ...manifest, state: 'done', videoPath: meta.path });
-      pi.appendEntry('video-gen:last-job', {
+      recordJob?.({
         jobId: manifest.jobId,
         kind: 'single',
         videoPath: meta.path,
@@ -780,7 +785,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     );
   };
 
-  const savedJobDetails = (specPath: string, ctx: ExtensionContext): Record<string, unknown> => {
+  const savedJobDetails = (specPath: string, ctx: VideoContext): Record<string, unknown> => {
     try {
       const jobDir = resolveJobDirInsideOutput(
         resolveOutputDir(settings, ctx.cwd),
@@ -815,7 +820,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
   /** Shared C0 compose flow for the tool's execute() and `/video-gen compose`. */
   const runComposeTool = async (
     p: { composeSpecPath: string },
-    ctx: ExtensionContext,
+    ctx: VideoContext,
     signal?: AbortSignal,
     onUpdate?: (partial: TextResult) => void,
   ): Promise<TextResult> => {
@@ -831,7 +836,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           signal,
           onUpdate: (msg) => onUpdate?.(okResult(msg)),
         });
-        pi.appendEntry('video-gen:last-job', {
+        recordJob?.({
           jobId: result.jobId,
           kind: 'timeline',
           finalVideoPath: result.finalVideoPath,
@@ -861,7 +866,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           ffmpegPath: ffmpeg.path,
           signal,
         });
-        pi.appendEntry('video-gen:last-job', {
+        recordJob?.({
           jobId: result.jobId,
           kind: engine,
           finalVideoPath: result.finalVideoPath,
@@ -880,7 +885,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         signal,
         onUpdate: (msg) => onUpdate?.(okResult(msg)),
       });
-      pi.appendEntry('video-gen:last-job', {
+      recordJob?.({
         jobId: result.jobId,
         kind: 'compose',
         finalVideoPath: result.finalVideoPath,
@@ -903,7 +908,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
   /** Shared multi-shot render flow for the tool's execute() and `/video-gen render`. */
   const runRenderTool = async (
     p: { renderSpecPath: string; allowDegradations?: string[] | undefined },
-    ctx: ExtensionContext,
+    ctx: VideoContext,
     signal?: AbortSignal,
     onUpdate?: (partial: TextResult) => void,
   ): Promise<TextResult> => {
@@ -955,7 +960,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       });
       const degradedNote =
         result.degraded.length > 0 ? ` Degradations applied: ${result.degraded.join('; ')}.` : '';
-      pi.appendEntry('video-gen:last-job', {
+      recordJob?.({
         jobId: result.jobId,
         kind: 'render',
         finalVideoPath: result.finalVideoPath,
@@ -978,7 +983,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
   };
 
-  const capabilitiesText = (): string => {
+  const capabilities = () => {
     const info = listModelRegistry(settings);
     const resolved = resolveModel(settings);
     const lines = [
@@ -999,11 +1004,43 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         `- ${m.id} [${m.provider}] aliases: ${m.aliases.join(', ')} (key ${m.keyReady ? 'ready' : 'missing'})`,
       );
     }
-    return lines.join('\n');
+    return okResult(lines.join('\n'), {
+      ...info,
+      totalModels: info.models.length,
+      ...(resolved
+        ? {
+            provider: resolved.provider.style,
+            keyReady: Boolean(resolved.provider.apiKey),
+            capabilities: {
+              ...resolved.entry.capabilities,
+              ...(!supportsReferenceAssets(resolved.provider.style)
+                ? { referenceAssetModalities: [] }
+                : {}),
+            },
+          }
+        : {}),
+    });
   };
+  return {
+    capabilities,
+    runGenerate,
+    runComposeTool,
+    runRenderTool,
+    reloadSettings,
+    activeJobs,
+    get settings() {
+      return settings;
+    },
+  };
+}
 
+export default function piVideoGenExtension(pi: ExtensionAPI): void {
+  const registerTool = (tool: ToolDefinition) =>
+    pi.registerTool({ ...tool, execute: withAgentToolErrors(tool, pi, 'pi-video-gen') });
+  const runtime = createVideoRuntime((job) => pi.appendEntry('video-gen:last-job', job));
+  const { runGenerate, runComposeTool, runRenderTool, reloadSettings, activeJobs } = runtime;
   const registerTools = () => {
-    const active = resolveModel(settings);
+    const active = resolveModel(runtime.settings);
     const caps = active?.entry.capabilities ?? null;
     const schemaCaps =
       caps && !supportsReferenceAssets(active?.provider.style)
@@ -1011,10 +1048,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         : caps;
 
     registerTool({
-      name: 'video_generate',
+      name: mediaTools.video_generate.name,
       label: 'Generate Video Clip',
-      description:
-        'Generate one video-model clip directly from a structured prompt and optional frames or trusted assets. Paid and slow. Repeat directly when hands-on control is useful; use video_render only for a prepared batch with recovery.',
+      description: mediaTools.video_generate.description,
       outputSchema: videoJobOutputSchema,
       parameters: buildGenerateParams(
         schemaCaps,
@@ -1045,12 +1081,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       },
     });
 
-    const timelineOptions =
-      'In timeline-input.json, top-level bgmVolume (0-1, default 0.18) requires a bgm path. Set loop: true only on video segments with sourceAudio.muted: true and trimStartSec zero or omitted. Use loop: true to repeat the clip to fill durationSec.';
     registerTool({
-      name: 'video_compose',
+      name: mediaTools.video_compose.name,
       label: 'Compose Video Clips',
-      description: `Compose existing media locally: lossless concat (compose-input.json), FFmpeg timeline (timeline-input.json), or a trusted HyperFrames (default) / Remotion project (hyperframes-input.json / remotion-input.json). No video-model calls; timeline narration may use network TTS. ${timelineOptions}`,
+      description: mediaTools.video_compose.description,
       outputSchema: videoJobOutputSchema,
       parameters: Type.Object({
         composeSpecPath: Type.String({
@@ -1079,10 +1113,9 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     });
 
     registerTool({
-      name: 'video_render',
+      name: mediaTools.video_render.name,
       label: 'Render Multi-Shot Video',
-      description:
-        'Execute a prepared render-input.json with generated and existing video shots. Only generated shots call a paid model; resume persisted tasks and assemble by concat, FFmpeg timeline, or HyperFrames (default for new animation) / Remotion.',
+      description: mediaTools.video_render.description,
       outputSchema: videoJobOutputSchema,
       parameters: Type.Object({
         renderSpecPath: Type.String({
@@ -1116,32 +1149,14 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     });
 
     registerTool({
-      name: 'video_capabilities',
+      name: mediaTools.video_capabilities.name,
       label: 'Video Model Capabilities',
-      description:
-        "Read-only: list the active video model's capabilities (duration range, resolutions, aspect ratios, native audio, first/last-frame support, trusted asset modalities) and the registered models. Call before composing AI video prompts or shot books; local video_compose does not need it.",
+      description: mediaTools.video_capabilities.description,
       outputSchema: videoCapabilitiesOutputSchema,
       parameters: Type.Object({}),
       promptSnippet: 'Show active video model capabilities and registered models',
       async execute() {
-        const info = listModelRegistry(settings);
-        const active = resolveModel(settings);
-        return okResult(capabilitiesText(), {
-          ...info,
-          totalModels: info.models.length,
-          ...(active
-            ? {
-                provider: active.provider.style,
-                keyReady: Boolean(active.provider.apiKey),
-                capabilities: {
-                  ...active.entry.capabilities,
-                  ...(!supportsReferenceAssets(active.provider.style)
-                    ? { referenceAssetModalities: [] }
-                    : {}),
-                },
-              }
-            : {}),
-        });
+        return runtime.capabilities();
       },
     });
   };
@@ -1289,7 +1304,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
           ctx.ui.notify(`Invalid job id "${jobId}".`, 'error');
           return;
         }
-        const outputDir = resolveOutputDir(settings, ctx.cwd);
+        const outputDir = resolveOutputDir(runtime.settings, ctx.cwd);
         const requestedJobDir = join(outputDir, jobId);
         const singleTaskId = tokens[3];
         // Preserve "recover <jobId> adopt reset" for a render shot named "adopt".
@@ -1445,7 +1460,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
 
       if (sub === 'models') {
-        ctx.ui.notify(boundToolText(capabilitiesText()), 'info');
+        ctx.ui.notify(runtime.capabilities().content[0]!.text, 'info');
         return;
       }
 
@@ -1466,10 +1481,10 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     const checks: string[] = [];
 
     // 1. video provider key + model resolution
-    const resolved = resolveModel(settings);
+    const resolved = resolveModel(runtime.settings);
     if (!resolved) {
       checks.push(
-        `❌ defaultModel "${settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID}" not in registry — fix pi-video-gen.defaultModel`,
+        `❌ defaultModel "${runtime.settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID}" not in registry — fix pi-video-gen.defaultModel`,
       );
     } else {
       const label = providerLabel(resolved.provider.style);
@@ -1482,8 +1497,8 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
 
     // 2. ffmpeg (multi-shot concat; resolution chain: settings → env → bundled → PATH)
-    const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, ctx.signal);
-    const h264Ffmpeg = await resolveGplFfmpeg(settings.ffmpegPath, ctx.signal);
+    const ffmpeg = await resolveFfmpeg(runtime.settings.ffmpegPath, ctx.signal);
+    const h264Ffmpeg = await resolveGplFfmpeg(runtime.settings.ffmpegPath, ctx.signal);
     const ffmpegFeatures = ffmpeg.runnable
       ? await probeFfmpegFeatures(ffmpeg.path, ctx.signal)
       : undefined;
@@ -1499,7 +1514,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         ? `✅ ffmpeg found (source: ${ffmpeg.source}) — ${formatFeatures(ffmpeg.path, ffmpegFeatures)}`
         : `❌ ffmpeg not runnable (source tried: ${ffmpeg.source}) — reinstall pi-video-gen to restore its platform package, or set pi-video-gen.ffmpegPath in global/agent-dir settings`,
     );
-    const ffprobe = await resolveFfprobe(settings.ffmpegPath, ctx.signal);
+    const ffprobe = await resolveFfprobe(runtime.settings.ffmpegPath, ctx.signal);
     checks.push(
       ffprobe.runnable
         ? `✅ ffprobe found (source: ${ffprobe.source})`
@@ -1545,7 +1560,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     }
 
     // 5. output dir writable
-    const outputDir = resolveOutputDir(settings, ctx.cwd);
+    const outputDir = resolveOutputDir(runtime.settings, ctx.cwd);
     try {
       mkdirSync(outputDir, { recursive: true });
       const probeDir = mkdtempSync(join(outputDir, '.doctor-probe-'));
