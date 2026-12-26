@@ -1,10 +1,11 @@
 // Roam starts a fresh process for every tool call. Keep coordination outside the project.
-import { resolveHome } from '@amaster.ai/pi-shared/settings';
+
+import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { VideoGenError } from '../src/errors.js';
 import { ActiveJobs } from '../src/jobs/store.js';
 import { RateLimiter } from '../src/task.js';

@@ -1,12 +1,12 @@
-import { serveToolSwitches } from '@earendil-works/pi-roam/v1/server/harness';
-import { switchesValue } from '@earendil-works/pi-roam/v1/harness';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pluginFile } from '@earendil-works/chord/plugins';
 import { defineFacet } from '@earendil-works/pi-roam/v1';
+import { switchesValue } from '@earendil-works/pi-roam/v1/harness';
 import { admitOwner, Http } from '@earendil-works/pi-roam/v1/server';
+import { serveToolSwitches } from '@earendil-works/pi-roam/v1/server/harness';
 import { SignIns } from '@earendil-works/pi-roam/v1/server/sign-in';
-import { Editor, frame, studio, Tools, names } from './plugin.ts';
+import { Editor, frame, names, studio, Tools } from './plugin.ts';
 
 const file = pluginFile('editor.html');
 // HyperFrames adds this constant before our nonce-bearing scripts in srcdoc.

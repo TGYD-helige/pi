@@ -36,14 +36,8 @@ const store = (value) => {
     notice('无法在此浏览器保存布局');
   }
 };
-function save() {
-  if (!nodes.length) return;
-  store({
-    positions: Object.fromEntries(nodes.map((n) => [n.name, [n.a, n.b]])),
-    selected: nodes[sel].name,
-    brief: [brief.a, brief.b],
-    copy,
-  });
+function saveSelection() {
+  if (nodes[sel]) store({ selected: nodes[sel].name });
 }
 function notice(text) {
   clearTimeout(timer);
@@ -174,7 +168,7 @@ async function refresh(preferred, listing) {
   document.body.classList.toggle('loaded', !!nodes.length);
   draw();
   fit();
-  if (preferred) save();
+  if (preferred) saveSelection();
   if (skipped) notice('部分文件未显示，请检查文件名、大小、数量或读取权限');
 }
 const label = (i) => String(i + 1).padStart(2, '0'),
@@ -329,6 +323,7 @@ view.onpointermove = (e) => {
     y += dy;
     transform();
   } else {
+    drag.moved = true;
     let n = drag.id < 0 ? brief : nodes[sel];
     n.a += dx / z;
     n.b += dy / z;
@@ -340,8 +335,23 @@ view.onpointermove = (e) => {
   }
 };
 view.onlostpointercapture = () => {
+  if (!drag || drag.id == null) {
+    drag = null;
+    return;
+  }
+  if (!drag.moved) saveSelection();
+  else if (drag.id === -1) store({ brief: [brief.a, brief.b] });
+  else {
+    const n = nodes[drag.id];
+    const positions = { ...remembered().positions };
+    delete positions[n.name];
+    positions[n.name] = [n.a, n.b];
+    store({
+      selected: n.name,
+      positions: Object.fromEntries(Object.entries(positions).slice(-100)),
+    });
+  }
   drag = null;
-  save();
 };
 view.onwheel = (e) => {
   e.preventDefault();
@@ -418,7 +428,7 @@ function sync() {
         sel = i;
         selected = true;
         draw();
-        save();
+        saveSelection();
       };
       return b;
     }),
@@ -570,7 +580,7 @@ $('map').onclick = () => {
 $('options').onclick = () => ($('settings').hidden = !$('settings').hidden);
 world.oninput = (e) => {
   copy = e.target.innerText.slice(0, 1000);
-  save();
+  store({ copy });
 };
 view.ondblclick = (e) => {
   // Pointer capture retargets clicks to the view while dragging.

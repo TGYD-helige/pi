@@ -1,13 +1,13 @@
-import { agentTool, defineFacet, obj, str, arr, opt, int, oneOf } from '@earendil-works/pi-roam/v1';
+import { agentTool, arr, defineFacet, int, obj, oneOf, opt, str } from '@earendil-works/pi-roam/v1';
 import {
   answered,
   defineTool,
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
-import { Tools, names } from './plugin.ts';
-import * as media from './media-tools.ts';
 import { machineRunner } from './machine.ts';
+import * as media from './media-tools.ts';
+import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
   const commands = [
@@ -53,8 +53,11 @@ export default defineFacet((host, self) => {
         parameters,
         structuredOutputSchema: obj({}, { open: true }),
         replay: tool === media.video_capabilities ? 'safe' : 'unsafe',
-        execute: async (args, api, ctx) =>
-          answered(await run(api.env, { action: tool.name, args }, ctx, 3600000)),
+        execute: async (args, api, ctx) => {
+          const value = await run(api.env, { action: tool.name, args }, ctx, 3600000);
+          const reply = answered(value);
+          return value.error ? { ...reply, isError: true as const } : reply;
+        },
       }),
     ),
   );

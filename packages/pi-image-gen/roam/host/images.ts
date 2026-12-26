@@ -5,7 +5,7 @@ type Access = PlainAccess<typeof Files>;
 type Context = Parameters<Access['entry']>[1];
 type Row = { name: string; modified: number; size: number; kind: string };
 const limit = 12 * 1024 ** 2;
-const allowed = /^[\p{L}\p{N}_-][\p{L}\p{N} ._-]{0,180}\.(png|jpe?g|webp)$/iu;
+const allowed = /^[\p{L}\p{N}_()-][\p{L}\p{N} ._()-]{0,180}\.(png|jpe?g|webp)$/iu;
 const invalid = () => new Error('图片不可用，请刷新后重试');
 async function entry(api: Access, folder: string, name: string, ctx: Context) {
   const result = await api.entry({ folder, name }, ctx);

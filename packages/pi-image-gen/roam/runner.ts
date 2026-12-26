@@ -1,14 +1,18 @@
-import { extractErrorCause, agentToolErrorResult } from '@amaster.ai/pi-shared';
-import { resolveHome, resolveConfigDir } from '@amaster.ai/pi-shared/settings';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolve, relative, isAbsolute, sep, join } from 'node:path';
-import { imageOutput } from '../src/tool-output.js';
-import { markdownImageUrl } from '../src/index.js';
+import { agentToolErrorResult, extractErrorCause } from '@amaster.ai/pi-shared';
+import { resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import { loadImageGenSettings } from '../src/config.js';
+import { errorMessageForUser, ImageGenError } from '../src/errors.js';
 import { generateImage } from '../src/generate.js';
-import { errorMessageForUser } from '../src/errors.js';
+import {
+  buildImageToolParameters,
+  markdownImageUrl,
+  resolveImageToolCapabilities,
+} from '../src/index.js';
+import { imageOutput } from '../src/tool-output.js';
 import type { GenerateImageParams } from '../src/types.js';
-import { readFile, mkdir, lstat } from 'node:fs/promises';
 
 // Follow the managed Pi launcher's version pointer. Never resolve a runtime from the workspace.
 async function imageRegistry(signal: AbortSignal) {
@@ -51,11 +55,7 @@ export async function main(params: GenerateImageParams, stop: AbortSignal) {
   try {
     const cwd = process.cwd();
     const settings = loadImageGenSettings(cwd, false);
-    if (
-      !params.prompt.trim() ||
-      (params.filename && !/^[\p{L}\p{N}_-][\p{L}\p{N} ._-]{0,99}$/u.test(params.filename))
-    )
-      throw Error('Invalid prompt or filename');
+    if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
     const configured = params.outputDir ?? settings.outputDir;
     const outputDir = configured?.trim() ? configured : '.pi/images';
     // Explicit tool paths stay in the workspace. Only trusted settings may select an external folder.
@@ -75,6 +75,20 @@ export async function main(params: GenerateImageParams, stop: AbortSignal) {
     }
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
     if (settings.defaultModel?.includes('/')) models = await imageRegistry(signal);
+    const caps = resolveImageToolCapabilities(settings, models?.registry);
+    const fields = buildImageToolParameters(caps).properties;
+    for (const key of Object.keys(params)) {
+      if (!Object.hasOwn(fields, key))
+        throw new ImageGenError(
+          `The active image model does not support ${key}. No request was sent.`,
+          'unsupported image option',
+        );
+    }
+    if (params.quality !== undefined && !caps.quality?.includes(params.quality))
+      throw new ImageGenError(
+        'Unsupported quality for the active image model. No request was sent.',
+        'unsupported quality',
+      );
     const result = imageOutput(
       await generateImage(
         { ...params, outputDir: target },

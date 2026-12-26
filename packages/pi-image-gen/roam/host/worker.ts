@@ -1,13 +1,13 @@
-import { image_generate } from './media-tools.ts';
-import { agentTool, defineFacet, obj, str, arr, opt, int, bool } from '@earendil-works/pi-roam/v1';
+import { agentTool, arr, bool, defineFacet, int, obj, opt, str } from '@earendil-works/pi-roam/v1';
 import {
   answered,
   defineTool,
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
-import { Tools, names } from './plugin.ts';
 import { machineRunner } from './machine.ts';
+import { image_generate } from './media-tools.ts';
+import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
   switchedTools(self, Tools, [

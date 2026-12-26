@@ -48,6 +48,26 @@ try {
     .locator('#choices button')
     .nth(before + 1)
     .waitFor();
+  // Simulate a second pane writing a newer brief and node position.
+  const stateKey =
+    'pi-image:' +
+    (await f
+      .locator('body')
+      .evaluate(() => decodeURIComponent(location.hash.slice(1).split('&')[0])));
+  await page.evaluate(
+    ({ stateKey, parent }) => {
+      const state = JSON.parse(localStorage.getItem(stateKey));
+      localStorage.setItem(
+        stateKey,
+        JSON.stringify({ ...state, copy: 'Another pane', positions: { [parent]: [390, 15] } }),
+      );
+    },
+    { stateKey, parent: parent.split('/').pop() },
+  );
+  await f.locator('#choices button.active').click();
+  const latest = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), stateKey);
+  assert.equal(latest.copy, 'Another pane');
+  assert.deepEqual(latest.positions[parent.split('/').pop()], [390, 15]);
   await f.locator('#expand').click();
   await f.locator('.shot-flow').first().waitFor({ state: 'attached' });
   const flow = f.locator('.shot-flow path').first();

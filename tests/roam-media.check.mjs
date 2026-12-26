@@ -45,6 +45,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   ]);
   let hold, submitted;
   let submissions = 0;
+  let failDownload = true;
   let firstFrame, cancelChild;
   let cancelled = false;
   const server = createServer(async (req, res) => {
@@ -78,6 +79,10 @@ test('Roam session programs preserve the image as the first video frame', async 
     if (req.url === '/api/v3/contents/generations/tasks/test-job')
       return json({ status: 'succeeded', content: { video_url: base + '/clip.mp4' } });
     if (req.url === '/clip.mp4') {
+      if (failDownload) {
+        res.writeHead(403).end();
+        return;
+      }
       res.setHeader('content-type', 'video/mp4');
       return res.end(movie);
     }
@@ -120,31 +125,49 @@ test('Roam session programs preserve the image as the first video frame', async 
     (await run(image, { prompt: 'test', outputDir: '../outside' })).error,
     /image_generate_failed/,
   );
-  const result = await run(image, { prompt: 'sea', filename: 'hero' });
+  const invalidQuality = await run(image, { prompt: 'sea', quality: 'bogus' });
+  assert.match(invalidQuality.error, /Unsupported quality/);
+  const result = await run(image, { prompt: 'sea', filename: 'hero (final)' });
   assert.equal(result.error, undefined);
-  assert.equal(result.data.images[0].path, join(await realpath(cwd), 'art', 'hero.jpg'));
+  assert.equal(result.data.images[0].path, join(await realpath(cwd), 'art', 'hero_(final).jpg'));
   assert.equal(result.data.totalImages, 1);
   assert.deepEqual(await readFile(result.data.images[0].path), photo);
-  const clip = await run(video, {
+  const failed = await run(video, {
     action: 'video_generate',
-    args: { firstFrame: 'art/hero.jpg', prompt: { visuals: 'sea', action: 'waves roll' } },
+    args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves roll' } },
   });
-  assert.equal(clip.error, undefined);
+  assert.equal(failed.data?.state, 'polling_stopped');
+  assert.equal(failed.data.taskId, 'test-job');
+  assert.ok(failed.data.error.code);
+  assert.ok(failed.data.jobId);
+  failDownload = false;
+  const clip = await run(video, { action: 'video_generate', args: { jobId: failed.data.jobId } });
+  assert.equal(clip.data.state, 'done');
+  assert.equal(submissions, 1);
   assert.equal(firstFrame?.split(',')[1] === photo.toString('base64'), true);
   const jobs = join(cwd, '.video-gen', 'single');
   const [id] = await readdir(jobs);
   assert.equal(clip.data.jobId, id);
   const blocked = await run(video, {
     action: 'video_generate',
-    args: { firstFrame: 'art/hero.jpg', prompt: { visuals: 'sea', action: 'waves' } },
+    args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves' } },
   });
-  assert.match(blocked.error, /limit/i);
+  assert.match(blocked.data.message, /limit/i);
   assert.equal(submissions, 1);
   assert.deepEqual(await readFile(join(jobs, id, 'assets', 'first_frame.jpg')), photo);
   assert.deepEqual(await readFile(join(jobs, id, 'video.mp4')), movie);
 
   const settings = JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8'));
   delete settings['pi-video-gen'].rateLimit;
+  settings['pi-image-gen'] = {
+    defaultModel: 'seedream',
+    providers: { ark: { apiKey: 'test', baseUrl: base + '/v1' } },
+  };
+  await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
+  for (const option of [{ n: 4 }, { quality: 'high' }]) {
+    const rejected = await run(image, { prompt: 'sea', ...option });
+    assert.match(rejected.error, /does not support .*No request was sent/);
+  }
   settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
   await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
   const dir = join(cwd, '.video-gen', 'parallel');
@@ -154,7 +177,11 @@ test('Roam session programs preserve the image as the first video frame', async 
     spec,
     JSON.stringify({
       shots: [
-        { id: 'a', firstFramePath: 'art/hero.jpg', prompt: { visuals: 'sea', action: 'waves' } },
+        {
+          id: 'a',
+          firstFramePath: 'art/hero_(final).jpg',
+          prompt: { visuals: 'sea', action: 'waves' },
+        },
       ],
     }),
   );
@@ -165,13 +192,13 @@ test('Roam session programs preserve the image as the first video frame', async 
   try {
     await Promise.race([submitted.promise, first.then((r) => assert.fail(JSON.stringify(r)))]);
     const second = await run(video, render);
-    assert.match(second.error, /lock|running/);
+    assert.match(second.data.message, /lock|running/);
     assert.equal(submissions, 2);
   } finally {
     hold.resolve();
     await first;
   }
-  assert.equal((await first).error, undefined);
+  assert.equal((await first).data.state, 'done');
   const release = join(agent, 'install', 'releases', 'test');
   await mkdir(release, { recursive: true });
   await writeFile(join(agent, 'install', 'current-version'), 'test');
@@ -212,10 +239,10 @@ test('Roam session programs preserve the image as the first video frame', async 
     video,
     {
       action: 'video_generate',
-      args: { firstFrame: 'art/hero.jpg', prompt: { visuals: 'sea', action: 'waves' } },
+      args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves' } },
     },
     true,
   );
-  assert.match(stopped.error, /test-cancel was cancelled/);
+  assert.match(stopped.data.message, /test-cancel was cancelled/);
   assert.equal(cancelled, true);
 });

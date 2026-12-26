@@ -3,8 +3,8 @@ import {
   type FacetHost,
   method,
   str,
-  withAbortSignal,
   uuidv7,
+  withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
 import { chord, type ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import {
