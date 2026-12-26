@@ -52,7 +52,6 @@ export interface FetchConfig {
 }
 
 export interface ImageSearchConfig {
-  cookies?: Record<string, string>;
   provider?: BuiltInProviderId;
 }
 

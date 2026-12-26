@@ -490,7 +490,7 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
     if (hasImageSearch) {
       const reverse = imageSearchResolved.id === 'deepseek';
       const usage = reverse
-        ? '/image-search <query> or /image-search --image <path-or-url> [query]'
+        ? '/image-search <query> or /image-search --image <path> [query]'
         : '/image-search <query>';
       const runImageSearch = async (params: ImageSearchInput, signal?: AbortSignal) => {
         if (!reverse && params.image !== undefined) {
@@ -527,7 +527,7 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
         promptSnippet: reverse ? 'Find images by text or reference image.' : 'Find images by text.',
         promptGuidelines: [
           reverse
-            ? 'Use image_search with query or an image the user intends to share with DeepSeek. Prefer image.path for workspace files or image.url for downloads. Never include cookies in tool arguments.'
+            ? 'Use image_search with query for text search or image.path for reverse search. Download remote images to the workspace first. Only share images the user intends to send to DeepSeek.'
             : 'Use image_search to find existing images by description.',
         ],
         description: reverse

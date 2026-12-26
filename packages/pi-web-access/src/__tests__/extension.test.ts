@@ -1,21 +1,10 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { safeFetch } from '@amaster.ai/pi-shared';
-import { loadPiSettingsAsync } from '@amaster.ai/pi-shared/settings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import piWebToolExtension from '../index.js';
 import { getProvider } from '../providers/index.js';
 import type { XaiProvider } from '../providers/xai.js';
-
-vi.mock('@amaster.ai/pi-shared', async (original) => ({
-  ...(await original<typeof import('@amaster.ai/pi-shared')>()),
-  safeFetch: vi.fn(),
-}));
-vi.mock('@amaster.ai/pi-shared/settings', async (original) => ({
-  ...(await original<typeof import('@amaster.ai/pi-shared/settings')>()),
-  loadPiSettingsAsync: vi.fn(),
-}));
 
 vi.mock('../config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../config.js')>();
@@ -774,17 +763,25 @@ describe('piWebToolExtension - tool registration', () => {
       await writeFile(join(cwd, 'photo.png'), png);
       await symlink('photo.png', join(cwd, 'link.png'));
       await writeFile(join(cwd, 'fake.png'), 'private');
-      const { tool, fetch } = await imageSearchFixture(undefined, cwd);
-      fetch.mockResolvedValueOnce(Response.json({ type: 'image_to_image', results: [] }));
+      const { tool, command, fetch } = await imageSearchFixture(undefined, cwd);
+      expect(tool.parameters.properties.image.required).toEqual(['path']);
+      fetch.mockImplementation(() => Response.json({ type: 'image_to_image', results: [] }));
       await tool.execute('id', { image: { path: 'photo.png', region: { x_max: 0.5 } } });
       expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
         type: 'image_to_image',
         image: { base64: png.toString('base64'), region: { x_max: 0.5 } },
       });
+      await writeFile(join(cwd, 'red panda.png'), png);
+      await command.handler('--image "red panda.png" bamboo', { ui: { notify: vi.fn() } });
+      expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
+        type: 'image_to_image',
+        image: { base64: png.toString('base64') },
+        query: 'bamboo',
+      });
       for (const path of ['link.png', '../photo.png', 'fake.png']) {
         expect((await tool.execute('id', { image: { path } })).isError).toBe(true);
       }
-      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -838,63 +835,13 @@ describe('piWebToolExtension - tool registration', () => {
     expect(result.content[0].text).toContain(url);
   });
 
-  it('accepts DeepSeek reference images with optional region and refinement', async () => {
-    const { tool, command, fetch } = await imageSearchFixture();
-    fetch.mockImplementation(() => Response.json({ type: 'image_to_image', results: [] }));
-    expect(tool.parameters.properties.image).toBeDefined();
-    const image = { base64: 'YWJjZA==', region: { x_min: 0.2, x_max: 0.8 } };
-    const result = await tool.execute('id', { image });
-    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({ type: 'image_to_image', image });
-    expect(JSON.stringify(result)).not.toContain(image.base64);
-    vi.mocked(loadPiSettingsAsync).mockResolvedValue({
-      imageSearch: { cookies: { 'https://example.org': 'session=private' } },
-    });
-    vi.mocked(safeFetch).mockResolvedValueOnce(new Response(png));
-    const notify = vi.fn();
-    await command.handler('--image https://example.org/a.png red panda', { ui: { notify } });
-    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
-      type: 'image_to_image',
-      image: { base64: png.toString('base64') },
-      query: 'red panda',
-    });
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining('No images'), 'info');
-    expect(loadPiSettingsAsync).toHaveBeenCalledWith(
-      'pi-web-access',
-      expect.objectContaining({ projectTrusted: false }),
-    );
-    expect(safeFetch).toHaveBeenCalledWith(
-      expect.any(URL),
-      expect.objectContaining({
-        headers: { Cookie: 'session=private' },
-        signal: expect.any(AbortSignal),
-      }),
-      { maxRedirects: 0 },
-    );
-    expect(JSON.stringify(fetch.mock.calls)).not.toContain('session=private');
-  });
-
-  it('withholds cookies on another origin and never uploads a login page', async () => {
-    const { tool, fetch } = await imageSearchFixture();
-    vi.mocked(loadPiSettingsAsync).mockResolvedValueOnce({
-      imageSearch: { cookies: { 'https://example.org': 'session=private' } },
-    });
-    vi.mocked(safeFetch).mockResolvedValueOnce(new Response('<html>Log in</html>'));
-    const result = await tool.execute('id', {
-      image: { url: 'https://example.org:8443/photo.jpg' },
-    });
-    expect(result.isError).toBe(true);
-    expect(vi.mocked(safeFetch).mock.calls[0]![1]?.headers).toBeUndefined();
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it.each([
     {},
     { query: ' ' },
-    { image: { url: 'file:///tmp/x' } },
-    { image: { url: 'https://user:password@example.org/a' } },
-    { image: { url: 'https://example.org/a', base64: 'YWJj' } },
-    { image: { base64: 'data:image/png;base64,YWJj' } },
-    { image: { url: 'https://example.org/a', region: { y_max: 0.5, y_min: 0.5 } } },
+    { image: { url: 'https://example.org/a.png' } },
+    { image: { base64: 'YWJjZA==' } },
+    { image: { path: 'https://example.org/a.png' } },
+    { image: { path: 'photo.png', region: { y_max: 0.5, y_min: 0.5 } } },
   ])('rejects invalid DeepSeek image searches before dispatch (%#)', async (params) => {
     const { tool, fetch } = await imageSearchFixture();
     expect(await tool.execute('id', params)).toMatchObject({
@@ -909,12 +856,12 @@ describe('piWebToolExtension - tool registration', () => {
       providers: { unsplash: { apiKey: 'fixture' }, deepseek: { apiKey: 'fixture' } },
     });
     expect(tool.parameters.properties.image).toBeUndefined();
-    expect(await tool.execute('id', { image: { url: 'https://example.org/a' } })).toMatchObject({
+    expect(await tool.execute('id', { image: { path: 'photo.png' } })).toMatchObject({
       isError: true,
       structuredContent: { errorCategory: 'invalid_request' },
     });
     const notify = vi.fn();
-    await command.handler('--image https://example.org/a', {
+    await command.handler('--image photo.png', {
       ui: { notify },
     });
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('deepseek'), 'error');

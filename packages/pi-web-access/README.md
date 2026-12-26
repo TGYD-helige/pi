@@ -47,9 +47,9 @@ Search the web for images. Only registered when an image search provider (`dashs
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `query` | string | unless `image` is supplied | Image description or optional text to refine a reverse search |
-| `image` | object | no | DeepSeek only. Supply exactly one of `path`, `url`, or `base64` and optionally a `region` |
+| `image` | object | no | DeepSeek only. Supply a local `path` and optionally a `region` |
 
-Set `"pi-web-access": { "imageSearch": { "provider": "deepseek" } }` and configure `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey`. Automatic selection checks DashScope, Unsplash, then DeepSeek. Use `/image-search red panda` for text, `/image-search --image "photos/red panda.jpg" bamboo` for a workspace file, or `/image-search --image https://example.org/photo.jpg` for a URL.
+Set `"pi-web-access": { "imageSearch": { "provider": "deepseek" } }` and configure `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey`. Automatic selection checks DashScope, Unsplash, then DeepSeek. Use `/image-search red panda` for text or `/image-search --image "photos/red panda.jpg" bamboo` for a workspace file.
 
 The [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/api/search/) receives the query and any supplied image. Text alone uses `text_to_image`. Adding `image` selects `image_to_image`. For example, this tool call searches the left half of a photo.
 
@@ -60,20 +60,7 @@ The [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/api/search/) recei
 }
 ```
 
-Pi reads regular files inside the session working directory or downloads public HTTP(S) URLs locally. It sends DeepSeek the image as Base64, omitting the source path, URL and download cookies. Only use images you intend to share. Raw standard Base64 without a data URL prefix is also accepted.
-
-For sites that require login, set `imageSearch.cookies` in global or agent settings. For example, set `PHOTO_COOKIE` to the Cookie header value and use the following configuration. Pi does not read browser cookies. Authenticated downloads reject redirects. Use the final image URL or save the file in the workspace.
-
-```json
-{
-  "pi-web-access": {
-    "imageSearch": {
-      "provider": "deepseek",
-      "cookies": { "https://photos.example.org": "${PHOTO_COOKIE}" }
-    }
-  }
-}
-```
+For a remote image, have the agent download it to the session workspace first using an authorized method for the site. Pass a relative or absolute path to a regular file inside that workspace. The plugin reads the file and sends DeepSeek its Base64 contents. Only use images you intend to share.
 
 The [image limits](https://api-docs.deepseek.com/zh-cn/guides/search/) are 32 MiB and 10–8,192 pixels per side for JPEG, PNG, GIF (first frame), or WebP. Region coordinates `x_min`, `y_min`, `x_max`, and `y_max` range from 0 to 1 and default to the full image. A supplied query must contain 1–10,000 Unicode characters and include non-whitespace text.
 
@@ -225,7 +212,6 @@ If neither `fetch.provider` nor `fetch.summary` is configured, `web_fetch` is no
 | Field | Description |
 |-------|-------------|
 | `provider` | Which provider to use for image search (`dashscope`, `unsplash`, or `deepseek`). Not set = auto-select first provider with key. No key at all = tool not registered. |
-| `cookies` | Optional map from exact HTTPS origin to Cookie header value for DeepSeek image downloads. Project settings are ignored for cookies. |
 
 ### `providers`
 
