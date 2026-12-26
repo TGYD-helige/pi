@@ -196,6 +196,7 @@ export const fullMatrix = [
     prompt: 'Use browser_list_pages to get the current pageId, then call browser_take_screenshot exactly once with that pageId. On success reply SCREENSHOT_CAPTURED.',
     assert_pattern: 'SCREENSHOT_CAPTURED',
     assert_tool: 'browser_take_screenshot',
+    assert_tool_pattern: 'Took a screenshot',
     assert_tool_count: 1,
   },
   {

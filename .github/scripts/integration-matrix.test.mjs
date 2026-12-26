@@ -147,6 +147,8 @@ test('runs browser-use E2E on the full surface with a deferred-group activation 
     ({ extension, scenario }) => extension === 'pi-browser-use' && scenario === 'screenshot',
   );
   assert.equal(screenshot.tools, undefined);
+  assert.match('Took a screenshot of the current page’s viewport.', new RegExp(screenshot.assert_tool_pattern ?? screenshot.assert_pattern));
+  assert.equal(screenshot.assert_pattern, 'SCREENSHOT_CAPTURED');
 });
 
 test('runs video composition E2E on Linux, macOS, and Windows', async () => {
