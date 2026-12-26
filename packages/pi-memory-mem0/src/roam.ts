@@ -8,6 +8,14 @@ export const profile = {
   approval: 'mem0',
   warnings: [
     [
+      'Mem0 memory write failed',
+      'Memory write failed. Capture paused with pending turns retained.',
+    ],
+    [
+      'Mem0 returned no extraction result',
+      'Memory write outcome is unknown. Capture paused with pending turns retained. Check stored memories before retrying.',
+    ],
+    [
       'Mem0 automatic capture skipped',
       'Automatic capture skipped. Check the pending outbox and turn size.',
     ],

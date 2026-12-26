@@ -101,6 +101,7 @@ const mem0 = createServer((req, res) => {
     req.on('end', () => {
       captures.push(JSON.parse(body).messages);
       res.setHeader('content-type', 'application/json');
+      if (captures.at(-1)[1]?.content === 'second capture') return res.end('{"status":"FAILED"}');
       if (captures.at(-1)[1]?.content === 'pending archive') return res.end('{}');
       res.end(JSON.stringify({ results: [{ id: 'captured', memory: 'Fixture memory via Mem0' }] }));
     });
@@ -897,18 +898,41 @@ esac
       assert(!warnings.join('').includes('private-fixture'));
       // Leave an unconfirmed write in the self-hosted outbox. The restart replaces
       // its snapshot, so the archived messages must be readable without it.
-      const sent = captures.length;
-      harness.respond([fauxAssistantMessage([fauxText('pending archive')])]);
-      assert.equal((await harness.ask('archive fixture', ctx)).status, 'done');
-      await expectCapture(sent, 'pending archive', 'archive fixture');
+      async function checkPausedCapture(text, reason) {
+        const sent = captures.length;
+        const warnings = [];
+        try {
+          console.error = (...args) => warnings.push(args.join(' '));
+          harness.respond([fauxAssistantMessage([fauxText(text)])]);
+          assert.equal((await harness.ask('archive fixture', ctx)).status, 'done');
+          await expectCapture(sent, text, 'archive fixture');
+          const deadline = AbortSignal.timeout(5000);
+          while (!warnings.some((line) => line.includes('[pi-memory-mem0]') && line.includes(reason))) {
+            if (deadline.aborted) assert.fail('Missing capture warning: ' + reason);
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        } finally {
+          console.error = log;
+        }
+        harness.respond([fauxAssistantMessage([fauxText(text + ' queued')])]);
+        assert.equal((await harness.ask('next turn', ctx)).status, 'done');
+        assert.equal(captures.length, sent + 1);
+        const db = new DatabaseSync(snapshots, { readOnly: true });
+        try {
+          const rows = db.prepare("SELECT body FROM snapshots WHERE kind='mem0-pending-capture'").all();
+          const pending = rows.map((row) => JSON.parse(row.body).data.pending)
+            .find((turns) => turns[0]?.messages[1]?.content === text);
+          assert.deepEqual(pending?.map((turn) => turn.messages[1].content), [text, text + ' queued']);
+        } finally {
+          db.close();
+        }
+      }
+      await checkPausedCapture('pending archive', 'outcome is unknown');
       const config = settings['pi-memory-mem0'];
       config.userId = 'second-scope';
       save();
       await harness.restart(ctx);
-      const second = captures.length;
-      harness.respond([fauxAssistantMessage([fauxText('second capture')])]);
-      assert.equal((await harness.ask('scope B', ctx)).status, 'done');
-      await expectCapture(second, 'second capture', 'scope B');
+      await checkPausedCapture('second capture', 'write failed');
       config.userId = 'fixture';
       save();
       const beforeRestart = recalls;

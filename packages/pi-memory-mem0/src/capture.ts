@@ -201,6 +201,7 @@ export class CaptureQueue {
         }
         if (isError || writeStatus === 'unknown') {
           this.paused = true;
+          this.notify?.(`${message} Capture paused. Pending turns remain in the session outbox.`);
           return;
         }
         const remaining = this.pending.slice(1);
