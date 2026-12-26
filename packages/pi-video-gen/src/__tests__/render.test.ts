@@ -1633,7 +1633,7 @@ describe('runRender', () => {
       },
       async inspect(_provider, handle) {
         return handle.taskId === 'task-1'
-          ? { phase: 'failed', message: 'rejected' }
+          ? { phase: 'failed', message: 'cancelled remotely' }
           : { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' };
       },
       async downloadTo(_provider, _handle, _url, destPath) {
@@ -1743,6 +1743,60 @@ describe('runRender', () => {
     expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({ state: 'done' });
   });
 
+  it.each([
+    true,
+    false,
+  ])('resumes surviving shots without replacing cancelled work (acknowledged: %s)', async (ack) => {
+    const frame = makeFrame(cwd, 'stop.png');
+    const jobDir = makeJob(cwd, {
+      shots: ['s1', 's2', 's3'].map((id) => ({
+        id,
+        prompt: { visuals: 'v', action: 'stop' },
+        firstFramePath: frame,
+      })),
+    });
+    const adapter = mockAdapter(calls);
+    let stopping = true;
+    let cancelledId = '';
+    adapter.inspect = async (_, handle) => {
+      if (stopping) throw new CancelledError();
+      if (handle.taskId === cancelledId) await new Promise((resolve) => setImmediate(resolve));
+      return handle.taskId === cancelledId
+        ? { phase: 'cancelled' }
+        : { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' };
+    };
+    adapter.cancel = async (_, handle) => {
+      if (cancelledId) return { cancelled: false };
+      cancelledId = handle.taskId;
+      return { cancelled: ack };
+    };
+    const opts = {
+      renderSpecPath: join(jobDir, 'render-input.json'),
+      ...baseOpts(cwd, adapter, concatCalls),
+    };
+    await expect(runRender(opts)).rejects.toThrow(/Stopped locally/);
+    if (ack) {
+      const raw = JSON.parse(readFileSync(join(jobDir, 'manifest.json'), 'utf8'));
+      expect(raw.shots.s1).toMatchObject({ state: 'ambiguous', cancelled: true });
+      expect(raw.shots.s2.handle.taskId).toBeTruthy();
+    }
+    stopping = false;
+    // A previously confirmed cancellation stays blocked even if cancel support is removed.
+    if (ack) delete adapter.cancel;
+    for (let i = 0; i < 2; i++) {
+      await expect(runRender({ ...opts, settings: { concurrency: { clips: 3 } } })).rejects.toThrow(
+        /recover job-x s1 reset/,
+      );
+      expect(calls.submit).toBe(2);
+      expect(calls.download).toBe(1);
+      expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({
+        state: 'ambiguous',
+        cancelled: true,
+      });
+      expect(concatCalls.inputs).toHaveLength(0);
+    }
+  });
+
   it('calls provider cancellation with a fresh signal before parking remaining work', async () => {
     const frame = makeFrame(cwd, 'cancel.png');
     const jobDir = makeJob(cwd, {
@@ -1777,7 +1831,8 @@ describe('runRender', () => {
     ).rejects.toThrow(/cancelled 1 remote task/);
     expect(cancelSignal?.aborted).toBe(false);
     expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({
-      state: 'failed',
+      state: 'ambiguous',
+      cancelled: true,
       error: 'cancelled remotely',
     });
     expect(loadRenderJob(jobDir)!.shots.s1!.handle).toBeUndefined();

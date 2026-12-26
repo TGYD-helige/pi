@@ -220,6 +220,37 @@ describe('manifest persistence', () => {
       JSON.stringify({ ...base, shots: { s1: { state: 'ambiguous' } } }),
     );
     expect(loadRenderJob(jobDir)?.shots.s1?.state).toBe('ambiguous');
+    // Resetting a cancelled shot must never discard a live handle.
+    writeFileSync(
+      join(jobDir, 'manifest.json'),
+      JSON.stringify({
+        ...base,
+        shots: {
+          s1: {
+            state: 'cancelled',
+            handle: { taskId: 't', submittedAt: 'x', requestFingerprint: 'fp' },
+            requestFingerprint: 'fp',
+          },
+        },
+      }),
+    );
+    expect(() => loadRenderJob(jobDir)).toThrow(/broken entry/);
+    // A stopped legacy job cannot prove whether an untyped failure was a remote cancellation.
+    writeFileSync(
+      join(jobDir, 'manifest.json'),
+      JSON.stringify({
+        ...base,
+        state: 'polling_stopped',
+        shots: {
+          s1: { state: 'failed', error: 'arbitrary provider text', attempt: 1 },
+        },
+      }),
+    );
+    expect(loadRenderJob(jobDir)?.shots.s1).toEqual({
+      state: 'ambiguous',
+      error: 'arbitrary provider text',
+      attempt: 1,
+    });
     // submitted WITH handle is valid
     writeFileSync(
       join(jobDir, 'manifest.json'),

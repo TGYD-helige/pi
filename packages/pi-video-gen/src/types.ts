@@ -18,7 +18,8 @@ export type VideoApiStyle =
   | 'openrouter'
   | 'newapi'
   | 'minimax'
-  | 'sand';
+  | 'sand'
+  | 'loopling';
 
 export type ReferenceAssetModality = 'image' | 'video' | 'audio';
 
@@ -212,8 +213,15 @@ export type RemoteTaskHandle = {
 };
 
 export type RemoteTaskStatus =
-  | { phase: 'pending' | 'running' }
+  | {
+      phase: 'pending' | 'running';
+      /** Provider-advised wait before the next poll. */
+      pollAfterMs?: number | undefined;
+      /** Epoch ms the task may still end by: keep polling until then, past the shared budget. */
+      pollUntil?: number | undefined;
+    }
   | { phase: 'succeeded'; videoUrl: string }
+  | { phase: 'cancelled' }
   | { phase: 'failed'; message: string };
 
 export type VideoFileMeta = {

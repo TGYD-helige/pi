@@ -370,7 +370,7 @@ describe('dashscopeAdapter.inspect', () => {
       ['RUNNING', { phase: 'running' }],
       ['SUCCEEDED', { phase: 'succeeded', videoUrl: 'https://oss.example/v.mp4' }],
       ['FAILED', { phase: 'failed', message: 'boom' }],
-      ['CANCELED', { phase: 'failed', message: 'task was cancelled on the provider' }],
+      ['CANCELED', { phase: 'cancelled' }],
       ['UNKNOWN', { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' }],
     ];
     for (const [status, expected] of cases) {

@@ -16,6 +16,7 @@ import { resolveOutputDir } from './config.js';
 import {
   AmbiguousSubmitError,
   errorMessageForUser,
+  RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RemoteTaskNotFoundError,
   safeBasename,
@@ -1099,10 +1100,13 @@ export async function runRender(opts: {
 
     // 4. per-shot render loop (resume-aware)
     const concat = opts.concatImpl ?? concatVideos;
+    let cancelledShot = spec.shots.find((shot) => manifest!.shots[shot.id]?.cancelled);
     const renderShot = async (shot: RenderShotInput): Promise<void> => {
       const shotState = manifest!.shots[shot.id]!;
       const videoPath = join(realShotsDir, shot.id, 'video.mp4');
       if (shot.videoPath) return;
+      // While replacement is blocked, finish existing handles without buying any new shots.
+      if (shotState.cancelled || (cancelledShot && !shotState.handle)) return;
       if (shotState.state === 'done' && existsSync(videoPath)) return;
 
       const firstSnap = shot.firstFramePath
@@ -1153,6 +1157,7 @@ export async function runRender(opts: {
         const submittedFingerprint = requestFingerprint(resolved!.remoteId, params);
         activeFingerprint = submittedFingerprint;
         await opts.rateLimiter.acquire(opts.signal);
+        if (cancelledShot) return;
         opts.onUpdate?.(`Shot ${shot.id}: submitting…`);
         // Crash-safe paid boundary: until a handle is durably persisted, the
         // only honest state is "a remote task may exist".
@@ -1191,7 +1196,7 @@ export async function runRender(opts: {
 
       opts.onUpdate?.(`Shot ${shot.id}: polling task ${handle.taskId}…`);
       const succeeded = await pollTask({
-        check: () => adapter!.inspect(resolved!.provider, handle!, fetch, opts.signal),
+        check: (pollSignal) => adapter!.inspect(resolved!.provider, handle!, fetch, pollSignal),
         signal: opts.signal,
       }).catch((error: unknown) => {
         if (error instanceof RemoteTaskNotFoundError) {
@@ -1209,16 +1214,20 @@ export async function runRender(opts: {
           );
         }
         if (error instanceof RemoteTaskFailedError) {
-          manifest!.shots[shot.id] = {
-            state: 'failed',
-            attempt: currentAttempt,
-            error:
-              error instanceof RemoteTaskFailedError ? error.providerMessage : toLogSummary(error),
-          };
+          const failure = { attempt: currentAttempt, error: error.providerMessage };
+          manifest!.shots[shot.id] =
+            error instanceof RemoteTaskCancelledError
+              ? { ...failure, state: 'ambiguous', cancelled: true }
+              : { ...failure, state: 'failed', requestFingerprint: activeFingerprint };
           saveRenderJob(jobDir, manifest!);
+          if (error instanceof RemoteTaskCancelledError) {
+            cancelledShot ??= shot;
+            return;
+          }
         }
         throw error;
       });
+      if (!succeeded) return;
       opts.onUpdate?.(`Shot ${shot.id}: downloading…`);
       await adapter!.downloadTo(
         resolved!.provider,
@@ -1247,12 +1256,31 @@ export async function runRender(opts: {
     };
 
     try {
-      await runPool(spec.shots, opts.settings.concurrency?.clips ?? 2, renderShot);
+      // A lost cancellation acknowledgement can surface only when we inspect the old task.
+      // Collect existing handles before allowing new charges on a resumed cancellable job.
+      const concurrency = opts.settings.concurrency?.clips ?? 2;
+      const resume: RenderShotInput[] = [];
+      const remaining: RenderShotInput[] = [];
+      for (const shot of spec.shots) {
+        if ((cancelledShot || adapter?.cancel) && manifest.shots[shot.id]?.handle)
+          resume.push(shot);
+        else remaining.push(shot);
+      }
+      await runPool(resume, concurrency, renderShot);
+      if (!cancelledShot) await runPool(remaining, concurrency, renderShot);
+      if (cancelledShot) {
+        const shotId = cancelledShot.id;
+        throw new VideoGenError(
+          `Shot "${shotId}" was cancelled. Only if you approve a new paid generation, run /video-gen recover ${jobId} ${shotId} reset and rerun the same spec.`,
+          'render: cancelled shot requires reset',
+        );
+      }
     } catch (error) {
       if (error instanceof CancelledError || opts.signal?.aborted) {
         let cancelledRemotely = 0;
         for (const [shotId, shotState] of Object.entries(manifest.shots)) {
-          if (!shotState.handle || shotState.state === 'done') continue;
+          if (!shotState.handle || shotState.state === 'done' || shotState.state === 'ambiguous')
+            continue;
           let cancelled = false;
           if (adapter?.cancel && resolved) {
             try {
@@ -1271,7 +1299,8 @@ export async function runRender(opts: {
           if (cancelled) {
             cancelledRemotely++;
             manifest.shots[shotId] = {
-              state: 'failed',
+              state: 'ambiguous',
+              cancelled: true,
               attempt: shotState.attempt,
               error: 'cancelled remotely',
             };
@@ -1282,7 +1311,7 @@ export async function runRender(opts: {
         saveRenderJob(jobDir, { ...manifest, state: 'polling_stopped' });
         throw new VideoGenError(
           cancelledRemotely > 0
-            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them.`
+            ? `Stopped locally and cancelled ${cancelledRemotely} remote task(s). Any remaining tasks may still be running and billable; rerun the same render-input.json to resume them. Use /video-gen recover ${jobId} to review cancelled shots before authorizing paid replacements.`
             : `Stopped locally. Remote tasks may still be running and billable. Rerun the same render-input.json to resume after they finish.`,
           'render: polling_stopped',
         );

@@ -43,8 +43,10 @@ export function newJobId(prefix: string): string {
 }
 
 export type RenderShotState = {
-  /** 'ambiguous' = submit outcome unknown (possible paid task); resume refuses until resolved. */
+  /** Older readers already block ambiguous shots until explicit recovery. */
   state: 'pending' | 'submitted' | 'done' | 'failed' | 'polling_stopped' | 'ambiguous';
+  /** Only a confirmed cancellation permits reset but not adoption. */
+  cancelled?: true;
   /** Monotonic submit attempt, used to keep provider idempotency keys unique on retries. */
   attempt?: number | undefined;
   handle?: RemoteTaskHandle | undefined;
@@ -345,10 +347,27 @@ function validateRenderManifest(raw: unknown, path: string): RenderJobManifest {
   ]);
   const HANDLE_REQUIRED = new Set(['submitted', 'done', 'polling_stopped']);
   for (const [shotId, shot] of Object.entries(m.shots as Record<string, RenderShotState>)) {
+    // Normalize the short-lived standalone state before validating the current shape.
+    if ((shot as { state?: unknown } | null)?.state === 'cancelled') {
+      shot.state = 'ambiguous';
+      shot.cancelled = true;
+    }
+    // Pre-marker interrupted jobs discarded both the handle and fingerprint on remote
+    // cancellation. Require a decision when the record cannot distinguish that from failure.
+    if (
+      m.state === 'polling_stopped' &&
+      shot?.state === 'failed' &&
+      !shot.handle &&
+      !shot.requestFingerprint
+    ) {
+      shot.state = 'ambiguous';
+    }
     const badShot =
       !shot ||
       typeof shot !== 'object' ||
       !VALID_STATES.has(shot.state) ||
+      (shot.cancelled !== undefined &&
+        (shot.cancelled !== true || shot.state !== 'ambiguous' || shot.handle !== undefined)) ||
       (shot.attempt !== undefined && (!Number.isSafeInteger(shot.attempt) || shot.attempt < 1)) ||
       (HANDLE_REQUIRED.has(shot.state) &&
         shot.source !== 'local' &&

@@ -47,6 +47,12 @@ export class RemoteTaskFailedError extends VideoGenError {
   }
 }
 
+export class RemoteTaskCancelledError extends RemoteTaskFailedError {
+  constructor() {
+    super('The remote video task was cancelled.', 'poll: task cancelled', 'cancelled remotely');
+  }
+}
+
 /** Marker for a persisted task handle the provider definitively cannot find. */
 export class RemoteTaskNotFoundError extends VideoGenError {}
 
@@ -91,6 +97,7 @@ const PROVIDER_LABELS: Record<VideoApiStyle, string> = {
   openrouter: 'OpenRouter',
   newapi: 'NewAPI',
   minimax: 'MiniMax',
+  loopling: 'loopling',
 };
 
 export function providerLabel(style: VideoApiStyle): string {

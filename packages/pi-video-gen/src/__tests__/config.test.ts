@@ -418,6 +418,59 @@ describe('resolveModel', () => {
     );
   });
 
+  it.each([
+    { id: 'loopling/happywan' },
+    { id: 'relay-video', alias: 'loopling/happywan' },
+  ])('preserves explicit relay routes for Loopling name collisions ($id)', (model) => {
+    const settings = {
+      providers: { loopling: { apiKey: 'direct' } },
+      customProviders: {
+        relay: {
+          api: 'newapi' as const,
+          baseUrl: 'https://relay.example',
+          apiKey: 'relay',
+          models: [model],
+        },
+      },
+    };
+    const resolved = resolveModel(settings, 'LOOPLING/happywan');
+    expect(resolved?.provider).toMatchObject({ style: 'newapi', apiKey: 'relay' });
+    expect(resolved?.remoteId).toBe(model.id);
+    expect(resolved?.entry.capabilities.nativeAudio).toBe(false);
+    expect(resolveModel(settings, 'loopling/kling-4.0')?.provider.style).toBe('loopling');
+  });
+
+  it('resolves loopling with its own key and sends that key to no other endpoint', () => {
+    vi.stubEnv('LOOPLING_API_KEY', 'from-env');
+    const resolved = resolveModel(
+      { providers: { loopling: { apiKey: 'k' } } },
+      'loopling/happywan',
+    );
+    expect(resolved?.provider).toMatchObject({
+      style: 'loopling',
+      apiKey: 'k',
+      baseUrl: 'https://loopling.ai/v1',
+    });
+    expect(resolveModel({}, 'loopling/happywan')?.provider.apiKey).toBeUndefined();
+    vi.unstubAllEnvs();
+
+    const baseUrl = 'https://proxy.example/v1';
+    const models = [{ id: 'loopling/happywan', alias: 'happywan-480p', defaultResolution: '480p' }];
+    expect(() =>
+      resolveModel({ providers: { loopling: { baseUrl } } }, 'loopling/happywan'),
+    ).toThrow(/only sent to https:\/\/loopling\.ai\/v1/);
+    expect(() =>
+      resolveModel(
+        { customProviders: { mine: { api: 'loopling', baseUrl, models } } },
+        'happywan-480p',
+      ),
+    ).toThrow(/customProviders\.mine\.baseUrl/);
+    expect(
+      resolveModel({ customProviders: { mine: { api: 'loopling', models } } }, 'happywan-480p')
+        ?.entry,
+    ).toMatchObject({ defaultResolution: '480p', capabilities: { durations: [2, 45] } });
+  });
+
   it('preserves explicit customProviders routes for newly added endpoint-specific/preview models', () => {
     const settings = {
       providers: {

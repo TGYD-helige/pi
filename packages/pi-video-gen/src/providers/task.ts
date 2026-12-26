@@ -10,6 +10,7 @@ import {
   trustedHostsFromUrls,
 } from '@amaster.ai/pi-shared';
 import {
+  RemoteTaskCancelledError,
   RemoteTaskFailedError,
   RetryableProviderError,
   safeBasename,
@@ -36,10 +37,11 @@ export function sanitizeProviderMessage(raw: string): string {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2000;
+const MAX_PROVIDER_POLL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_POLL_ATTEMPTS = 300;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -66,29 +68,50 @@ export class CancelledError extends VideoGenError {
 /**
  * Poll `check` until the task succeeds, fails, or the budget runs out.
  * Defaults to a 2s interval, 300 attempts, and at most 5 consecutive
- * transport errors.
+ * transport errors. A status may slow the interval (`pollAfterMs`) and replace
+ * the attempt budget with a deadline (`pollUntil`) that can only move earlier.
  */
 export async function pollTask(opts: {
-  check: () => Promise<RemoteTaskStatus>;
+  check: (signal?: AbortSignal) => Promise<RemoteTaskStatus>;
   signal?: AbortSignal | undefined;
   intervalMs?: number | undefined;
   maxAttempts?: number | undefined;
   maxConsecutiveErrors?: number | undefined;
   onTick?: ((attempt: number, phase: string) => void) | undefined;
 }): Promise<Extract<RemoteTaskStatus, { phase: 'succeeded' }>> {
-  const intervalMs = opts.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  let intervalMs = opts.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
   const maxConsecutiveErrors = opts.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_ERRORS;
 
   let consecutiveErrors = 0;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  const hardStop = Date.now() + MAX_PROVIDER_POLL_MS;
+  let pollUntil: number | undefined;
+  const check = async () => {
+    const until = pollUntil ?? hardStop;
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), until - Date.now());
+    try {
+      return await opts.check(
+        opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const wait = async () => {
+    const delay = Math.min(intervalMs, (pollUntil ?? hardStop) - Date.now());
+    if (delay > 0) await sleep(delay, opts.signal);
+  };
+  for (let attempt = 1; Date.now() < (pollUntil ?? hardStop); attempt++) {
+    if (pollUntil === undefined && attempt > maxAttempts) break;
     if (opts.signal?.aborted) throw new CancelledError();
 
     let status: RemoteTaskStatus;
     try {
-      status = await opts.check();
+      status = await check();
       consecutiveErrors = 0;
     } catch (error) {
+      if (!opts.signal?.aborted && Date.now() >= (pollUntil ?? hardStop)) break;
       if (error instanceof VideoGenError && error.logSummary === 'cancelled') throw error;
       if (!(error instanceof RetryableProviderError)) throw error;
       consecutiveErrors++;
@@ -99,12 +122,13 @@ export async function pollTask(opts: {
           error,
         );
       }
-      await sleep(intervalMs, opts.signal);
+      await wait();
       continue;
     }
 
     opts.onTick?.(attempt, status.phase);
     if (status.phase === 'succeeded') return status;
+    if (status.phase === 'cancelled') throw new RemoteTaskCancelledError();
     if (status.phase === 'failed') {
       // Provider text is UNTRUSTED: it stays off the LLM channel entirely
       // (errors.ts contract). The sanitized one-liner goes to stderr/manifest
@@ -115,7 +139,11 @@ export async function pollTask(opts: {
         sanitizeProviderMessage(status.message),
       );
     }
-    await sleep(intervalMs, opts.signal);
+    intervalMs = opts.intervalMs ?? status.pollAfterMs ?? intervalMs;
+    if (status.pollUntil !== undefined && Number.isFinite(status.pollUntil)) {
+      pollUntil = Math.min(pollUntil ?? hardStop, status.pollUntil);
+    }
+    await wait();
   }
 
   throw new VideoGenError(

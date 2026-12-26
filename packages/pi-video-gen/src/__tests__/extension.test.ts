@@ -1693,6 +1693,70 @@ describe('pi-video-gen extension', () => {
     }
   });
 
+  it('collects a paid loopling clip after a failed download without submitting again', async () => {
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({
+        'pi-video-gen': {
+          defaultModel: 'loopling/happywan',
+          providers: { loopling: { apiKey: 'k' } },
+        },
+      }),
+    );
+    await startSession(cwd);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    writeFileSync(join(cwd, 'frame.png'), png);
+    const id = 'vgen_3f0c9a52-7d41-4e8b-9a6e-5b1c2d3e4f50';
+    const submits: Record<string, unknown>[] = [];
+    let downloads = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === 'https://loopling.ai/v1/files') {
+          return Response.json({ id: 'file_0123456789abcdef0123456789abcdef' }, { status: 201 });
+        }
+        if (init?.method === 'POST') {
+          submits.push(JSON.parse(String(init.body)));
+          return Response.json({ id, status: 'queued' }, { status: 202 });
+        }
+        if (url === `https://loopling.ai/v1/video/generations/${id}`) {
+          const video = { url: 'https://93.184.216.34/clip.mp4?signature=one' };
+          return Response.json({ id, status: 'succeeded', video });
+        }
+        expect(new Headers(init?.headers).has('authorization')).toBe(false);
+        if (++downloads === 1) return new Response('', { status: 503 });
+        return new Response(Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]));
+      }),
+    );
+    try {
+      const generate = tools.get('video_generate')!;
+      const stopped = await generate.execute(
+        'c1',
+        { ...VALID_GENERATE_PARAMS, firstFrame: 'frame.png', durationSec: 2 },
+        undefined,
+        undefined,
+        fakeCtx(cwd),
+      );
+      expect(stopped.content[0]?.text).toContain('HTTP 503');
+      expect(stopped.details).toMatchObject({ state: 'polling_stopped', taskId: id });
+
+      const { jobId } = stopped.details!;
+      const resumed = await generate.execute('c2', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(resumed.isError, resumed.content[0]?.text).toBeUndefined();
+      expect(submits).toHaveLength(1);
+      expect(submits[0]).toMatchObject({
+        model: 'happywan',
+        duration: 2,
+        resolution: '720p',
+        aspect_ratio: 'adaptive',
+        first_frame_url: 'file_0123456789abcdef0123456789abcdef',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('parks a single task as ambiguous when inspect returns 404', async () => {
     mkdirSync(join(home, '.pi', 'agent'), { recursive: true });
     writeFileSync(
@@ -1940,7 +2004,11 @@ describe('pi-video-gen extension', () => {
         state: 'polling_stopped',
         specFingerprint: 'fp',
         frameHashes: { 'shots/s1/first_frame.png': h64, 'shots/s2/first_frame.png': h64 },
-        shots: { s1: { state: 'ambiguous' }, s2: { state: 'pending' } },
+        shots: {
+          s1: { state: 'ambiguous' },
+          s2: { state: 'pending' },
+          s3: { state: 'cancelled', error: 'cancelled remotely', attempt: 2 },
+        },
         updatedAt: 'x',
       }),
     );
@@ -1952,6 +2020,8 @@ describe('pi-video-gen extension', () => {
     expect(notifiedText(ctx)).toContain('reset');
     expect(notifiedText(ctx)).toContain('adopt');
 
+    expect(notifiedText(ctx)).toContain('recover job-rec s3 reset');
+    await commands.get('video-gen')!.handler('recover job-rec s3 reset', ctx);
     // reset
     ctx = fakeCtx(cwd);
     await commands.get('video-gen')!.handler('recover job-rec s1 reset', ctx);
@@ -1959,6 +2029,7 @@ describe('pi-video-gen extension', () => {
       (await import('node:fs')).readFileSync(join(jobDir, 'manifest.json'), 'utf-8'),
     );
     expect(afterReset.shots.s1.state).toBe('pending');
+    expect(afterReset.shots.s3).toEqual({ state: 'pending', attempt: 2 });
     expect(notifiedText(ctx)).toContain('reset to pending');
 
     // adopt
