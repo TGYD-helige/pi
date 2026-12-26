@@ -96,6 +96,9 @@ export const baseUrl = undefined;
 export const trustMediaHost = true;
 
 export const adapter: VideoProviderAdapter = {
+  // Operator-hosted relays may wait for an upstream status check.
+  inspectTimeoutMs: 120_000,
+
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) throw missingKeyError('newapi', provider.apiKeyPath);
 

@@ -27,14 +27,19 @@ import type {
   VideoFileMeta,
 } from './types.js';
 
-export async function readProviderJson(res: Response, limit = 1024 * 1024): Promise<unknown> {
+// Relays can include the full input metadata in both creation and status responses.
+const MAX_PROVIDER_JSON_BYTES = 8 * 1024 * 1024;
+
+export async function readProviderJson(
+  res: Response,
+  limit = MAX_PROVIDER_JSON_BYTES,
+): Promise<unknown> {
   const bytes = await readResponseBytes(res, limit);
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-// Relays may include the full input metadata when returning a paid task's status.
 export async function readTaskStatusJson(res: Response): Promise<unknown> {
-  const { bytes, truncated } = await readResponsePrefix(res, 8 * 1024 * 1024);
+  const { bytes, truncated } = await readResponsePrefix(res, MAX_PROVIDER_JSON_BYTES);
   if (truncated) {
     throw new VideoGenError(
       'The task status exceeds 8 MiB. Ask the provider to omit extra metadata and resume the saved job, or retrieve the clip from the provider console. Do not resubmit.',
@@ -107,6 +112,7 @@ export { CancelledError } from './errors.js';
 export async function pollTask(opts: {
   check: (signal?: AbortSignal) => Promise<RemoteTaskStatus>;
   signal?: AbortSignal | undefined;
+  checkTimeoutMs?: number;
   intervalMs?: number | undefined;
   maxAttempts?: number | undefined;
   maxConsecutiveErrors?: number | undefined;
@@ -122,7 +128,11 @@ export async function pollTask(opts: {
   const check = async () => {
     const until = pollUntil ?? hardStop;
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), until - Date.now());
+    const timeoutMs = Math.min(until - Date.now(), opts.checkTimeoutMs ?? Infinity);
+    const timer = setTimeout(
+      () => deadline.abort(new DOMException('Status check timed out', 'TimeoutError')),
+      timeoutMs,
+    );
     try {
       return await opts.check(
         opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,

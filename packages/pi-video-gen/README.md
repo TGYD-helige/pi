@@ -159,7 +159,7 @@ Models with discrete clip durations expose `capabilities.durationValues` alongsi
 
 **Frame formats**: Kling accepts PNG and JPEG. The other video adapters accept PNG, JPEG and WebP inputs. Pi checks the file signature before submitting a new batch. Loopling uploads the original files and uses their file IDs. The other adapters encode local images as data URLs in their own request fields.
 
-**Request limits**: each generation submission has a five-minute budget including provider uploads and retries. After a submission timeout, Kling can spend up to ten additional seconds looking up the external task ID. Wait for recovery to finish. An empty lookup does not rule out a paid task. Each status check has up to 30 seconds, bounded by the remaining polling budget. Submission responses are limited to 1 MiB. Status checks for existing tasks accept up to 8 MiB to accommodate relay metadata. Loopling keeps its 64 KiB limit for both. If a successful response cannot confirm a task ID, check the provider console before authorizing another submission.
+**Request limits**: each generation submission has a five-minute budget including provider uploads and retries. After a submission timeout, Kling can spend up to ten additional seconds looking up the external task ID. Wait for recovery to finish. An empty lookup does not rule out a paid task. Each status check has up to 30 seconds (120 seconds for NewAPI), bounded by the remaining polling budget. Submission and status responses accept up to 8 MiB to accommodate relay metadata. Loopling keeps its 64 KiB limit for both. If a successful response cannot confirm a task ID, check the provider console before authorizing another submission.
 
 ## Tools
 

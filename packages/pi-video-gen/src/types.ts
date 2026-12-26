@@ -239,6 +239,9 @@ export type VideoProviderAdapter = {
     signal?: AbortSignal,
   ): Promise<RemoteTaskHandle>;
 
+  /** Per-request status timeout. The remaining polling budget always takes precedence. */
+  readonly inspectTimeoutMs?: number;
+
   /** Query task state. Resume entry point: with a handle, never re-submit. */
   inspect(
     provider: ResolvedProvider,

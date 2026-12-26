@@ -603,6 +603,7 @@ describe('pollTask', () => {
       const deadline = Date.now() + (budget ?? 86_400_000);
       let aborted = false;
       const poll = pollTask({
+        checkTimeoutMs: 120_000,
         check: async (signal?: AbortSignal): Promise<RemoteTaskStatus> => {
           if (Date.now() < deadline - 1000) {
             return {
@@ -781,7 +782,7 @@ describe('Ark submit body failures', () => {
         { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
         'fixture',
         { prompt: 'fixture' },
-        mockFetch(async () => Response.json({ id: 't', extra: 'x'.repeat(1024 * 1024) })),
+        mockFetch(async () => Response.json({ id: 't', extra: 'x'.repeat(8 * 1024 * 1024) })),
       ),
     ).rejects.toBeInstanceOf(AmbiguousSubmitError);
   });

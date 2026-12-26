@@ -91,8 +91,8 @@ export async function collectTask({
   onDownload: () => void;
 }) {
   const result = await pollTask({
-    check: (pollSignal) =>
-      adapter.inspect(provider, handle, fetch, withTimeout(pollSignal, 30_000)),
+    checkTimeoutMs: adapter.inspectTimeoutMs ?? 30_000,
+    check: (pollSignal) => adapter.inspect(provider, handle, fetch, pollSignal),
     signal,
     onTick,
   });

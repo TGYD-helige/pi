@@ -33,6 +33,18 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('newapiAdapter.submit', () => {
+  it('keeps the paid task ID from a large creation envelope at the 8 MiB limit', async () => {
+    const data = { code: 'success', data: { task_id: 'already-paid', metadata: '' } };
+    data.data.metadata = 'x'.repeat(8 * 1024 * 1024 - JSON.stringify(data).length);
+    const handle = await newapiAdapter.submit(
+      provider,
+      'm',
+      { prompt: 'waves' },
+      mockFetch(() => jsonResponse(201, data)),
+    );
+    expect(handle.taskId).toBe('already-paid');
+  });
+
   it.each([123, '  '])('parks unusable task id %j before it can corrupt recovery', async (id) => {
     await expect(
       newapiAdapter.submit(
@@ -158,7 +170,7 @@ describe('newapiAdapter.submit', () => {
 describe('newapiAdapter.inspect', () => {
   const handle = { taskId: 'abcd1234', submittedAt: '', requestFingerprint: 'fp' };
 
-  it('collects a paid task even when relay metadata exceeds the submit limit', async () => {
+  it('collects a paid task even with large relay metadata', async () => {
     const fetchImpl = mockFetch(() =>
       jsonResponse(200, {
         status: 'succeeded',
