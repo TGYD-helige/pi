@@ -8,6 +8,7 @@ import {
   mkdtemp,
   symlink,
   realpath,
+  rename,
   readFile,
   writeFile,
   mkdir,
@@ -17,8 +18,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { bootstrap, program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
-import { program as video } from '../packages/pi-video-gen/roam/dist/program.ts';
+import { program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
+import { bootstrap, program as video } from '../packages/pi-video-gen/roam/dist/program.ts';
 
 test('a renderer with unconfirmed cleanup keeps its job locked after GC', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-video-gen-lock-'));
@@ -70,17 +71,27 @@ test('Roam session programs preserve the image as the first video frame', async 
   let failDownload = true;
   let firstFrame, cancelChild;
   let cancelled = false;
+  let expire = true;
+  let dashscopeSubmissions = 0;
   const server = createServer(async (req, res) => {
     const json = (data) => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(data));
     };
-    if (req.url.endsWith('/video-synthesis')) return json({ output: { task_id: 'test-cancel' } });
+    if (req.url.endsWith('/video-synthesis')) {
+      dashscopeSubmissions++;
+      return json({ output: { task_id: expire ? 'test-expiry' : 'test-cancel' } });
+    }
+    if (req.url === '/api/v1/tasks/test-expiry') {
+      if (!expire) return json({ output: { task_status: 'SUCCEEDED', video_url: base + '/clip.mp4' } });
+      cancelChild.stdin.end('timeout\n');
+      return json({ output: { task_status: 'RUNNING' } });
+    }
     if (req.url === '/api/v1/tasks/test-cancel') {
       cancelChild.stdin.end();
       return json({ output: { task_status: 'RUNNING' } });
     }
-    if (req.url === '/api/v1/tasks/test-cancel/cancel') {
+    if (req.url.endsWith('/cancel')) {
       cancelled = true;
       return json({});
     }
@@ -134,10 +145,10 @@ test('Roam session programs preserve the image as the first video frame', async 
       },
     }),
   );
-  async function run(program, args, cancel = false) {
+  async function run(program, args, cancel = false, env = {}) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
       cwd,
-      env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent },
+      env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent, ...env },
       timeout: 15000,
     });
     const done = once(child, 'close');
@@ -322,11 +333,36 @@ test('Roam session programs preserve the image as the first video frame', async 
       },
     }),
   );
+  // Changing the data home must not switch a registry model to a catch-all provider.
+  settings['pi-image-gen'].customProviders = { fallback: gateway };
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const dataHome = join(cwd, 'separate-data');
+  const beforeRegistry = imageRequests;
+  const managed = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
+  assert.equal(managed.data.provider, 'studio');
+  assert.equal(imageRequests, beforeRegistry, 'unexpected OpenAI fallback request');
+  const customInstall = join(dataHome, 'install');
+  await mkdir(dataHome, { recursive: true });
+  await rename(join(agent, 'install'), customInstall);
+  const relativeRoot = await run(image, { prompt: 'sea' }, false, {
+    PI_MANAGED_INSTALL_ROOT: 'separate-data/install',
+  });
+  assert.match(relativeRoot.data.error?.message ?? '', /absolute.*PI_MANAGED_INSTALL_ROOT/);
+  assert.equal(imageRequests, beforeRegistry);
+  const relocated = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
+  assert.equal(relocated.data.provider, 'studio');
+  await mkdir(join(agent, 'install'));
+  await writeFile(join(agent, 'install', 'current-version'), '');
+  const emptyVersion = await run(image, { prompt: 'sea' }, false, {
+    PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
+  });
+  assert.ok(emptyVersion.data.error);
+  assert.equal(imageRequests, beforeRegistry);
   const registry = await run(image, {
     prompt: 'sea',
     filename: 'registry',
     outputDir: '  ',
-  });
+  }, false, { PI_MANAGED_INSTALL_ROOT: ' ' + customInstall + ' ' });
   assert.equal(registry.error, undefined);
   assert.equal(registry.data.provider, 'studio');
   assert.deepEqual(await readFile(join(cwd, '.pi', 'images', 'registry.jpg')), photo);
@@ -336,14 +372,23 @@ test('Roam session programs preserve the image as the first video frame', async 
     providers: { dashscope: { apiKey: 'test', baseUrl: base } },
   };
   await writeFile(join(agent, 'settings.json'), JSON.stringify(settings));
-  const stopped = await run(
-    video,
-    {
-      action: 'video_generate',
-      args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves' } },
-    },
-    true,
-  );
+  const request = {
+    action: 'video_generate',
+    args: { firstFrame: 'art/hero_(final).jpg', prompt: { visuals: 'sea', action: 'waves' } },
+  };
+  const expired = await run(video, request, true);
+  assert.equal(cancelled, false);
+  assert.equal(expired.data.state, 'polling_stopped');
+  assert.equal(expired.data.taskId, 'test-expiry');
+  expire = false;
+  const resumed = await run(video, { action: 'video_generate', args: { jobId: expired.data.jobId } });
+  assert.equal(resumed.data.taskId, 'test-expiry');
+  assert.ok(resumed.data.videoPath);
+  assert.equal(dashscopeSubmissions, 1);
+  const stopped = await run(video, request, true);
   assert.match(stopped.data.message, /test-cancel was cancelled/);
   assert.equal(cancelled, true);
+  const terminal = await run(video, { action: 'video_generate', args: { jobId: stopped.data.jobId } });
+  assert.equal(terminal.data.state, 'failed');
+  assert.doesNotMatch(terminal.data.message, /Do not resubmit/);
 });

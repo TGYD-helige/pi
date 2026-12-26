@@ -51,6 +51,31 @@ it('returns actionable launcher failures before a media request is submitted', a
   });
 });
 
+it('signals a polling deadline to the runner before closing stdin', async () => {
+  const run = await createRunner();
+  const deadline = new AbortController();
+  const writes: string[] = [];
+  const exited = Promise.withResolvers<number>();
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+    .mockReturnValueOnce(new AbortController().signal)
+    .mockReturnValueOnce(deadline.signal);
+  try {
+    runtime.start.mockResolvedValueOnce({
+      write(line: string) {
+        writes.push(line);
+        if (writes.length === 1) deadline.abort(new DOMException('Expired', 'TimeoutError'));
+      },
+      closeStdin: () => exited.resolve(0),
+      close: vi.fn(),
+      exited: exited.promise,
+    });
+    await run({} as never, {}, { abortSignal: new AbortController().signal } as never, 30000);
+    expect(writes.slice(1)).toEqual(['timeout\n']);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 it('keeps cancelled media processes in the worker budget until they exit', async () => {
   const run = await createRunner();
   const exits = Promise.withResolvers<number>();

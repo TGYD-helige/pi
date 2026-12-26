@@ -769,7 +769,10 @@ export function createVideoRuntime(
       );
     } catch (error) {
       if (error instanceof CancelledError || signal?.aborted) {
-        if (await cancelTask({ adapter, provider, handle })) {
+        if (
+          signal?.reason?.name !== 'TimeoutError' &&
+          (await cancelTask({ adapter, provider, handle }))
+        ) {
           const next = { ...manifest, state: 'failed' as const, error: 'cancelled remotely' };
           delete next.handle;
           saveSingleJob(outputDir, next);

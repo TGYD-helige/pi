@@ -207,7 +207,7 @@ async function refresh(preferred?: string, watch = false) {
   const next: CanvasNode[] = [];
   const editing = document.activeElement === briefText;
   if (!editing && drag?.id !== -1 && valid(old.brief)) [brief.a, brief.b] = old.brief;
-  if (!editing && typeof old.copy === 'string') copy = old.copy.slice(0, 1000);
+  if (!editing && typeof old.copy === 'string') copy = old.copy.slice(0, briefText.maxLength);
   // A reference may have been touched after its children. Place parents first.
   const parents = Array.isArray(old.parents) ? old.parents : [];
   const sourceOf = (name: string) =>
@@ -329,11 +329,11 @@ function title(n: CanvasNode) {
 }
 // Keep the editable node mounted across asynchronous image updates, including IME input.
 world.innerHTML =
-  '<svg></svg><div class="card" data-i="-1"><div class="tag">☰ 创意简报</div>' +
-  '<div class="brief" contenteditable="plaintext-only"></div></div><div class="photos"></div>';
+  '<svg></svg><div class="card" data-i="-1"><div class="tag">☰ 创意简报<span>最多 1000 字</span></div>' +
+  '<textarea class="brief" maxlength="1000" aria-label="创意简报"></textarea></div><div class="photos"></div>';
 const edges = world.querySelector('svg')!,
   briefCard = world.querySelector<HTMLElement>('.card')!,
-  briefText = briefCard.querySelector<HTMLElement>('.brief')!,
+  briefText = briefCard.querySelector<HTMLTextAreaElement>('.brief')!,
   photos = world.querySelector<HTMLElement>('.photos')!;
 function draw() {
   let paths = '',
@@ -394,7 +394,7 @@ function draw() {
   edges.innerHTML = paths;
   briefCard.style.left = `${brief.a}px`;
   briefCard.style.top = `${brief.b}px`;
-  if (document.activeElement !== briefText) briefText.textContent = copy;
+  if (document.activeElement !== briefText) briefText.value = copy;
   photos.innerHTML = cards;
   sync();
   positionEdges();
@@ -458,6 +458,7 @@ view.onlostpointercapture = () => {
   drag = null;
 };
 view.onwheel = (e) => {
+  if (e.target === briefText && !e.ctrlKey) return;
   e.preventDefault();
   if (track.checked && !e.ctrlKey) {
     x -= e.deltaX;
@@ -626,13 +627,7 @@ function follow(stem: string) {
       watcher = undefined;
       return;
     }
-    if (
-      busy ||
-      document.hidden ||
-      drag ||
-      modal.open ||
-      (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
-    )
+    if (busy || document.hidden || drag || modal.open || document.activeElement === briefText)
       return;
     await run(() => refresh(undefined, true));
   }, 8000);
@@ -676,9 +671,8 @@ $('map').onclick = () => {
   mini();
 };
 $('options').onclick = () => ($('settings').hidden = !$('settings').hidden);
-world.oninput = (e) => {
-  if (!(e.target instanceof HTMLElement)) return;
-  copy = e.target.innerText.slice(0, 1000);
+briefText.oninput = () => {
+  copy = briefText.value;
   store({ copy });
 };
 view.ondblclick = (e) => {

@@ -141,7 +141,7 @@ try {
   await finishPoll();
   assert.equal(await photo.count(), 7);
   await page.keyboard.insertText('阳');
-  assert.equal(await brief.innerText(), '夕阳照');
+  assert.equal(await brief.inputValue(), '夕阳照');
   assert.equal(await transform(), before);
   // Keep dragging the same image even when a new file changes its index.
   await page.click('#fit');
@@ -158,6 +158,23 @@ try {
   await page.mouse.up();
   assert.ok(Math.abs((await target.boundingBox()).x - start.x - 70) < 1);
   assert.match(await page.locator('.card.sel').innerText(), /one.jpg/);
+  // Pasting a long brief must never show more text than the editor retains.
+  await brief.fill('画面'.repeat(600));
+  const accepted = await brief.inputValue();
+  await page.click('#toggle');
+  await page.click('#expand');
+  assert.equal(await brief.inputValue(), accepted);
+  assert.equal(accepted, '画面'.repeat(500));
+  assert.match(await page.locator('.tag').first().innerText(), /1000/);
+  const canvasBeforeScroll = await transform();
+  await brief.evaluate(el => { el.scrollTop = 0; });
+  await brief.hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => document.querySelector('.brief').scrollTop > 0, null, { timeout: 1500 });
+  assert.equal(await transform(), canvasBeforeScroll);
+  await page.reload();
+  await photo.first().waitFor();
+  assert.equal(await brief.inputValue(), accepted);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

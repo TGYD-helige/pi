@@ -1,7 +1,8 @@
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
+import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
 import { loadImageGenSettings, resolveConfiguredImage } from '../src/config.js';
 import { ImageGenError } from '../src/errors.js';
 import { generateImage } from '../src/generate.js';
@@ -15,16 +16,34 @@ import type { GenerateImageParams } from '../src/types.js';
 
 // Follow the managed Pi launcher's version pointer. Never resolve a runtime from the workspace.
 async function imageRegistry(signal: AbortSignal) {
-  const install = join(resolveHome(), 'install');
-  const version = await readFile(join(install, 'current-version'), {
-    encoding: 'utf8',
-    signal,
-  }).catch((e) => {
-    if (e.code !== 'ENOENT') throw e;
-    return '';
-  });
-  if (!version) return;
-  const release = version.trim();
+  // PI_AGENT_HOME selects runtime data, independently of where the launcher is installed.
+  const root = process.env.PI_MANAGED_INSTALL_ROOT?.trim();
+  let install = root || join(homedir(), '.pi', 'agent', 'install');
+  if (!isAbsolute(install))
+    throw new ImageGenError(
+      'Set an absolute path for PI_MANAGED_INSTALL_ROOT. No request was sent.',
+      'invalid managed Pi install root',
+    );
+  const readVersion = (dir: string) =>
+    readFile(join(dir, 'current-version'), { encoding: 'utf8', signal }).catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+      return undefined;
+    });
+  let version = await readVersion(install);
+  if (version === undefined && !root) {
+    // Keep older installations in an absolute, non-default agent home working.
+    const home = process.env.PI_AGENT_HOME;
+    if (!home || !isAbsolute(home) || join(home, 'install') === install) return;
+    install = join(home, 'install');
+    version = await readVersion(install);
+    if (version === undefined) return;
+  }
+  const release = version?.trim();
+  if (!release)
+    throw new ImageGenError(
+      'Check the managed Pi installation and its current-version file. No request was sent.',
+      'missing managed Pi version',
+    );
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(release)) throw Error('Invalid managed Pi version');
   const entry = join(
     install,

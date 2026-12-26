@@ -4,6 +4,9 @@ const input = createInterface({ input: process.stdin });
 const controller = new AbortController();
 input.once('close', () => controller.abort());
 input.once('line', async (line) => {
+  input.once('line', (command) => {
+    if (command === 'timeout') controller.abort(new DOMException('Media deadline exceeded', 'TimeoutError'));
+  });
   const [source, args] = JSON.parse(line);
   const { main } = await import(
     'data:text/javascript;base64,' + Buffer.from(source).toString('base64')

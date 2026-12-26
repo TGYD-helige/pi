@@ -45,7 +45,12 @@ export async function main(input: Input, stop: AbortSignal) {
     result.isError &&
     result.structuredContent &&
     'jobId' in result.structuredContent &&
-    result.structuredContent.jobId
+    result.structuredContent.jobId &&
+    !(
+      input.action === 'video_generate' &&
+      'state' in result.structuredContent &&
+      result.structuredContent.state === 'failed'
+    )
       ? ' For CLI recovery, use the same working folder, Pi agent home, outputDir, model and provider account as Roam. Roam ignores project settings. Check for CLI project overrides before recovery. Do not resubmit.'
       : '';
   // Keep the recovery fields even on failure. The worker marks the call as failed.

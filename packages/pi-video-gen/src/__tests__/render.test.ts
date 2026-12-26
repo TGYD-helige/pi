@@ -2023,6 +2023,37 @@ describe('runRender', () => {
     expect(loadRenderJob(jobDir)!.shots.s2!.state).toBe('done');
   });
 
+  it('preserves a paid shot on a host deadline without requesting remote cancellation', async () => {
+    const jobDir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'stop' },
+          firstFramePath: makeFrame(cwd, 'stop.png'),
+        },
+      ],
+    });
+    const stop = new AbortController();
+    const adapter = mockAdapter(calls);
+    adapter.inspect = async () => {
+      stop.abort(new DOMException('Expired', 'TimeoutError'));
+      throw new CancelledError();
+    };
+    adapter.cancel = vi.fn(async () => ({ cancelled: true }));
+    await expect(
+      runRender({
+        renderSpecPath: join(jobDir, 'render-input.json'),
+        ...baseOpts(cwd, adapter, concatCalls),
+        signal: stop.signal,
+      }),
+    ).rejects.toThrow(/Stopped locally/);
+    expect(adapter.cancel).not.toHaveBeenCalled();
+    expect(loadRenderJob(jobDir)?.shots.s1).toMatchObject({
+      state: 'polling_stopped',
+      handle: { taskId: 'task-1' },
+    });
+  });
+
   it('counts time draining active shots against cancellation and keeps unconfirmed handles', async () => {
     const jobDir = makeJob(cwd, {
       shots: [

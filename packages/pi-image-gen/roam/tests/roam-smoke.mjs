@@ -108,7 +108,7 @@ try {
   await app.locator('.shot-flow').first().waitFor({ state: 'attached' });
   assert.equal(await app.locator('[data-action=video]').count(), 1);
   await app.locator('[data-action=video]').click();
-  assert((await app.locator('textarea').inputValue()).includes(stem));
+  assert((await app.locator('#stage textarea').inputValue()).includes(stem));
   assert.deepEqual(errors, []);
   console.log(
     'Image Studio: import, draft, branch, comparison, reference, stale file and app passed',

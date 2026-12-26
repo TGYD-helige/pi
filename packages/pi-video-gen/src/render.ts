@@ -1237,6 +1237,7 @@ export async function runRender(opts: {
           if (!shotState.handle || shotState.state === 'done' || shotState.state === 'ambiguous')
             continue;
           const cancelled =
+            opts.signal?.reason?.name !== 'TimeoutError' &&
             adapter &&
             resolved &&
             (await cancelTask(

@@ -146,6 +146,8 @@ async function execute(
   const cancel = () => {
     // Give the adapter time for its 10-second remote cancellation and manifest write.
     kill = setTimeout(() => child.close(), 12000);
+    // Plain EOF requests remote cancellation. A host deadline only stops local work.
+    if (stop.reason?.name === 'TimeoutError') child.write('timeout\n');
     child.closeStdin();
   };
   stop.addEventListener('abort', cancel, { once: true });
