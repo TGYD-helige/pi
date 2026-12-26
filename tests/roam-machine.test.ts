@@ -23,13 +23,36 @@ vi.mock('@earendil-works/pi-roam/v1/worker/environments', () => ({ MachineProces
 vi.mock('./plugin.ts', () => ({ studio: { local: vi.fn() } }));
 vi.mock('./program.ts', () => ({ bootstrap: '', program: '' }));
 
-it('keeps cancelled media processes in the worker budget until they exit', async () => {
+async function createRunner() {
   const { machineRunner } = await import('../packages/shared/roam/machine.ts');
   const run = machineRunner({
     serve: (_: unknown, create: Function) => {
       runtime.run = create({}, { registry: () => ({ value: runtime }) }).run;
     },
   } as never);
+  return run;
+}
+
+it('returns actionable launcher failures before a media request is submitted', async () => {
+  const run = await createRunner();
+  const ctx = { abortSignal: new AbortController().signal } as never;
+  runtime.start.mockRejectedValueOnce(
+    Object.assign(Error('spawn node ENOENT'), { code: 'ENOENT' }),
+  );
+  await expect(run({} as never, {}, ctx, 30000)).resolves.toMatchObject({
+    error: {
+      code: 'media_start_failed',
+      cause: { source: 'roam', code: 'ENOENT', message: 'spawn node ENOENT' },
+    },
+    errorCategory: 'media_start_failed',
+    message: expect.stringMatching(
+      /^\[media_start_failed\].*No request was sent.\nCause \(roam\): spawn node ENOENT/,
+    ),
+  });
+});
+
+it('keeps cancelled media processes in the worker budget until they exit', async () => {
+  const run = await createRunner();
   const exits = Promise.withResolvers<number>();
   const close = vi.fn();
   const request = (controller: AbortController) =>
@@ -45,11 +68,56 @@ it('keeps cancelled media processes in the worker budget until they exit', async
       });
       await expect(request(controller)).rejects.toThrow('cancelled');
     }
-    await expect(request(new AbortController())).rejects.toThrow('media_busy');
+    await expect(request(new AbortController())).resolves.toMatchObject({
+      error: { code: 'media_busy' },
+    });
   } finally {
     exits.resolve(1);
   }
   await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(4));
   runtime.start.mockRejectedValueOnce(Error('started'));
-  await expect(request(new AbortController())).rejects.toThrow('started');
+  await expect(request(new AbortController())).resolves.toMatchObject({
+    error: { code: 'media_start_failed', cause: { message: 'started' } },
+  });
+});
+
+it.each([
+  [1, ''],
+  [0, 'Invalid output containing sensitive data'],
+  [0, '{}'],
+  [0, 'x'.repeat(65537)],
+] as const)('reports an unknown outcome after media process exit %i', async (code, stdout) => {
+  const run = await createRunner();
+  runtime.start.mockImplementationOnce(async (_, { onStdout }) => ({
+    write() {
+      onStdout(Buffer.from(stdout));
+    },
+    close: vi.fn(),
+    exited: Promise.resolve(code),
+  }));
+  const result = await run(
+    {} as never,
+    {},
+    { abortSignal: new AbortController().signal } as never,
+    30000,
+  );
+  expect(result.error.code).toBe('media_process_failed');
+  expect(result.message).toContain('Check the job folder before retrying.');
+  expect(result.message).not.toContain('sensitive data');
+});
+
+it('leads with the formatted failure and keeps the recovery data visible to the agent', async () => {
+  const { mediaFailureReply } = await import('../packages/shared/roam/machine.ts');
+  const value = {
+    error: { code: 'failed', message: 'Download failed.' },
+    message: '[failed] Download failed.',
+    jobId: 'job-1',
+    taskId: 'task-2',
+  };
+  const reply = mediaFailureReply(value);
+  expect(reply.isError).toBe(true);
+  expect(reply.structuredOutput).toEqual(value);
+  expect(reply.output[0].text).toBe(
+    '[failed] Download failed.\n{"jobId":"job-1","taskId":"task-2"}',
+  );
 });

@@ -19,6 +19,7 @@ test('drafts references using CLI tool names', () => {
   assert.match(edit, /"\.pi\/images\/浪 01.jpeg"/);
   assert.ok(edit.includes(creation('studio-test')));
   assert.match(edit, /image_generate/);
+  assert.ok(edit.includes(`imageSha256="${digest}"`));
   assert.ok(reference('hero_(final).jpg', 'video', '', digest).includes('hero_(final).jpg'));
   assert.ok(edit.includes('outputDir=".pi/images"'));
   assert.match(

@@ -39,6 +39,7 @@ try {
   await f.locator('[data-action=edit]').click();
   await composer.filter({ hasText: '为参考图' }).waitFor();
   const edit = await composer.innerText();
+  assert(edit.includes(`imageSha256="${createHash('sha256').update(source).digest('hex')}"`));
   const parent = edit.match(/"(\.pi\/images\/ref-[\da-f-]+\.jpeg)"/)[1];
   const stem = edit.match(/(studio-[\da-f-]+)/)[1];
   const photo = join(cwd, parent);

@@ -125,9 +125,11 @@ export function reference(
 ) {
   if (!allowed.test(name)) throw invalid();
   const path = JSON.stringify(`.pi/images/${name}`);
+  if (action !== 'quote' && !/^[a-f0-9]{64}$/.test(digest)) throw invalid();
   if (action === 'video') {
-    if (!/^[a-f0-9]{64}$/.test(digest)) throw invalid();
     return `请用 video_capabilities 确认模型支持首帧，再用 video_generate 将这张图片用作视频首帧，请同时传入 firstFrame=${path} 和 firstFrameSha256="${digest}"，校验失败时请重新选图。生成前请先确认时长和费用。镜头要求：`;
   }
-  return action === 'edit' ? `以 ${path} 为参考图，${creation(stem)}` : `【参考图 ${path}】 `;
+  return action === 'edit'
+    ? `以 ${path} 为参考图，使用 image=[${path}] 和 imageSha256="${digest}"，校验失败请重新选图。${creation(stem)}`
+    : `【参考图 ${path}】 `;
 }

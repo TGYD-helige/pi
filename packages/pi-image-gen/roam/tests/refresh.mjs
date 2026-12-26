@@ -111,17 +111,52 @@ try {
   });
   assert.deepEqual(await page.evaluate(() => window.loads), []);
   assert.equal(await photo.count(), 5);
-  await page.evaluate(() => {
-    window.hold = true;
-    window.pendingRefresh = window.poll();
-  });
-  await page.waitForFunction(() => !!window.resume);
-  await photo.first().click();
-  await page.evaluate(() => {
+  async function holdPoll(name) {
+    await page.evaluate(name => {
+      window.resume = undefined;
+      window.hold = true;
+      if (name) window.names.unshift(name);
+      window.pendingRefresh = window.poll();
+    }, name);
+    await page.waitForFunction(() => !!window.resume);
+  }
+  const finishPoll = () => page.evaluate(() => {
     window.resume();
     return window.pendingRefresh;
   });
+  await holdPoll();
+  await photo.first().click();
+  await finishPoll();
   assert.equal(await photo.count(), 6);
+  assert.match(await page.locator('.card.sel').innerText(), /one.jpg/);
+  // Start writing after the poll has started, with the caret inside the brief.
+  await holdPoll('studio-batch-5.jpg');
+  const brief = page.locator('.brief');
+  const transform = () => page.locator('#world').evaluate(el => el.style.transform);
+  await page.click('#in');
+  await brief.fill('夕照');
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowLeft');
+  const before = await transform();
+  await finishPoll();
+  assert.equal(await photo.count(), 7);
+  await page.keyboard.insertText('阳');
+  assert.equal(await brief.innerText(), '夕阳照');
+  assert.equal(await transform(), before);
+  // Keep dragging the same image even when a new file changes its index.
+  await page.click('#fit');
+  await holdPoll('studio-batch-6.jpg');
+  const target = page.locator('.card', { hasText: 'one.jpg' }).locator('.photo');
+  const start = await target.boundingBox();
+  const midX = start.x + start.width / 2, midY = start.y + start.height / 2;
+  await page.mouse.move(midX, midY);
+  await page.mouse.down();
+  await page.mouse.move(midX + 30, midY);
+  await finishPoll();
+  assert.equal(await photo.count(), 8);
+  await page.mouse.move(midX + 70, midY);
+  await page.mouse.up();
+  assert.ok(Math.abs((await target.boundingBox()).x - start.x - 70) < 1);
   assert.match(await page.locator('.card.sel').innerText(), /one.jpg/);
   assert.deepEqual(errors, []);
 } finally {

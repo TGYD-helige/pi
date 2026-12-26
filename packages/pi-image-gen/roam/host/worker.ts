@@ -15,7 +15,7 @@ import {
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
-import { machineRunner } from './machine.ts';
+import { machineRunner, mediaFailureReply } from './machine.ts';
 import { image_generate } from './media-tools.ts';
 import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
@@ -27,6 +27,7 @@ export default defineFacet((host, self) => {
       parameters: obj({
         prompt: str(),
         image: opt(arr(str())),
+        imageSha256: opt(str()),
         filename: opt(str()),
         outputDir: opt(str()),
         size: opt(str()),
@@ -55,8 +56,7 @@ export default defineFacet((host, self) => {
       replay: 'unsafe',
       execute: async (args, api, ctx) => {
         const value = await run(api.env, args, ctx, 300000);
-        const reply = answered(value);
-        return value.error ? { ...reply, isError: true as const } : reply;
+        return value.error ? mediaFailureReply(value) : answered(value);
       },
     }),
   ]);

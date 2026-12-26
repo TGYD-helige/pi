@@ -321,6 +321,12 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
     ...(caps.textOnly
       ? {}
       : {
+          imageSha256: Type.Optional(
+            Type.String({
+              description:
+                'SHA-256 of image[0] from an Image Studio edit draft. Keep the supplied digest unchanged.',
+            }),
+          ),
           image: Type.Optional(
             Type.Array(Type.String(), {
               description: model
@@ -424,6 +430,7 @@ export function buildImageGuidelines(caps: ImageToolCapabilities): string[] {
     ...(caps.textOnly
       ? []
       : [
+          'When an Image Studio edit supplies imageSha256, keep the selected image first and pass the digest unchanged to image_generate. If it changed, ask for a fresh selection.',
           'For edits and multi-image conditioning, label each reference by role (e.g. "Image 1: edit target; Image 2: style reference") and restate invariants every iteration ("change only X; keep Y unchanged") to reduce drift.',
         ]),
     'Inspect generated images with an available image-viewing tool before claiming requirements passed; report what remains unverified if inspection is unavailable.',

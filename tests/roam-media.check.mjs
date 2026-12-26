@@ -148,6 +148,19 @@ test('Roam session programs preserve the image as the first video frame', async 
     assert.equal((await done)[0], 0);
     return JSON.parse(output);
   }
+  await mkdir(join(cwd, 'gallery'));
+  await symlink('gallery', join(cwd, 'configured-link'), 'dir');
+  const settingsFile = join(agent, 'settings.json');
+  const initialSettings = await readFile(settingsFile, 'utf8');
+  const linked = JSON.parse(initialSettings);
+  linked['pi-image-gen'].outputDir = 'configured-link';
+  await writeFile(settingsFile, JSON.stringify(linked));
+  const configured = await run(image, { prompt: 'sea', filename: 'linked' });
+  assert.equal(configured.data.totalImages, 1);
+  assert.deepEqual(await readFile(join(cwd, 'gallery/linked.jpg')), photo);
+  const explicit = await run(image, { prompt: 'sea', outputDir: 'configured-link' });
+  assert.ok(explicit.data.error);
+  await writeFile(settingsFile, initialSettings);
   const limited = await run(image, { prompt: 'limited' });
   assert.equal(limited.data?.error.code, 'http_error');
   assert.equal(limited.data.errorCategory, 'http_error');
@@ -174,6 +187,10 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.equal(submissions, 0);
   assert.match(unsupported.data.error.message, /referenceImages/);
   await writeFile(result.data.images[0].path, Buffer.concat([photo, Buffer.from('changed')]));
+  const beforeEdit = imageRequests;
+  const edit = await run(image, { prompt: 'edit', image: [draft.firstFrame], imageSha256: selected });
+  assert.match(edit.data.error.message, /reference image changed/i);
+  assert.equal(imageRequests, beforeEdit);
   const stale = await run(video, { action: 'video_generate', args: draft });
   assert.match(stale.data.message, /first frame changed/i);
   assert.equal(submissions, 0);

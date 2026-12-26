@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
@@ -49,29 +49,44 @@ async function imageRegistry(signal: AbortSignal) {
   return { registry: new ModelRegistry(runtime), runtime };
 }
 
+function outsideWorkspace(rel: string) {
+  return isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep);
+}
+
+async function outputDirectory(cwd: string, explicit?: string, configured?: string) {
+  const trusted = explicit === undefined && configured?.trim();
+  const path = explicit ?? configured;
+  const target = resolve(cwd, path?.trim() ? path : '.pi/images');
+  const rel = relative(cwd, target);
+  // Only settings may intentionally select an external destination.
+  if (trusted && (isAbsolute(trusted) || outsideWorkspace(rel))) return target;
+  if (outsideWorkspace(rel)) throw Error('Use an output folder inside the workspace');
+  let dir = cwd;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    dir = join(dir, part);
+    await mkdir(dir).catch((e) => {
+      if (e.code !== 'EEXIST') throw e;
+    });
+    const entry = await lstat(dir);
+    if (entry.isDirectory()) continue;
+    if (!trusted || !entry.isSymbolicLink()) throw Error('Unsafe image directory');
+    dir = await realpath(dir);
+    if (outsideWorkspace(relative(cwd, dir)) || !(await lstat(dir)).isDirectory())
+      throw new ImageGenError(
+        'Set an absolute outputDir in Pi settings for a folder outside the workspace.',
+        'unsafe output directory',
+      );
+  }
+  return dir;
+}
+
 export async function main(params: GenerateImageParams, stop: AbortSignal) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
     const cwd = process.cwd();
     const settings = loadImageGenSettings(cwd, false);
     if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
-    const configured = params.outputDir ?? settings.outputDir;
-    const outputDir = configured?.trim() ? configured : '.pi/images';
-    // Explicit tool paths stay in the workspace. Only trusted settings may select an external folder.
-    const target = resolve(cwd, outputDir);
-    const rel = relative(cwd, target);
-    if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) {
-      if (params.outputDir !== undefined) throw Error('Use an output folder inside the workspace');
-    } else {
-      let dir = cwd;
-      for (const part of rel.split(sep).filter(Boolean)) {
-        dir = join(dir, part);
-        await mkdir(dir).catch((e) => {
-          if (e.code !== 'EEXIST') throw e;
-        });
-        if (!(await lstat(dir)).isDirectory()) throw Error('Unsafe image directory');
-      }
-    }
+    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);

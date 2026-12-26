@@ -5,7 +5,7 @@ import {
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
-import { machineRunner } from './machine.ts';
+import { machineRunner, mediaFailureReply } from './machine.ts';
 import * as media from './media-tools.ts';
 import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
@@ -55,8 +55,7 @@ export default defineFacet((host, self) => {
         replay: tool === media.video_capabilities ? 'safe' : 'unsafe',
         execute: async (args, api, ctx) => {
           const value = await run(api.env, { action: tool.name, args }, ctx, 3600000);
-          const reply = answered(value);
-          return value.error ? { ...reply, isError: true as const } : reply;
+          return value.error ? mediaFailureReply(value) : answered(value);
         },
       }),
     ),

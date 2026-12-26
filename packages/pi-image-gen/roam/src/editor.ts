@@ -199,12 +199,15 @@ async function refresh(preferred?: string, watch = false) {
     }
   }
   failed = skippedFiles;
-  if (nodes[sel] !== initial || (preferred && !loaded.has(preferred))) preferred = nodes[sel]?.name;
+  if (drag || nodes[sel] !== initial || (preferred && !loaded.has(preferred)))
+    preferred = nodes[sel]?.name;
+  const dragged = drag?.id != null && drag.id >= 0 ? nodes[drag.id] : undefined;
   // Loading can span several drags and edits. Apply the latest layout in one synchronous pass.
   const old = remembered();
   const next: CanvasNode[] = [];
-  if (valid(old.brief)) [brief.a, brief.b] = old.brief;
-  if (typeof old.copy === 'string') copy = old.copy.slice(0, 1000);
+  const editing = document.activeElement === briefText;
+  if (!editing && drag?.id !== -1 && valid(old.brief)) [brief.a, brief.b] = old.brief;
+  if (!editing && typeof old.copy === 'string') copy = old.copy.slice(0, 1000);
   // A reference may have been touched after its children. Place parents first.
   const parents = Array.isArray(old.parents) ? old.parents : [];
   const sourceOf = (name: string) =>
@@ -233,7 +236,8 @@ async function refresh(preferred?: string, watch = false) {
     let a = idx < 0 ? 388 : next[idx].a + 388,
       b = idx < 0 ? 0 : next[idx].b;
     const pos = old.positions?.[name];
-    if (valid(pos)) [a, b] = pos;
+    if (dragged?.name === name) ({ a, b } = dragged);
+    else if (valid(pos)) [a, b] = pos;
     else
       while (next.some((n) => Math.abs(n.a - a) < 320 && Math.abs(n.b - b) < 260)) {
         b += 290;
@@ -246,21 +250,24 @@ async function refresh(preferred?: string, watch = false) {
   }
   for (const node of nodes)
     if (!next.some((n) => n.pic === node.pic)) URL.revokeObjectURL(node.pic);
-  // A pointer can go down while the list or image bytes are in flight.
-  if (drag) {
-    const { pointerId } = drag;
-    drag = null;
-    if (view.hasPointerCapture(pointerId)) view.releasePointerCapture(pointerId);
-  }
   nodes = next;
   sel = nodes.findIndex((n) => n.name === (preferred || old.selected));
+  // Pointer capture belongs to the view. Rebind the drag unless its image disappeared.
+  if (drag && dragged) {
+    if (sel >= 0) drag.id = sel;
+    else {
+      const { pointerId } = drag;
+      drag = null;
+      if (view.hasPointerCapture(pointerId)) view.releasePointerCapture(pointerId);
+    }
+  }
   if (sel < 0) sel = Math.max(0, nodes.length - 1);
-  selected = true;
+  if (!drag) selected = true;
   $('empty').textContent = '导入参考图，或在对话中生成图片后刷新 .pi/images';
   $('empty').hidden = !!nodes.length;
   document.body.classList.toggle('loaded', !!nodes.length);
   draw();
-  fitCanvas();
+  if (!editing && !drag) fitCanvas();
   if (preferred) saveSelection();
   if (skipped) notice('部分文件未显示，请检查文件名、大小、像素、数量或读取权限');
 }
@@ -320,6 +327,14 @@ function title(n: CanvasNode) {
   if (/^studio-[a-f0-9-]{36}/.test(n.name)) return '生成版本';
   return n.name;
 }
+// Keep the editable node mounted across asynchronous image updates, including IME input.
+world.innerHTML =
+  '<svg></svg><div class="card" data-i="-1"><div class="tag">☰ 创意简报</div>' +
+  '<div class="brief" contenteditable="plaintext-only"></div></div><div class="photos"></div>';
+const edges = world.querySelector('svg')!,
+  briefCard = world.querySelector<HTMLElement>('.card')!,
+  briefText = briefCard.querySelector<HTMLElement>('.brief')!,
+  photos = world.querySelector<HTMLElement>('.photos')!;
 function draw() {
   let paths = '',
     cards = '';
@@ -376,17 +391,11 @@ function draw() {
       ')"></div>' +
       '</div>';
   });
-  world.innerHTML =
-    '<svg>' +
-    paths +
-    '</svg><div class=card data-i="-1" style="left:' +
-    brief.a +
-    'px;top:' +
-    brief.b +
-    'px"><div class=tag>☰ 创意简报</div><div class=brief contenteditable=plaintext-only >' +
-    esc(copy) +
-    '</div></div>' +
-    cards;
+  edges.innerHTML = paths;
+  briefCard.style.left = `${brief.a}px`;
+  briefCard.style.top = `${brief.b}px`;
+  if (document.activeElement !== briefText) briefText.textContent = copy;
+  photos.innerHTML = cards;
   sync();
   positionEdges();
 }
