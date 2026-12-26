@@ -26,6 +26,8 @@ jobs:
       - uses: ./.github/actions/setup-pi-build
         with:
           install-video-tools: 'true'
+      - name: Fetch the verified Cua Driver and generate its tool catalog
+        run: node packages/pi-computer-use/scripts/fetch-driver.mjs
       - name: Pack every extension with both host entries
         run: |
           set -euo pipefail
