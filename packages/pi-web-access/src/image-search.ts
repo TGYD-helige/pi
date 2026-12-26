@@ -1,9 +1,10 @@
 import { constants } from 'node:fs';
-import { open, realpath, stat } from 'node:fs/promises';
+import { open, readlink, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { ValidationError } from '@amaster.ai/pi-shared';
 import { type Static, Type } from 'typebox';
 
+export const supportsLocalImages = process.platform === 'darwin' || process.platform === 'linux';
 const maxBytes = 32 * 1024 * 1024;
 const coordinate = Type.Optional(Type.Number({ minimum: 0, maximum: 1 }));
 const region = Type.Object(
@@ -27,7 +28,7 @@ export const reverseImageSearchParameters = Type.Object({
   image: Type.Optional(reference),
 });
 
-export type ImageSearchInput =
+export type ImageSearchParams =
   | { query: string; image?: never }
   | { query?: string; image: Static<typeof reference> };
 
@@ -43,7 +44,7 @@ function invalid(message: string): never {
 }
 
 export async function resolveImageSearch(
-  { query, image }: ImageSearchInput,
+  { query, image }: ImageSearchParams,
   cwd: string | undefined,
   signal: AbortSignal,
 ) {
@@ -55,6 +56,7 @@ export async function resolveImageSearch(
     invalid('Supply a 1–10,000 character query or a reference image.');
   }
   if (!image) return;
+  if (!supportsLocalImages) invalid('Reverse image search requires macOS or Linux with procfs.');
   const { path, region } = image;
   if (!cwd || !path || /^\w+:\/\//i.test(path) || 'url' in image || 'base64' in image)
     invalid('Save the image in the workspace first, then supply image.path.');
@@ -77,26 +79,20 @@ export async function resolveImageSearch(
 async function localImage(path: string, cwd: string, signal: AbortSignal) {
   try {
     const root = await realpath(cwd);
-    const file = resolve(cwd, path);
-    const rel = relative(root, await realpath(file));
-    if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`))
+    const rel = relative(cwd, resolve(cwd, path));
+    if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`))
       invalid('Image must be inside the workspace.');
-    const expected = await stat(resolve(root, rel));
-    if (!expected.isFile() || expected.size > maxBytes)
-      invalid('Choose a regular image file up to 32 MiB.');
-    const handle = await open(
-      file,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const file = resolve(root, rel);
+    // Darwin's O_NOFOLLOW_ANY (sys/fcntl.h) rejects symlinks in every component.
+    // Linux exposes the actual opened file via procfs, independent of later path lookups.
+    const noFollow = process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW;
+    const handle = await open(file, constants.O_RDONLY | noFollow | constants.O_NONBLOCK);
     try {
+      if (process.platform === 'linux' && (await readlink(`/proc/self/fd/${handle.fd}`)) !== file)
+        invalid('Image must be a regular workspace file without symlinks.');
       const info = await handle.stat();
-      if (
-        info.dev !== expected.dev ||
-        info.ino !== expected.ino ||
-        !info.isFile() ||
-        info.size > maxBytes
-      )
-        invalid('Invalid image file.');
+      if (!info.isFile() || info.size > maxBytes)
+        invalid('Choose a regular image file up to 32 MiB.');
       const bytes = Buffer.alloc(info.size);
       let offset = 0;
       while (offset < bytes.length) {

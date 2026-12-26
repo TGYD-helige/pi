@@ -1,7 +1,6 @@
 import {
   agentToolErrorResult,
   describeToolError,
-  ValidationError,
   withAgentToolErrors,
 } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
@@ -20,9 +19,10 @@ import {
 } from './config.js';
 import { webFetch } from './fetch.js';
 import {
-  type ImageSearchInput,
+  type ImageSearchParams,
   imageCommand,
   reverseImageSearchParameters,
+  supportsLocalImages,
 } from './image-search.js';
 import type { SearchParams, SearchResponse } from './providers/index.js';
 import { getProvider } from './providers/index.js';
@@ -492,17 +492,11 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
     const imageSearchResolved = resolveImageSearchProvider(settings);
     const hasImageSearch = !('error' in imageSearchResolved) && Boolean(imageSearchResolved.apiKey);
     if (hasImageSearch) {
-      const reverse = imageSearchResolved.id === 'deepseek';
+      const reverse = imageSearchResolved.id === 'deepseek' && supportsLocalImages;
       const usage = reverse
         ? '/image-search <query> or /image-search --image <path> [query]'
         : '/image-search <query>';
-      const runImageSearch = async (params: ImageSearchInput, signal?: AbortSignal) => {
-        if (!reverse && params.image !== undefined) {
-          throw new ValidationError(
-            'Set imageSearch.provider to deepseek for reverse image search.',
-            'invalid_request',
-          );
-        }
+      const runImageSearch = async (params: ImageSearchParams, signal?: AbortSignal) => {
         const provider = getProvider(imageSearchResolved.id);
         if (!provider) {
           throw new Error(`Provider "${imageSearchResolved.id}" is not registered.`);
@@ -549,7 +543,7 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           _ctx: ExtensionContext,
         ) {
-          return runImageSearch(params as ImageSearchInput, signal);
+          return runImageSearch(params as ImageSearchParams, signal);
         },
       });
 

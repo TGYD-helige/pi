@@ -60,7 +60,7 @@ The [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/api/search/) recei
 }
 ```
 
-For a remote image, have the agent download it to the session workspace first using an authorized method for the site. Pass a relative or absolute path to a regular file inside that workspace. The plugin reads the file and sends DeepSeek its Base64 contents. Only use images you intend to share.
+Reverse search requires macOS or Linux with procfs. Use a path without symlinks. For a remote image, have the agent download it to the session workspace first using an authorized method for the site. Pass a relative or absolute path to a regular file inside that workspace. The plugin reads the file and sends DeepSeek its Base64 contents. Only use images you intend to share.
 
 The [image limits](https://api-docs.deepseek.com/zh-cn/guides/search/) are 32 MiB and 10–8,192 pixels per side for JPEG, PNG, GIF (first frame), or WebP. Region coordinates `x_min`, `y_min`, `x_max`, and `y_max` range from 0 to 1 and default to the full image. A supplied query must contain 1–10,000 Unicode characters and include non-whitespace text.
 

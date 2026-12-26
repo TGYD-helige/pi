@@ -1,9 +1,14 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import { type ImageSearchInput, resolveImageSearch } from '../image-search.js';
+import { type ImageSearchParams, resolveImageSearch } from '../image-search.js';
 import type { FetchResponse, ResolvedProvider, SearchResponse, SearchResult } from './base.js';
 import { BaseProvider, timeoutSignal } from './base.js';
 import { providerTimeoutMs, records, requestJson, v1ToolUrl } from './http.js';
-import { type NormalizedSearch, type SearchPage, searchTimeWindow } from './search-results.js';
+import {
+  cappedSources,
+  type NormalizedSearch,
+  type SearchPage,
+  searchTimeWindow,
+} from './search-results.js';
 
 export class DeepSeekProvider extends BaseProvider {
   readonly id = 'deepseek' as const;
@@ -80,7 +85,7 @@ export class DeepSeekProvider extends BaseProvider {
   }
 
   override async imageSearch(
-    params: ImageSearchInput,
+    params: ImageSearchParams,
     provider: ResolvedProvider,
     signal?: AbortSignal,
     cwd?: string,
@@ -118,7 +123,7 @@ export class DeepSeekProvider extends BaseProvider {
       }
       results.push({ title, url, content: `Source: ${row.url}`, score: row.rerank_score });
     }
-    return { provider: this.id, query: query ?? 'Reference image', results };
+    return { provider: this.id, query: query ?? 'Reference image', ...cappedSources(results, 20) };
   }
 
   override async fetch(

@@ -1,5 +1,5 @@
 import type { ImageSearchParams, ResolvedProvider, SearchResponse, SearchResult } from './base.js';
-import { BaseProvider } from './base.js';
+import { BaseProvider, textImageQuery } from './base.js';
 import { records, requestJson } from './http.js';
 import { cappedSources } from './search-results.js';
 
@@ -21,8 +21,9 @@ export class UnsplashProvider extends BaseProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<SearchResponse> {
+    const query = textImageQuery(params);
     const url = new URL(`${provider.baseUrl.replace(/\/$/, '')}/search/photos`);
-    url.searchParams.set('query', params.query);
+    url.searchParams.set('query', query);
     url.searchParams.set('per_page', String(PER_PAGE));
 
     const data = await requestJson<{ results?: UnsplashPhoto[] }>(provider, signal, {
@@ -49,7 +50,7 @@ export class UnsplashProvider extends BaseProvider {
 
     return {
       provider: provider.id,
-      query: params.query,
+      query,
       ...cappedSources(results, PER_PAGE),
     };
   }

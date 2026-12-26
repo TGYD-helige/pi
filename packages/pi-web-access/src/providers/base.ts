@@ -1,5 +1,5 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import type { ImageSearchInput } from '../image-search.js';
+import type { ImageSearchParams } from '../image-search.js';
 import type { BuiltInProviderId, ProviderConfig } from '../types.js';
 import {
   type NormalizedSearch,
@@ -75,8 +75,16 @@ export interface FetchResponse {
   content: string;
 }
 
-export interface ImageSearchParams {
-  query: string;
+export type { ImageSearchParams };
+
+export function textImageQuery(params: ImageSearchParams) {
+  if (params.image) {
+    throw new ValidationError(
+      'Set imageSearch.provider to deepseek for reverse image search.',
+      'invalid_request',
+    );
+  }
+  return params.query;
 }
 
 // ─── Provider interface & base class ─────────────────────────────────────────
@@ -90,7 +98,7 @@ export interface WebProvider {
   ): Promise<SearchResponse>;
   fetch(url: string, provider: ResolvedProvider, signal?: AbortSignal): Promise<FetchResponse>;
   imageSearch(
-    params: ImageSearchInput,
+    params: ImageSearchParams,
     provider: ResolvedProvider,
     signal?: AbortSignal,
     cwd?: string,
@@ -135,7 +143,7 @@ export abstract class BaseProvider implements WebProvider {
   }
 
   async imageSearch(
-    _params: ImageSearchInput,
+    _params: ImageSearchParams,
     _provider: ResolvedProvider,
     _signal?: AbortSignal,
     _cwd?: string,

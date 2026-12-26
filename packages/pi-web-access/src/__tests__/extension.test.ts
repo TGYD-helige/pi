@@ -754,38 +754,44 @@ describe('piWebToolExtension - tool registration', () => {
   });
 
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
-  it('encodes a workspace image and rejects links, outside files and non-images before upload', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pi-web-access-search-'));
-    const cwd = join(root, 'work');
-    try {
-      await mkdir(cwd);
-      await writeFile(join(root, 'photo.png'), png);
-      await writeFile(join(cwd, 'photo.png'), png);
-      await symlink('photo.png', join(cwd, 'link.png'));
-      await writeFile(join(cwd, 'fake.png'), 'private');
-      const { tool, command, fetch } = await imageSearchFixture(undefined, cwd);
-      expect(tool.parameters.properties.image.required).toEqual(['path']);
-      fetch.mockImplementation(() => Response.json({ type: 'image_to_image', results: [] }));
-      await tool.execute('id', { image: { path: 'photo.png', region: { x_max: 0.5 } } });
-      expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
-        type: 'image_to_image',
-        image: { base64: png.toString('base64'), region: { x_max: 0.5 } },
-      });
-      await writeFile(join(cwd, 'red panda.png'), png);
-      await command.handler('--image "red panda.png" bamboo', { ui: { notify: vi.fn() } });
-      expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
-        type: 'image_to_image',
-        image: { base64: png.toString('base64') },
-        query: 'bamboo',
-      });
-      for (const path of ['link.png', '../photo.png', 'fake.png']) {
-        expect((await tool.execute('id', { image: { path } })).isError).toBe(true);
+  it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')(
+    'encodes a workspace image and rejects links, outside files and non-images before upload',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pi-web-access-search-'));
+      const cwd = join(root, 'work');
+      try {
+        await mkdir(cwd);
+        await writeFile(join(root, 'photo.png'), png);
+        await writeFile(join(cwd, 'photo.png'), png);
+        await symlink('photo.png', join(cwd, 'link.png'));
+        await mkdir(join(cwd, 'photos'));
+        await writeFile(join(cwd, 'photos', 'photo.png'), png);
+        await symlink('photos', join(cwd, 'alias'), 'dir');
+        await writeFile(join(cwd, 'fake.png'), 'private');
+        const { tool, command, fetch } = await imageSearchFixture(undefined, cwd);
+        expect(tool.parameters.properties.image.required).toEqual(['path']);
+        fetch.mockImplementation(() => Response.json({ type: 'image_to_image', results: [] }));
+        await tool.execute('id', { image: { path: 'photos/photo.png', region: { x_max: 0.5 } } });
+        expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+          type: 'image_to_image',
+          image: { base64: png.toString('base64'), region: { x_max: 0.5 } },
+        });
+        await writeFile(join(cwd, 'red panda.png'), png);
+        await command.handler('--image "red panda.png" bamboo', { ui: { notify: vi.fn() } });
+        expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
+          type: 'image_to_image',
+          image: { base64: png.toString('base64') },
+          query: 'bamboo',
+        });
+        for (const path of ['link.png', 'alias/photo.png', '../photo.png', 'fake.png']) {
+          expect((await tool.execute('id', { image: { path } })).isError).toBe(true);
+        }
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await rm(root, { recursive: true, force: true });
       }
-      expect(fetch).toHaveBeenCalledTimes(2);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   async function imageSearchFixture(
     settings: ReturnType<typeof loadWebToolSettings> = {
