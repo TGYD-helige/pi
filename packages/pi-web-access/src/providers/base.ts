@@ -74,8 +74,24 @@ export interface FetchResponse {
   content: string;
 }
 
-export interface ImageSearchParams {
-  query: string;
+export type ImageSearchParams =
+  | { query: string; image?: never }
+  | {
+      query?: string;
+      image: {
+        path: string;
+        region?: Partial<Record<'x_min' | 'x_max' | 'y_min' | 'y_max', number>>;
+      };
+    };
+
+export function textImageQuery(params: ImageSearchParams) {
+  if (params.image) {
+    throw new ValidationError(
+      'Set imageSearch.provider to deepseek for reverse image search.',
+      'invalid_request',
+    );
+  }
+  return params.query;
 }
 
 // ─── Provider interface & base class ─────────────────────────────────────────
@@ -92,6 +108,7 @@ export interface WebProvider {
     params: ImageSearchParams,
     provider: ResolvedProvider,
     signal?: AbortSignal,
+    cwd?: string,
   ): Promise<SearchResponse>;
 }
 
@@ -136,6 +153,7 @@ export abstract class BaseProvider implements WebProvider {
     _params: ImageSearchParams,
     _provider: ResolvedProvider,
     _signal?: AbortSignal,
+    _cwd?: string,
   ): Promise<SearchResponse> {
     throw new ValidationError(`${this.id} does not support image_search.`, 'configuration_error');
   }

@@ -5,6 +5,7 @@ import type {
   SearchResponse,
   SearchResult,
 } from './base.js';
+import { textImageQuery } from './base.js';
 import { records } from './http.js';
 import { OpenAIProvider, type ResponsesApiStatus } from './openai.js';
 import { cappedSources } from './search-results.js';
@@ -61,11 +62,12 @@ export class DashscopeProvider extends OpenAIProvider {
     provider: ResolvedProvider,
     signal?: AbortSignal,
   ): Promise<SearchResponse> {
+    const query = textImageQuery(params);
     const data = await this.postResponses<ResponsesApiResult>(
       provider,
       {
         model: provider.model ?? this.defaultModel,
-        input: params.query,
+        input: query,
         tools: [{ type: 'web_search_image' }],
       },
       signal,
@@ -88,7 +90,7 @@ export class DashscopeProvider extends OpenAIProvider {
 
     return {
       provider: provider.id,
-      query: params.query,
+      query,
       answer: data.output_text || undefined,
       ...cappedSources(results, MAX_IMAGE_RESULTS),
     };

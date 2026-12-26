@@ -42,11 +42,29 @@ Search X (Twitter) for posts and social media content. Only registered when xai 
 
 ### `image_search`
 
-Search the web for images. Only registered when an image search provider (`dashscope` or `unsplash`) has an API key. Also invocable directly via the `/image-search <query>` command.
+Search the web for images. Only registered when an image search provider (`dashscope`, `unsplash`, or `deepseek`) has an API key. Also invocable directly via the `/image-search <query>` command.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `query` | string | yes | Description of the images to search for |
+| `query` | string | unless `image` is supplied | Image description or optional text to refine a reverse search |
+| `image` | object | no | DeepSeek only. Supply a local `path` and optionally a `region` |
+
+Set `"pi-web-access": { "imageSearch": { "provider": "deepseek" } }` and configure `DEEPSEEK_API_KEY` or `providers.deepseek.apiKey`. Automatic selection checks DashScope, Unsplash, then DeepSeek. Use `/image-search red panda` for text or `/image-search --image "photos/red panda.jpg" bamboo` for a workspace file.
+
+The [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/api/search/) receives the query and any supplied image. Text alone uses `text_to_image`. Adding `image` selects `image_to_image`. For example, this tool call searches the left half of a photo.
+
+```json
+{
+  "image": { "path": "photos/red panda.jpg", "region": { "x_max": 0.5 } },
+  "query": "red panda"
+}
+```
+
+Reverse search requires macOS or Linux with procfs. Use a path without symlinks. For a remote image, have the agent download it to the session workspace first using an authorized method for the site. Pass a relative or absolute path to a regular file inside that workspace. The plugin reads the file and sends DeepSeek its Base64 contents. Only use images you intend to share.
+
+The [image limits](https://api-docs.deepseek.com/zh-cn/guides/search/) are 32 MiB and 10–8,192 pixels per side for JPEG, PNG, GIF (first frame), or WebP. Region coordinates `x_min`, `y_min`, `x_max`, and `y_max` range from 0 to 1 and default to the full image. A supplied query must contain 1–10,000 Unicode characters and include non-whitespace text.
+
+Each result links to the image and lists its source page in `content`. DeepSeek image links expire after seven days. When the main link is missing, the tool tries the original URL, then the thumbnail, and skips results without any image link.
 
 ## Structured tool results
 
@@ -71,7 +89,7 @@ Results are bounded and `truncated` indicates shortened text or omitted sources;
 | `zai` | ✓ | ✓ | ✗ | ✗ | `https://api.z.ai` | `ZAI_API_KEY` | - |
 | `gemini` | ✓ | ✗ | ✗ | ✗ | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 | `perplexity` | ✓ | ✓ | ✗ | ✗ | `https://api.perplexity.ai` | `PERPLEXITY_API_KEY` | `openai/gpt-5.5` |
-| `deepseek` | ✓ | ✓ | ✗ | ✗ | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | - |
+| `deepseek` | ✓ | ✓ | ✗ | ✓ | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | - |
 | `openrouter` | ✓ | ✓ | ✗ | ✗ | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openai/gpt-4.1-mini` |
 | `xai` | ✓ | ✗ | ✓ | ✗ | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-4.3` |
 | `openai` | ✓ | ✗ | ✗ | ✗ | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-5.5` |
@@ -193,7 +211,7 @@ If neither `fetch.provider` nor `fetch.summary` is configured, `web_fetch` is no
 
 | Field | Description |
 |-------|-------------|
-| `provider` | Which provider to use for image search (`dashscope` or `unsplash`). Not set = auto-select first provider with key. No key at all = tool not registered. |
+| `provider` | Which provider to use for image search (`dashscope`, `unsplash`, or `deepseek`). Not set = auto-select first provider with key. No key at all = tool not registered. |
 
 ### `providers`
 
@@ -226,6 +244,8 @@ Provider API requests reject HTTP redirects and limit each successful response t
 
 ## Adding a provider
 
+All reverse image search providers use the same [local file reader](src/utils/image.ts). Accept only `image.path` as the image source. The agent handles authentication and downloads remote images to the workspace before calling the tool. Keep URLs, cookies and inline Base64 out of tool arguments. Encode the file for the provider inside the plugin.
+
 1. Add the ID to [BuiltInProviderId](src/types.ts), set its endpoint, credentials and defaults in [providerDefaults](src/config.ts), and register it in the [provider registry](src/providers/index.ts). Add it to an automatic selection list only when intended.
 2. Extend [BaseProvider](src/providers/base.ts). Implement `runSearch` for web searches, `fetch` for page extraction or `imageSearch` for images. The public `search` method validates domains and selects sources. Use `params.limit` for the outgoing count, set `resultCap` for a lower provider maximum and use the original `params.maxResults` for strict validation when required.
 3. Use [requestJson](src/providers/http.ts) for JSON requests and pass the caller signal. Keep protocol details in the adapter. For example, Kimi Formula shares a deadline across calls and Parallel uses the lower-level HTTP helpers for MCP sessions and event streams.
@@ -237,7 +257,7 @@ Provider API requests reject HTTP redirects and limit each successful response t
 - `web_search` and `/web-search <query>` — registered when a search provider has an API key, or when keyless `parallel` or `keenable` is explicitly selected.
 - `web_fetch` and `/web-fetch <url> [extraction instructions]` — registered when `fetch.provider` or `fetch.summary` is configured.
 - `x_search` and `/x-search <query>` — registered when xai provider has an API key.
-- `image_search` — registered when an image search provider (dashscope, unsplash) has an API key; `/image-search` command is registered alongside it. An `imageSearch.provider` that doesn't support image search (e.g. `"openai"`) is treated as unconfigured.
+- `image_search` — registered when an image search provider (dashscope, unsplash, deepseek) has an API key; `/image-search` command is registered alongside it. An `imageSearch.provider` that doesn't support image search (e.g. `"openai"`) is treated as unconfigured.
 - If none are configured, the extension loads silently with no tools registered.
 
 ## Install

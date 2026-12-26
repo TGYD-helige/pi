@@ -187,14 +187,24 @@ describe('provider-specific search operations', () => {
   it.each([
     'dashscope',
     'unsplash',
+    'deepseek',
     'xai',
   ] as const)('discards invalid %s links before limiting', async (id) => {
     const source = links([
       'javascript:bad',
+      `https://example.org/${'x'.repeat(17000)}`,
       ...Array.from({ length: 23 }, (_, i) => `https://example.org/${i}`),
     ]);
     const payload = {
       dashscope: { output: [{ type: 'web_search_image_call', output: JSON.stringify(source) }] },
+      deepseek: {
+        type: 'text_to_image',
+        results: source.map(({ url }) => ({
+          title: 'Image',
+          url: 'https://example.org/',
+          image: { url },
+        })),
+      },
       unsplash: { results: source.map(({ url }) => ({ urls: { regular: url } })) },
       xai: { output: [], citations: source },
     };
@@ -205,7 +215,7 @@ describe('provider-specific search operations', () => {
         ? await new XaiProvider().xsearch({ query: 'pi' }, config)
         : await getProvider(id)!.imageSearch({ query: 'pi' }, config);
     expect(response.results.map((item) => item.url)).toEqual(
-      source.slice(1, id === 'unsplash' ? 11 : 21).map((item) => item.url),
+      source.slice(2, id === 'unsplash' ? 12 : 22).map((item) => item.url),
     );
   });
 
