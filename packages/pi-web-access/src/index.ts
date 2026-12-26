@@ -1,6 +1,7 @@
 import {
   agentToolErrorResult,
   describeToolError,
+  ValidationError,
   withAgentToolErrors,
 } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
@@ -18,7 +19,8 @@ import {
   resolveSearchProvider,
 } from './config.js';
 import { webFetch } from './fetch.js';
-import type { ImageSearchParams, SearchParams, SearchResponse } from './providers/index.js';
+import { deepSeekImageParameters, type ImageSearchInput, imageCommand } from './image-search.js';
+import type { SearchParams, SearchResponse } from './providers/index.js';
 import { getProvider } from './providers/index.js';
 import type { XaiProvider } from './providers/xai.js';
 import { search } from './search.js';
@@ -483,17 +485,26 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
       });
     }
 
-    // image_search: registered when an image search provider (dashscope, unsplash) has an API key
     const imageSearchResolved = resolveImageSearchProvider(settings);
     const hasImageSearch = !('error' in imageSearchResolved) && Boolean(imageSearchResolved.apiKey);
     if (hasImageSearch) {
-      const runImageSearch = async (query: string, signal?: AbortSignal) => {
+      const reverse = imageSearchResolved.id === 'deepseek';
+      const usage = reverse
+        ? '/image-search <query> or /image-search --image <path-or-url> [query]'
+        : '/image-search <query>';
+      const runImageSearch = async (params: ImageSearchInput, signal?: AbortSignal) => {
+        if (!reverse && params.image !== undefined) {
+          throw new ValidationError(
+            'Set imageSearch.provider to deepseek for reverse image search.',
+            'invalid_request',
+          );
+        }
         const provider = getProvider(imageSearchResolved.id);
         if (!provider) {
           throw new Error(`Provider "${imageSearchResolved.id}" is not registered.`);
         }
         const response = searchOutput(
-          await provider.imageSearch({ query }, imageSearchResolved, signal),
+          await provider.imageSearch(params, imageSearchResolved, signal, ctx.cwd),
         );
         return {
           content: [
@@ -513,14 +524,20 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
         name: 'image_search',
         outputSchema: searchOutputSchema,
         label: 'ImageSearch',
-        description: [
-          '- Searches the web for images matching a text description',
-          '- Returns matching image titles and URLs',
-          '- Use this tool when you need to find images, photos, illustrations, or other visual assets',
-        ].join('\n'),
-        parameters: Type.Object({
-          query: Type.String({ description: 'Description of the images to search for.' }),
-        }),
+        promptSnippet: reverse ? 'Find images by text or reference image.' : 'Find images by text.',
+        promptGuidelines: [
+          reverse
+            ? 'Use image_search with query or an image the user intends to share with DeepSeek. Prefer image.path for workspace files or image.url for downloads. Never include cookies in tool arguments.'
+            : 'Use image_search to find existing images by description.',
+        ],
+        description: reverse
+          ? 'Find image URLs by text, reference image, or both.'
+          : 'Find image URLs by text description.',
+        parameters: reverse
+          ? deepSeekImageParameters
+          : Type.Object({
+              query: Type.String({ description: 'Description of the images to search for.' }),
+            }),
         async execute(
           _toolCallId: string,
           params: Record<string, unknown>,
@@ -528,21 +545,23 @@ export default function piWebToolExtension(pi: ExtensionAPI): void {
           _onUpdate: unknown,
           _ctx: ExtensionContext,
         ) {
-          const imageParams = params as unknown as ImageSearchParams;
-          return runImageSearch(imageParams.query, signal);
+          return runImageSearch(params as ImageSearchInput, signal);
         },
       });
 
       pi.registerCommand('image-search', {
-        description: 'Search the web for images. Usage: /image-search <query>',
+        description: `Search the web for images. Usage: ${usage}`,
         async handler(args, cmdCtx) {
           const query = args.trim();
           if (!query) {
-            cmdCtx.ui.notify('Usage: /image-search <query>', 'warning');
+            cmdCtx.ui.notify(`Usage: ${usage}`, 'warning');
             return;
           }
           try {
-            cmdCtx.ui.notify((await runImageSearch(query, cmdCtx.signal)).content[0]!.text, 'info');
+            cmdCtx.ui.notify(
+              (await runImageSearch(imageCommand(query), cmdCtx.signal)).content[0]!.text,
+              'info',
+            );
           } catch (error) {
             if (cmdCtx.signal?.aborted) throw error;
             cmdCtx.ui.notify(describeError('image-search', error).error, 'error');

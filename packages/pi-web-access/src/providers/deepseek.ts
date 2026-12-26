@@ -1,7 +1,8 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
-import type { FetchResponse, ResolvedProvider } from './base.js';
-import { BaseProvider } from './base.js';
-import { requestJson, v1ToolUrl } from './http.js';
+import { type ImageSearchInput, resolveImageSearch } from '../image-search.js';
+import type { FetchResponse, ResolvedProvider, SearchResponse, SearchResult } from './base.js';
+import { BaseProvider, timeoutSignal } from './base.js';
+import { providerTimeoutMs, records, requestJson, v1ToolUrl } from './http.js';
 import { type NormalizedSearch, type SearchPage, searchTimeWindow } from './search-results.js';
 
 export class DeepSeekProvider extends BaseProvider {
@@ -76,6 +77,48 @@ export class DeepSeekProvider extends BaseProvider {
         score: result.rerank_score,
       })),
     };
+  }
+
+  override async imageSearch(
+    params: ImageSearchInput,
+    provider: ResolvedProvider,
+    signal?: AbortSignal,
+    cwd?: string,
+  ): Promise<SearchResponse> {
+    const deadline = timeoutSignal(providerTimeoutMs(provider), signal);
+    const query = params.query;
+    const image = await resolveImageSearch(params, cwd, deadline);
+    deadline.throwIfAborted();
+    const type = image ? 'image_to_image' : 'text_to_image';
+    const data = await this.post<{
+      type: string;
+      results: Array<{
+        title: string;
+        url: string;
+        rerank_score: number;
+        image: {
+          image_alt: string;
+          url: string | null;
+          originurl?: string;
+          thumbnail_url: string | null;
+        };
+      }>;
+    }>('search', { type, query, image }, provider, deadline);
+    if (data?.type !== type) {
+      throw new ValidationError('Unexpected DeepSeek image search response.', 'invalid_response');
+    }
+    const results: SearchResult[] = [];
+    for (const row of records(data.results)) {
+      const image = row.image;
+      const url = image?.url || image?.originurl || image?.thumbnail_url;
+      if (!url) continue;
+      const title = image.image_alt || row.title;
+      if (typeof url !== 'string' || typeof title !== 'string' || typeof row.url !== 'string') {
+        throw new ValidationError('Invalid DeepSeek image search result.', 'invalid_response');
+      }
+      results.push({ title, url, content: `Source: ${row.url}`, score: row.rerank_score });
+    }
+    return { provider: this.id, query: query ?? 'Reference image', results };
   }
 
   override async fetch(

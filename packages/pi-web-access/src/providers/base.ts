@@ -1,4 +1,5 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
+import type { ImageSearchInput } from '../image-search.js';
 import type { BuiltInProviderId, ProviderConfig } from '../types.js';
 import {
   type NormalizedSearch,
@@ -89,9 +90,10 @@ export interface WebProvider {
   ): Promise<SearchResponse>;
   fetch(url: string, provider: ResolvedProvider, signal?: AbortSignal): Promise<FetchResponse>;
   imageSearch(
-    params: ImageSearchParams,
+    params: ImageSearchInput,
     provider: ResolvedProvider,
     signal?: AbortSignal,
+    cwd?: string,
   ): Promise<SearchResponse>;
 }
 
@@ -133,9 +135,10 @@ export abstract class BaseProvider implements WebProvider {
   }
 
   async imageSearch(
-    _params: ImageSearchParams,
+    _params: ImageSearchInput,
     _provider: ResolvedProvider,
     _signal?: AbortSignal,
+    _cwd?: string,
   ): Promise<SearchResponse> {
     throw new ValidationError(`${this.id} does not support image_search.`, 'configuration_error');
   }
