@@ -56,6 +56,7 @@ import {
   manifestPathFor,
   matchesSingleInput,
   newJobId,
+  pathIsMissing,
   resolveJobDirInsideOutput,
   type SingleJobManifest,
   saveRenderJob,
@@ -330,6 +331,10 @@ function buildGenerateParams(caps: VideoModelCapabilities | null, formats: strin
   });
 }
 
+function missingJobMessage(jobId: string): string {
+  return `No resumable job found with id "${jobId}". The manifest is missing or has no task handle; start a fresh generation instead.`;
+}
+
 function adoptionHint(jobId: string): string {
   return `If the provider console confirms the task for this request, run /video-gen recover ${jobId} adopt <taskId> and resume with the same jobId. Do not resubmit.`;
 }
@@ -490,18 +495,16 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
 
     const outputDir = resolveOutputDir(settings, ctx.cwd);
 
-    // Resume path: a job id means "keep polling the persisted handle", never re-submit.
-    if (toolParams.jobId) {
-      assertSafeId(toolParams.jobId, 'job');
-      const manifest = loadSingleJob(outputDir, toolParams.jobId);
+    const resumeJob = async (jobId: string, jobDir: string) => {
+      const manifest = loadSingleJob(outputDir, jobId);
       const recovery = {
-        jobId: toolParams.jobId,
+        jobId,
         state: manifest?.state,
         taskId: manifest?.handle?.taskId,
       };
       if (manifest?.state === 'ambiguous') {
         return errResult(
-          `Job "${toolParams.jobId}" has an ambiguous submit — a paid task MAY exist. ${adoptionHint(toolParams.jobId)}`,
+          `Job "${jobId}" has an ambiguous submit — a paid task MAY exist. ${adoptionHint(jobId)}`,
           recovery,
         );
       }
@@ -519,22 +522,19 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       }
       if (manifest?.state === 'failed') {
         return errResult(
-          `Job ${toolParams.jobId} already failed permanently (its manifest records the reason). Start a fresh generation instead of resuming.`,
+          `Job ${jobId} already failed permanently (its manifest records the reason). Start a fresh generation instead of resuming.`,
           recovery,
         );
       }
       if (!manifest?.handle) {
-        return errResult(
-          `No resumable job found with id "${toolParams.jobId}". The manifest is missing or has no task handle; start a fresh generation instead.`,
-          recovery,
-        );
+        return errResult(missingJobMessage(jobId), recovery);
       }
       if (
         !manifest.requestFingerprint ||
         manifest.handle.requestFingerprint !== manifest.requestFingerprint
       ) {
         return errResult(
-          `Job ${toolParams.jobId} has a task handle that does not match its frozen request fingerprint. Refusing to poll it; inspect or discard the manifest.`,
+          `Job ${jobId} has a task handle that does not match its frozen request fingerprint. Refusing to poll it; inspect or discard the manifest.`,
           recovery,
         );
       }
@@ -543,7 +543,7 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
       // have changed since) — no silent fallback to the current endpoint.
       if (!manifest.modelId || !manifest.providerStyle || !manifest.providerBaseUrl) {
         return errResult(
-          `Job ${toolParams.jobId} was created before task-identity freezing and cannot be resumed safely. Start a new job (or delete .video-gen/single/${toolParams.jobId} under your video-gen output directory to clear it).`,
+          `Job ${jobId} was created before task-identity freezing and cannot be resumed safely. Start a new job (or delete .video-gen/single/${jobId} under your video-gen output directory to clear it).`,
           recovery,
         );
       }
@@ -555,21 +555,20 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         manifest.providerBaseUrl !== resolved.provider.baseUrl
       ) {
         return errResult(
-          `Job ${toolParams.jobId} was created with model "${manifest.modelId ?? resolved.remoteId}" on ${manifest.providerStyle ?? resolved.provider.style} (${manifest.providerBaseUrl ? redactUrl(manifest.providerBaseUrl) : 'default endpoint'}), but current settings resolve to "${resolved.remoteId}" on ${resolved.provider.style} (${redactUrl(resolved.provider.baseUrl)}). Restore the previous settings to resume it, or start a new job.`,
+          `Job ${jobId} was created with model "${manifest.modelId ?? resolved.remoteId}" on ${manifest.providerStyle ?? resolved.provider.style} (${manifest.providerBaseUrl ? redactUrl(manifest.providerBaseUrl) : 'default endpoint'}), but current settings resolve to "${resolved.remoteId}" on ${resolved.provider.style} (${redactUrl(resolved.provider.baseUrl)}). Restore the previous settings to resume it, or start a new job.`,
           recovery,
         );
       }
-      const jobDir = resolveJobDirInsideOutput(outputDir, singleJobDir(outputDir, manifest.jobId));
       if (!matchesSingleInput(jobDir, manifest)) {
         return errResult(
-          `Job ${toolParams.jobId} no longer matches its frozen input snapshot. Refusing to poll a task whose request identity cannot be verified.`,
+          `Job ${jobId} no longer matches its frozen input snapshot. Refusing to poll a task whose request identity cannot be verified.`,
           recovery,
         );
       }
       // Frozen frame verification: resume only if the snapshots are intact.
       if (manifest.frameHashes) {
         for (const [rel, expected] of Object.entries(manifest.frameHashes)) {
-          const snapPath = join(singleJobDir(outputDir, manifest.jobId), rel);
+          const snapPath = join(jobDir, rel);
           let actual: string | undefined;
           try {
             actual = sha256hex(await readFile(snapPath, { signal }));
@@ -586,9 +585,21 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
         }
       }
 
+      return finishJob(manifest, resolved.provider, adapter, outputDir, signal, onUpdate);
+    };
+
+    if (toolParams.jobId) {
+      const dir = singleJobDir(outputDir, toolParams.jobId);
+      if (await pathIsMissing(dir)) {
+        return errResult(missingJobMessage(toolParams.jobId), {
+          jobId: toolParams.jobId,
+        });
+      }
+      // Share the adoption lock from the manifest read through frame verification and collection.
+      const jobDir = resolveJobDirInsideOutput(outputDir, dir);
       const release = activeJobs.acquire(jobDir);
       try {
-        return await finishJob(manifest, resolved.provider, adapter, outputDir, signal, onUpdate);
+        return await resumeJob(toolParams.jobId, jobDir);
       } finally {
         release();
       }

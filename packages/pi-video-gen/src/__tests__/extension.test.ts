@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Value } from 'typebox/value';
@@ -20,6 +21,11 @@ vi.mock('@amaster.ai/pi-shared', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   safeFetch: safeFetchMock,
 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-extension');
 
@@ -1272,7 +1278,7 @@ describe('pi-video-gen extension', () => {
       .get('video_generate')!
       .execute('c1', { jobId: 'gen-nonexistent' }, undefined, undefined, fakeCtx(cwd));
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toMatch(/No resumable job found/);
+    expect(result.content[0]!.text).toMatch(/No resumable job found.*manifest is missing/i);
   });
 
   it('single-job resume refuses a job symlink that escapes the output directory', async () => {
@@ -1606,6 +1612,14 @@ describe('pi-video-gen extension', () => {
       expect(resume.content[0]!.text).toMatch(/no longer trustworthy/);
       expect(resume.structuredContent).toHaveProperty('state');
       expect(resume.structuredContent).toHaveProperty('taskId', 'task-1');
+
+      // A validation failure must release the lock for a later resume.
+      writeFileSync(snap, frameBytes);
+      const restored = await tools
+        .get('video_generate')!
+        .execute('c3', { jobId }, undefined, undefined, fakeCtx(cwd));
+      expect(restored.isError).toBeUndefined();
+      expect(restored.details?.taskId).toBe('task-1');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1840,6 +1854,64 @@ describe('pi-video-gen extension', () => {
         first_frame_url: 'file_0123456789abcdef0123456789abcdef',
       });
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('blocks overlapping single resumes and adoption while verifying a frame', async () => {
+    const agent = join(home, '.pi', 'agent');
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(
+      join(agent, 'settings.json'),
+      JSON.stringify({
+        'pi-video-gen': { providers: { ark: { apiKey: 'fixture' } } },
+      }),
+    );
+    await startSession(cwd);
+    const ctx = fakeCtx(cwd);
+    const frame = join(cwd, 'frame.png');
+    writeFileSync(frame, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const generate = tools.get('video_generate')!;
+    const recover = commands.get('video-gen')!.handler;
+    const fetch = vi.fn(async (_url: string, init: RequestInit) =>
+      init.method === 'POST' ? Response.json({}) : new Response(null, { status: 404 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const seed = await generate.execute(
+        'seed',
+        { ...VALID_GENERATE_PARAMS, firstFrame: frame },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const jobId = String(seed.details?.jobId);
+      const adopt = (id: string) => recover(`recover ${jobId} adopt ${id}`, ctx);
+      const resume = (id: string) => generate.execute(id, { jobId }, undefined, undefined, ctx);
+      await adopt('old');
+      // Re-enter both public paths while the first resume is awaiting its frame.
+      let overlap = '';
+      vi.mocked(readFile).mockImplementationOnce(async (path, options) => {
+        const second = await resume('second');
+        overlap = second.content[0]!.text;
+        await adopt('corrected');
+        return readFile(path, options);
+      });
+      const first = await resume('first');
+      expect(overlap).toMatch(/already running/i);
+      expect(notifiedText(ctx)).toMatch(/already running/i);
+      expect(first.structuredContent).toMatchObject({ state: 'ambiguous', taskId: 'old' });
+
+      await adopt('corrected');
+      const path = join(cwd, '.video-gen', 'single', jobId, 'manifest.json');
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+        state: 'submitted',
+        handle: { taskId: 'corrected' },
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[1]![0]).toMatch(/tasks\/old$/);
+    } finally {
+      vi.mocked(readFile).mockReset();
       vi.unstubAllGlobals();
     }
   });
