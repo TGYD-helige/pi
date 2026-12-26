@@ -2,8 +2,8 @@ import {
   agentTool,
   arr,
   bool,
-  defineFacet,
   contribute,
+  defineFacet,
   int,
   obj,
   oneOf,
@@ -17,10 +17,10 @@ import {
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
+import { type TypedModelAccess, TypedModels } from '@earendil-works/pi-roam/v1/worker/providers';
 import { machineRunner, mediaFailureReply } from './machine.ts';
 import { image_generate } from './media-tools.ts';
-import { TypedModels, type TypedModelAccess } from '@earendil-works/pi-roam/v1/worker/providers';
-import { names, Tools, studio } from './plugin.ts';
+import { names, studio, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
   let catalog: () => TypedModelAccess | undefined = () => undefined;
