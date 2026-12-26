@@ -318,7 +318,12 @@ test('Roam session programs preserve the image as the first video frame', async 
   const nestedSpec = join(nestedDir, 'render-input.json');
   await writeFile(nestedSpec, JSON.stringify({ shots: [{ id: 'local', videoPath: 'local.mp4' }] }));
   const nested = await run(video, { action: 'video_render', args: { renderSpecPath: nestedSpec } });
+  assert.equal(nested.data.error, undefined, nested.data.message);
+  assert.equal(nested.data.state, 'done');
   assert.equal(nested.data.jobId, 'nested');
+  const nestedOutput = join(nestedDir, 'final_video.mp4');
+  assert.equal(nested.data.finalVideoPath, await realpath(nestedOutput));
+  assert.ok((await readFile(nestedOutput)).length > 0);
   delete settings['pi-video-gen'].outputDir;
   await writeFile(settingsFile, JSON.stringify(settings));
   const beforeClipCheck = submissions;
