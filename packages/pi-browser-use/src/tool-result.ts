@@ -3,7 +3,6 @@ import {
   boundStructuredContent,
   describeMcpError,
 } from '@amaster.ai/pi-shared';
-import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { extractTextContent, postProcessToolResult } from './tool-augment.js';
 
 /** Convert upstream MCP result into pi-agent content, applying text post-processing. */
@@ -124,12 +123,24 @@ export function toToolContent(
     .filter((item) => item.type === 'text')
     .map((item) => item.text)
     .join('\n');
-  const bounded = truncateHead(text, { maxBytes: 50 * 1024 - 128, maxLines: 1998 });
-  if (bounded.truncated) {
+  // Preserve Pi's complete-line truncation without importing the host in the MCP bin.
+  const maxBytes = 50 * 1024 - 128;
+  const head = text.slice(0, maxBytes + 1);
+  const lines = head.split('\n', 2000);
+  if (head.endsWith('\n')) lines.pop();
+  if (lines.length > 1998 || Buffer.byteLength(head) > maxBytes) {
+    let bytes = 0;
+    let count = 0;
+    for (const line of lines) {
+      bytes += Buffer.byteLength(line) + (count ? 1 : 0);
+      if (bytes > maxBytes || count === 1998) break;
+      count++;
+    }
+    const bounded = lines.slice(0, count).join('\n');
     content.length = 0;
     content.push({
       type: 'text',
-      text: `${bounded.content}\n[Browser output truncated; request a smaller result.]`,
+      text: `${bounded}\n[Browser output truncated; request a smaller result.]`,
     });
   }
 

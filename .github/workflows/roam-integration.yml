@@ -41,6 +41,10 @@ jobs:
         with:
           node-version: 26.15.1
           package-manager-cache: false
+      - name: Verify standalone browser MCP in an empty consumer
+        run: |
+          pnpm --dir packages/shared pack --pack-destination "$RUNNER_TEMP/packs"
+          node tests/browser-mcp.check.mjs "$RUNNER_TEMP/packs"
       - name: Install the standalone Roam runtime
         run: |
           npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund @earendil-works/pi-roam@1.12.0

@@ -14,13 +14,13 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { type BrowserUseConfig, resolveConfig } from './config.js';
-import { DevToolsClient } from './index.js';
+import { DevToolsClient } from './devtools-client.js';
 import { prepareBrowserProfile } from './profile.js';
 import { readBrowserSessionBinding } from './session-backend.js';
 import { parseBrowserHeaders } from './session-connection.js';
 import {
+  SESSION_ACTIONS,
   SESSION_DESCRIPTION,
-  sessionParameters,
   sessionRefusalResult,
   sessionToolResult,
 } from './session-control.js';
@@ -166,7 +166,11 @@ async function main(): Promise<void> {
       tools.push({
         name: 'browser_session',
         description: SESSION_DESCRIPTION,
-        inputSchema: sessionParameters,
+        inputSchema: {
+          type: 'object' as const,
+          required: ['action'],
+          properties: { action: { type: 'string', enum: SESSION_ACTIONS } },
+        },
       });
     }
 
