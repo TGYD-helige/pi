@@ -14,7 +14,12 @@ import {
   taskHandle,
 } from '../request.js';
 import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import type {
+  ProviderModel,
+  RemoteTaskHandle,
+  RemoteTaskStatus,
+  VideoProviderAdapter,
+} from '../types.js';
 
 /**
  * MiniMax video generation API v2 (MiniMax-H3).
@@ -200,3 +205,33 @@ export const adapter: VideoProviderAdapter = {
 
   // cancel: no documented task-cancellation endpoint on the v2 API.
 };
+
+// MiniMax v2: https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+function h3(id: string, listOrder: number, resolutions: string[], minSeconds = 4): ProviderModel {
+  return {
+    id,
+    aliases: id === 'MiniMax-H3' ? ['minimax-h3', 'h3'] : [id.toLowerCase()],
+    listOrder,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [minSeconds, 15],
+      resolutions,
+      aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '768P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  };
+}
+
+export const models = [
+  h3('MiniMax-H3', 16, ['480P', '768P', '2K']),
+  h3('MiniMax-H3-Highspeed', 22, ['480P', '768P']),
+  h3('MiniMax-H3-Lite', 23, ['480P', '768P']),
+  h3('MiniMax-H3-Max', 24, ['480P', '768P'], 5),
+  h3('MiniMax-H3-Max-Turbo', 25, ['480P', '768P'], 5),
+  h3('MiniMax-H3-MG', 26, ['768P', '2K']),
+  h3('MiniMax-H3-NC', 27, ['480P', '768P']),
+];

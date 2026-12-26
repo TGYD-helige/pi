@@ -88,6 +88,8 @@ function ambiguousSubmitError(error?: unknown): AmbiguousSubmitError {
   );
 }
 
+// A relay only knows the models configured by its operator.
+export const models = [];
 export const imageFormats = ['png', 'jpg', 'webp'] as const;
 export const label = 'NewAPI';
 export const baseUrl = undefined;

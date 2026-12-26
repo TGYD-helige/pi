@@ -16,7 +16,12 @@ import {
   taskHandle,
 } from '../request.js';
 import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import type {
+  ProviderModel,
+  RemoteTaskHandle,
+  RemoteTaskStatus,
+  VideoProviderAdapter,
+} from '../types.js';
 
 /**
  * Kling (Kuaishou) video generation — official Kling API 2.0.
@@ -266,3 +271,92 @@ export async function tryRecoverByExternalId(
     return;
   }
 }
+
+export const models: ProviderModel[] = [
+  {
+    // Verified against kling.ai/document-api (2026-12): 3-45s, 480p (Draft Mode)
+    // or 1080p, always-on native audio (no settings.audio field), first/last frames.
+    id: 'kling-4.5-preview',
+    aliases: [],
+    listOrder: 10,
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 45],
+      resolutions: ['480p', '1080p'],
+      aspectRatios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'kling-4.0',
+    aliases: [],
+    listOrder: 11,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 30],
+      resolutions: ['720p', '1080p', '4k'],
+      aspectRatios: ['16:9', '9:16', '1:1', '21:9', '4:3', '3:4'],
+      nativeAudio: false,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'kling-4.0-flash',
+    aliases: [],
+    listOrder: 12,
+    capabilities: {
+      maxReferenceImages: 1,
+      durations: [3, 20],
+      resolutions: ['720p'],
+      aspectRatios: ['16:9', '9:16', '1:1', '21:9', '4:3', '3:4'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Verified against kling.ai/document-api (2026-07): model id is the URL
+    // path segment. Turbo: first-frame only, silent, 720p/1080p.
+    id: 'kling-3.0-turbo',
+    aliases: ['kling-v3-turbo'],
+    listOrder: 13,
+    capabilities: {
+      maxReferenceImages: 1,
+      durations: [3, 15],
+      resolutions: ['720p', '1080p'],
+      aspectRatios: ['16:9', '9:16', '1:1'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    // Kling 3.0 "Omni": last_frame, native audio, 4k.
+    id: 'kling-3.0',
+    aliases: ['kling-v3-omni', 'kling-3.0-omni'],
+    listOrder: 14,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations: [3, 15],
+      resolutions: ['720p', '1080p', '4k'],
+      aspectRatios: ['16:9', '9:16', '1:1'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+];

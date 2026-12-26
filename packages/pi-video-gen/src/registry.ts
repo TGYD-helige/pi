@@ -1,8 +1,9 @@
 import type { FrameFormat } from './frame-input.js';
 import * as modules from './registry.generated.js';
-import type { VideoProviderAdapter } from './types.js';
+import type { ProviderModel, VideoProviderAdapter } from './types.js';
 
 interface VideoProvider {
+  readonly models: readonly ProviderModel[];
   readonly imageFormats: readonly FrameFormat[];
   readonly label: string;
   readonly baseUrl: string | undefined;

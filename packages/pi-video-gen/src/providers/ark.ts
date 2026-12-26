@@ -9,7 +9,7 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import { findBuiltInModel } from '../models.js';
+import { createModelLookup } from '../model-index.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
@@ -18,6 +18,7 @@ import {
 } from '../request.js';
 import { downloadFile, readProviderJson, readTaskStatusJson } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
   VideoFileMeta,
@@ -95,7 +96,7 @@ export const adapter: VideoProviderAdapter = {
     if (!provider.apiKey) {
       throw missingKeyError(style, provider.apiKeyPath);
     }
-    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
     if (/^dreamina-seedance-2-6-/i.test(canonicalId) && host?.endsWith('.volces.com')) {
       throw new VideoGenError(
@@ -280,3 +281,99 @@ export const adapter: VideoProviderAdapter = {
   // cancel: intentionally omitted — Ark task-cancellation support is unverified
   // until the M0 probe reports. Local stops are surfaced as `polling_stopped`.
 };
+
+// https://www.volcengine.com/docs/82379/1520757
+const standardLimits = { images: 30, videos: 10, audio: 10, seconds: 30 };
+const flashLimits = { images: 10, videos: 5, audio: 5, seconds: 30 };
+const seedance20Limits = { images: 9, videos: 3, audio: 3, seconds: 15 };
+
+function seedanceCapabilities(
+  limits: typeof standardLimits,
+  resolutions: string[],
+): ProviderModel['capabilities'] {
+  return {
+    maxReferenceImages: limits.images,
+    maxReferenceVideos: limits.videos,
+    maxReferenceAudios: limits.audio,
+    durations: [4, limits.seconds],
+    resolutions,
+    aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+    nativeAudio: true,
+    supportsFirstLastFrame: true,
+    referenceAssetModalities: ['image', 'video', 'audio'],
+  };
+}
+
+export const models: ProviderModel[] = [
+  {
+    // Verified against BytePlus ModelArk model detail & pricing pages (2026-12-16):
+    // 4-30s, 720p/1080p/4k (480p not supported), native audio, first/last frames.
+    // Reference asset limits follow Seedance 2.5 pending BytePlus's 2.6 API parameter table;
+    // API access is marked "coming soon" and uses BytePlus baseUrl (ark.ap-southeast.bytepluses.com/api/v3).
+    id: 'dreamina-seedance-2-6-261215',
+    aliases: ['seedance-2.6'],
+    listOrder: 2,
+    preferCustomProvider: true,
+    capabilities: seedanceCapabilities(standardLimits, ['720p', '1080p', '4k']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'dreamina-seedance-2-6-flash-261215',
+    aliases: ['seedance-2.6-flash'],
+    listOrder: 3,
+    preferCustomProvider: true,
+    capabilities: seedanceCapabilities(flashLimits, ['720p', '1080p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-5-flash-261115',
+    aliases: ['seedance-2.5-flash'],
+    listOrder: 4,
+    capabilities: seedanceCapabilities(flashLimits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-5-260628',
+    aliases: ['seedance-2.5'],
+    listOrder: 5,
+    capabilities: seedanceCapabilities(standardLimits, ['480p', '720p', '1080p', '4k']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-260128',
+    aliases: ['seedance-2.0', 'seedance-2.0-std'],
+    listOrder: 6,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p', '1080p', '4k']),
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-fast-260128',
+    aliases: ['seedance-2.0-fast'],
+    listOrder: 7,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'doubao-seedance-2-0-mini-260615',
+    aliases: ['seedance-2.0-mini'],
+    listOrder: 17,
+    capabilities: seedanceCapabilities(seedance20Limits, ['480p', '720p']),
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+];
+
+const findModel = createModelLookup(models);

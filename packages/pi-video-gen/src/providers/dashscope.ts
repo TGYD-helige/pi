@@ -7,7 +7,7 @@ import {
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
-import { findBuiltInModel } from '../models.js';
+import { createModelLookup } from '../model-index.js';
 import {
   checkBeforeSubmit,
   imageFileToDataUri,
@@ -15,7 +15,13 @@ import {
   taskHandle,
 } from '../request.js';
 import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import type {
+  ProviderModel,
+  RemoteTaskHandle,
+  RemoteTaskStatus,
+  VideoModelCapabilities,
+  VideoProviderAdapter,
+} from '../types.js';
 
 /**
  * Alibaba DashScope video generation (HappyHorse, Wan 3.0, and HappyWan).
@@ -60,7 +66,7 @@ export const adapter: VideoProviderAdapter = {
     if (!provider.apiKey) {
       throw missingKeyError('dashscope', provider.apiKeyPath);
     }
-    const canonicalId = findBuiltInModel(remoteModelId)?.id ?? remoteModelId;
+    const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
     const isUnifiedModel = isHappyWan || /^wan3\.0-video(?:-prime)?$/i.test(canonicalId);
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
@@ -250,3 +256,95 @@ export const adapter: VideoProviderAdapter = {
     return { cancelled: true };
   },
 };
+
+const HAPPYWAN_CAPABILITIES: VideoModelCapabilities = {
+  maxReferenceImages: 2,
+  durations: [2, 45],
+  resolutions: ['480P', '720P', '1080P'],
+  aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  nativeAudio: true,
+  supportsFirstLastFrame: true,
+};
+
+export const models: ProviderModel[] = [
+  {
+    // https://help.aliyun.com/zh/model-studio/happyhorse-text-to-video-api-reference
+    id: 'happyhorse-1.1',
+    aliases: ['happyhorse-1.1'],
+    listOrder: 8,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [3, 15],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '5:4', '9:21', '21:9'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'happyhorse-1.0',
+    aliases: ['happyhorse-1.0'],
+    listOrder: 9,
+    capabilities: {
+      maxReferenceImages: 9,
+      durations: [3, 15],
+      resolutions: ['720P', '1080P'],
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '5:4', '9:21', '21:9'],
+      nativeAudio: false,
+      supportsFirstLastFrame: false,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'wan3.0-video',
+    aliases: ['wan-3.0'],
+    listOrder: 28,
+    capabilities: {
+      maxReferenceImages: 10,
+      durations: [2, 30],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  {
+    id: 'wan3.0-video-prime',
+    aliases: ['wan-3.0-prime'],
+    listOrder: 29,
+    capabilities: {
+      maxReferenceImages: 10,
+      durations: [2, 30],
+      resolutions: ['480P', '720P', '1080P'],
+      aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '1080P',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+  // Verified against help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference (2026-12).
+  ...(['happywan', 'happywan-prime', 'happywan-prime-us'] as const).map(
+    (id): ProviderModel => ({
+      id,
+      aliases: [],
+      listOrder: 30,
+      preferCustomProvider: true,
+      capabilities: HAPPYWAN_CAPABILITIES,
+      defaultResolution: '1080P',
+      defaultAspectRatio: '16:9',
+      defaultDurationSec: 5,
+    }),
+  ),
+];
+
+const findModel = createModelLookup(models);

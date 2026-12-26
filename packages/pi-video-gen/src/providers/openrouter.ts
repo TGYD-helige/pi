@@ -14,7 +14,12 @@ import {
   taskHandle,
 } from '../request.js';
 import { downloadTo, readProviderJson, readTaskStatusJson } from '../task.js';
-import type { RemoteTaskHandle, RemoteTaskStatus, VideoProviderAdapter } from '../types.js';
+import type {
+  ProviderModel,
+  RemoteTaskHandle,
+  RemoteTaskStatus,
+  VideoProviderAdapter,
+} from '../types.js';
 
 /**
  * OpenRouter video generation (google/veo-3.1 and friends).
@@ -176,3 +181,38 @@ export const adapter: VideoProviderAdapter = {
 
   // cancel: not covered by the submitted docs; local stops are polling_stopped.
 };
+
+// OpenRouter video catalog (2026-11): GET https://openrouter.ai/api/v1/videos/models
+function googleVideo(
+  name: string,
+  listOrder: number,
+  resolutions: string[],
+  durations: [number, number],
+  durationValues?: number[],
+): ProviderModel {
+  return {
+    id: `google/${name}`,
+    aliases: [name],
+    listOrder,
+    capabilities: {
+      maxReferenceImages: 2,
+      durations,
+      ...(durationValues ? { durationValues } : {}),
+      resolutions,
+      aspectRatios: ['16:9', '9:16'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+    },
+    defaultResolution: '720p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 8,
+  };
+}
+
+export const models = [
+  googleVideo('veo-3.1', 15, ['720p', '1080p', '4K'], [4, 8], [4, 6, 8]),
+  googleVideo('veo-3.1-fast', 18, ['720p', '1080p', '4K'], [4, 8], [4, 6, 8]),
+  googleVideo('veo-3.1-lite', 19, ['720p', '1080p'], [4, 8], [4, 6, 8]),
+  googleVideo('gemini-omni-1.1-flash', 20, ['360p', '720p', '1080p', '4K'], [3, 10]),
+  googleVideo('gemini-omni-1.2-flash', 21, ['360p', '720p', '1080p', '4K'], [3, 15]),
+];

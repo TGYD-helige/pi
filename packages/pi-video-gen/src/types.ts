@@ -59,6 +59,12 @@ export type BuiltInVideoModel = {
   defaultDurationSec: number;
 };
 
+// Provider modules supply versioned IDs and aliases. The registry supplies the owner.
+export type ProviderModel = Omit<BuiltInVideoModel, 'provider'> & {
+  /** Stable position in the public model list. Omit for new models. */
+  listOrder?: number;
+};
+
 export type ProviderSettings = {
   apiKey?: string | undefined;
   baseUrl?: string | undefined;

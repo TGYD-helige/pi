@@ -1,4 +1,5 @@
 import { VideoGenError } from '../errors.js';
+import type { ProviderModel } from '../types.js';
 
 export { adapter, imageFormats } from './ark.js';
 
@@ -13,3 +14,25 @@ export function validateBaseUrl(url: string, settingsPath: string): void {
     );
   }
 }
+
+export const models: ProviderModel[] = [
+  {
+    id: 'magi-2',
+    aliases: [],
+    listOrder: 1,
+    capabilities: {
+      maxReferenceImages: 10,
+      maxReferenceVideos: 5,
+      maxReferenceAudios: 5,
+      durations: [4, 30],
+      resolutions: ['1080p'],
+      aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+      nativeAudio: true,
+      supportsFirstLastFrame: true,
+      referenceAssetModalities: ['image', 'video', 'audio'],
+    },
+    defaultResolution: '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  },
+];

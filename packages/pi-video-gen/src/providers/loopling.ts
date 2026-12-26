@@ -12,6 +12,7 @@ import {
 import { checkBeforeSubmit, isTaskId, requestFingerprint, taskHandle } from '../request.js';
 import { CancelledError, downloadTo, readProviderJson, sleep } from '../task.js';
 import type {
+  ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
   ResolvedProvider,
@@ -294,3 +295,44 @@ export const adapter: VideoProviderAdapter = {
     return { cancelled: res.ok };
   },
 };
+
+const LOOPLING_RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
+
+/** loopling's video models: id, seconds, resolutions, frames taken (2 = first and last), ratios. */
+const LOOPLING_MODELS: [string, [number, number], string[], 0 | 1 | 2, string[]?][] = [
+  ['pixverse-v7', [4, 60], ['480p', '720p', '1080p', '2k'], 1, [...LOOPLING_RATIOS, '3:2', '2:3']],
+  ['omni-1.2-flash', [3, 15], ['720p', '1080p', '4k'], 2, ['16:9', '9:16']],
+  ['seedance-2.6', [4, 30], ['720p', '1080p', '4k'], 2],
+  ['seedance-2.6-flash', [4, 30], ['480p', '720p', '1080p'], 2],
+  ['muse-video-2', [4, 30], ['720p'], 1],
+  ['kling-4.5', [3, 45], ['480p', '1080p'], 2],
+  ['kling-4.0', [4, 30], ['720p', '1080p'], 2, ['16:9', '1:1', '9:16', '21:9']],
+  ['seedance-2.0-mini', [4, 15], ['480p', '720p'], 2],
+  ['happywan', [2, 45], ['480p', '720p', '1080p'], 2],
+  ['magi-2', [4, 30], ['1080p'], 0],
+  ['seedance-2.5-flash', [4, 30], ['480p', '720p'], 2],
+  ['seedance-2.5', [4, 30], ['480p', '720p', '1080p', '4k'], 2],
+  ['seedance-2.0', [4, 15], ['480p', '720p', '1080p', '4k'], 2],
+  ['seedance-2.0-fast', [4, 15], ['480p', '720p'], 2],
+];
+
+// Per https://loopling.ai/v1/models (2026-12). The prefix keeps these ids apart from the vendors' own.
+export const models = LOOPLING_MODELS.map(
+  ([id, durations, resolutions, frames, aspectRatios = LOOPLING_RATIOS]): ProviderModel => ({
+    id: `loopling/${id}`,
+    aliases: [],
+    listOrder: 33,
+    preferCustomProvider: true,
+    capabilities: {
+      maxReferenceImages: frames,
+      durations,
+      resolutions,
+      aspectRatios,
+      nativeAudio: true,
+      supportsFirstLastFrame: frames === 2,
+    },
+    defaultResolution: resolutions.includes('720p') ? '720p' : '1080p',
+    defaultAspectRatio: '16:9',
+    defaultDurationSec: 5,
+  }),
+);
