@@ -662,25 +662,49 @@ export function saveSingleJob(outputDir: string, manifest: SingleJobManifest): v
   writeJsonAtomic(manifestPathFor(realDir), { ...manifest, updatedAt: new Date().toISOString() });
 }
 
-/**
- * Guard against concurrent writes to the same job directory. Process-local:
- * two tool executions in one extension instance cannot interleave manifest
- * updates for the same job.
- */
+// CLI recovery and Roam workers must exclude each other even during a paid submit.
+// Keep SQLite files outside the untrusted workspace. Process exit releases the transaction.
 export class ActiveJobs {
-  private readonly active = new Set<string>();
+  constructor(private readonly home: string) {}
 
-  /** Mark a job dir active; throws if already active. Returns a release fn. */
   acquire(jobDir: string): () => void {
-    if (this.active.has(jobDir)) {
+    const root = join(this.home, 'pi-video-gen', 'roam');
+    // Standalone Pi CLI uses Bun. Both SQLite implementations lock the same file.
+    type Lock = Pick<import('node:sqlite').DatabaseSync, 'exec' | 'close'>;
+    const Database = process.versions.bun
+      ? (
+          process.getBuiltinModule('bun:sqlite') as
+            | { Database: new (file: string) => Lock }
+            | undefined
+        )?.Database
+      : process.getBuiltinModule('node:sqlite')?.DatabaseSync;
+    if (!Database) {
       throw new VideoGenError(
-        'That job is already running in this session. Wait for it to finish (or cancel it) before rerunning.',
-        'store: job already active',
+        'Video job locking requires SQLite. Enable built-in SQLite or use Node 24 or newer.',
+        'job locking unavailable',
       );
     }
-    this.active.add(jobDir);
-    return () => {
-      this.active.delete(jobDir);
-    };
+    let db: Lock;
+    try {
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      const key = createHash('sha256').update(realpathSync(jobDir)).digest('hex');
+      db = new Database(join(root, `${key}.lock`));
+    } catch (error) {
+      throw new VideoGenError(
+        'Cannot open the video job lock. Check the job directory and write access to the Pi agent home.',
+        'job lock unavailable',
+        error,
+      );
+    }
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch {
+      db.close();
+      throw new VideoGenError(
+        'Cannot lock this video job. Check whether it is already running in Pi CLI or Roam.',
+        'job lock unavailable',
+      );
+    }
+    return () => db.close();
   }
 }

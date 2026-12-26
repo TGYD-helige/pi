@@ -102,7 +102,7 @@ function baseOpts(
     cwd,
     resolved,
     adapter,
-    activeJobs: new ActiveJobs(),
+    activeJobs: new ActiveJobs(cwd),
     rateLimiter: new RateLimiter(),
     ffmpegPath: 'unused-ffmpeg',
     verifyMedia: false,
@@ -1942,8 +1942,14 @@ describe('runRender', () => {
         ? { phase: 'cancelled' }
         : { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' };
     };
-    adapter.cancel = async (_, handle) => {
-      if (cancelledId) return { cancelled: false };
+    const budgets = new Set<AbortSignal | undefined>();
+    let checkpointed = false;
+    adapter.cancel = async (_, handle, _fetch, signal) => {
+      budgets.add(signal);
+      if (cancelledId) {
+        checkpointed = !!loadRenderJob(jobDir)?.shots.s1?.cancelled;
+        return { cancelled: false };
+      }
       cancelledId = handle.taskId;
       return { cancelled: ack };
     };
@@ -1952,6 +1958,9 @@ describe('runRender', () => {
       ...baseOpts(cwd, adapter, concatCalls),
     };
     await expect(runRender(opts)).rejects.toThrow(/Stopped locally/);
+    expect(budgets.size).toBe(1);
+    expect(budgets.has(undefined)).toBe(false);
+    expect(checkpointed).toBe(ack);
     if (ack) {
       const raw = JSON.parse(readFileSync(join(jobDir, 'manifest.json'), 'utf8'));
       expect(raw.shots.s1).toMatchObject({ state: 'ambiguous', cancelled: true });
@@ -2012,6 +2021,49 @@ describe('runRender', () => {
     expect(calls.submit).toBe(2);
     expect(calls.download).toBe(1);
     expect(loadRenderJob(jobDir)!.shots.s2!.state).toBe('done');
+  });
+
+  it('counts time draining active shots against cancellation and keeps unconfirmed handles', async () => {
+    const jobDir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'stop' },
+          firstFramePath: makeFrame(cwd, 'stop.png'),
+        },
+      ],
+    });
+    const stop = new AbortController();
+    let cleanup: AbortController | undefined;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timers = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      if (ms !== 10_000 || !stop.signal.aborted) return timeout(ms);
+      cleanup = new AbortController();
+      return cleanup.signal;
+    });
+    const adapter = mockAdapter(calls);
+    adapter.inspect = async () => {
+      stop.abort();
+      cleanup?.abort();
+      throw new CancelledError();
+    };
+    adapter.cancel = vi.fn(async () => ({ cancelled: true }));
+    try {
+      await expect(
+        runRender({
+          renderSpecPath: join(jobDir, 'render-input.json'),
+          ...baseOpts(cwd, adapter, concatCalls),
+          signal: stop.signal,
+        }),
+      ).rejects.toThrow(/Stopped locally/);
+      expect(adapter.cancel).not.toHaveBeenCalled();
+      expect(loadRenderJob(jobDir)?.shots.s1).toMatchObject({
+        state: 'polling_stopped',
+        handle: { taskId: 'task-1' },
+      });
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it('calls provider cancellation with a fresh signal before parking remaining work', async () => {

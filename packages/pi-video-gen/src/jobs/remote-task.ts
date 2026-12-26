@@ -113,10 +113,13 @@ export async function collectTask({
 }
 
 /** Only an affirmative response permits discarding the existing handle. */
-export async function cancelTask({ adapter, provider, handle }: ExistingTask): Promise<boolean> {
-  if (!adapter.cancel || !isTaskId(handle.taskId)) return false;
+export async function cancelTask(
+  { adapter, provider, handle }: ExistingTask,
+  signal = AbortSignal.timeout(10_000),
+): Promise<boolean> {
+  if (signal.aborted || !adapter.cancel || !isTaskId(handle.taskId)) return false;
   try {
-    const result = await adapter.cancel(provider, handle, fetch, AbortSignal.timeout(10_000));
+    const result = await adapter.cancel(provider, handle, fetch, signal);
     return result.cancelled === true;
   } catch {
     console.error('[pi-video-gen] remote cancel failed');

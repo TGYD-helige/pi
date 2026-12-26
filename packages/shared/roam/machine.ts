@@ -42,10 +42,12 @@ export function machineRunner(host: FacetHost) {
     if (Buffer.byteLength(json) > maxBytes)
       throw Error('[input_limit] Media request exceeds 64 KiB.');
     const ctx = withAbortSignal(AbortSignal.timeout(timeout), context);
+    // Reserve cleanup time from the original deadline, including remote startup.
+    const stop = AbortSignal.any([ctx.abortSignal!, AbortSignal.timeout(timeout - 15000)]);
     const id = uuidv7();
     if (active >= 4) throw Error('[media_busy] Wait for an active media request to finish.');
     active++;
-    calls.set(id, (starter) => execute(starter, env, json, ctx));
+    calls.set(id, (starter) => execute(starter, env, json, ctx, stop));
     try {
       const output = await chord(
         async (scope) => (await scope.get(Runner, {})).run(id, scope),
@@ -66,11 +68,12 @@ async function execute(
   env: ExecutionEnv,
   json: string,
   ctx: Context,
+  stop: AbortSignal,
 ) {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   const signal = ctx.abortSignal!;
-  signal.throwIfAborted();
+  stop.throwIfAborted();
   const child = await starter.start(
     env,
     {
@@ -88,10 +91,10 @@ async function execute(
     kill = setTimeout(() => child.close(), 12000);
     child.closeStdin();
   };
-  signal.addEventListener('abort', cancel, { once: true });
+  stop.addEventListener('abort', cancel, { once: true });
   child.exited.catch(() => {});
   try {
-    signal.throwIfAborted();
+    stop.throwIfAborted();
     child.write('[' + JSON.stringify(program) + ',' + json + ']\n');
     const code = await child.exited;
     signal.throwIfAborted();
@@ -101,7 +104,7 @@ async function execute(
       );
     return Buffer.concat(chunks).toString('utf8');
   } finally {
-    signal.removeEventListener('abort', cancel);
+    stop.removeEventListener('abort', cancel);
     clearTimeout(kill);
     child.close();
   }

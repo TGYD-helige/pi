@@ -159,6 +159,12 @@ async function refresh(preferred, listing) {
   }
   for (const node of nodes)
     if (!next.some((n) => n.pic === node.pic)) URL.revokeObjectURL(node.pic);
+  // A pointer can go down while the list or image bytes are in flight.
+  if (drag) {
+    const { pointerId } = drag;
+    drag = null;
+    if (view.hasPointerCapture(pointerId)) view.releasePointerCapture(pointerId);
+  }
   nodes = next;
   sel = nodes.findIndex((n) => n.name === (preferred || old.selected));
   if (sel < 0) sel = Math.max(0, nodes.length - 1);
@@ -301,7 +307,7 @@ function draw() {
 view.onpointerdown = (e) => {
   if (e.target.closest('button,.bar,.brief,#settings,#mapBox')) return;
   let card = !hand && e.target.closest('.card');
-  drag = { id: card ? +card.dataset.i : null, a: e.clientX, b: e.clientY };
+  drag = { pointerId: e.pointerId, id: card ? +card.dataset.i : null, a: e.clientX, b: e.clientY };
   if (!hand) {
     const next = card && drag.id >= 0;
     if (next !== selected || (next && sel !== drag.id)) {

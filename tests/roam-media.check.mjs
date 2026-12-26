@@ -191,6 +191,20 @@ test('Roam session programs preserve the image as the first video frame', async 
   const first = run(video, render);
   try {
     await Promise.race([submitted.promise, first.then((r) => assert.fail(JSON.stringify(r)))]);
+    // Recover through the actual CLI command while the Roam worker awaits a paid submit.
+    const manifest = join(dir, 'manifest.json');
+    const before = await readFile(manifest, 'utf8');
+    const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
+    const notification = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import register from ${JSON.stringify(entry.href)};
+      let command;
+      register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
+      await command.handler('recover parallel a adopt other-task', {
+        cwd: process.cwd(), ui: { notify: message => console.log(message) },
+      });
+    `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
+    assert.match(notification, /already running/);
+    assert.equal(await readFile(manifest, 'utf8'), before);
     const second = await run(video, render);
     assert.match(second.data.message, /lock|running/);
     assert.equal(submissions, 2);

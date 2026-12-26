@@ -1051,8 +1051,8 @@ export async function runRender(opts: {
         const temp = `${videoPath}.tmp-${randomUUID()}`;
         await copyFile(sourcePath, temp, COPYFILE_EXCL);
         await rename(temp, videoPath);
-        const localSourceHash = await hashFileSha256(sourcePath);
-        const videoHash = await hashFileSha256(videoPath);
+        const localSourceHash = await hashFileSha256(sourcePath, opts.signal);
+        const videoHash = await hashFileSha256(videoPath, opts.signal);
         if (localSourceHash !== videoHash)
           throw new VideoGenError(
             `Local shot "${shot.id}" changed while being copied. Start a new job.`,
@@ -1178,7 +1178,7 @@ export async function runRender(opts: {
         throw error;
       });
       if (!clip) return;
-      const videoHash = await hashFileSha256(videoPath);
+      const videoHash = await hashFileSha256(videoPath, opts.signal);
       if (shotState.state === 'done' && shotState.videoHash && videoHash !== shotState.videoHash)
         throw new VideoGenError(
           `Recovered video for shot "${shot.id}" does not match its previously frozen hash.`,
@@ -1196,6 +1196,14 @@ export async function runRender(opts: {
       opts.onUpdate?.(`Shot ${shot.id}: done.`);
     };
 
+    // A cancelled preflight must not start collecting or cancelling saved remote jobs.
+    opts.signal?.throwIfAborted();
+    // Draining active shots also consumes the worker's shutdown grace.
+    let cleanup: AbortSignal | undefined;
+    const startCleanup = () => {
+      cleanup ??= AbortSignal.timeout(10_000);
+    };
+    opts.signal?.addEventListener('abort', startCleanup, { once: true });
     try {
       // Even providers without a cancel endpoint can report cancellation on resume.
       // Check existing tasks before allowing new charges.
@@ -1223,6 +1231,7 @@ export async function runRender(opts: {
       }
     } catch (error) {
       if (error instanceof CancelledError || opts.signal?.aborted) {
+        startCleanup();
         let cancelledRemotely = 0;
         for (const [shotId, shotState] of Object.entries(manifest.shots)) {
           if (!shotState.handle || shotState.state === 'done' || shotState.state === 'ambiguous')
@@ -1230,7 +1239,10 @@ export async function runRender(opts: {
           const cancelled =
             adapter &&
             resolved &&
-            (await cancelTask({ adapter, provider: resolved.provider, handle: shotState.handle }));
+            (await cancelTask(
+              { adapter, provider: resolved.provider, handle: shotState.handle },
+              cleanup,
+            ));
           if (cancelled) {
             cancelledRemotely++;
             manifest.shots[shotId] = {
@@ -1239,6 +1251,7 @@ export async function runRender(opts: {
               attempt: shotState.attempt,
               error: 'cancelled remotely',
             };
+            saveRenderJob(jobDir, { ...manifest, state: 'polling_stopped' });
           } else {
             manifest.shots[shotId] = { ...shotState, state: 'polling_stopped' };
           }
@@ -1253,6 +1266,8 @@ export async function runRender(opts: {
       }
       saveRenderJob(jobDir, { ...manifest, state: 'failed', error: toLogSummary(error) });
       throw error;
+    } finally {
+      opts.signal?.removeEventListener('abort', startCleanup);
     }
 
     // 5. concat

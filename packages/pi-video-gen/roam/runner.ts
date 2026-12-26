@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { createVideoRuntime } from '../src/index.js';
-import { RoamJobs, RoamQuota } from './coordination.ts';
+import { RoamQuota } from './coordination.ts';
 
 type Runtime = ReturnType<typeof createVideoRuntime>;
 type Input =
@@ -15,7 +15,7 @@ export async function main(input: Input, stop: AbortSignal) {
       name: input.action,
       execute: async () => {
         const ctx = { cwd: process.cwd(), isProjectTrusted: () => false };
-        const runtime = createVideoRuntime(undefined, new RoamJobs(), RoamQuota);
+        const runtime = createVideoRuntime(undefined, RoamQuota);
         runtime.reloadSettings(ctx);
         if (input.action === 'video_capabilities') return runtime.capabilities();
         const dir = await lstat(runtime.settings.outputDir ?? '.video-gen').catch((e) => {

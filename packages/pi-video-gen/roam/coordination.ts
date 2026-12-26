@@ -1,37 +1,17 @@
 // Roam starts a fresh process for every tool call. Keep coordination outside the project.
 
-import { createHash } from 'node:crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { VideoGenError } from '../src/errors.js';
-import { ActiveJobs } from '../src/jobs/store.js';
 import { RateLimiter } from '../src/task.js';
 
 function open(name: string) {
   const root = join(resolveHome(), 'pi-video-gen', 'roam');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return new DatabaseSync(join(root, name));
-}
-
-export class RoamJobs extends ActiveJobs {
-  override acquire(jobDir: string) {
-    // An empty transaction holds an OS lock. Even on process termination it is released.
-    const key = createHash('sha256').update(realpathSync(jobDir)).digest('hex');
-    const db = open(key + '.lock');
-    try {
-      db.exec('BEGIN IMMEDIATE');
-    } catch {
-      db.close();
-      throw new VideoGenError(
-        'Cannot lock this video job. Check whether it is already running.',
-        'job lock unavailable',
-      );
-    }
-    return () => db.close();
-  }
 }
 
 export class RoamQuota extends RateLimiter {

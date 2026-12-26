@@ -16,7 +16,7 @@ export default defineFacet((host, self) => {
       description: image_generate.description,
       parameters: obj({
         prompt: str(),
-        image: opt(arr(str(), { max: 16 })),
+        image: opt(arr(str())),
         filename: opt(str()),
         outputDir: opt(str()),
         size: opt(str()),

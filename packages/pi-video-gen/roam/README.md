@@ -16,7 +16,8 @@ pi-roam plugin install "$PWD/dist"
 To build only the companion, use Node 24 or later and pnpm 10.18.3. Run these commands from `packages/pi-video-gen/roam` to skip unrelated workspace dependencies and install scripts:
 
 ```sh
-pnpm --filter pi-video-roam-workbench install --frozen-lockfile --ignore-scripts
+pnpm --filter pi-video-roam-workbench --filter '@amaster.ai/pi-video-gen...' install --frozen-lockfile --ignore-scripts
+pnpm --filter @amaster.ai/pi-shared build
 pnpm run build
 pi-roam plugin check "$PWD/dist"
 pi-roam plugin install "$PWD/dist"

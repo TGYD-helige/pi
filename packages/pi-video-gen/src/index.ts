@@ -8,7 +8,7 @@ import {
   extractErrorCause,
   withAgentToolErrors,
 } from '@amaster.ai/pi-shared';
-import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
+import { isProjectTrusted, resolveHome } from '@amaster.ai/pi-shared/settings';
 import { StringEnum } from '@earendil-works/pi-ai';
 import {
   type ExtensionAPI,
@@ -358,9 +358,9 @@ type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'>;
 
 export function createVideoRuntime(
   recordJob?: (job: Record<string, unknown>) => void,
-  activeJobs = new ActiveJobs(),
   Limiter: typeof RateLimiter = RateLimiter,
 ) {
+  const activeJobs = new ActiveJobs(resolveHome());
   let settings: VideoGenSettings = {};
   let rateLimiter = new Limiter();
 

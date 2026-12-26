@@ -56,7 +56,7 @@ function baseOpts(cwd: string) {
   return {
     cwd,
     settings: {},
-    activeJobs: new ActiveJobs(),
+    activeJobs: new ActiveJobs(cwd),
   };
 }
 

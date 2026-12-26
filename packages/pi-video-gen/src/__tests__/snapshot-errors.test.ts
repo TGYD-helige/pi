@@ -97,7 +97,7 @@ describe('snapshot destination errors', () => {
         composeSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
   });
@@ -127,7 +127,7 @@ describe('snapshot destination errors', () => {
         composeSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
@@ -158,7 +158,7 @@ describe('snapshot destination errors', () => {
         composeSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'EACCES' });
   });
@@ -177,7 +177,7 @@ describe('snapshot destination errors', () => {
         timelineSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
   });
@@ -197,7 +197,7 @@ describe('snapshot destination errors', () => {
         timelineSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
@@ -221,7 +221,7 @@ describe('snapshot destination errors', () => {
         timelineSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOSPC' });
   });
@@ -246,7 +246,7 @@ describe('snapshot destination errors', () => {
         timelineSpecPath: specPath,
         cwd,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
       }),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });

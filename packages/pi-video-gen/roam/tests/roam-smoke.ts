@@ -88,7 +88,7 @@ try {
         cwd,
         timelineSpecPath: specPath,
         settings: {},
-        activeJobs: new ActiveJobs(),
+        activeJobs: new ActiveJobs(cwd),
         signal: AbortSignal.timeout(120000),
       });
       const level = (file: string) => {
