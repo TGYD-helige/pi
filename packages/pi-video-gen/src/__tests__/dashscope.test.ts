@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RemoteTaskNotFoundError } from '../errors.js';
 import { adapter as dashscopeAdapter } from '../providers/dashscope.js';
 import type { ResolvedProvider } from '../types.js';
 
@@ -364,14 +365,20 @@ describe('dashscopeAdapter.submit', () => {
 describe('dashscopeAdapter.inspect', () => {
   const handle = { taskId: 'dt-1', submittedAt: '', requestFingerprint: 'fp' };
 
-  it('maps task statuses including CANCELED and UNKNOWN', async () => {
+  it('preserves an unknown or expired task for explicit recovery', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { output: { task_status: 'UNKNOWN' } }));
+    await expect(dashscopeAdapter.inspect(provider, handle, fetchImpl)).rejects.toBeInstanceOf(
+      RemoteTaskNotFoundError,
+    );
+  });
+
+  it('maps task statuses including CANCELED', async () => {
     const cases: [string, unknown][] = [
       ['PENDING', { phase: 'pending' }],
       ['RUNNING', { phase: 'running' }],
       ['SUCCEEDED', { phase: 'succeeded', videoUrl: 'https://oss.example/v.mp4' }],
       ['FAILED', { phase: 'failed', message: 'boom' }],
       ['CANCELED', { phase: 'cancelled' }],
-      ['UNKNOWN', { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' }],
     ];
     for (const [status, expected] of cases) {
       const fetchImpl = mockFetch(() =>

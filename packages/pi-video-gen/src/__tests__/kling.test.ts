@@ -337,10 +337,13 @@ describe('klingAdapter.submit (API 2.0)', () => {
     ).toBe('paid');
   });
 
-  it('does not interpret malformed lookup rows as confirmation of no charge', async () => {
+  it.each([
+    {},
+    { id: 'other', external_task_id: 'unrelated' },
+  ])('rejects unconfirmed lookup rows %j', async (row) => {
     const fetchImpl = mockFetch((url) =>
       url.includes('external_task_ids=')
-        ? jsonResponse(200, { code: 0, data: [{}] })
+        ? jsonResponse(200, { code: 0, data: [row] })
         : jsonResponse(500, {}),
     );
     await expect(

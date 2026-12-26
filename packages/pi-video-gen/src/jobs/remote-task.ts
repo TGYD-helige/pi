@@ -1,6 +1,11 @@
-import { AmbiguousSubmitError, toLogSummary, VideoGenError } from '../errors.js';
-import { isTaskId, requestFingerprint } from '../request.js';
-import { CancelledError, pollTask } from '../task.js';
+import {
+  AmbiguousSubmitError,
+  RemoteTaskNotFoundError,
+  toLogSummary,
+  VideoGenError,
+} from '../errors.js';
+import { checkBeforeSubmit, isTaskId, requestFingerprint } from '../request.js';
+import { pollTask, type RateLimiter } from '../task.js';
 import type {
   GenerateVideoParams,
   RemoteTaskHandle,
@@ -9,9 +14,19 @@ import type {
   VideoProviderAdapter,
 } from '../types.js';
 
-function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+// Queueing consumes the same deadline as preparation and the paid request.
+// Do not checkpoint an ambiguous submission until a slot has been acquired.
+export async function acquireSubmission(limiter: RateLimiter, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(300_000);
+  const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    await limiter.acquire(budget);
+  } catch (error) {
+    checkBeforeSubmit(budget);
+    throw error;
+  }
+  checkBeforeSubmit(budget);
+  return budget;
 }
 
 type Submission = { requestFingerprint: string } & (
@@ -25,21 +40,15 @@ export async function submitTask(
   adapter: VideoProviderAdapter,
   { provider, remoteId }: ResolvedModel,
   params: GenerateVideoParams,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   save: (submission: Submission) => void,
 ) {
-  if (signal?.aborted) throw new CancelledError();
+  checkBeforeSubmit(signal);
   const fingerprint = requestFingerprint(remoteId, params);
   save({ state: 'ambiguous', requestFingerprint: fingerprint });
   let handle: RemoteTaskHandle;
   try {
-    handle = await adapter.submit(
-      provider,
-      remoteId,
-      params,
-      fetch,
-      withTimeout(signal, 5 * 60_000),
-    );
+    handle = await adapter.submit(provider, remoteId, params, fetch, signal);
     if (!isTaskId(handle.taskId) || handle.requestFingerprint !== fingerprint) {
       throw new AmbiguousSubmitError(
         'The provider returned an invalid task handle. Check the provider console before retrying.',
@@ -90,6 +99,9 @@ export async function collectTask({
   onTick?: (attempt: number, phase: string) => void;
   onDownload: () => void;
 }) {
+  if (!isTaskId(handle.taskId)) {
+    throw new RemoteTaskNotFoundError('The saved task ID is unusable.', 'inspect: invalid task ID');
+  }
   const result = await pollTask({
     checkTimeoutMs: adapter.inspectTimeoutMs ?? 30_000,
     check: (pollSignal) => adapter.inspect(provider, handle, fetch, pollSignal),
@@ -102,7 +114,7 @@ export async function collectTask({
 
 /** Only an affirmative response permits discarding the existing handle. */
 export async function cancelTask({ adapter, provider, handle }: ExistingTask): Promise<boolean> {
-  if (!adapter.cancel) return false;
+  if (!adapter.cancel || !isTaskId(handle.taskId)) return false;
   try {
     const result = await adapter.cancel(provider, handle, fetch, AbortSignal.timeout(10_000));
     return result.cancelled === true;

@@ -85,6 +85,7 @@ function checkEnvelope<T>(envelope: KlingEnvelope<T>, action: string): T {
 
 type KlingTask = {
   id?: string;
+  external_task_id?: string;
   status?: string;
   message?: string;
   outputs?: { type?: string; url?: string }[];
@@ -265,8 +266,10 @@ export async function tryRecoverByExternalId(
     if (!res.ok) return;
     const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
     if (json?.code !== 0 || !Array.isArray(json.data) || json.data.length !== 1) return;
-    const id = json.data[0]?.id;
-    if (isTaskId(id)) return taskHandle('kling', id, fp, { taskType });
+    const task = json.data[0];
+    if (!isTaskId(task?.id)) return;
+    if (task.external_task_id !== undefined && task.external_task_id !== fp) return;
+    return taskHandle('kling', task.id, fp, { taskType });
   } catch {
     return;
   }

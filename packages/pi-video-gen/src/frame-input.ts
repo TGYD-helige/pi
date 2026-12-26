@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { VideoGenError } from './errors.js';
 
@@ -36,7 +37,9 @@ export async function readApprovedFrame(
   sourcePath: string,
   cwd: string,
   formats: readonly FrameFormat[] = ['png', 'jpg', 'webp'],
+  signal?: AbortSignal,
 ): Promise<Buffer> {
+  signal?.throwIfAborted();
   const absolute = resolve(cwd, sourcePath);
   const lexicalRoot = resolve(cwd);
   const lexicalRelative = relative(lexicalRoot, absolute);
@@ -81,10 +84,26 @@ export async function readApprovedFrame(
         'frame: changed during validation',
       );
     }
-    const bytes = await file.readFile();
+    const bytes = await file.readFile({ signal });
+    signal?.throwIfAborted();
     frameFormat(bytes, formats);
     return bytes;
   } finally {
     await file.close();
   }
+}
+
+/** Publish only a complete frame. Hash the bytes read back from the final snapshot. */
+export async function writeFrameSnapshot(dest: string, bytes: Buffer, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const tmp = `${dest}.tmp-${randomUUID()}`;
+  try {
+    await writeFile(tmp, bytes, { flag: 'wx', signal });
+    signal?.throwIfAborted();
+    await rename(tmp, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await unlink(tmp).catch(() => {});
+    throw error;
+  }
+  return readFile(dest, { signal });
 }

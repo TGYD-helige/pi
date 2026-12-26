@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RemoteTaskNotFoundError } from '../errors.js';
 import { adapter as openrouterAdapter } from '../providers/openrouter.js';
 import type { ResolvedProvider } from '../types.js';
 
@@ -165,14 +166,20 @@ describe('openrouterAdapter.submit', () => {
 describe('openrouterAdapter.inspect', () => {
   const handle = { taskId: 'job-1', submittedAt: '', requestFingerprint: 'fp' };
 
+  it('preserves an unknown or expired task for explicit recovery', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { status: 'expired' }));
+    await expect(openrouterAdapter.inspect(provider, handle, fetchImpl)).rejects.toBeInstanceOf(
+      RemoteTaskNotFoundError,
+    );
+  });
+
   it('maps the full status enum and reads unsigned_urls', async () => {
     const cases: [string, unknown][] = [
       ['pending', { phase: 'pending' }],
       ['in_progress', { phase: 'running' }],
       ['completed', { phase: 'succeeded', videoUrl: 'https://storage.example/v.mp4' }],
       ['failed', { phase: 'failed', message: 'boom' }],
-      ['cancelled', { phase: 'failed', message: 'boom' }],
-      ['expired', { phase: 'failed', message: 'boom' }],
+      ['cancelled', { phase: 'cancelled' }],
     ];
     for (const [status, expected] of cases) {
       let seenUrl = '';

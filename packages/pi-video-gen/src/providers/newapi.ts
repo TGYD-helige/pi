@@ -4,6 +4,7 @@ import {
   httpStatusError,
   missingKeyError,
   networkError,
+  RemoteTaskNotFoundError,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
@@ -202,10 +203,13 @@ export const adapter: VideoProviderAdapter = {
         }
         return { phase: 'succeeded', videoUrl };
       }
-      case 'FAILED':
-      case 'FAILURE':
+      case 'CANCELED':
       case 'CANCELLED':
-      case 'EXPIRED': {
+        return { phase: 'cancelled' };
+      case 'EXPIRED':
+        throw RemoteTaskNotFoundError.unavailable(provider.style);
+      case 'FAILED':
+      case 'FAILURE': {
         const message =
           rec.fail_reason ||
           (typeof rec.error === 'string' ? rec.error : rec.error?.message) ||

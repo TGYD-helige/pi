@@ -4,6 +4,7 @@ import {
   httpStatusError,
   missingKeyError,
   networkError,
+  RemoteTaskNotFoundError,
   throwHttpStatusError,
   VideoGenError,
 } from '../errors.js';
@@ -223,7 +224,7 @@ export const adapter: VideoProviderAdapter = {
       case 'CANCELED':
         return { phase: 'cancelled' };
       case 'UNKNOWN':
-        return { phase: 'failed', message: 'task unknown or expired (task ids live 24h)' };
+        throw RemoteTaskNotFoundError.unavailable(provider.style);
       default:
         throw new VideoGenError(
           `The provider returned an unknown task status. Task id kept for support: ${handle.taskId}.`,

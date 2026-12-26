@@ -8,6 +8,7 @@ import {
   AmbiguousSubmitError,
   httpStatusError,
   networkError,
+  RemoteTaskNotFoundError,
   safeBasename,
   VideoGenError,
 } from '../errors.js';
@@ -80,15 +81,17 @@ describe('arkAdapter.submit', () => {
       request,
     );
     expect(handle.taskId).toBe('42');
-    for (const status of ['cancelled', 'expired']) {
-      const inspect = mockFetch((_url, init) => {
-        expect(init?.redirect).toBe('error');
-        return jsonResponse(200, { status });
-      });
-      await expect(arkAdapter.inspect(resolved!.provider, handle, inspect)).resolves.toMatchObject({
-        phase: 'failed',
-      });
-    }
+    const inspect = (status: string) =>
+      arkAdapter.inspect(
+        resolved!.provider,
+        handle,
+        mockFetch((_url, init) => {
+          expect(init?.redirect).toBe('error');
+          return jsonResponse(200, { status });
+        }),
+      );
+    await expect(inspect('cancelled')).resolves.toEqual({ phase: 'cancelled' });
+    await expect(inspect('expired')).rejects.toBeInstanceOf(RemoteTaskNotFoundError);
   });
 
   it.each([

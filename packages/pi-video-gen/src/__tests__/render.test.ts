@@ -18,6 +18,7 @@ import { httpStatusError } from '../errors.js';
 import { resolveFfmpeg, runFfmpegCommand } from '../ffmpeg.js';
 import { ActiveJobs, loadRenderJob, loadTimelineJob, saveRenderJob } from '../jobs/store.js';
 import { BUILT_IN_VIDEO_MODELS } from '../models.js';
+import { PROVIDERS } from '../registry.js';
 import { type RenderInput, runRender } from '../render.js';
 import { requestFingerprint } from '../request.js';
 import { CancelledError, RateLimiter } from '../task.js';
@@ -1610,6 +1611,100 @@ describe('runRender', () => {
     expect(submits).toBe(0);
   });
 
+  it.each([
+    'ark',
+    'sand',
+    'minimax',
+    'newapi',
+    'openrouter',
+  ] as const)('requires reset after %s reports remote cancellation, even on rerun', async (style) => {
+    const dir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'm' },
+          firstFramePath: makeFrame(cwd, 'a.png'),
+        },
+      ],
+    });
+    const resolved = baseResolved();
+    resolved.provider = { style, apiKey: 'fixture', baseUrl: 'https://fixture.example' };
+    const opts = {
+      ...baseOpts(cwd, PROVIDERS[style].adapter, concatCalls, resolved),
+      renderSpecPath: join(dir, 'render-input.json'),
+    };
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      requests.push(init.method ?? 'GET');
+      if (init.method === 'POST') return Response.json({ id: 'paid', task_id: 'paid' });
+      const task = { status: 'cancelled' };
+      return Response.json(style === 'minimax' ? { task } : task);
+    });
+    try {
+      for (let i = 0; i < 2; i++)
+        await expect(runRender(opts)).rejects.toThrow(/recover job-x s1 reset/);
+      expect(requests).toEqual(['POST', 'GET']);
+      expect(loadRenderJob(dir)?.shots.s1).toMatchObject({ state: 'ambiguous', cancelled: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not write a frame or submit when frame snapshotting is cancelled', async () => {
+    const dir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'm' },
+          firstFramePath: makeFrame(cwd, 'a.png'),
+        },
+      ],
+    });
+    const controller = new AbortController();
+    const opts = baseOpts(cwd, mockAdapter(calls), concatCalls);
+    opts.onUpdate.mockImplementation((msg: string) => {
+      if (msg.includes('Snapshotting frames')) controller.abort();
+    });
+    await expect(
+      runRender({
+        ...opts,
+        signal: controller.signal,
+        renderSpecPath: join(dir, 'render-input.json'),
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(join(dir, 'shots/s1/first_frame.png'))).toBe(false);
+    expect(calls.submit).toBe(0);
+  });
+
+  it('leaves a shot pending when the queue budget expires before submission', async () => {
+    const dir = makeJob(cwd, {
+      shots: [
+        {
+          id: 's1',
+          prompt: { visuals: 'v', action: 'm' },
+          firstFramePath: makeFrame(cwd, 'a.png'),
+        },
+      ],
+    });
+    const opts = baseOpts(cwd, mockAdapter(calls), concatCalls);
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    vi.spyOn(opts.rateLimiter, 'acquire').mockImplementation(async (signal) => {
+      deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+      signal?.throwIfAborted();
+    });
+    try {
+      await expect(
+        runRender({ ...opts, renderSpecPath: join(dir, 'render-input.json') }),
+      ).rejects.toThrow(/timed out before/i);
+      expect(timeout).toHaveBeenCalledWith(300_000);
+      expect(loadRenderJob(dir)?.shots.s1?.state).toBe('pending');
+      expect(calls.submit).toBe(0);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('does not cross the paid boundary when cancelled after queueing', async () => {
     const frame = makeFrame(cwd, 'a.png');
     const dir = makeJob(cwd, {
@@ -1732,14 +1827,16 @@ describe('runRender', () => {
     expect(completed.requestFingerprint).toBe(completed.handle!.requestFingerprint);
   });
 
-  it('resumes a legacy submitted shot without persisting attempt zero', async () => {
+  it('resumes a legacy submitted shot without reusing its request ID after failure', async () => {
     const frame = makeFrame(cwd, 'a.png');
     const jobDir = makeJob(cwd, {
       shots: [{ id: 's1', prompt: { visuals: 'v1', action: 'm1' }, firstFramePath: frame }],
     });
-    let cancelled = false;
+    const requestIds: (string | undefined)[] = [];
+    let checks = 0;
     const adapter: VideoProviderAdapter = {
       async submit(_provider, model, params) {
+        requestIds.push(params.requestId);
         return {
           taskId: 'task-1',
           submittedAt: 'x',
@@ -1747,10 +1844,8 @@ describe('runRender', () => {
         };
       },
       async inspect() {
-        if (!cancelled) {
-          cancelled = true;
-          throw new CancelledError();
-        }
+        if (++checks === 1) throw new CancelledError();
+        if (checks === 2) return { phase: 'failed', message: 'render failed' };
         return { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' };
       },
       async downloadTo(_provider, _handle, _url, destPath) {
@@ -1767,8 +1862,11 @@ describe('runRender', () => {
     delete legacy.shots.s1!.attempt;
     saveRenderJob(jobDir, legacy);
 
-    await runRender({ renderSpecPath: join(jobDir, 'render-input.json'), ...opts });
-    expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({ state: 'done' });
+    const run = () => runRender({ renderSpecPath: join(jobDir, 'render-input.json'), ...opts });
+    await expect(run()).rejects.toThrow(/provider side/);
+    await run();
+    expect(requestIds).toEqual(['job-x:s1:1', 'job-x:s1:2']);
+    expect(loadRenderJob(jobDir)!.shots.s1).toMatchObject({ state: 'done', attempt: 2 });
   });
 
   it('resumes a submitted shot whose legacy fingerprint omitted referenceAssets', async () => {
@@ -1860,8 +1958,8 @@ describe('runRender', () => {
       expect(raw.shots.s2.handle.taskId).toBeTruthy();
     }
     stopping = false;
-    // A previously confirmed cancellation stays blocked even if cancel support is removed.
-    if (ack) delete adapter.cancel;
+    // A provider can report a cancellation on resume even without a cancellation endpoint.
+    delete adapter.cancel;
     for (let i = 0; i < 2; i++) {
       await expect(runRender({ ...opts, settings: { concurrency: { clips: 3 } } })).rejects.toThrow(
         /recover job-x s1 reset/,
@@ -1900,7 +1998,12 @@ describe('runRender', () => {
     await expect(runRender(opts)).rejects.toThrow(/Stopped locally/);
     const legacy = loadRenderJob(jobDir)!;
     legacy.state = state;
-    legacy.shots.s1 = { state: 'failed', attempt: 1, error: 'provider diagnostic' };
+    legacy.shots.s1 = {
+      state: 'failed',
+      attempt: 1,
+      error: 'provider diagnostic',
+      ...(state === 'failed' && { requestFingerprint: legacy.shots.s1!.requestFingerprint }),
+    };
     saveRenderJob(jobDir, legacy);
     adapter.inspect = inspect;
     await expect(runRender({ ...opts, settings: { concurrency: { clips: 3 } } })).rejects.toThrow(

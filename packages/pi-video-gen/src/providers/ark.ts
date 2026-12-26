@@ -5,6 +5,7 @@ import {
   missingKeyError,
   networkError,
   providerLabel,
+  RemoteTaskNotFoundError,
   redactUrl,
   throwHttpStatusError,
   VideoGenError,
@@ -241,9 +242,11 @@ export const adapter: VideoProviderAdapter = {
         }
         return { phase: 'succeeded', videoUrl };
       }
+      case 'canceled':
       case 'cancelled':
+        return { phase: 'cancelled' };
       case 'expired':
-        return { phase: 'failed', message: `The provider task ${json.status}.` };
+        throw RemoteTaskNotFoundError.unavailable(style);
       case 'failed':
         return { phase: 'failed', message: json.error?.message ?? 'unknown provider error' };
       default:

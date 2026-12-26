@@ -511,6 +511,7 @@ describe('pi-video-gen extension', () => {
           submits++;
           return new Response(JSON.stringify({}), { status: 200 });
         }
+        if (String(_url).endsWith('/tasks/typo')) return new Response('', { status: 404 });
         if (String(_url).endsWith('/tasks/paid-1')) {
           return Response.json({
             status: 'succeeded',
@@ -560,6 +561,12 @@ describe('pi-video-gen extension', () => {
       expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual(manifest);
       writeFileSync(inputPath, JSON.stringify(input));
 
+      await recover(`recover ${jobId} adopt typo`, ctx);
+      const missing = await tools
+        .get('video_generate')!
+        .execute('missing', { jobId }, undefined, undefined, ctx);
+      expect(missing.content[0]!.text).toContain(`recover ${jobId} adopt`);
+      expect(JSON.parse(readFileSync(path, 'utf-8')).handle.taskId).toBe('typo');
       await recover(`recover ${jobId} adopt paid-1`, ctx);
       expect(notifiedText(ctx)).toContain('paid-1');
       const adopted = JSON.parse(readFileSync(path, 'utf-8'));
@@ -2119,7 +2126,7 @@ describe('pi-video-gen extension', () => {
     const afterReset = JSON.parse(
       (await import('node:fs')).readFileSync(join(jobDir, 'manifest.json'), 'utf-8'),
     );
-    expect(afterReset.shots.s1.state).toBe('pending');
+    expect(afterReset.shots.s1).toEqual({ state: 'pending', attempt: 1 });
     expect(afterReset.shots.adopt.state).toBe('pending');
     expect(afterReset.shots.s3).toEqual({ state: 'pending', attempt: 2 });
     expect(notifiedText(ctx)).toContain('reset to pending');

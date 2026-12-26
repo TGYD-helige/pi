@@ -81,8 +81,9 @@ function mapTask(task: MinimaxTask, handle: RemoteTaskHandle): RemoteTaskStatus 
     }
     case 'failed':
       return { phase: 'failed', message: task.error?.message ?? 'unknown provider error' };
+    case 'canceled':
     case 'cancelled':
-      return { phase: 'failed', message: 'task was cancelled on the provider' };
+      return { phase: 'cancelled' };
     default:
       throw new VideoGenError(
         `The provider returned an unknown task status. Task id kept for support: ${handle.taskId}.`,

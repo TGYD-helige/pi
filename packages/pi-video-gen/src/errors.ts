@@ -61,7 +61,14 @@ export class RemoteTaskCancelledError extends RemoteTaskFailedError {
 }
 
 /** Marker for a persisted task handle the provider definitively cannot find. */
-export class RemoteTaskNotFoundError extends VideoGenError {}
+export class RemoteTaskNotFoundError extends VideoGenError {
+  static unavailable(style: VideoApiStyle) {
+    return new RemoteTaskNotFoundError(
+      'The task is unknown or expired. Verify the task ID in the provider console before retrying.',
+      `${style} inspect: task unknown or expired`,
+    );
+  }
+}
 
 export function toLogSummary(error: unknown): string {
   if (error instanceof VideoGenError) return error.logSummary;

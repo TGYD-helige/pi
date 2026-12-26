@@ -146,7 +146,14 @@ export function requestFingerprint(remoteModelId: string, params: GenerateVideoP
 }
 
 export function isTaskId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value !== '.' &&
+    value !== '..' &&
+    // With /u, the surrogate range matches only unpaired units that break encodeURIComponent.
+    !/[<>\uD800-\uDFFF]/u.test(value)
+  );
 }
 
 /** A malformed success response never proves that a paid task was rejected. */

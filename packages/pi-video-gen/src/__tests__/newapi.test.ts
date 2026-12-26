@@ -45,7 +45,13 @@ describe('newapiAdapter.submit', () => {
     expect(handle.taskId).toBe('already-paid');
   });
 
-  it.each([123, '  '])('parks unusable task id %j before it can corrupt recovery', async (id) => {
+  it.each([
+    123,
+    '  ',
+    '.',
+    '..',
+    '\ud800',
+  ])('parks unusable task id %j before it can corrupt recovery', async (id) => {
     await expect(
       newapiAdapter.submit(
         provider,
@@ -170,6 +176,13 @@ describe('newapiAdapter.submit', () => {
 describe('newapiAdapter.inspect', () => {
   const handle = { taskId: 'abcd1234', submittedAt: '', requestFingerprint: 'fp' };
 
+  it('preserves an unknown or expired task for explicit recovery', async () => {
+    const fetchImpl = mockFetch(() => jsonResponse(200, { status: 'expired' }));
+    await expect(newapiAdapter.inspect(provider, handle, fetchImpl)).rejects.toBeInstanceOf(
+      RemoteTaskNotFoundError,
+    );
+  });
+
   it('collects a paid task even with large relay metadata', async () => {
     const fetchImpl = mockFetch(() =>
       jsonResponse(200, {
@@ -194,6 +207,7 @@ describe('newapiAdapter.inspect', () => {
   it('maps the full status enum and reads url', async () => {
     const cases: [string, unknown][] = [
       ['queued', { phase: 'pending' }],
+      ['CANCELLED', { phase: 'cancelled' }],
       ['processing', { phase: 'running' }],
       ['in_progress', { phase: 'running' }],
       ['succeeded', { phase: 'succeeded', videoUrl: 'https://cdn.example/v.mp4' }],
