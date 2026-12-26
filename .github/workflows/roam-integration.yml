@@ -68,6 +68,7 @@ jobs:
         timeout-minutes: 4
         run: |
           node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --lifecycle
+          node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --startup
           node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" --many
       - name: Compare CLI with remote Roam Work over pi-env
         timeout-minutes: 4

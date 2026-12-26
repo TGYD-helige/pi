@@ -192,6 +192,8 @@ export interface FeatureHost extends FeatureServices {
 /** Extra services for Work-specific feature entries. */
 export interface WorkHost extends FeatureHost {
   sessionId: string;
-  modelContext(): { model: FeatureModel | undefined; registry: FeatureContext['modelRegistry'] };
+  modelContext(
+    signal: AbortSignal,
+  ): Promise<{ model: FeatureModel | undefined; registry: FeatureContext['modelRegistry'] }>;
   onHistory(callback: (messages: unknown[], model: FeatureModel) => void): void;
 }

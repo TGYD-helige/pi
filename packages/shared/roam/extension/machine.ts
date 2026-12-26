@@ -44,6 +44,7 @@ type Frame = {
   cancel?: number;
 } & (
   | { callback: number; action: 'submit'; data: string }
+  | { callback: number; action: 'loadModels' }
   | { callback: number; action: 'model'; data: ModelRequest }
   | { callback?: undefined }
 );
@@ -71,6 +72,7 @@ export function createSession(
   publish: (tools: Tool[]) => void,
   disconnected: () => void,
   activity: () => void,
+  loadModels?: (signal: AbortSignal) => Promise<void>,
 ) {
   let child: Awaited<ReturnType<MachineProcessStarter['start']>> | undefined;
   let closed = false;
@@ -128,6 +130,9 @@ export function createSession(
       if (callbacks.size > 16) throw Error('Too many callbacks');
       if (frame.action === 'submit') {
         await submit(frame.data, controller.signal);
+        send({ callback });
+      } else if (frame.action === 'loadModels' && loadModels) {
+        await loadModels(controller.signal);
         send({ callback });
       } else if (frame.action === 'model') {
         const { provider, id, context, maxTokens, temperature, reasoning } = frame.data;

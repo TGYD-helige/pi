@@ -38,6 +38,7 @@ export async function run(lines, key, start) {
     (text) => ask('submit', text, AbortSignal.timeout(30000)),
     resolveHome(),
     registerFeature,
+    (signal) => ask('loadModels', null, signal),
   );
   let catalog = [];
   let published;

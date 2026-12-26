@@ -11,9 +11,11 @@ import {
   untilAborted,
   withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
-import { conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
+import { conversationId, conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
 import {
   type ConversationId,
+  defineExtension,
+  defineTask,
   type Message,
   WorkerBusy,
   WorkerRuntime,
@@ -23,6 +25,7 @@ import {
   type MachineProcessStarter,
 } from '@earendil-works/pi-roam/v1/worker/environments';
 import {
+  HarnessPlugins,
   HeldThings,
   type OpenHarness,
   SessionHarness,
@@ -69,6 +72,37 @@ export function createPool(
   refresh: () => void,
 ) {
   const sessions = new Map<string, Session>();
+  // Roam exposes provider access on tasks and hooks, not on OpenHarness.
+  // A cold channel can request the catalog without submitting an owner turn.
+  const boot =
+    profile.background && profile.models === true
+      ? defineTask<number, { phase: 'load' }, null>({
+          name: extension.id('load-models'),
+          version: 1,
+          initial: () => ({ phase: 'load' }),
+          phases: {
+            async load(task, runtime, ctx) {
+              const key = conversationKey(task.conversationId);
+              const ref = (await runtime.agent(ctx)).model;
+              const session = sessions.get(key);
+              if (session?.started === task.input && enabled() && !session.feature.closed) {
+                const models = runtime.models;
+                session.feature.useModels(models);
+                await session.feature.selectModel(
+                  ref ? models.getModel(ref.provider, ref.modelId) : undefined,
+                  ctx,
+                );
+              }
+              await runtime.commit(
+                () => ({ status: 'terminal', outcome: { status: 'completed', result: null } }),
+                ctx,
+              );
+            },
+          },
+          abort: (_task, runtime, ctx) =>
+            runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx),
+        })
+      : undefined;
   let observe: Observer | undefined;
   if (profile.models) host.serve(usage(id), { compose: (table) => table[0]?.value });
   let busy: ((value: number) => void) | undefined;
@@ -208,6 +242,31 @@ export function createPool(
       sessions.delete(victim);
       refresh();
     }
+    let loading: Promise<void> | undefined;
+    async function loadModels() {
+      if (!source || !boot) throw forbidden('Model access unavailable');
+      const ctx = withAbortSignal(AbortSignal.timeout(15000), lifetime);
+      await source.ready(ctx);
+      if (
+        !location ||
+        !(await source.env(location, ctx)) ||
+        source !== open ||
+        sessions.get(key) !== session ||
+        !enabled()
+      )
+        throw forbidden('Model access unavailable');
+      const task = await source.durable.commit(
+        (tx) =>
+          tx.createTask(boot, session.started, {
+            conversationId: conversationId(key as Parameters<typeof conversationId>[0]),
+            ownership: { kind: 'conversation' },
+            background: true,
+            abandonOnRestart: true,
+          }),
+        ctx,
+      );
+      await source.durable.waitForTask(task, ctx);
+    }
     const session: Session = {
       running: false,
       probe: mode === 'probe',
@@ -266,14 +325,34 @@ export function createPool(
           recover(key, session);
         },
         activity,
+        boot
+          ? (signal) => {
+              loading ??= loadModels().finally(() => {
+                loading = undefined;
+              });
+              return awaitWithContext(loading, withAbortSignal(signal, lifetime));
+            }
+          : undefined,
       ),
       tools: [],
     };
     sessions.set(key, session);
     session.ready = session.feature
       .start(lifetime)
-      .then(async ({ skills, disposable }) => {
+      .then(async ({ skills, disposable, notices }) => {
         if (sessions.get(key) !== session || !enabled()) return;
+        if (notices?.includes('wecom-sign-in'))
+          console.error(
+            `[${id}] Sign-in required. Run wecom-cli auth init --noninteractive on the Work machine.`,
+          );
+        if (notices?.includes('cli-init'))
+          console.error(
+            `[${id}] CLI initialization failed. Check the configuration and file permissions on the Work machine.`,
+          );
+        if (notices?.includes('warning'))
+          console.error(
+            `[${id}] Startup warning. Check extension settings and dependencies on the Work machine.`,
+          );
         session.skills = skills;
         // Keep a snapshot only when its files outlive the machine process.
         if (!session.tools.length && disposable) {
@@ -304,6 +383,10 @@ export function createPool(
     if (source === open) return get(key, location, ctx);
   }
   contribute(host, extension.id('runtime'), (part) => {
+    if (boot)
+      part.contribute(HarnessPlugins, [
+        defineExtension({ name: extension.id('tasks'), tasks: [boot] }),
+      ]);
     if (profile.background) {
       const running = part.writable(0);
       part.contribute(WorkerBusy, running);

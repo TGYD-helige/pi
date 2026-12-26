@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { checkStartup } from './fixtures/roam-cases/startup.mjs';
 import { checkLifecycle } from './fixtures/roam-cases/lifecycle.mjs';
 import { benchmark } from './fixtures/roam-cases/benchmark.mjs';
 import { checkScheduler } from './fixtures/roam-cases/scheduler.mjs';
@@ -170,7 +171,7 @@ case "$*" in
     touch "$HOME/dws-login" ;;
   "auth show --status")
     touch "$HOME/wecom-status"
-    echo authorized ;;
+    test ! -f "$HOME/signed-out" && echo authorized ;;
   *) echo 1.0.0 ;;
 esac
 `,
@@ -547,11 +548,14 @@ esac
     await api('src/api/v1/testing');
   const { fauxAssistantMessage, fauxText, fauxToolCall } = await api('src/api/v1/worker');
   const locations = process.argv.includes('--many') ? 18 : 0;
-  const active = locations
-    ? plugins.filter((p) => /pi-(task-scheduler|channels)$/.test(p))
-    : remote
-      ? [...plugins, fixture]
-      : plugins;
+  const startup = process.argv.includes('--startup');
+  const active = startup
+    ? plugins.filter((p) => /pi-(channels|wecom|lark)$/.test(p))
+    : locations
+      ? plugins.filter((p) => /pi-(task-scheduler|channels)$/.test(p))
+      : remote
+        ? [...plugins, fixture]
+        : plugins;
   const started = performance.now();
   server = await testServer({ plugins: [...active, TEST_MODEL_PROVIDER] }, ctx);
   try {
@@ -602,7 +606,11 @@ esac
     const call = (name, args = {}) =>
       run('return await tools.' + name + '(' + JSON.stringify(args) + ')');
 
-    if (contracts) {
+    if (startup) {
+      await checkStartup({
+        harness, ctx, home, source, settings, save, provider, model, fauxAssistantMessage, fauxText,
+      });
+    } else if (contracts) {
       const failure = await call('pi_memory__tools__memory', {
         args: 'replace memory absent -> new',
       });

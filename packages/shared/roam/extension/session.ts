@@ -64,6 +64,7 @@ export function createSession(
   submit: (text: string) => Promise<void>,
   home: string,
   registerFeature: (host: WorkHost) => void,
+  loadModels?: (signal: AbortSignal) => Promise<void>,
 ) {
   const lifetime = new AbortController();
   const events = new EventEmitter();
@@ -93,10 +94,15 @@ export function createSession(
       return models.streamSimple(...args);
     },
   };
+  // Startup messages can contain arbitrary CLI errors. Only carry fixed diagnostics across Work.
+  const notices = new Set<string>();
   const context = (
     signal: AbortSignal,
-    notify = (text: string, _level?: string) => {
-      void text;
+    notify: FeatureContext['ui']['notify'] = (text, level) => {
+      if (level !== 'warning' && level !== 'error') return;
+      if (id === 'pi-wecom' && text.includes('wecom-cli auth init --noninteractive'))
+        notices.add('wecom-sign-in');
+      else notices.add(profile.skills ? 'cli-init' : 'warning');
     },
   ): FeatureContext => ({
     cwd,
@@ -124,7 +130,11 @@ export function createSession(
     retainWhile(active: () => boolean) {
       retain = active;
     },
-    modelContext: () => ({ registry, model: currentModel }),
+    async modelContext(signal) {
+      if (!registry.getAll().length) await loadModels?.(signal);
+      signal.throwIfAborted();
+      return { registry, model: currentModel };
+    },
     onHistory(callback: NonNullable<typeof historyListener>) {
       historyListener = callback;
     },
@@ -246,7 +256,7 @@ export function createSession(
           .every((name) =>
             ['session_start', 'resources_discover', 'session_shutdown'].includes(name),
           );
-      return { skills: await skills(paths, signalFor(ctx)), disposable };
+      return { skills: await skills(paths, signalFor(ctx)), disposable, notices: [...notices] };
     },
     retained: () => approvals.pending() || retain(),
     hooks: handlers.names,

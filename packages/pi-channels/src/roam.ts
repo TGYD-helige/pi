@@ -70,7 +70,7 @@ export function registerFeature(host: WorkHost) {
           try {
             const deadline = AbortSignal.timeout(options.timeoutMs);
             const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-            const { registry, model: current } = host.modelContext();
+            const { registry, model: current } = await host.modelContext(signal);
             const model =
               config?.model || config?.provider
                 ? registry
