@@ -49,7 +49,8 @@ function exec(
   options: { cwd: string; signal: AbortSignal; timeout: number },
 ) {
   return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) =>
-    execFile(command, args, { ...options, maxBuffer: 51200 }, (error, stdout, stderr) => {
+    // Allow JSON records to reach tool-level compaction. Bound each stream to 1 MiB.
+    execFile(command, args, { ...options, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') reject(error);
       else resolve({ stdout, stderr, code: typeof error?.code === 'number' ? error.code : 0 });
     }),
@@ -286,6 +287,7 @@ export function createSession(
       const result = await handlers.emit('tool_call', data, {
         ...context(signal),
         hasUI: true,
+        scheduled: 'scheduled' in data && data.scheduled === true,
         requestApproval,
       });
       return { challenge, block: result?.block, reason: result?.reason };

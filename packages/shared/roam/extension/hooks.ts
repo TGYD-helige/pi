@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { JsonValue, RequestId } from '@earendil-works/pi-roam/v1';
+import { inputAuthor } from '@earendil-works/pi-roam/v1/harness';
 import {
   CompactionEntry,
   CompactionTask,
@@ -305,7 +306,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             async afterTool(call, result, api, ctx) {
               const session = await current(api.conversationId, ctx);
               if (!session) return;
-              const include = session.feature.capturePayloads || result.isError;
+              const include = session.feature.capturePayloads;
               const content = !include
                 ? undefined
                 : fitsTrace(result.output)
@@ -336,6 +337,28 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   return {
                     block: '[tool_call_blocked] No authorized working folder for policy checks.',
                   };
+                // A boundary can place multiple inputs together. A continuation also retains
+                // the failed run's first entry even when its submissions have settled.
+                const scheduled = await pool.open?.durable.commit(async (tx) => {
+                  const { run } = await tx.doc(LiveDoc, api.conversationId);
+                  if (!run || run.inputs.length > 128) throw Error('Cannot verify run inputs');
+                  const entries = new Set(run.first ? [run.first] : []);
+                  for (const id of run.inputs) {
+                    const input = await tx.submission(id);
+                    if (!input) throw Error('Missing run input');
+                    if (input.type === 'input' && input.status === 'placed')
+                      entries.add(input.entry);
+                  }
+                  for (const id of entries) {
+                    const entry = await tx.entry(id);
+                    if (!entry) throw Error('Missing run entry');
+                    const author = inputAuthor(entry);
+                    if (author?.kind === 'plugin' && author.plugin === 'pi-task-scheduler')
+                      return true;
+                  }
+                  return false;
+                }, ctx);
+                if (scheduled === undefined) throw Error('Missing run');
                 const name =
                   call.name.startsWith('pi_') && call.name.includes('__tools__')
                     ? call.name.split('__tools__').at(-1)
@@ -369,7 +392,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   { prompt: string; digest: string; session: boolean }
                 >();
                 for (const check of checks) {
-                  const data = { toolCallId: call.id, ...check };
+                  const data = { toolCallId: call.id, scheduled, ...check };
                   const reply = await session.feature.authorize(data, null, ctx);
                   if (reply.challenge) prompts.set(check.toolName ?? call.name, reply.challenge);
                   else if (reply.block)
@@ -411,7 +434,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   for (const check of checks) {
                     const challenge = prompts.get(check.toolName ?? call.name);
                     const reply = await session.feature.authorize(
-                      { toolCallId: call.id, ...check },
+                      { toolCallId: call.id, scheduled, ...check },
                       challenge ? { digest: challenge.digest, session: grant } : null,
                       ctx,
                     );

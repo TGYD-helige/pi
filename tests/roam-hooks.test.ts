@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHooks } from '../packages/shared/roam/extension/hooks.ts';
 
+vi.mock('@earendil-works/pi-roam/v1/harness', () => ({ inputAuthor: vi.fn() }));
 vi.mock('@earendil-works/pi-roam/v1/worker', () => ({
   hook: (type: string, hooks: object) => ({ type, ...hooks }),
   GenerationTask: 'generate',
@@ -95,7 +96,7 @@ describe('Roam generation hooks', () => {
     await generation.beforeRequest({ messages: [] }, api, {});
     expect(emit.mock.calls.map((c) => c[0])).toEqual(['session_compact', 'session_tree']);
   });
-  it('omits successful payloads before transport when capture is off', async () => {
+  it('omits tool inputs and both successful and failed outputs before transport when capture is off', async () => {
     const { emit, tool, api } = fixture();
     const call = { id: '1', name: 'read', arguments: { path: 'private.txt' } };
     await tool.beforeTool(call, api, {});
@@ -108,7 +109,7 @@ describe('Roam generation hooks', () => {
       api,
       {},
     );
-    expect(emit.mock.calls.at(-1)?.[1].result.content[0].text).toBe('failed');
+    expect(emit.mock.calls.at(-1)?.[1]).toEqual({ toolCallId: '1', toolName: 'read', isError: true });
   });
   it('bounds large payloads and preserves ordinary inputs and error diagnostics', async () => {
     const { emit, tool, api } = fixture(true);

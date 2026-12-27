@@ -6,12 +6,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/gate.js",
+  "types": "./dist/gate.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/gate.d.ts",
+      "default": "./dist/gate.js"
     },
     "./extension": {
       "types": "./dist/extension.d.ts",

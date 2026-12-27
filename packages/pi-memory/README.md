@@ -198,6 +198,14 @@ Dreaming checks model availability before discovering history and filters files 
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-memory`, then run `pi-roam apply`. To install without Pi CLI, run:
 
-Use `pi_memory__tools__memory_read`, `memory_add`, `memory_replace` and `memory_remove` in the same namespace. Pass CLI subcommands such as `read memory` or `replace user old -> new` in the `memory` tool’s `args`. Files persist on the selected machine. The frozen prompt snapshot survives worker restarts in `roam/pi-memory/sessions.sqlite` under the Pi home. Compaction is observed on the next request. On each request with a model, dreaming rechecks the configured time and completed-turn thresholds in the background. If another check is running, only the latest pending conversation window is kept. CLI history uses the shared checkpoint in the memory directory. Each Roam conversation tracks its own recent turns separately. It uses up to 6 MiB of the active model context’s recent text and reads CLI session files on the Work machine with the same project and global scope rules as Pi CLI. It does not scan unrelated Roam conversations or reconstruct pre-compaction CLI branches.
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-memory
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-memory"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_memory__tools__memory_read`, `memory_add`, `memory_replace` and `memory_remove` in the same namespace. Pass CLI subcommands such as `read memory` or `replace user old -> new` in the `memory` tool’s `args`. Files persist on the selected machine. The frozen prompt snapshot survives worker restarts in `roam/pi-memory/sessions.sqlite` under the Pi home. Compaction is observed on the next request. On new user input with a model or after compaction resets the input marker, dreaming rechecks the configured time and completed-turn thresholds in the background. If another check is running, only the latest pending conversation window is kept. CLI history uses the shared checkpoint in the memory directory. Each Roam conversation tracks its own recent turns separately. It uses up to 6 MiB of the active model context’s recent text and reads CLI session files on the Work machine with the same project and global scope rules as Pi CLI. It does not scan unrelated Roam conversations or reconstruct pre-compaction CLI branches.

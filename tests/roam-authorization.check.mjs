@@ -1,6 +1,6 @@
 // After building packages/shared, run with Node 26.15.1:
 // node tests/roam-authorization.check.mjs /path/to/node_modules/@earendil-works/pi-roam
-// Pass a second argument with packed pi-security, pi-memory-mem0 and pi-memory to exercise the real policies.
+// Pass a second argument with packed pi-security, pi-memory-mem0, pi-memory and pi-task-scheduler to exercise the real policies.
 // A server-owned worker delivers signed-in answers to suspended tool calls.
 import { buildRoamExtension } from '../packages/shared/roam/extension/build.mjs';
 import { createServer } from 'node:http';
@@ -68,12 +68,12 @@ function install(id) {
   return plugin;
 }
 
-function policy(deny, dream = false) {
+function policy(mode) {
   writeFileSync(
     join(agent, 'settings.json'),
     JSON.stringify({
       'pi-memory': {
-        dreaming: { enabled: dream, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+        dreaming: { enabled: mode === 'dream', minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
       },
       'pi-memory-mem0': {
         mode: 'self-hosted',
@@ -87,17 +87,29 @@ function policy(deny, dream = false) {
           profiles: {
             fixture: {
               extends: 'default',
-              rules: deny
-                ? [
-                    {
-                      id: 'guard',
-                      tools: ['mem0_memory'],
-                      args: { action: 'delete', memory_id: 'second' },
-                      priority: 999,
-                      decision: { kind: 'deny', reason: 'Protect the second entry' },
-                    },
-                  ]
-                : [],
+              rules:
+                mode === 'scheduler'
+                  ? [
+                      {
+                        id: 'scheduled-list',
+                        tools: ['scheduler_list'],
+                        triggers: ['cron'],
+                        senderTrusts: ['service'],
+                        priority: 999,
+                        decision: { kind: 'deny', reason: 'Scheduled list denied' },
+                      },
+                    ]
+                  : mode === 'deny-second'
+                    ? [
+                        {
+                          id: 'guard',
+                          tools: ['mem0_memory'],
+                          args: { action: 'delete', memory_id: 'second' },
+                          priority: 999,
+                          decision: { kind: 'deny', reason: 'Protect the second entry' },
+                        },
+                      ]
+                    : [],
             },
           },
         },
@@ -152,10 +164,10 @@ try {
   if (packs) {
     mem0.listen(0, '127.0.0.1');
     await once(mem0, 'listening');
-    policy(false);
+    policy();
   }
   const plugins = packs
-    ? ['pi-security', 'pi-memory-mem0', 'pi-memory'].map(install)
+    ? ['pi-security', 'pi-memory-mem0', 'pi-memory', 'pi-task-scheduler'].map(install)
     : [await fixture()];
   await api('src/api/v1/testing-register');
   const {
@@ -198,9 +210,9 @@ try {
   }, ctx);
 
   for (const mode of packs
-    ? ['dream', 'deny-second', 'allow-batch']
+    ? ['scheduler', 'dream', 'deny-second', 'allow-batch']
     : ['allow', 'reject', 'grant']) {
-    if (packs) policy(false, mode === 'dream');
+    if (packs) policy(mode === 'deny-second' ? undefined : mode);
     const path = join(folder, mode + '.txt');
     const provider = await testModelProvider(
       server,
@@ -208,16 +220,27 @@ try {
         workspace: project,
         by: person,
         script:
-          mode === 'dream'
-            ? ['First reply', 'Next reply', 'Next reply', 'Next reply']
-            : [
-                packs
-                  ? callAnswer('codemode', {
-                      code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
-                    })
-                  : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
-                'Finished',
-              ],
+          mode === 'scheduler'
+            ? [
+                callAnswer('codemode', {
+                  code: 'await tools.pi_task_scheduler__tools__scheduler_list({}); const {task}=await tools.pi_task_scheduler__tools__scheduler_create({type:"once",schedule:"+30m",prompt:"Scheduled check"}); return await tools.pi_task_scheduler__tools__scheduler_run_now({taskId:task.id})',
+                }),
+                'Scheduled',
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_task_scheduler__tools__scheduler_list({})',
+                }),
+                'Checked policy',
+              ]
+            : mode === 'dream'
+              ? ['First reply', 'Next reply', 'Next reply', 'Next reply']
+              : [
+                  packs
+                    ? callAnswer('codemode', {
+                        code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
+                      })
+                    : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
+                  'Finished',
+                ],
       },
       ctx,
     );
@@ -245,6 +268,27 @@ try {
       });
       const conversation = await until(sessionAgent.main, (x) => x !== null, within('main', c));
       const feed = await c.get(AgentConversation, { session, conversation });
+      if (mode === 'scheduler') {
+        await withTicks(feed, 'send').submit(
+          { parts: ['Schedule a check'], whenBusy: 'steer', requestId: uuidv7() },
+          c,
+        );
+        const view = await until(
+          withTicks(feed, 'read').view,
+          (v) =>
+            v?.entries.some(
+              (e) =>
+                e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('Checked policy'),
+            ),
+          within('scheduled answer', c),
+        );
+        const results = view.entries.filter((e) => e.kind === 'pi.tool-result');
+        assert.equal(results.length, 2);
+        assert.equal(results[0].model[0].isError, false);
+        assert.match(JSON.stringify(results.at(-1)?.model), /Scheduled list denied/);
+        console.log('Verified scheduled tool policy');
+        return;
+      }
       if (mode === 'dream') {
         const state = () =>
           globSync('*/dreaming-state.json', { cwd: join(agent, 'roam/pi-memory') });
@@ -309,7 +353,7 @@ try {
         assert.equal(existsSync(path), false);
 
         assert.deepEqual(deleted, []);
-        if (mode === 'deny-second') policy(true);
+        if (mode === 'deny-second') policy(mode);
         await (await c.get(Request, { request: item.request })).answer(
           {
             answer:

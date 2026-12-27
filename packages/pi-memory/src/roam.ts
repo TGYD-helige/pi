@@ -39,6 +39,7 @@ export function registerFeature(host: WorkHost) {
         currentModel,
         sessionDir,
         stateDir,
+        historyCapturedAt: Date.now(),
         // Decode off the prompt path, only if the conversation checkpoint is due.
         get recentTurns() {
           const entries = messages.map((message, index) => ({

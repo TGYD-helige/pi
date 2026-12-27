@@ -81,6 +81,7 @@ export interface FeatureContext {
     getBranch(): Entry[];
     getLeafId(): string | null | undefined;
   };
+  scheduled?: boolean;
   requestApproval?(
     prompt: string,
     signature: string,

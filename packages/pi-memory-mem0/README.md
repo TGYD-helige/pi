@@ -450,13 +450,21 @@ Failed recall produces a bounded “Memory recall unavailable” context notice,
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-memory-mem0`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-memory-mem0
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-memory-mem0"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Pass `status`, `search <query>`, `profile`, `add <text>`, `delete <id>` or `dedup` in the `args` of `pi_memory_mem0__tools__mem0`. Use `dedup --apply` for an admin approval in Roam. Only the reviewed batch can be deleted. After approval, Roam checks every candidate against the same `mem0_memory` delete policies as an individual deletion. If any check fails, no memories in the batch are deleted. If the worker restarts while waiting, request a fresh preview and approval. Recall and automatic capture use the selected machine’s configuration. Session recall markers and pending capture records persist across worker restarts in `roam/pi-memory-mem0/sessions.sqlite` under the Pi home. For self-hosted capture, the `deferred` table holds the redacted turns for manual recovery because the active snapshot is replaced after archiving. CLI branch navigation is unavailable.
 
 When `toolEnabled` is false, the Roam command tool accepts only `status`. Automatic capture and recall follow their own settings.
 
-For embedded OSS mode, install `mem0ai` on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1`.
+For both Platform and embedded OSS modes, install `mem0ai` on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1`.
 
 With `useRegistryKeys` enabled (the default), embedded Mem0 reads provider settings from the selected Work machine’s Pi config directory. Set `providers.<name>.baseUrl`, `api` and `apiKey` in `models.json`. A stored `api_key` entry in `auth.json` takes precedence. Use `$NAME` or `${NAME}` to reference a Work environment variable. Explicit keys in the Mem0 settings take precedence over both files. Restart the worker after changing credentials.
 

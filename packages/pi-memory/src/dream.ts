@@ -30,6 +30,7 @@ export interface DreamingConfig {
 export interface RunDreamOptions {
   /** Host-supplied conversation history has its own checkpoint, separate from CLI files. */
   recentTurns?: DreamTurn[];
+  historyCapturedAt?: number;
   stateDir?: string;
   dreaming?: DreamingConfig;
   memoryDir: string;
@@ -79,9 +80,10 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     const recent = options.stateDir ? await readDreamingState(options.stateDir) : state;
     const now = Date.now();
     const interval = (config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS) * 60 * 60 * 1000;
-    const due = (at: string | null) => !at || now - Date.parse(at) >= interval;
-    const scanFiles = !!state.scanCursor || due(state.lastConsolidatedAt);
-    const fresh = due(recent.lastConsolidatedAt)
+    const due = (at: string | null, until: number) => !at || until - Date.parse(at) >= interval;
+    const scanFiles = !!state.scanCursor || due(state.lastConsolidatedAt, now);
+    const historyCapturedAt = options.historyCapturedAt ?? now;
+    const fresh = due(recent.lastConsolidatedAt, historyCapturedAt)
       ? options.recentTurns?.filter(
           (t) => !recent.lastConsolidatedAt || t.createdAt > recent.lastConsolidatedAt,
         )
@@ -137,7 +139,10 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     if (options.stateDir && fresh?.length && !inputs.hasMore) {
       await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
       await writeDreamingState(
-        { lastConsolidatedAt: new Date(now).toISOString(), lastSessionCount: fresh.length },
+        {
+          lastConsolidatedAt: new Date(historyCapturedAt).toISOString(),
+          lastSessionCount: fresh.length,
+        },
         options.stateDir,
       );
     }

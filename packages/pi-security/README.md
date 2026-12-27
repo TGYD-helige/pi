@@ -96,8 +96,8 @@ type SecurityRule = {
   priority?: number;                  // default 300 for user rules
   tools?: string[];                   // tool name patterns ('*', 'mcp_*', 'bash')
   sources?: ToolSource[];             // 'builtin' | 'mcp' | 'runtime'
-  triggers?: Array<'user' | 'agent' | 'scheduler'>;
-  senderTrusts?: Array<'owner' | 'trusted' | 'untrusted'>;
+  triggers?: Array<'user' | 'cron' | 'webhook' | 'memory' | 'system'>;
+  senderTrusts?: Array<'owner' | 'member' | 'anonymous' | 'service'>;
   args?: Record<string, string>;      // exact/glob match against args
   argsRegex?: Record<string, string>; // regex match against args
   resources?: ('file' | 'shell' | 'network')[];
@@ -127,6 +127,16 @@ Configuration refresh has one 5-second deadline covering queue waits, settings, 
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-security`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-security
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-security"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Roam runs containing input from `pi-task-scheduler` match `triggers: ["cron"]` and `senderTrusts: ["service"]`. This includes `scheduler_run_now`. Other runs use `user` and `owner`. Authorization fails closed if the active run cannot be verified or has more than 128 inputs. A session approval for one source does not authorize the other.
 
 The Roam gate checks direct and nested tool calls before execution. Command aliases for memory, Mem0, issues and scheduled tasks also pass through the policy for the corresponding structured operation. It blocks calls when Work access is unavailable. It reads machine policies with project trust disabled. When a policy asks, the call waits for a signed-in Roam admin to answer the native request. The worker checks the policy and call again before execution. If enabled, session grants use the CLI’s matching rules and can be cleared with `pi_security_reset`. A declined, expired or unverifiable approval blocks the call. CLI user shell shortcuts have no corresponding event here. Keep the extension enabled and grant Work where the policy should apply.

@@ -381,8 +381,8 @@ function requestFromContext(ctx: FeatureContext): RuntimeRequestContext {
   return {
     sessionId,
     conversationId: sessionId,
-    trigger: 'user',
-    senderTrust: 'owner',
+    trigger: ctx.scheduled ? 'cron' : 'user',
+    senderTrust: ctx.scheduled ? 'service' : 'owner',
     interactive: ctx.hasUI,
     model: {
       provider: stringFromRecord(model, 'provider') ?? 'pi',
@@ -483,6 +483,7 @@ function grantSignature(
     return value;
   };
   return JSON.stringify({
+    scheduled: !!ctx.scheduled,
     tool: toolCall.name,
     source: toolCall.source,
     args: normalize(toolCall.args),

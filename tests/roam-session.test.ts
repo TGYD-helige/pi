@@ -1,4 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
+import { registerFeature as teamwork } from '../packages/pi-teamwork/src/roam.ts';
 import { createSession } from '../packages/shared/roam/extension/session.ts';
 import { failureResult } from '../packages/shared/roam/extension/failure.ts';
 
@@ -10,6 +14,47 @@ vi.mock('./agent-error.ts', () => import('../packages/shared/src/agent-error.ts'
 vi.mock('./policies.ts', () => ({ commandOperation: () => undefined }));
 
 describe('Work tool results', () => {
+  it.skipIf(process.platform === 'win32')('compacts large Multica issues before returning them', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'pi-teamwork-roam-'));
+    const binary = join(home, 'multica');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PI_CODING_AGENT_DIR', home);
+    const session = createSession(home, 'key', async () => {}, home, teamwork, (run) => run, () => {});
+    const ctx = {} as never;
+    try {
+      await writeFile(
+        join(home, 'settings.json'),
+        JSON.stringify({ 'pi-teamwork': { multica: { binary } } }),
+      );
+      await writeFile(binary, `#!/usr/bin/env node
+if (process.argv[2] === 'issue') {
+  const size = process.argv[4] === 'overflow' ? 1024 : 60;
+  const issue = { id: 'one', title: 'Large issue', status: 'todo', description: 'x'.repeat(size * 1024) };
+  console.log(JSON.stringify(process.argv[3] === 'list' ? [issue] : issue));
+}
+`, { mode: 0o700 });
+      await session.start(ctx);
+      const tool = session.tools().find((item) => item.name === 'issue_get')!;
+      const result = await session.execute(tool, 'get', { id: 'one' }, ctx);
+      expect(result).toMatchObject({
+        structuredContent: {
+          issue: { id: 'one', title: 'Large issue', status: 'todo', truncated: true },
+          truncated: true,
+        },
+      });
+      expect(result).not.toHaveProperty('structuredContent.issue.description');
+      const list = session.tools().find((item) => item.name === 'issue_list')!;
+      expect(await session.execute(list, 'list', {}, ctx)).toMatchObject({
+        structuredContent: { total: 1, truncated: true },
+      });
+      expect(await session.execute(tool, 'overflow', { id: 'overflow' }, ctx)).toHaveProperty('isError', true);
+    } finally {
+      await session.close();
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('delivers later histories to the same listener when a conversation starts empty', async () => {
     const listener = vi.fn();
     const session = createSession(

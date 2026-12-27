@@ -166,6 +166,19 @@ if (mode === '--self-test') {
       timeout: 30_000,
     });
   }
+  // Library consumers may install the policy engine without the optional CLI peer.
+  if (packages.includes('pi-security')) {
+    execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import assert from 'node:assert/strict';
+      import { registerHooks } from 'node:module';
+      registerHooks({ resolve(name, context, next) {
+        if (name === '@earendil-works/pi-coding-agent') throw Error('Pi unavailable');
+        return next(name, context);
+      } });
+      const { SecurityPolicyEngine } = await import('@amaster.ai/pi-security');
+      assert.equal(typeof SecurityPolicyEngine, 'function');
+    `], { cwd: path.join(root, 'packages/pi-security'), timeout: 30_000 });
+  }
   console.log(`Checked built extension entries for ${packages.length} packages.`);
 } else if (mode === '--import') {
   const manifest = JSON.parse(readFileSync(path.join(candidate, 'package.json'), 'utf8'));

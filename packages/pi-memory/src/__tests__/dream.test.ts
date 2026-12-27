@@ -54,10 +54,12 @@ describe('runDream', () => {
 
   it('rechecks the latest Roam history when inputs overlap the initial empty scan', async () => {
     await mkdir(path.join(home, 'pi-agent'), { recursive: true });
-    const settings = { 'pi-memory': { dreaming: { minTurnsSinceLastRun: 1 } } };
+    const settings = {
+      'pi-memory': { dreaming: { minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 } },
+    };
     await writeFile(path.join(home, 'pi-agent/settings.json'), JSON.stringify(settings));
     const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-    let history!: (messages: unknown[], model: unknown) => void;
+    let history!: (messages: unknown[], model: unknown) => Promise<void>;
     registerFeature({
       listen: handlers.set.bind(handlers),
       sessionId: 'room',
@@ -83,16 +85,33 @@ describe('runDream', () => {
     vi.stubEnv('PI_AGENT_HOME', home);
     try {
       await handlers.get('session_start')!({}, ctx);
-      history([], model);
+      const captured = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(captured);
+      const scan = history([], model);
       history(turn('older'), model);
       history(turn('latest'), model);
+      clock.mockReturnValue(captured + 2);
+      await scan;
       const checkpoint = path.join(home, 'roam', 'pi-memory', 'room');
-      await vi.waitFor(async () => {
-        expect((await readDreamingState(checkpoint)).lastSessionCount).toBe(1);
+      expect(await readDreamingState(checkpoint)).toMatchObject({
+        lastSessionCount: 1,
+        lastConsolidatedAt: new Date(captured).toISOString(),
       });
       expect(runConsolidationMock).toHaveBeenCalledTimes(1);
       expect(runConsolidationMock.mock.calls[0]![0].turns[0].userMessage).toBe('latest');
       expect(registry.find).toHaveBeenCalledTimes(2);
+
+      // This reply finished after the queued snapshot but before its scan began.
+      await history(
+        [
+          ...turn('latest'),
+          { role: 'user', content: 'next', timestamp: captured },
+          { role: 'assistant', content: 'reply', timestamp: captured + 1 },
+        ],
+        model,
+      );
+      expect(runConsolidationMock).toHaveBeenCalledTimes(2);
+      expect(runConsolidationMock.mock.calls[1]![0].turns).toMatchObject([{ userMessage: 'next' }]);
     } finally {
       await handlers.get('session_shutdown')!({}, ctx);
       vi.unstubAllEnvs();
