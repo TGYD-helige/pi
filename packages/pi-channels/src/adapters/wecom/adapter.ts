@@ -1,8 +1,10 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
 import {
   type TextMessage,
+  WSAuthFailureError,
   WSClient,
   type WSClientOptions,
+  WSReconnectExhaustedError,
   type WsFrame,
 } from '@wecom/aibot-node-sdk';
 import type {
@@ -185,7 +187,7 @@ export function createWeComAdapter(
   let authenticated = false;
   let release: (() => void) | undefined;
   let connectPromise: Promise<void> | null = null;
-  let started = false;
+  let state: 'idle' | 'started' | 'stopped' = 'idle';
 
   client.on('authenticated', () => {
     authenticated = true;
@@ -196,7 +198,7 @@ export function createWeComAdapter(
     context.log?.('wecom-disconnected', { reason }, 'WARN');
   });
   client.on('event.disconnected_event', () => {
-    authenticated = false;
+    disconnect();
     context.log?.(
       'wecom-server-disconnected',
       { error: '企业微信长连接已被新的机器人连接顶下线，请停止其他同 Bot ID 的连接后重新连接。' },
@@ -208,10 +210,16 @@ export function createWeComAdapter(
     context.log?.('wecom-reconnecting', { attempt }, 'WARN');
   });
   client.on('error', (error) => {
+    // Ordinary disconnects are followed by SDK retries on the same client.
+    if (error instanceof WSReconnectExhaustedError || error instanceof WSAuthFailureError) {
+      disconnect();
+    }
     context.log?.('wecom-client-error', { error: normalizeWeComError(error).message }, 'ERROR');
   });
 
   async function ensureConnected(): Promise<void> {
+    // A queued send can reach the old adapter while its replacement awaits stop().
+    if (state === 'stopped') throw new Error('WeCom adapter has stopped');
     if (client.isConnected && authenticated) return;
     if (connectPromise) return connectPromise;
 
@@ -280,12 +288,15 @@ export function createWeComAdapter(
   }
 
   async function start(onMessage: OnIncomingMessage): Promise<void> {
-    if (cfg.eventMode === 'off') return;
-    if (started) {
+    if (cfg.eventMode === 'off') {
+      state = 'idle';
+      return;
+    }
+    if (state === 'started') {
       await ensureConnected();
       return;
     }
-    started = true;
+    state = 'started';
     client.on('message.text', (frame: WsFrame<TextMessage>) => {
       const body = frame.body;
       if (!body) return;
@@ -307,7 +318,7 @@ export function createWeComAdapter(
     send: sendText,
     start,
     async stop(): Promise<void> {
-      started = false;
+      state = 'stopped';
       disconnect();
     },
   };

@@ -257,11 +257,9 @@ function run() {
   if (eventName === 'pull_request_target') {
     const workflow = execFileSync('git', ['show', `${process.env.GITHUB_WORKFLOW_SHA}:.github/workflows/integration.yml`], { encoding: 'utf8' });
     if (!workflow.includes('node .github/scripts/browser-session-model-e2e.mjs')) include = include.filter(entry => entry.extension !== 'pi-browser-use' || entry.scenario !== 'session');
-    // Older workflows can only match the successful tool's text, not image MIME types.
+    // A text-only success cannot prove that the tool delivered an image.
     if (!workflow.includes('if $tool == "browser_take_screenshot" then')) {
-      include = include.map(entry => entry.assert_tool === 'browser_take_screenshot'
-        ? { ...entry, assert_tool_pattern: '^Took a screenshot' }
-        : entry);
+      include = include.filter(entry => entry.assert_tool !== 'browser_take_screenshot');
     }
   }
   const output = [`matrix=${JSON.stringify({ include })}`, `has_extensions=${include.length > 0}`].join('\n');

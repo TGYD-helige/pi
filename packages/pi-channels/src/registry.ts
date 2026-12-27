@@ -180,7 +180,20 @@ export class ChannelRegistry {
     this.adapterFingerprints.clear();
   }
 
-  register(name: string, adapter: ChannelAdapter): void {
+  register(name: string, adapter: ChannelAdapter): boolean | Promise<boolean> {
+    const previous = this.adapters.get(name);
+    if (previous === adapter) return true;
+    if (previous?.stop) {
+      return Promise.resolve(previous.stop()).then(() => {
+        if (this.adapters.get(name) !== previous) return false;
+        return this.installRuntimeAdapter(name, adapter);
+      });
+    }
+    return this.installRuntimeAdapter(name, adapter);
+  }
+
+  private installRuntimeAdapter(name: string, adapter: ChannelAdapter): boolean {
+    this.adapterFingerprints.delete(name);
     this.adapters.set(name, adapter);
     this.listening.delete(name);
     if (adapter.start && adapter.direction !== 'outgoing') {
@@ -192,6 +205,7 @@ export class ChannelRegistry {
           this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
         });
     }
+    return true;
   }
 
   unregister(name: string): boolean {

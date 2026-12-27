@@ -396,22 +396,31 @@ test('selects the real Pi model session scenario for browser code and model test
   assert.equal(sessionOnly[0].scenario, 'session');
 });
 
-test('omits the model scenario when pull_request_target still executes an older workflow', async () => {
+test('only selects browser scenarios the pull_request_target workflow can verify', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-integration-workflow-'));
   const script = fileURLToPath(new URL('./integration-matrix.mjs', import.meta.url));
   const git = (...args) => execFileSync('git', args, { cwd: root, env: { PATH: process.env.PATH }, encoding: 'utf8', stdio: 'pipe' });
   try {
     git('init', '-q');
     await mkdir(join(root, '.github/workflows'), { recursive: true });
-    for (const supported of [false, true]) {
-      await writeFile(join(root, '.github/workflows/integration.yml'), supported ? 'node .github/scripts/browser-session-model-e2e.mjs' : 'old workflow');
+    const current = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
+    for (const [workflow, session, screenshot] of [
+      ['old workflow', false, false],
+      ['node .github/scripts/browser-session-model-e2e.mjs', true, false],
+      [current, true, true],
+    ]) {
+      await writeFile(join(root, '.github/workflows/integration.yml'), workflow);
       git('add', '.');
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'workflow');
       const result = execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', env: {
         PATH: process.env.PATH, GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_WORKFLOW_SHA: git('rev-parse', 'HEAD').trim(),
       }, stdio: ['ignore', 'pipe', 'pipe'] });
       const { include } = JSON.parse(result.split('\n')[0].slice('matrix='.length));
-      assert.equal(include.some(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session'), supported);
+      assert.equal(include.some(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session'), session);
+      const shot = include.find(entry => entry.assert_tool === 'browser_take_screenshot');
+      assert.equal(!!shot, screenshot, 'a text-only assertion cannot verify screenshot delivery');
+      if (shot) assert.equal(shot.assert_tool_pattern, '^image/');
+      assert.ok(include.some(entry => entry.extension === 'pi-browser-use' && !entry.scenario));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

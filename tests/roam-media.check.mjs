@@ -72,6 +72,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     'pipe:1',
   ]);
   let imageRequests = 0;
+  let cancelManaged = false;
   let hold, submitted;
   let submissions = 0;
   let failDownload = true;
@@ -100,6 +101,10 @@ test('Roam session programs preserve the image as the first video frame', async 
     if (req.url.endsWith('/cancel')) {
       cancelled = true;
       return json({});
+    }
+    if (req.url === '/v1/images' && cancelManaged) {
+      cancelChild.stdin.end();
+      return;
     }
     if (req.url === '/v1/images')
       return json({ data: [{ b64_json: 'data:image/jpeg;base64,' + photo.toString('base64') }] });
@@ -478,9 +483,22 @@ test('Roam session programs preserve the image as the first video frame', async 
   await writeFile(settingsFile, JSON.stringify(settings));
   const dataHome = join(cwd, 'separate-data');
   const beforeRegistry = imageRequests;
+  const recovered = await run(image, { prompt: 'sea', filename: 'recovered' }, false, {}, catalogFailure);
+  assert.equal(recovered.data.provider, 'studio', recovered.data.message);
+  assert.deepEqual(await readFile(join(cwd, '.pi', 'images', 'recovered.jpg')), photo);
+  cancelManaged = true;
+  const stoppedImage = await run(image, { prompt: 'sea' }, true, {}, catalogFailure);
+  cancelManaged = false;
+  assert.match(stoppedImage.data.error.message, /cancelled/);
+  const listed = await run(image, { command: 'list' }, false, {}, catalogFailure);
+  assert.match(listed.data.message, /routes to: Pi registry studio/);
+  settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
+  await writeFile(settingsFile, JSON.stringify(settings));
   const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
   assert.deepEqual(unavailable.data, catalogFailure);
   assert.equal(imageRequests, beforeRegistry);
+  settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
+  await writeFile(settingsFile, JSON.stringify(settings));
   const managed = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(managed.data.provider, 'studio');
   assert.equal(imageRequests, beforeRegistry, 'unexpected OpenAI fallback request');

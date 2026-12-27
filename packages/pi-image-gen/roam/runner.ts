@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
-import { loadImageGenSettings, resolveConfiguredImage } from '../src/config.js';
+import { loadImageGenSettings, resolveConfiguredImage, resolveModel } from '../src/config.js';
 import { ImageGenError } from '../src/errors.js';
 import { generateImage } from '../src/generate.js';
 import {
@@ -119,14 +119,25 @@ export async function main(
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
       if ('providerKey' in route && route.providerKey && route.remoteId) {
-        if (native && 'error' in native) {
-          console.log(JSON.stringify({ data: native }));
-          return;
-        }
-        if (native?.findOfType('image', route.providerKey, route.remoteId)) registry = native;
-        else {
+        if (
+          native &&
+          'findOfType' in native &&
+          native.findOfType('image', route.providerKey, route.remoteId)
+        ) {
+          registry = native;
+        } else {
           models = await imageRegistry(signal);
+          signal.throwIfAborted();
           registry = models?.registry;
+          // A failed catalog lookup only permits an exact managed match, never a catch-all.
+          if (
+            native &&
+            'error' in native &&
+            !('registry' in resolveModel(settings.defaultModel, settings, registry))
+          ) {
+            console.log(JSON.stringify({ data: native }));
+            return;
+          }
         }
       }
     }

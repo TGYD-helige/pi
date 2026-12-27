@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createWeComAdapter } from '../adapters/wecom.js';
 
 type Listener = (...args: any[]) => void;
@@ -85,7 +85,8 @@ const mock = vi.hoisted(() => {
   return { clients, FakeWSClient };
 });
 
-vi.mock('@wecom/aibot-node-sdk', () => ({
+vi.mock('@wecom/aibot-node-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@wecom/aibot-node-sdk')>()),
   WSClient: mock.FakeWSClient,
 }));
 
@@ -343,10 +344,7 @@ describe('WeCom adapter', () => {
   });
 });
 
-test.each([
-  'Work',
-  'CLI',
-])('%s cannot displace an existing Work WeCom connection', async (second) => {
+async function wecomSessions() {
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -359,13 +357,14 @@ test.each([
   const ctx = { cwd: dir, ui: { notify: vi.fn(), setStatus: vi.fn() } };
   const boot = async (sessionId: string) => {
     const hooks = new Map<string, (event: object, ctx: unknown) => Promise<void>>();
+    const events = new Map<string, (raw: unknown) => void>();
     if (sessionId === 'CLI') {
       const { default: cli } = await import('../index.js');
       cli({
         on: hooks.set.bind(hooks),
         registerTool: vi.fn(),
         registerCommand: vi.fn(),
-        events: { on: vi.fn() },
+        events: { on: events.set.bind(events) },
       } as never);
     } else
       registerFeature({
@@ -373,30 +372,106 @@ test.each([
         listen: hooks.set.bind(hooks),
         tool: vi.fn(),
         command: vi.fn(),
-        events: { on: vi.fn() },
+        events: { on: events.set.bind(events) },
       } as never);
     await hooks.get('session_start')!({}, ctx);
-    return () => hooks.get('session_shutdown')!({}, ctx);
+    const stop = () => {
+      stops.delete(stop);
+      return hooks.get('session_shutdown')!({}, ctx);
+    };
+    stops.add(stop);
+    return { events, stop };
   };
-  const stops: Array<() => Promise<void>> = [];
-  try {
-    await writeFile(
-      join(dir, 'settings.json'),
-      JSON.stringify({
-        'pi-channels': {
-          bridge: { enabled: true },
-          adapters: { wx: { type: 'wecom', botId: 'fixture', secret: 'fixture' } },
-        },
-      }),
-    );
-    stops.push(await boot('first'), await boot(second));
-    expect(mock.clients.map((c) => c.connectCount)).toEqual([1, 0]);
-    await stops.shift()!();
-    stops.push(await boot(second));
-    expect(mock.clients[2]?.connectCount).toBe(1);
-  } finally {
+  const stops = new Set<() => Promise<void>>();
+  onTestFinished(async () => {
     for (const stop of stops) await stop();
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
-  }
+  });
+  await writeFile(
+    join(dir, 'settings.json'),
+    JSON.stringify({
+      'pi-channels': {
+        bridge: { enabled: true },
+        adapters: { wx: { type: 'wecom', botId: 'fixture', secret: 'fixture' } },
+      },
+    }),
+  );
+  return boot;
+}
+
+describe('WeCom session ownership', () => {
+  test.each([
+    'Work',
+    'CLI',
+  ])('%s cannot displace an existing Work WeCom connection', async (second) => {
+    const boot = await wecomSessions();
+    const first = await boot('first');
+    await boot(second);
+    expect(mock.clients.map((c) => c.connectCount)).toEqual([1, 0]);
+    await first.stop();
+    await boot(second);
+    expect(mock.clients[2]?.connectCount).toBe(1);
+  });
+
+  test('runtime replacement stops the CLI socket and lets Work acquire the bot', async () => {
+    const boot = await wecomSessions();
+    const { events } = await boot('CLI');
+    // Delivery is queued until the adapter lookup completes.
+    const delivery = new Promise((callback) => {
+      events.get('channel:send')!({ adapter: 'wx', recipient: 'room', text: 'queued', callback });
+    });
+    const ok = await new Promise<boolean>((callback) => {
+      events.get('channel:register')!({ name: 'wx', adapter: { direction: 'outgoing' }, callback });
+    });
+    expect(ok).toBe(true);
+    await expect(delivery).resolves.toMatchObject({ ok: false });
+    expect(mock.clients[0]?.connectCount).toBe(1);
+    await boot('Work');
+    expect(mock.clients[1]?.connectCount).toBe(1);
+    expect(mock.clients[0]?.connected).toBe(false);
+  });
+
+  test.each([
+    'kick',
+    'reconnect',
+    'auth',
+  ])('releases the bot after terminal SDK %s, preserving it during retries', async (reason) => {
+    const { WSAuthFailureError, WSReconnectExhaustedError } = await import('@wecom/aibot-node-sdk');
+    const boot = await wecomSessions();
+    vi.useFakeTimers();
+    await boot('CLI');
+    const owner = mock.clients[0]!;
+    owner.connected = false;
+    owner.emit('disconnected', 'offline');
+    owner.emit('reconnecting', 1);
+    await boot('standby');
+    expect(mock.clients[1]?.connectCount).toBe(0);
+    if (reason === 'kick') owner.emit('event.disconnected_event');
+    else
+      owner.emit(
+        'error',
+        reason === 'auth' ? new WSAuthFailureError(1) : new WSReconnectExhaustedError(1),
+      );
+    await boot('next');
+    expect(mock.clients[2]?.connectCount).toBe(1);
+    expect(owner.disconnectCount).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 0, 1, 0]);
+  });
+
+  test('Work can take over when CLI exhausts its channel reloads', async () => {
+    const boot = await wecomSessions();
+    vi.useFakeTimers();
+    await boot('CLI');
+    for (const delay of [1000, 3000, 10000]) {
+      mock.clients.at(-1)!.emit('event.disconnected_event');
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 1, 1, 1]);
+    mock.clients.at(-1)!.emit('event.disconnected_event');
+    await boot('Work');
+    expect(mock.clients[4]?.connectCount).toBe(1);
+  });
 });

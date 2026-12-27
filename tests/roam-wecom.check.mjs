@@ -1,0 +1,120 @@
+// After building pi-channels, run node --test tests/roam-wecom.check.mjs.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+const fromChannels = createRequire(
+  new URL('../packages/pi-channels/package.json', import.meta.url),
+);
+const { WebSocketServer } = createRequire(fromChannels.resolve('@wecom/aibot-node-sdk'))('ws');
+
+test('a WeCom bot can move to another Pi session after replacement and terminal disconnect', {
+  timeout: 30000,
+}, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'pi-channels-handoff-'));
+  for (const key of Object.keys(process.env)) {
+    if (/^(PI_|WECOM_|FEISHU_|DINGTALK_|LARK_)/.test(key)) delete process.env[key];
+  }
+  Object.assign(process.env, { HOME: home, PI_AGENT_HOME: home, PI_CODING_AGENT_DIR: home });
+  const { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager } =
+    await import(
+      '../packages/pi-channels/node_modules/@earendil-works/pi-coding-agent/dist/index.js'
+    );
+  const { default: channels } = await import('../packages/pi-channels/dist/index.js');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const sockets = [];
+  let subscriptions = 0;
+  server.on('connection', (socket) => {
+    sockets.push(socket);
+    socket.on('message', (bytes) => {
+      const { cmd, headers, body } = JSON.parse(bytes);
+      if (cmd === 'aibot_subscribe') {
+        assert.equal(body.bot_id, 'fixture');
+        subscriptions++;
+      }
+      socket.send(JSON.stringify({ headers, errcode: 0, errmsg: 'ok' }));
+    });
+  });
+  const wsUrl = 'ws://127.0.0.1:' + server.address().port;
+  await writeFile(
+    join(home, 'settings.json'),
+    JSON.stringify({
+      'pi-channels': {
+        adapters: {
+          wx: { type: 'wecom', botId: 'fixture', secret: 'local', wsUrl, maxReconnectAttempts: 0 },
+        },
+        bridge: { enabled: true, persistSessions: false },
+      },
+    }),
+  );
+  const sessions = [];
+  t.after(async () => {
+    for (const session of sessions) {
+      await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
+      session.dispose();
+    }
+    for (const client of server.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(home, { recursive: true, force: true });
+  });
+  async function boot() {
+    const eventBus = createEventBus();
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: home,
+      agentDir: home,
+      noExtensions: true,
+      extensionFactories: [channels],
+      eventBus,
+    });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({
+      cwd: home,
+      agentDir: home,
+      resourceLoader,
+      sessionManager: SessionManager.inMemory(home),
+    });
+    sessions.push(session);
+    await session.bindExtensions({});
+    return eventBus;
+  }
+  const owner = await boot();
+  assert.equal(sockets.length, 1);
+  await boot();
+  assert.equal(sockets.length, 1, 'standby displaced an active connection');
+  const closed = once(sockets[0], 'close', { signal: AbortSignal.timeout(3000) });
+  const [accepted] = await Promise.all([
+    new Promise((resolve) =>
+      owner.emit('channel:register', {
+        name: 'wx',
+        adapter: { direction: 'outgoing', send: async () => ({ ok: true }) },
+        callback: resolve,
+      }),
+    ),
+    closed,
+  ]);
+  assert.equal(accepted, true);
+  await boot();
+  assert.equal(sockets.length, 2, 'replacement retained the bot lock');
+  const kicked = once(sockets[1], 'close', { signal: AbortSignal.timeout(3000) });
+  sockets[1].send(
+    JSON.stringify({
+      cmd: 'aibot_event_callback',
+      headers: { req_id: 'kick' },
+      body: { msgid: 'kick', msgtype: 'event', event: { eventtype: 'disconnected_event' } },
+    }),
+  );
+  await kicked;
+  await boot();
+  assert.equal(sockets.length, 3, 'disconnected owner retained the bot lock');
+  const exhausted = once(sockets[2], 'close', { signal: AbortSignal.timeout(3000) });
+  sockets[2].close();
+  await exhausted;
+  await boot();
+  assert.equal(sockets.length, 4, 'SDK exhausted its retries but kept the bot lock');
+  assert.equal(subscriptions, 4);
+});

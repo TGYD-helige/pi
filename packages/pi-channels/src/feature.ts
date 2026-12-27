@@ -434,7 +434,7 @@ export function registerFeature(
       );
   });
 
-  host.events.on('channel:register', (raw: unknown) => {
+  host.events.on('channel:register', async (raw: unknown) => {
     const data = raw as {
       name?: string;
       adapter?: ChannelAdapter;
@@ -444,8 +444,15 @@ export function registerFeature(
       data.callback?.(false);
       return;
     }
-    registry.register(data.name, data.adapter);
-    data.callback?.(true);
+    let ok: boolean;
+    try {
+      const result = registry.register(data.name, data.adapter);
+      ok = typeof result === 'boolean' ? result : await result;
+    } catch {
+      console.error('[pi-channels] Runtime adapter registration failed');
+      ok = false;
+    }
+    data.callback?.(ok);
   });
 
   host.events.on('channel:remove', (raw: unknown) => {
