@@ -287,7 +287,9 @@ export function createSession(
       const result = await handlers.emit('tool_call', data, {
         ...context(signal),
         hasUI: true,
-        scheduled: 'scheduled' in data && data.scheduled === true,
+        ...('inputPlugins' in data && Array.isArray(data.inputPlugins)
+          ? { inputPlugins: data.inputPlugins }
+          : {}),
         requestApproval,
       });
       return { challenge, block: result?.block, reason: result?.reason };

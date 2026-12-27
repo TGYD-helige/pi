@@ -375,14 +375,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function isScheduled(ctx: FeatureContext) {
+  return ctx.inputPlugins?.includes('pi-task-scheduler') ?? false;
+}
+
 function requestFromContext(ctx: FeatureContext): RuntimeRequestContext {
   const sessionId = ctx.sessionManager.getSessionId();
   const model = ctx.model;
   return {
     sessionId,
     conversationId: sessionId,
-    trigger: ctx.scheduled ? 'cron' : 'user',
-    senderTrust: ctx.scheduled ? 'service' : 'owner',
+    trigger: isScheduled(ctx) ? 'cron' : 'user',
+    senderTrust: isScheduled(ctx) ? 'service' : 'owner',
     interactive: ctx.hasUI,
     model: {
       provider: stringFromRecord(model, 'provider') ?? 'pi',
@@ -483,7 +487,7 @@ function grantSignature(
     return value;
   };
   return JSON.stringify({
-    scheduled: !!ctx.scheduled,
+    scheduled: isScheduled(ctx),
     tool: toolCall.name,
     source: toolCall.source,
     args: normalize(toolCall.args),

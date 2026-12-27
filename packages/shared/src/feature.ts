@@ -81,7 +81,8 @@ export interface FeatureContext {
     getBranch(): Entry[];
     getLeafId(): string | null | undefined;
   };
-  scheduled?: boolean;
+  /** Plugin authors of inputs placed in this run, as reported by the host. */
+  inputPlugins?: readonly string[];
   requestApproval?(
     prompt: string,
     signature: string,

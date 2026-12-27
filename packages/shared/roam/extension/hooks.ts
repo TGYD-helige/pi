@@ -339,7 +339,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   };
                 // A boundary can place multiple inputs together. A continuation also retains
                 // the failed run's first entry even when its submissions have settled.
-                const scheduled = await pool.open?.durable.commit(async (tx) => {
+                const inputPlugins = await pool.open?.durable.commit(async (tx) => {
                   const { run } = await tx.doc(LiveDoc, api.conversationId);
                   if (!run || run.inputs.length > 128) throw Error('Cannot verify run inputs');
                   const entries = new Set(run.first ? [run.first] : []);
@@ -349,16 +349,16 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                     if (input.type === 'input' && input.status === 'placed')
                       entries.add(input.entry);
                   }
+                  const plugins = new Set<string>();
                   for (const id of entries) {
                     const entry = await tx.entry(id);
                     if (!entry) throw Error('Missing run entry');
                     const author = inputAuthor(entry);
-                    if (author?.kind === 'plugin' && author.plugin === 'pi-task-scheduler')
-                      return true;
+                    if (author?.kind === 'plugin') plugins.add(author.plugin);
                   }
-                  return false;
+                  return [...plugins];
                 }, ctx);
-                if (scheduled === undefined) throw Error('Missing run');
+                if (inputPlugins === undefined) throw Error('Missing run');
                 const name =
                   call.name.startsWith('pi_') && call.name.includes('__tools__')
                     ? call.name.split('__tools__').at(-1)
@@ -392,7 +392,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   { prompt: string; digest: string; session: boolean }
                 >();
                 for (const check of checks) {
-                  const data = { toolCallId: call.id, scheduled, ...check };
+                  const data = { toolCallId: call.id, inputPlugins, ...check };
                   const reply = await session.feature.authorize(data, null, ctx);
                   if (reply.challenge) prompts.set(check.toolName ?? call.name, reply.challenge);
                   else if (reply.block)
@@ -434,7 +434,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   for (const check of checks) {
                     const challenge = prompts.get(check.toolName ?? call.name);
                     const reply = await session.feature.authorize(
-                      { toolCallId: call.id, scheduled, ...check },
+                      { toolCallId: call.id, inputPlugins, ...check },
                       challenge ? { digest: challenge.digest, session: grant } : null,
                       ctx,
                     );
