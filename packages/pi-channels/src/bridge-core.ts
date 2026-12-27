@@ -25,6 +25,7 @@ type BridgeRunResult = {
   ok: boolean;
   response: string;
   error?: string;
+  commit?: () => void;
 };
 
 type QueuedMessage = {
@@ -57,6 +58,9 @@ const DEFAULTS: Required<BridgeConfig> = {
   extensions: [],
 };
 
+// A reload replaces the bridge but reuses its registry and sender session files.
+const barriers = new WeakMap<ChannelRegistry, Map<string, Promise<void>>>();
+
 export class ChannelBridge {
   private config: Required<BridgeConfig>;
   private cwd: string;
@@ -64,7 +68,7 @@ export class ChannelBridge {
   private running = false;
   private activeCount = 0;
   private sessions = new Map<string, SessionState>();
-  private resets = new Map<string, Promise<void>>();
+  private resets: Map<string, Promise<void>>;
 
   constructor(
     config: BridgeConfig | undefined,
@@ -76,6 +80,8 @@ export class ChannelBridge {
     this.config = { ...DEFAULTS, ...(config ?? {}) };
     this.cwd = cwd;
     this.registry = registry;
+    this.resets = barriers.get(registry) ?? new Map();
+    barriers.set(registry, this.resets);
   }
 
   start(): void {
@@ -84,8 +90,15 @@ export class ChannelBridge {
 
   stop(): void {
     this.running = false;
-    for (const session of this.sessions.values()) {
+    for (const [key, session] of this.sessions) {
       session.abortController?.abort();
+      const done = session.runDone;
+      if (done) {
+        this.resets.set(key, done);
+        void done.then(() => {
+          if (this.resets.get(key) === done) this.resets.delete(key);
+        });
+      }
       for (const queued of session.queue) void cleanupBridgeAttachments(queued.message.attachments);
     }
     this.sessions = new Map();
@@ -131,7 +144,7 @@ export class ChannelBridge {
     }
     if (builtInReply !== null) {
       try {
-        await this.registry.send({
+        await this.registry.sendReply({
           adapter: message.adapter,
           recipient: message.sender,
           text: builtInReply,
@@ -146,7 +159,7 @@ export class ChannelBridge {
     const session = this.getSession(senderKey);
     if (session.queue.length >= this.config.maxQueuePerSender) {
       try {
-        await this.registry.send({
+        await this.registry.sendReply({
           adapter: message.adapter,
           recipient: message.sender,
           text: `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
@@ -179,7 +192,7 @@ export class ChannelBridge {
           }
         : message.metadata;
     await this.registry
-      .send({
+      .sendReply({
         adapter: message.adapter,
         recipient: message.sender,
         text: '收到，正在处理...',
@@ -358,6 +371,14 @@ export class ChannelBridge {
     const reply = result.ok
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
+    const delivered = await this.registry.sendReply({
+      adapter: queued.message.adapter,
+      recipient: queued.message.sender,
+      text: reply,
+      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
+    });
+    if (!delivered.ok || !queued.current() || this.sessions.get(senderKey) !== session) return;
+    result.commit?.();
     await persistChannelTurn({
       apiBase: this.config.apiBase,
       enabled: this.config.persistSessions,
@@ -366,13 +387,6 @@ export class ChannelBridge {
       reply,
       model: bridgeModel,
       provider: bridgeProvider,
-    });
-    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
-    await this.registry.send({
-      adapter: queued.message.adapter,
-      recipient: queued.message.sender,
-      text: reply,
-      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
     });
   }
 

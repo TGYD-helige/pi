@@ -101,10 +101,11 @@ async function outputDirectory(cwd: string, explicit?: string, configured?: stri
   return dir;
 }
 
+type ImageCatalog = ImageRegistry | { error: unknown; message: string; errorCategory: string };
 export async function main(
   params: GenerateImageParams | { command: string },
   stop: AbortSignal,
-  native?: ImageRegistry | { error: unknown; message: string; errorCategory: string },
+  native?: ImageCatalog | (() => Promise<ImageCatalog | undefined>),
 ) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
@@ -122,20 +123,17 @@ export async function main(
         models = await imageRegistry(signal);
         signal.throwIfAborted();
         registry = models?.registry;
-        // Never redirect an existing managed route to a same-named Roam account.
+        // Preserve the Work account when it already owns this selector.
         if (native && !registry?.findOfType('image', route.providerKey, route.remoteId)) {
-          if ('findOfType' in native) {
-            registry = native;
-          } else {
-            // A known built-in with credentials is unambiguous. An unavailable
-            // catalog must not send private inputs to a catch-all provider.
-            const fallback = resolveModel(settings.defaultModel, settings);
-            if (
-              !('provider' in fallback && fallback.provider.builtIn && fallback.provider.apiKey)
-            ) {
-              console.log(JSON.stringify({ data: native }));
+          const fallback = resolveModel(settings.defaultModel, settings);
+          if (!('provider' in fallback && fallback.provider.builtIn && fallback.provider.apiKey)) {
+            const catalog = typeof native === 'function' ? await native() : native;
+            signal.throwIfAborted();
+            if (catalog && 'error' in catalog) {
+              console.log(JSON.stringify({ data: catalog }));
               return;
             }
+            if (catalog) registry = catalog;
           }
         }
       }

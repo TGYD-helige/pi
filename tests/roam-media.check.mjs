@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
+import { bootstrap as imageBootstrap, program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
 import { bootstrap, program as video } from '../packages/pi-video-gen/roam/dist/program.ts';
 
 test('a renderer with unconfirmed cleanup keeps its job locked after GC', async () => {
@@ -157,16 +157,20 @@ test('Roam session programs preserve the image as the first video frame', async 
     }),
   );
   async function run(program, args, cancel = false, env = {}, catalog = []) {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', program === image ? imageBootstrap : bootstrap], {
       cwd,
       env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent, ...env },
       timeout: 15000,
     });
     const done = once(child, 'close');
     if (cancel) cancelChild = child;
-    child.stdin.write(JSON.stringify([program, args, catalog]) + '\n');
+    child.stdin.write(JSON.stringify([program, args, typeof catalog === 'function' ? 'lazy' : catalog]) + '\n');
     let output = '';
-    for await (const chunk of child.stdout) output += chunk;
+    for await (const chunk of child.stdout) {
+      if (chunk.toString() === '?' && typeof catalog === 'function') {
+        child.stdin.write(JSON.stringify(catalog()) + '\n');
+      } else output += chunk;
+    }
     assert.equal((await done)[0], 0);
     return JSON.parse(output);
   }
@@ -485,7 +489,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   const duplicate = [{ provider: 'studio', id: 'vendor/art', api: 'native-only', input: ['text'] }];
   const collision = await run(image, { command: 'list' }, false, {}, duplicate);
   assert.match(collision.data.message, /Pi registry studio \[openrouter-images\]/);
-  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' }, false, {}, duplicate);
+  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' }, false, {}, () => assert.fail('Managed route queried Roam'));
   assert.deepEqual(await readFile(preferred.data.images[0].path), photo);
 
   // Exercise the environment-only provider without allowing external traffic.
@@ -497,10 +501,13 @@ test('Roam session programs preserve the image as the first video frame', async 
       return request(${JSON.stringify(base + '/v1/images/generations')}, options);
     };
   `);
+  const sameName = [{ provider: 'openai', id: 'gpt-image-2', api: 'native-only', input: ['text'] }];
+  const route = await run(image, { command: 'list' }, false, { OPENAI_API_KEY: 'test' }, sameName);
+  assert.doesNotMatch(route.data.message, /native-only/);
   const builtin = await run(image, { prompt: 'sea', filename: 'builtin' }, false, {
     OPENAI_API_KEY: 'test',
     NODE_OPTIONS: '--import=./loopback.mjs',
-  }, catalogFailure);
+  }, sameName);
   assert.equal(builtin.data.provider, 'openai', builtin.data.message);
   assert.deepEqual(await readFile(builtin.data.images[0].path), photo);
   await writeFile(settingsFile, JSON.stringify(settings));
@@ -516,7 +523,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.match(listed.data.message, /routes to: Pi registry studio/);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
   await writeFile(settingsFile, JSON.stringify(settings));
-  const native = await run(image, { command: 'list' }, false, {}, [{ ...duplicate[0], id: 'vendor/missing' }]);
+  const native = await run(image, { command: 'list' }, false, {}, () => [{ ...duplicate[0], id: 'vendor/missing' }]);
   assert.match(native.data.message, /Pi registry studio \[native-only\]/);
   const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
   assert.deepEqual(unavailable.data, catalogFailure);

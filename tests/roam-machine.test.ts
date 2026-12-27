@@ -55,26 +55,45 @@ it('lets the runner decide whether a failed image catalog is needed', async () =
   const run = await createRunner();
   const ctx = { abortSignal: new AbortController().signal } as never;
   const typed = { list: vi.fn().mockRejectedValue(Error('catalog unavailable')) };
+  const exited = Promise.withResolvers<number>();
   const write = vi.fn();
   runtime.start.mockImplementationOnce((_, { onStdout }) => {
-    onStdout(Buffer.from('{"data":{"message":"ok"}}'));
-    return { write, close: vi.fn(), exited: Promise.resolve(0) };
+    write
+      .mockImplementationOnce(() => onStdout(Buffer.from('?')))
+      .mockImplementationOnce(() => {
+        onStdout(Buffer.from('{"data":{"message":"ok"}}'));
+        exited.resolve(0);
+      });
+    return { write, close: vi.fn(), exited: exited.promise };
   });
-  const result = await run({} as never, { prompt: 'sea' }, ctx, 30000, undefined, typed as never);
+  const result = await run({} as never, { prompt: 'sea' }, ctx, 30000, {
+    operation: 'generate',
+    models: {} as never,
+    typed: typed as never,
+  });
   expect(result).toEqual({ message: 'ok' });
-  expect(JSON.parse(write.mock.calls[0]![0])[2]).toMatchObject({
+  expect(JSON.parse(write.mock.calls[1]![0])).toMatchObject({
     error: { code: 'image_catalog_failed', cause: { message: 'catalog unavailable' } },
   });
 });
 
-it('does not launch a media process after catalog cancellation', async () => {
+it('runs local image routes without requesting a catalog', async () => {
   const run = await createRunner();
-  const ctx = { abortSignal: new AbortController().signal } as never;
-  const typed = { list: vi.fn().mockRejectedValue(new DOMException('Cancelled', 'AbortError')) };
-  runtime.start.mockClear();
-  const result = await run({} as never, { prompt: 'sea' }, ctx, 30000, undefined, typed as never);
-  expect(result.error.code).toBe('media_start_failed');
-  expect(runtime.start).not.toHaveBeenCalled();
+  const typed = { list: vi.fn() };
+  runtime.start.mockImplementationOnce((_, { onStdout }) => ({
+    write: () => onStdout(Buffer.from('{"data":{"message":"ok"}}')),
+    close: vi.fn(),
+    exited: Promise.resolve(0),
+  }));
+  const result = await run(
+    {} as never,
+    { prompt: 'sea' },
+    { abortSignal: new AbortController().signal } as never,
+    30000,
+    { operation: 'generate', models: {} as never, typed: typed as never },
+  );
+  expect(result).toEqual({ message: 'ok' });
+  expect(typed.list).not.toHaveBeenCalled();
 });
 
 it('signals a polling deadline to the runner before closing stdin', async () => {
@@ -189,10 +208,10 @@ it('aborts orphaned image work and holds its slot until the provider settles', a
   const request = () =>
     run(
       {} as never,
-      {},
+      { prompt: 'sea' },
       { abortSignal: new AbortController().signal } as never,
       30000,
-      models as never,
+      { operation: 'generate', models: models as never, typed: undefined },
     );
   const tasks = [];
   try {
@@ -213,4 +232,27 @@ it('aborts orphaned image work and holds its slot until the provider settles', a
     pending.reject(Error('stopped'));
     await Promise.all(tasks);
   }
+});
+
+it('never lets a list subprocess invoke image generation', async () => {
+  const run = await createRunner();
+  const models = {
+    getModelsOfType: () => [],
+    getModelOfType: () => ({}),
+    generateImages: vi.fn(async () => ({ output: [] })),
+  };
+  runtime.start.mockImplementationOnce((_env, { onStdout }) => ({
+    write: () => onStdout(Buffer.from('@{"context":{}}\n')),
+    exited: Promise.resolve(1),
+    close() {},
+    closeStdin() {},
+  }));
+  await run(
+    {} as never,
+    { command: 'list' },
+    { abortSignal: new AbortController().signal } as never,
+    30000,
+    { operation: 'list', models: models as never, typed: undefined },
+  );
+  expect(models.generateImages).not.toHaveBeenCalled();
 });

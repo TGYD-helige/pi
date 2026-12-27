@@ -121,7 +121,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -147,7 +147,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() => {
-      expect(registry.send).toHaveBeenCalledWith({
+      expect(registry.sendReply).toHaveBeenCalledWith({
         adapter: 'feishu',
         recipient: 'oc_chat',
         text: 'pong',
@@ -160,7 +160,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -192,7 +192,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       {
@@ -245,7 +245,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       {
@@ -297,7 +297,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -310,7 +310,7 @@ describe('ChatBridge', () => {
     });
 
     await vi.waitFor(() =>
-      expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
     );
     expect(existsSync(attachmentDir)).toBe(false);
   });
@@ -320,7 +320,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -347,7 +347,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() =>
-      expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
     );
     expect(existsSync(attachmentDir)).toBe(false);
   });
@@ -357,7 +357,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       { enabled: true, maxConcurrent: 1, maxQueuePerSender: 1 },
@@ -376,7 +376,7 @@ describe('ChatBridge', () => {
       attachments: [{ type: 'image', path }],
     });
 
-    expect(registry.send).toHaveBeenCalledWith(
+    expect(registry.sendReply).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'Queue full (1 pending). Wait or send /abort.' }),
     );
     expect(existsSync(directory)).toBe(false);
@@ -388,7 +388,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       { enabled: true, maxConcurrent: 1 },
@@ -421,7 +421,7 @@ describe('ChatBridge', () => {
       mockSpawn.mockReturnValue(createChild('pong'));
       const registry = {
         getAdapter: mockAdapterLookup(),
-        send: vi.fn(() => Promise.resolve({ ok: true })),
+        sendReply: vi.fn(() => Promise.resolve({ ok: true })),
       };
       const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
       bridge.start();
@@ -517,16 +517,16 @@ describe('ChatBridge', () => {
       mockSpawn.mockReturnValue(createChild('pong'));
       const registry = {
         getAdapter: mockAdapterLookup(),
-        send: vi.fn(() => Promise.resolve({ ok: true })),
+        sendReply: vi.fn(() => Promise.resolve({ ok: true })),
       };
       const bridge = new ChatBridge({ enabled: true, piBin: localBin }, cwd, registry as never);
       bridge.start();
 
       await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: 'ping' });
-      await vi.waitFor(() => expect(registry.send).toHaveBeenCalled());
+      await vi.waitFor(() => expect(registry.sendReply).toHaveBeenCalled());
 
       expect(mockSpawn).not.toHaveBeenCalled();
-      expect(registry.send).toHaveBeenCalledWith(
+      expect(registry.sendReply).toHaveBeenCalledWith(
         expect.objectContaining({
           text: expect.stringContaining('must be outside the workspace'),
         }),
@@ -543,7 +543,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -575,7 +575,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() => {
-      expect(registry.send).toHaveBeenCalledWith({
+      expect(registry.sendReply).toHaveBeenCalledWith({
         adapter: 'feishu',
         recipient: 'oc_chat',
         text: 'pong',
@@ -587,7 +587,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -629,7 +629,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -703,6 +703,26 @@ describe('ChatBridge', () => {
     });
   });
 
+  it('does not publish a completed turn for an undelivered reply', async () => {
+    vi.stubEnv('DESKTOP_PORT', '18146');
+    vi.stubEnv('PI_AGENT_WORKSPACE', '/workspace');
+    const fetchMock = vi.fn(async (_url: unknown, _init: RequestInit) => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    mockSpawn.mockReturnValue(createChild('pong'));
+    const registry = {
+      getAdapter: mockAdapterLookup(),
+      sendReply: vi.fn(async () => ({ ok: false })),
+    };
+    const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
+    bridge.start();
+    await bridge.handleMessage({ adapter: 'feishu', sender: 'chat', text: 'ping' });
+    await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
+    expect(registry.sendReply).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).phase)).toEqual([
+      'started',
+    ]);
+  });
+
   it('still replies when the session persistence endpoint hangs', async () => {
     vi.stubEnv('DESKTOP_PORT', '18146');
     const realTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -718,7 +738,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -726,7 +746,7 @@ describe('ChatBridge', () => {
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: 'ping' });
 
     await vi.waitFor(() =>
-      expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
     );
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:18146/internal/channel-sessions/turn',
@@ -738,7 +758,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('done'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -754,7 +774,7 @@ describe('ChatBridge', () => {
       },
     });
 
-    expect(registry.send).toHaveBeenNthCalledWith(1, {
+    expect(registry.sendReply).toHaveBeenNthCalledWith(1, {
       adapter: 'wecom',
       recipient: 'wr_group:user_1',
       text: '收到，正在处理...',
@@ -766,7 +786,7 @@ describe('ChatBridge', () => {
       },
     });
     await vi.waitFor(() => {
-      expect(registry.send).toHaveBeenNthCalledWith(2, {
+      expect(registry.sendReply).toHaveBeenNthCalledWith(2, {
         adapter: 'wecom',
         recipient: 'wr_group:user_1',
         text: 'done',
@@ -783,7 +803,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('done'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -800,7 +820,7 @@ describe('ChatBridge', () => {
       },
     });
 
-    expect(registry.send).toHaveBeenNthCalledWith(1, {
+    expect(registry.sendReply).toHaveBeenNthCalledWith(1, {
       adapter: 'dingtalk',
       recipient: 'cid_group',
       text: '收到，正在处理...',
@@ -812,7 +832,7 @@ describe('ChatBridge', () => {
       },
     });
     await vi.waitFor(() => {
-      expect(registry.send).toHaveBeenNthCalledWith(2, {
+      expect(registry.sendReply).toHaveBeenNthCalledWith(2, {
         adapter: 'dingtalk',
         recipient: 'cid_group',
         text: 'done',
@@ -829,7 +849,7 @@ describe('ChatBridge', () => {
   test('handles built-in /status without spawning pi', async () => {
     const registry = {
       getAdapter: vi.fn(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
@@ -841,7 +861,7 @@ describe('ChatBridge', () => {
     });
 
     expect(mockSpawn).not.toHaveBeenCalled();
-    expect(registry.send).toHaveBeenCalledWith({
+    expect(registry.sendReply).toHaveBeenCalledWith({
       adapter: 'feishu',
       recipient: 'oc_chat',
       text: expect.stringContaining('Channel bridge status'),
@@ -852,7 +872,7 @@ describe('ChatBridge', () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-empty-');
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
     bridge.start();
@@ -861,7 +881,9 @@ describe('ChatBridge', () => {
 
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(existsSync(join(cwd, '.pi'))).toBe(false);
-    expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'Session reset.' }));
+    expect(registry.sendReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Session reset.' }),
+    );
   });
 
   it('deletes the persisted session file when /new resets a session', async () => {
@@ -869,14 +891,14 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
     bridge.start();
 
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: 'ping' });
     await vi.waitFor(() =>
-      expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
     );
     const sessionFile = sessionFileArg(mockSpawn.mock.calls[0]);
     const sessionDir = join(cwd, '.pi', 'channel-sessions');
@@ -886,7 +908,9 @@ describe('ChatBridge', () => {
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: '/new' });
 
     expect(existsSync(sessionFile)).toBe(false);
-    expect(registry.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'Session reset.' }));
+    expect(registry.sendReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Session reset.' }),
+    );
   });
 
   it('waits for the aborted child to exit before deleting the session file', async () => {
@@ -895,7 +919,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
     bridge.start();
@@ -921,7 +945,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true, maxConcurrent: 1 }, cwd, registry as never);
     bridge.start();
@@ -938,7 +962,7 @@ describe('ChatBridge', () => {
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: '/new' });
 
     expect(existsSync(directory)).toBe(false);
-    expect(registry.send).toHaveBeenCalledWith(
+    expect(registry.sendReply).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'Session reset. Dropped 1 queued message(s).' }),
     );
   });
@@ -948,7 +972,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
       getAdapter: mockAdapterLookup(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
     bridge.start();
@@ -974,7 +998,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockReturnValue(child);
     const registry = {
       getAdapter: vi.fn(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       { enabled: true, persistSessions: false, maxConcurrent: 1 },
@@ -1000,7 +1024,7 @@ describe('ChatBridge', () => {
     expect(existsSync(sessionFile)).toBe(false);
     expect(existsSync(directory)).toBe(false);
     expect(mockSpawn).toHaveBeenCalledTimes(1);
-    expect(registry.send).toHaveBeenCalledWith(
+    expect(registry.sendReply).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'Session reset. Dropped 1 queued message(s).' }),
     );
   });
@@ -1010,7 +1034,7 @@ describe('ChatBridge', () => {
     mockSpawn.mockImplementation(() => createChild('pong'));
     const registry = {
       getAdapter: vi.fn(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
       { enabled: true, persistSessions: false },
@@ -1054,7 +1078,7 @@ describe('ChatBridge', () => {
     }
     await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
     expect(mockSpawn.mock.calls.length).toBe(2);
-    expect(registry.send).toHaveBeenCalledWith(
+    expect(registry.sendReply).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'Session reset. Dropped 1 queued message(s).' }),
     );
   });
@@ -1063,7 +1087,7 @@ describe('ChatBridge', () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-error-');
     const registry = {
       getAdapter: vi.fn(),
-      send: vi.fn(() => Promise.resolve({ ok: true })),
+      sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockRm.mockRejectedValueOnce(
@@ -1076,7 +1100,7 @@ describe('ChatBridge', () => {
     try {
       await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: '/new' });
 
-      expect(registry.send).toHaveBeenCalledWith(
+      expect(registry.sendReply).toHaveBeenCalledWith(
         expect.objectContaining({ text: 'Session reset failed. Please try again.' }),
       );
       expect(log).toHaveBeenCalledWith('[pi-channels] failed to reset channel session');

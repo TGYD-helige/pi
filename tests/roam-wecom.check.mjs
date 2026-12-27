@@ -128,6 +128,24 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
 
   const register = (adapter) =>
     new Promise((callback) => owner.emit('channel:register', { name: 'race', adapter, callback }));
+  const release = Promise.withResolvers();
+  const closing = Promise.withResolvers();
+  await register({ direction: 'incoming', stop: () => {
+    closing.resolve();
+    return release.promise;
+  } });
+  const replacement = Promise.withResolvers();
+  let started = false;
+  owner.emit('channel:remove', { name: 'race', callback(removed) {
+    assert.equal(removed, true);
+    replacement.resolve(register({ direction: 'incoming', async start() { started = true; } }));
+  } });
+  await closing.promise;
+  assert.equal(started, false);
+  release.resolve();
+  assert.equal(await replacement.promise, true);
+  assert.equal(started, true);
+
   const stopped = Promise.withResolvers();
   const calls = [];
   await register({ direction: 'outgoing', stop: () => {

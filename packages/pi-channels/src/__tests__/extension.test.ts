@@ -117,6 +117,53 @@ describe('piChannelsExtension', () => {
     expect(tools.has('notify')).toBe(true);
   });
 
+  test('concurrent reloads share the actual failure', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    const invalid = { adapters: { bad: { type: 'invalid' } } } as never;
+    vi.mocked(configModule.loadChannelConfig)
+      .mockReturnValueOnce(invalid)
+      .mockReturnValueOnce(invalid);
+    const reload = () =>
+      new Promise((resolve) => events.get('channel:reload')!({ callback: resolve }));
+    const [first, second] = await Promise.all([reload(), reload()]);
+    expect(first).toMatchObject({ ok: false });
+    expect(second).toEqual(first);
+    await handlers.get('session_shutdown')?.({}, ctx);
+  });
+
+  test('a force reload during teardown applies changed settings', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    let release!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stop = vi.fn(() => stopped);
+    await events.get('channel:register')!({
+      name: 'slow',
+      adapter: {
+        direction: 'incoming',
+        stop,
+      },
+    });
+    const reload = () =>
+      new Promise((resolve) => events.get('channel:reload')!({ callback: resolve }));
+    const first = reload();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    const changed = { adapters: { changed: { type: 'bad' } } } as never;
+    vi.mocked(configModule.loadChannelConfig)
+      .mockReturnValueOnce(changed)
+      .mockReturnValueOnce(changed);
+    const second = reload();
+    release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, error: expect.stringContaining('changed') });
+    await handlers.get('session_shutdown')?.({}, ctx);
+  });
+
   test('shutdown cancels a pending reload and a new session rebuilds the same config', async () => {
     piChannelsExtension(mockPi as never);
     const ctx = mockCtx();

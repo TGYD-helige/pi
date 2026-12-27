@@ -151,18 +151,20 @@ export function registerFeature(host: WorkHost) {
                 timestamp: reply.timestamp,
               },
             ];
-            if (persistent) {
-              const body = JSON.stringify(next);
-              if (Buffer.byteLength(body) > 2097152) throw Error('Channel history too large');
-              this.store()
-                .prepare('INSERT OR REPLACE INTO histories VALUES(?,?)')
-                .run(scope(key), body);
-            } else {
-              histories.delete(key);
-              if (histories.size >= 64) histories.delete(histories.keys().next().value!);
-              histories.set(key, next);
-            }
-            return { ok: true, response };
+            const body = persistent ? JSON.stringify(next) : undefined;
+            if (body && Buffer.byteLength(body) > 2097152) throw Error('Channel history too large');
+            const commit = () => {
+              if (body) {
+                this.store()
+                  .prepare('INSERT OR REPLACE INTO histories VALUES(?,?)')
+                  .run(scope(key), body);
+              } else {
+                histories.delete(key);
+                if (histories.size >= 64) histories.delete(histories.keys().next().value!);
+                histories.set(key, next);
+              }
+            };
+            return { ok: true, response, commit };
           } catch {
             if (options.signal?.aborted) return { ok: false, response: '(aborted)' };
             if (deadline?.aborted) return { ok: false, response: 'Channel request timed out.' };

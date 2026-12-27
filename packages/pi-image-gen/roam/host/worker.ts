@@ -42,8 +42,9 @@ export default defineFacet((host, self) => {
           { command: args.args ?? 'list' },
           ctx,
           300000,
-          args.args === 'reload' ? undefined : api.models,
-          args.args === 'reload' ? undefined : catalog(),
+          args.args === 'reload'
+            ? undefined
+            : { operation: 'list', models: api.models, typed: catalog() },
         );
         return value.error ? mediaFailureReply(value) : answered(value);
       },
@@ -82,7 +83,11 @@ export default defineFacet((host, self) => {
       ]),
       replay: 'unsafe',
       execute: async (args, api, ctx) => {
-        const value = await run(api.env, args, ctx, 300000, api.models, catalog());
+        const value = await run(api.env, args, ctx, 300000, {
+          operation: 'generate',
+          models: api.models,
+          typed: catalog(),
+        });
         return value.error ? mediaFailureReply(value) : answered(value);
       },
     }),

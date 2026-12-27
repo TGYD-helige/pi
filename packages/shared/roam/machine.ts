@@ -15,6 +15,12 @@ import type { TypedModelAccess } from '@earendil-works/pi-roam/v1/worker/provide
 import { studio } from './plugin.ts';
 import { bootstrap, program } from './program.ts';
 
+type ImageAccess = {
+  operation: 'list' | 'generate';
+  models: Models;
+  typed: TypedModelAccess | undefined;
+};
+
 const maxBytes = 64 * 1024;
 const Runner = studio.local('runner', {
   version: 1,
@@ -75,8 +81,7 @@ export function machineRunner(host: FacetHost) {
     args: object,
     context: Context,
     timeout: number,
-    models?: Models,
-    typed?: TypedModelAccess,
+    images?: ImageAccess,
   ) => {
     if (!env)
       return failure('missing_workspace', 'Select a working folder before generating media.');
@@ -104,8 +109,7 @@ export function machineRunner(host: FacetHost) {
         () => {
           started = true;
         },
-        models,
-        typed,
+        images,
       ),
     );
     try {
@@ -160,18 +164,10 @@ async function execute(
   ctx: Context,
   stop: AbortSignal,
   onStart: () => void,
-  models?: Models,
-  typed?: TypedModelAccess,
+  images?: ImageAccess,
 ) {
-  const catalog = await imageCatalog(ctx, models, typed).catch((error) => {
-    stop.throwIfAborted();
-    if (error?.name === 'AbortError') throw error;
-    return failure(
-      'image_catalog_failed',
-      'Cannot list Roam image models. No request was sent.',
-      error,
-    );
-  });
+  const { models, typed } = images ?? {};
+  let catalog: Promise<void> | undefined;
   const chunks: Uint8Array[] = [];
   let imageRequest = false;
   let requested = false;
@@ -179,6 +175,18 @@ async function execute(
   const lifetime = new AbortController();
   const providerSignal = AbortSignal.any([stop, lifetime.signal]);
   const maxImageBytes = 48 * 1024 * 1024;
+  async function listImages() {
+    const result = await imageCatalog(withAbortSignal(providerSignal, ctx), models, typed).catch(
+      (error) =>
+        failure(
+          'image_catalog_failed',
+          'Cannot list Roam image models. No request was sent.',
+          error,
+        ),
+    );
+    if (!providerSignal.aborted) child.write(JSON.stringify(result ?? []) + '\n');
+  }
+
   async function generate(request: string) {
     try {
       providerSignal.throwIfAborted();
@@ -215,7 +223,14 @@ async function execute(
     {
       argv: ['node', '--input-type=module', '-e', bootstrap],
       onStdout(chunk) {
-        if (bytes === 0 && models && !requested && chunk[0] === 64) imageRequest = true;
+        // Work asks for metadata only after checking local routes. Only the
+        // generation tool may submit a provider request, even if Work sends one.
+        if (!bytes && !catalog && !requested && images && chunk.length === 1 && chunk[0] === 63) {
+          catalog = listImages().catch(() => child.close());
+          return;
+        }
+        if (bytes === 0 && images?.operation === 'generate' && !requested && chunk[0] === 64)
+          imageRequest = true;
         bytes += chunk.byteLength;
         if (bytes > (imageRequest ? maxImageBytes + 2 : maxBytes)) {
           if (imageRequest) child.close();
@@ -248,7 +263,13 @@ async function execute(
     stop.throwIfAborted();
     onStart();
     child.write(
-      '[' + JSON.stringify(program) + ',' + json + ',' + JSON.stringify(catalog ?? []) + ']\n',
+      '[' +
+        JSON.stringify(program) +
+        ',' +
+        json +
+        ',' +
+        JSON.stringify(images ? 'lazy' : []) +
+        ']\n',
     );
     const code = await child.exited;
     signal.throwIfAborted();
@@ -260,6 +281,6 @@ async function execute(
     clearTimeout(kill);
     lifetime.abort();
     child.close();
-    await generation;
+    await Promise.all([catalog, generation]);
   }
 }

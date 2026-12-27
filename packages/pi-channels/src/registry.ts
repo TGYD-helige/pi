@@ -56,9 +56,26 @@ function claimWeCom(botId: string) {
   }
 }
 
+// A timed-out adapter still owns its name until cleanup actually settles.
+async function waitForAdapter<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error('Channel adapter lifecycle timed out.')), 10000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class ChannelRegistry {
   private listening = new Set<string>();
   private adapters = new Map<string, ChannelAdapter>();
+  private starting = new Map<ChannelAdapter, Promise<void>>();
+  private retiring = new Map<string, ChannelAdapter>();
   private stopping = new Map<ChannelAdapter, Promise<void>>();
   private shutdown: Promise<void> | undefined;
   private adapterFingerprints = new Map<string, string>();
@@ -113,7 +130,8 @@ export class ChannelRegistry {
       return;
     }
     const previous = this.adapters.get(name);
-    if (previous) await this.stopAdapter(previous);
+    const retiring = previous ?? this.retiring.get(name);
+    if (retiring) await waitForAdapter(this.stopAdapter(name, retiring));
     if (adapters !== this.adapters || adapters.get(name) !== previous) return;
     this.listening.delete(name);
     this.adapters.delete(name);
@@ -129,7 +147,7 @@ export class ChannelRegistry {
       if (config.type === 'wecom') context.claimWeCom = claimWeCom;
       const adapter = await factory(config, context);
       if (adapters !== this.adapters || adapters.has(name)) {
-        await this.stopAdapter(adapter);
+        await waitForAdapter(this.stopAdapter(name, adapter));
         return;
       }
       this.adapters.set(name, adapter);
@@ -156,41 +174,49 @@ export class ChannelRegistry {
   async startListening(adapterName?: string): Promise<void> {
     for (const [name, adapter] of this.adapters) {
       if (adapterName && name !== adapterName) continue;
-      if (this.stopping.has(adapter) || !adapter.start || adapter.direction === 'outgoing')
-        continue;
-      try {
-        await adapter.start((message: IncomingMessage) => {
-          if (this.getAdapter(name) !== adapter) return;
-          const withAdapter = { ...message, adapter: name };
-          try {
-            const maybePromise = this.onIncoming(withAdapter);
-            if (maybePromise instanceof Promise) {
-              maybePromise.catch((error) => {
-                this.errors.push({
-                  adapter: name,
-                  error: `Incoming handler failed: ${errorMessage(error)}`,
-                });
-              });
-            }
-          } catch (error) {
-            this.errors.push({
-              adapter: name,
-              error: `Incoming handler failed: ${errorMessage(error)}`,
-            });
-          }
-        });
-        if (this.getAdapter(name) === adapter) this.listening.add(name);
-      } catch (error) {
-        this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
-      }
+      const starting = this.startAdapter(name, adapter);
+      if (starting) await waitForAdapter(starting);
     }
   }
 
-  private stopAdapter(adapter: ChannelAdapter): Promise<void> {
+  private startAdapter(name: string, adapter: ChannelAdapter): Promise<void> | undefined {
+    if (!adapter.start || adapter.direction === 'outgoing' || this.stopping.has(adapter)) return;
+    const pending = this.starting.get(adapter);
+    if (pending) return pending;
+    this.listening.add(name);
+    const listen = async (message: IncomingMessage) => {
+      if (this.getAdapter(name) !== adapter) return;
+      try {
+        await this.onIncoming({ ...message, adapter: name });
+      } catch (error) {
+        this.errors.push({
+          adapter: name,
+          error: `Incoming handler failed: ${errorMessage(error)}`,
+        });
+      }
+    };
+    const open = async () => adapter.start?.(listen);
+    const start = open()
+      .catch((error) => {
+        if (this.getAdapter(name) !== adapter) return;
+        this.listening.delete(name);
+        this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
+      })
+      .finally(() => this.starting.delete(adapter));
+    this.starting.set(adapter, start);
+    return start;
+  }
+
+  private stopAdapter(name: string, adapter: ChannelAdapter): Promise<void> {
     const pending = this.stopping.get(adapter);
     if (pending) return pending;
-    const done = Promise.resolve()
+    // Keep the name reserved on failure. A later shutdown or replacement retries cleanup.
+    this.retiring.set(name, adapter);
+    const done = Promise.resolve(this.starting.get(adapter))
       .then(() => adapter.stop?.())
+      .then(() => {
+        if (this.retiring.get(name) === adapter) this.retiring.delete(name);
+      })
       .finally(() => this.stopping.delete(adapter));
     this.stopping.set(adapter, done);
     return done;
@@ -203,13 +229,17 @@ export class ChannelRegistry {
     this.listening.clear();
     this.adapterFingerprints.clear();
     if (this.shutdown) return this.shutdown;
-    for (const adapter of previous.values()) this.stopAdapter(adapter);
+    for (const [name, adapter] of this.retiring) this.stopAdapter(name, adapter);
+    for (const [name, adapter] of previous) this.stopAdapter(name, adapter);
     previous.clear(); // End any startListening loop suspended on the previous map.
-    this.shutdown = Promise.allSettled(this.stopping.values()).then((results) => {
-      this.shutdown = undefined;
-      const failure = results.find((result) => result.status === 'rejected');
-      if (failure) throw failure.reason;
-    });
+    this.shutdown = waitForAdapter(Promise.allSettled(this.stopping.values()))
+      .then((results) => {
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      })
+      .finally(() => {
+        this.shutdown = undefined;
+      });
     return this.shutdown;
   }
 
@@ -218,12 +248,14 @@ export class ChannelRegistry {
     const adapters = this.adapters;
     const previous = adapters.get(name);
     const retiring = this.stopping.get(adapter);
-    if (previous === adapter) return !retiring;
-    if (!retiring && !previous?.stop) return this.installRuntimeAdapter(name, adapter);
+    const removed = this.retiring.get(name);
+    if (previous === adapter) return !retiring && !removed;
+    if (!retiring && !removed && !previous?.stop) return this.installRuntimeAdapter(name, adapter);
 
     // A removed instance may be registered again before its own stop completes.
-    const release = previous?.stop ? this.stopAdapter(previous) : undefined;
-    return Promise.all([retiring, release]).then(() => {
+    const old = removed ?? previous;
+    const release = old && this.stopAdapter(name, old);
+    return waitForAdapter(Promise.all([retiring, release])).then(() => {
       if (adapters !== this.adapters || adapters.get(name) !== previous) return false;
       return this.installRuntimeAdapter(name, adapter);
     });
@@ -233,25 +265,14 @@ export class ChannelRegistry {
     this.adapterFingerprints.delete(name);
     this.adapters.set(name, adapter);
     this.listening.delete(name);
-    if (adapter.start && adapter.direction !== 'outgoing') {
-      this.listening.add(name);
-      adapter
-        .start((message) => {
-          if (this.getAdapter(name) === adapter)
-            return this.onIncoming({ ...message, adapter: name });
-        })
-        .catch((error) => {
-          if (this.getAdapter(name) === adapter) this.listening.delete(name);
-          this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
-        });
-    }
+    void this.startAdapter(name, adapter);
     return true;
   }
 
   unregister(name: string): boolean {
     const adapter = this.adapters.get(name);
     if (adapter)
-      void this.stopAdapter(adapter).catch(() => {
+      void this.stopAdapter(name, adapter).catch(() => {
         this.errors.push({ adapter: name, error: 'Failed to stop adapter' });
       });
     this.listening.delete(name);
@@ -259,44 +280,50 @@ export class ChannelRegistry {
   }
 
   async send(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
-    const resolved = this.resolve(message.adapter, message.recipient);
-    const allowedWebhookRecipients = this.credentialedWebhookRecipients.get(resolved.adapter);
-    if (allowedWebhookRecipients && !allowedWebhookRecipients.has(resolved.recipient)) {
+    return this.sendReply(
+      { ...message, ...this.resolveTarget(message.adapter, message.recipient) },
+      signal,
+    );
+  }
+
+  // Inbound replies already identify a concrete connection, never an outbound alias.
+  async sendReply(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
+    const allowedWebhookRecipients = this.credentialedWebhookRecipients.get(message.adapter);
+    if (allowedWebhookRecipients && !allowedWebhookRecipients.has(message.recipient)) {
       const error = 'Credentialed webhook destinations must use a configured route.';
       this.log?.(
         'message_send_failed',
-        { adapter: resolved.adapter, source: message.source },
+        { adapter: message.adapter, source: message.source },
         'ERROR',
       );
       return { ok: false, error };
     }
-    const adapter = this.getAdapter(resolved.adapter);
+    const adapter = this.getAdapter(message.adapter);
     if (!adapter) {
-      const error = `No adapter "${resolved.adapter}"`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `No adapter "${message.adapter}"`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
     if (adapter.direction === 'incoming') {
-      const error = `Adapter "${resolved.adapter}" is incoming-only`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `Adapter "${message.adapter}" is incoming-only`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
     if (!adapter.send) {
-      const error = `Adapter "${resolved.adapter}" cannot send`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `Adapter "${message.adapter}" cannot send`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
 
     try {
       this.log?.('message_send_start', {
-        adapter: resolved.adapter,
+        adapter: message.adapter,
         source: message.source,
       });
-      const outbound = { ...message, adapter: resolved.adapter, recipient: resolved.recipient };
-      if (signal) await adapter.send(outbound, signal);
-      else await adapter.send(outbound);
+      if (signal) await adapter.send(message, signal);
+      else await adapter.send(message);
       this.log?.('message_send_ok', {
-        adapter: resolved.adapter,
+        adapter: message.adapter,
         source: message.source,
       });
       return { ok: true };
@@ -316,7 +343,7 @@ export class ChannelRegistry {
       this.log?.(
         'message_send_failed',
         {
-          adapter: resolved.adapter,
+          adapter: message.adapter,
           source: message.source,
           errorCategory: failure.errorCategory,
           ...(failure.httpStatus ? { httpStatus: failure.httpStatus } : {}),
@@ -329,7 +356,9 @@ export class ChannelRegistry {
 
   getAdapter(name: string): ChannelAdapter | undefined {
     const adapter = this.adapters.get(name);
-    return adapter && !this.stopping.has(adapter) ? adapter : undefined;
+    return adapter && !this.stopping.has(adapter) && this.retiring.get(name) !== adapter
+      ? adapter
+      : undefined;
   }
 
   list(): Array<{
@@ -371,10 +400,6 @@ export class ChannelRegistry {
     const route = this.routes.get(adapterName);
     if (!route) return { adapter: adapterName, recipient };
     return { adapter: route.adapter, recipient: recipient || route.recipient };
-  }
-
-  private resolve(adapterName: string, recipient: string): { adapter: string; recipient: string } {
-    return this.resolveTarget(adapterName, recipient);
   }
 
   private setCredentialedWebhookPolicy(name: string, config: AdapterConfig): void {

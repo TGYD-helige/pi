@@ -9,7 +9,124 @@ vi.mock('@amaster.ai/pi-shared', async (importOriginal) => ({
   safeFetch: safeFetchMock,
 }));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe('ChannelRegistry', () => {
+  it('bounds shutdown while reserving the name until a late start is cleaned up', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new ChannelRegistry();
+      const ready = deferred<void>();
+      const stop = vi.fn(async () => {});
+      registry.register('bot', { direction: 'incoming', start: () => ready.promise, stop });
+      const closing = expect(registry.stopAll()).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(10000);
+      await closing;
+      const start = vi.fn(async () => {});
+      const next = registry.register('bot', { direction: 'incoming', start });
+      expect(start).not.toHaveBeenCalled();
+      ready.resolve();
+      expect(await next).toBe(true);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(start).toHaveBeenCalledOnce();
+      await registry.stopAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retires an adapter by name before a different instance starts', async () => {
+    const registry = new ChannelRegistry();
+    const closing = deferred<void>();
+    const start = vi.fn(async () => {});
+    registry.register('bot', { direction: 'incoming', stop: () => closing.promise });
+    registry.unregister('bot');
+    const replacing = registry.register('bot', { direction: 'incoming', start });
+    expect(start).not.toHaveBeenCalled();
+    closing.resolve();
+    expect(await replacing).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    await registry.stopAll();
+  });
+
+  it('stops a listener after its pending start, and retries failed cleanup', async () => {
+    const registry = new ChannelRegistry();
+    const ready = deferred<void>();
+    let connected = false;
+    const stop = vi.fn(async () => {
+      connected = false;
+    });
+    registry.register('bot', {
+      direction: 'incoming',
+      async start() {
+        await ready.promise;
+        connected = true;
+      },
+      stop,
+    });
+    const closing = registry.stopAll();
+    await new Promise((resolve) => setImmediate(resolve));
+    ready.resolve();
+    await closing;
+    expect(connected).toBe(false);
+    stop.mockRejectedValueOnce(Error('busy'));
+    registry.register('bot', { direction: 'incoming', stop });
+    await expect(registry.stopAll()).rejects.toThrow('busy');
+    await registry.stopAll();
+    expect(stop).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps sender work serialized across a bridge restart', async () => {
+    const registry = new ChannelRegistry();
+    const first = deferred<{ ok: boolean; response: string }>();
+    const run = vi.fn(() => first.promise);
+    const bridge = new ChannelBridge({ persistSessions: false }, '.', registry, run);
+    const message = { adapter: 'bot', sender: 'chat', text: 'hello' };
+    bridge.start();
+    await bridge.handleMessage(message);
+    bridge.stop();
+    bridge.start();
+    await bridge.handleMessage(message);
+    expect(run).toHaveBeenCalledOnce();
+    first.resolve({ ok: true, response: 'done' });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    bridge.stop();
+  });
+
+  it('delivers replies directly and commits history only on successful delivery', async () => {
+    const registry = new ChannelRegistry();
+    const send = vi.fn(async () => {});
+    const other = vi.fn(async () => {});
+    const commit = vi.fn();
+    registry.register('bot', { direction: 'bidirectional', send });
+    registry.register('other', { direction: 'bidirectional', send: other });
+    registry.loadRoutes({ routes: { bot: { adapter: 'other', recipient: 'elsewhere' } } });
+    const bridge = new ChannelBridge({ persistSessions: false }, '.', registry, async () => ({
+      ok: true,
+      response: 'reply',
+      commit,
+    }));
+    bridge.start();
+    const message = { adapter: 'bot', sender: 'chat', text: 'hello' };
+    send.mockRejectedValueOnce(Error('offline'));
+    await bridge.handleMessage(message);
+    await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
+    expect(send).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    await bridge.handleMessage(message);
+    await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    await registry.send({ adapter: 'bot', recipient: 'chat', text: 'outbound' });
+    expect(other).toHaveBeenCalledOnce();
+    bridge.stop();
+  });
+
   it('does not resume starting listeners from a retired configuration', async () => {
     const registry = new ChannelRegistry();
     const first = { direction: 'incoming' as const, start: vi.fn(async () => {}) };
@@ -23,10 +140,11 @@ describe('ChannelRegistry', () => {
           resume = resolve;
         }),
     );
+    await new Promise((resolve) => setImmediate(resolve));
     const starting = registry.startListening();
-    await registry.stopAll();
+    const closing = registry.stopAll();
     resume();
-    await starting;
+    await Promise.all([starting, closing]);
     expect(second.start).toHaveBeenCalledOnce();
     expect(registry.hasListeners()).toBe(false);
   });

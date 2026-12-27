@@ -80,7 +80,7 @@ export function registerFeature(
   let sessionCtx: ChannelRuntimeContext | null = null;
   let currentCtx: ChannelRuntimeContext | null = null;
   let configFingerprint = '';
-  let activeReload: symbol | undefined;
+  let activeReload: Promise<ReturnType<ChannelRegistry['getErrors']>> | undefined;
   let connectedAt: string | undefined;
   let lastError: string | undefined;
   let adapterStates: Record<string, AdapterConnectionState> = {};
@@ -137,66 +137,78 @@ export function registerFeature(
     reason: string,
     force = false,
   ): Promise<Array<{ adapter: string; error: string }>> {
-    if (activeReload) return registry.getErrors();
-    const reload = Symbol();
+    if (activeReload) {
+      const result = await activeReload;
+      if (!force || currentCtx !== ctx) return result;
+      // A configuration save can arrive while the previous connection is opening.
+      const latest = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
+      if (JSON.stringify(latest) === configFingerprint) return result;
+      return applyChannelConfig(ctx, reason, true);
+    }
+    const reload = Promise.resolve().then(run);
     activeReload = reload;
-    const cancelled = [{ adapter: 'registry', error: 'Session closed during channel reload.' }];
-    try {
-      sessionCwd = ctx.cwd;
-      const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
-      const nextFingerprint = JSON.stringify(config);
-      if (!force && nextFingerprint === configFingerprint && !lastError)
-        return registry.getErrors();
-      configFingerprint = nextFingerprint;
-      adapterStates = Object.fromEntries(
-        Object.keys(config.adapters ?? {}).map((adapter) => [
-          adapter,
-          {
-            state: 'connecting',
-            updatedAt: new Date().toISOString(),
-          } satisfies AdapterConnectionState,
-        ]),
-      );
+    return reload;
 
-      bridge?.stop();
-      bridge = null;
-      await registry.loadConfig(config, ctx.cwd);
+    async function run(): Promise<ReturnType<ChannelRegistry['getErrors']>> {
+      const cancelled = [{ adapter: 'registry', error: 'Session closed during channel reload.' }];
       if (activeReload !== reload) return cancelled;
-      log(reason === 'session_start' ? 'session_start' : 'config_reload', {
-        reason,
-        cwd: ctx.cwd,
-        adapters: Object.keys(config.adapters ?? {}),
-        routes: Object.keys(config.routes ?? {}),
-        registry: registry.list(),
-      });
-      bridge = Bridge ? new Bridge(config.bridge, ctx.cwd, registry) : null;
-      if (bridge && config.bridge?.enabled) {
-        // A callback may arrive in the same packet as the subscription acknowledgement.
-        bridge.start();
-        await registry.startListening();
+      try {
+        sessionCwd = ctx.cwd;
+        const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
+        const nextFingerprint = JSON.stringify(config);
+        if (!force && nextFingerprint === configFingerprint && !lastError)
+          return registry.getErrors();
+        configFingerprint = nextFingerprint;
+        adapterStates = Object.fromEntries(
+          Object.keys(config.adapters ?? {}).map((adapter) => [
+            adapter,
+            {
+              state: 'connecting',
+              updatedAt: new Date().toISOString(),
+            } satisfies AdapterConnectionState,
+          ]),
+        );
+
+        bridge?.stop();
+        bridge = null;
+        await registry.loadConfig(config, ctx.cwd);
         if (activeReload !== reload) return cancelled;
-      }
+        log(reason === 'session_start' ? 'session_start' : 'config_reload', {
+          reason,
+          cwd: ctx.cwd,
+          adapters: Object.keys(config.adapters ?? {}),
+          routes: Object.keys(config.routes ?? {}),
+          registry: registry.list(),
+        });
+        bridge = Bridge ? new Bridge(config.bridge, ctx.cwd, registry) : null;
+        if (bridge && config.bridge?.enabled) {
+          // A callback may arrive in the same packet as the subscription acknowledgement.
+          bridge.start();
+          await registry.startListening();
+          if (activeReload !== reload) return cancelled;
+        }
 
-      const errors = registry.getErrors();
-      lastError = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || undefined;
-      connectedAt = errors.length === 0 ? new Date().toISOString() : undefined;
-      adapterStates = adapterStatesForRegistry(config, errors, connectedAt);
-      if (errors.length === 0) scheduleReconnectAttemptReset();
-      for (const error of errors) {
-        ctx.ui.notify(`pi-channels: ${error.adapter}: ${error.error}`, 'warning');
+        const errors = registry.getErrors();
+        lastError = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || undefined;
+        connectedAt = errors.length === 0 ? new Date().toISOString() : undefined;
+        adapterStates = adapterStatesForRegistry(config, errors, connectedAt);
+        if (errors.length === 0) scheduleReconnectAttemptReset();
+        for (const error of errors) {
+          ctx.ui.notify(`pi-channels: ${error.adapter}: ${error.error}`, 'warning');
+        }
+        ctx.ui.setStatus?.(
+          'pi-channels',
+          `channels: ${registry.list().filter((item) => item.type === 'adapter').length}`,
+        );
+        return errors;
+      } catch (error) {
+        if (activeReload !== reload) return cancelled;
+        lastError = error instanceof Error ? error.message : String(error);
+        connectedAt = undefined;
+        throw error;
+      } finally {
+        if (activeReload === reload) activeReload = undefined;
       }
-      ctx.ui.setStatus?.(
-        'pi-channels',
-        `channels: ${registry.list().filter((item) => item.type === 'adapter').length}`,
-      );
-      return errors;
-    } catch (error) {
-      if (activeReload !== reload) return cancelled;
-      lastError = error instanceof Error ? error.message : String(error);
-      connectedAt = undefined;
-      throw error;
-    } finally {
-      if (activeReload === reload) activeReload = undefined;
     }
   }
 
@@ -464,7 +476,8 @@ export function registerFeature(
 
   host.events.on('channel:remove', (raw: unknown) => {
     const data = raw as { name?: string; callback?: (ok: boolean) => void };
-    data.callback?.(data.name ? registry.unregister(data.name) : false);
+    const removed = data.name ? registry.unregister(data.name) : false;
+    data.callback?.(removed);
   });
 
   host.events.on('channel:list', (raw: unknown) => {
