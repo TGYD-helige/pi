@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -23,9 +23,13 @@ export async function initLarkCli(config: LarkConfig, signal?: AbortSignal): Pro
   const { appId, appSecret, domain } = config;
   if (!appId || !appSecret) throw new Error('appId and appSecret are required');
   const dir = process.env.LARKSUITE_CLI_CONFIG_DIR || join(homedir(), '.lark-cli');
-  const file = join(dir, 'config.json');
+  const path = join(dir, 'config.json');
   signal?.throwIfAborted();
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  const entry = await lstat(path).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const file = entry?.isSymbolicLink() ? await realpath(path) : path;
   const release = await lockfile.lock(file, {
     realpath: false,
     retries: { retries: 12, minTimeout: 25, maxTimeout: 200 },

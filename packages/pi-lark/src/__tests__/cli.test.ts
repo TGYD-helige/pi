@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -52,6 +61,33 @@ describe('initLarkCli', () => {
     writeFileSync(file, raw);
     await expect(initLarkCli(app)).rejects.toThrow();
     expect(readFileSync(file, 'utf8')).toBe(raw);
+  });
+
+  it('updates the shared target without replacing a config symlink', async () => {
+    const target = join(configDir, 'shared.json');
+    const link = join(configDir, 'config.json');
+    writeFileSync(target, JSON.stringify({ existing: true }));
+    symlinkSync('shared.json', link);
+
+    await initLarkCli({ appId: 'a', appSecret: 'first' });
+
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toMatchObject({
+      existing: true,
+      currentApp: 'a',
+      apps: [{ appId: 'a', appSecret: 'first' }],
+    });
+    if (process.platform !== 'win32') expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it('preserves a dangling config symlink on failure', async () => {
+    const link = join(configDir, 'config.json');
+    symlinkSync('missing.json', link);
+
+    await expect(initLarkCli({ appId: 'a', appSecret: 'first' })).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
   it('writes config.json with correct content', async () => {

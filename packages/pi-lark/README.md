@@ -34,6 +34,12 @@ Project settings are loaded only after project trust is accepted. For environmen
 
 Both hosts select and update the matching app in the machine’s lark-cli config and preserve existing users, other apps and unrelated fields. An unreadable or malformed file is left untouched. Repair the file before restarting the session.
 
+### Shared profiles and rollback
+
+The default app belongs to the lark-cli configuration directory. Starting or restarting another session can switch that default for commands from an earlier session. Skills do not pin the app. When sessions use different apps, give each app a separate `LARKSUITE_CLI_CONFIG_DIR` in the environment of both the extension and its lark-cli commands. Keep credentials and sign-in data private to that environment.
+
+Before downgrading, stop the sessions and securely back up `config.json` (the target file if it is a symlink). Older pi-lark versions can replace the file with one app and an empty users list. Use a separate directory for the older version. If an older version overwrites a shared file, stop it and restore the backup with restricted permissions, or configure each app and sign in again. Upgrading alone cannot restore deleted records.
+
 ## Skills Provided
 
 27 skills from lark-cli covering:

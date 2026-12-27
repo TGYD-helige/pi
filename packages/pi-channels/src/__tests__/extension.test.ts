@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
 
@@ -393,7 +394,7 @@ describe('piChannelsExtension', () => {
     }
   });
 
-  test('Roam isolates incoming channel histories and clears the sender on /new', async () => {
+  async function roamBridge() {
     const home = await mkdtemp(join(tmpdir(), 'pi-channels-roam-'));
     vi.stubEnv('PI_AGENT_HOME', home);
     const start = (persistSessions: boolean) => {
@@ -435,39 +436,70 @@ describe('piChannelsExtension', () => {
         },
       });
     };
-    const send = vi.fn(async () => {});
+    const send = vi.fn(async (_message: { text: string }) => {});
     let receive!: (msg: unknown) => void;
-    const ask = async (sender: string, text: string) => {
+    const ask = async (sender: string, text: string, image?: string) => {
       const expected = send.mock.calls.length + 1;
-      receive({ adapter: 'custom', sender, text });
+      const attachments = image ? [{ type: 'image', path: image }] : undefined;
+      receive({ adapter: 'custom', sender, text, attachments });
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(expected));
+      return send.mock.calls[expected - 1]![0].text;
     };
-    try {
-      await boot();
-      await ask('alice', 'first question');
-      expect(JSON.stringify(send.mock.calls)).toContain('model reply');
-      await handlers.get('session_shutdown')?.({}, mockCtx(false));
-      await boot();
-      await ask('bob', 'second question');
-      expect(JSON.stringify(streamSimple.mock.calls[1])).not.toContain('first question');
-      await handlers.get('session_shutdown')?.({}, mockCtx(false));
-      await boot(false);
-      await ask('alice', '/new');
-      await handlers.get('session_shutdown')?.({}, mockCtx(false));
-      await boot();
-      await ask('alice', 'follow up');
-      expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first question');
-      await ask('alice', '/new');
-      await handlers.get('session_shutdown')?.({}, mockCtx(false));
-      await boot();
-      await ask('alice', 'another question');
-      expect(streamSimple).toHaveBeenCalledTimes(4);
-      expect(JSON.stringify(streamSimple.mock.calls[3])).not.toContain('first question');
-    } finally {
+    onTestFinished(async () => {
       await handlers.get('session_shutdown')?.({}, mockCtx(false));
       vi.unstubAllEnvs();
       await rm(home, { recursive: true, force: true });
+    });
+    return { home, boot, ask, streamSimple };
+  }
+
+  test('Roam isolates incoming conversations and clears the shared history on /new', async () => {
+    const { boot, ask, streamSimple } = await roamBridge();
+    await boot();
+    expect(await ask('room:alice', 'first question')).toBe('model reply');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('bob', 'second question');
+    expect(JSON.stringify(streamSimple.mock.calls[1])).not.toContain('first question');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot(false);
+    await ask('room:bob', '/new');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room:bob', 'follow up');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first question');
+    await ask('room:bob', '/new');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room:bob', 'another question');
+    expect(streamSimple).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(streamSimple.mock.calls[3])).not.toContain('first question');
+  });
+
+  test('Roam distinguishes attachment, model and history failures without exposing private data', async () => {
+    const { home, boot, ask, streamSimple } = await roamBridge();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await boot();
+    expect(await ask('room', 'secret', join(home, 'secret.png'))).toMatch(/attachment/i);
+    expect(streamSimple).not.toHaveBeenCalled();
+    streamSimple.mockImplementationOnce(() => {
+      throw Error('secret provider response');
+    });
+    expect(await ask('room', 'secret')).toMatch(/model/i);
+    expect(await ask('room', 'hello')).toBe('model reply');
+    const db = new DatabaseSync(join(home, 'roam', 'pi-channels', 'sessions.sqlite'));
+    try {
+      db.exec("UPDATE histories SET messages='secret invalid history'");
+    } finally {
+      db.close();
     }
+    expect(await ask('room', 'secret')).toMatch(/history/i);
+    expect(streamSimple).toHaveBeenCalledTimes(2);
+    for (const stage of ['attachment', 'model', 'history']) {
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('[pi-channels] ' + stage));
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toContain('secret');
   });
 
   test('emits channel:turn for incoming bridge messages', async () => {

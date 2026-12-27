@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { classifyError, describeToolError } from '@amaster.ai/pi-shared';
 import { createBrowserAdapter, isDirectExternalAdapter } from './adapter.js';
 import { type BrowserUseConfig, resolveConfig } from './config.js';
-import { DevToolsClient } from './feature.js';
+import { DevToolsClient } from './devtools-client.js';
 import { prepareBrowserProfile } from './profile.js';
 import {
   BrowserAcquisitionError,

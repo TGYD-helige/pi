@@ -13,6 +13,13 @@ import type { BridgeConfig } from './types.js';
 
 export const profile = { models: true, selectModel: true, background: true } satisfies RoamProfile;
 
+const failures = {
+  model: 'Channel model request failed. Check the Roam model configuration.',
+  attachment: 'Cannot read the channel attachment. Check the image and its size, then resend it.',
+  history:
+    'Cannot access channel history. Check the Work machine’s session database and disk space.',
+};
+
 type Message = Parameters<typeof completeModelRequest>[2]['messages'][number];
 
 // WeCom replaces an existing socket when the same bot connects again.
@@ -33,7 +40,7 @@ function claimWeCom(botId: string) {
   }
 }
 
-// Each sender has its own history. Never inject inbound channel messages into
+// Each channel conversation has its own history. Never inject inbound channel messages into
 // the owner's interactive conversation or grant them its workspace tools.
 export function registerFeature(host: WorkHost) {
   register(
@@ -69,8 +76,10 @@ export function registerFeature(host: WorkHost) {
             .update(JSON.stringify([cwd, host.sessionId, key]))
             .digest('hex');
         const invoke: ChannelPrompt = async (options) => {
+          let stage: keyof typeof failures = 'model';
+          let deadline: AbortSignal | undefined;
           try {
-            const deadline = AbortSignal.timeout(options.timeoutMs);
+            deadline = AbortSignal.timeout(options.timeoutMs);
             const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
             const { registry, model: current } = await host.modelContext(signal);
             const model =
@@ -86,6 +95,7 @@ export function registerFeature(host: WorkHost) {
                     )
                 : current;
             if (!model) throw Error('No matching Roam model');
+            stage = 'history';
             const key = options.senderKey;
             const saved = persistent
               ? this.store()
@@ -99,6 +109,8 @@ export function registerFeature(host: WorkHost) {
                 ? JSON.parse(String(saved.messages))
                 : []
               : (histories.get(key) ?? []);
+            if (!Array.isArray(history)) throw Error('Invalid channel history');
+            stage = 'attachment';
             const text = formatBridgePrompt(options.prompt).slice(0, 32000);
             const turn: Message = {
               role: 'user',
@@ -127,6 +139,7 @@ export function registerFeature(host: WorkHost) {
                 await file.close();
               }
             }
+            stage = 'model';
             const reply = await completeModelRequest(
               registry,
               model,
@@ -141,6 +154,7 @@ export function registerFeature(host: WorkHost) {
               .slice(0, 16000);
             if (!response || reply.stopReason === 'error' || reply.stopReason === 'aborted')
               throw Error('No response');
+            stage = 'history';
             const next: Message[] = [
               ...history.slice(-10),
               { ...turn, content: text },
@@ -168,12 +182,10 @@ export function registerFeature(host: WorkHost) {
             }
             return { ok: true, response };
           } catch {
-            return {
-              ok: false,
-              response: options.signal?.aborted
-                ? '(aborted)'
-                : 'Channel model request failed. Check the Roam model configuration.',
-            };
+            if (options.signal?.aborted) return { ok: false, response: '(aborted)' };
+            if (deadline?.aborted) return { ok: false, response: 'Channel request timed out.' };
+            console.error(`[pi-channels] ${stage} operation failed`);
+            return { ok: false, response: failures[stage] };
           }
         };
         super(config, cwd, registry, invoke, (key) => {

@@ -110,6 +110,10 @@ export async function main(
   try {
     const cwd = process.cwd();
     const settings = loadImageGenSettings(cwd, false);
+    if ('command' in params && params.command === 'reload') {
+      console.log(JSON.stringify({ data: { message: 'pi-image-gen settings reloaded.' } }));
+      return;
+    }
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
     let registry: ImageRegistry | undefined;
     if (settings.defaultModel?.includes('/')) {
@@ -123,10 +127,7 @@ export async function main(
       }
     }
     if ('command' in params) {
-      const message =
-        params.command === 'reload'
-          ? 'pi-image-gen settings reloaded.'
-          : describeImageSettings(settings, registry);
+      const message = describeImageSettings(settings, registry);
       console.log(JSON.stringify({ data: { message } }));
       return;
     }

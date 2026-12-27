@@ -106,6 +106,18 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 `@amaster.ai/pi-storage` includes a Prisma schema at `packages/storage/prisma/schema.prisma`. The root `build` and `typecheck` scripts generate the Prisma client before compiling project references.
 
+## Pi CLI and Pi Roam
+
+For the CLI, install an extension with `pi install` as described below. For Roam 1.12, choose a package release that declares `chord.plugins`. Install it on the Roam server and register its directory. This example uses `pi-attachments`.
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-attachments
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-attachments"
+pi-roam apply
+```
+
+If you already installed the same release on that machine with `pi install`, use the package directory from `pi list` in the second command and skip the npm install. Enable the plugin for the agent and grant Work on the selected machine. Check the package README for required programs and settings. Pi CLI is optional for Roam.
+
 ## Consuming Packages
 
 Install only the packages your application needs:

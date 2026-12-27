@@ -380,11 +380,11 @@ test('Roam session programs preserve the image as the first video frame', async 
   const render = { action: 'video_render', args: { renderSpecPath: spec } };
   hold = Promise.withResolvers();
   submitted = Promise.withResolvers();
+  const manifest = join(dir, 'manifest.json');
   const first = run(video, render);
   try {
     await Promise.race([submitted.promise, first.then((r) => assert.fail(JSON.stringify(r)))]);
     // Recover through the actual CLI command while the Roam worker awaits a paid submit.
-    const manifest = join(dir, 'manifest.json');
     const before = await readFile(manifest, 'utf8');
     const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
     const notification = execFileSync(process.execPath, ['--input-type=module', '-e', `
@@ -407,6 +407,23 @@ test('Roam session programs preserve the image as the first video frame', async 
     await first;
   }
   assert.equal((await first).data.state, 'done');
+  const job = JSON.parse(await readFile(manifest, 'utf8'));
+  job.shots.a = { state: 'ambiguous', cancelled: true, attempt: 1 };
+  const stoppedJob = JSON.stringify(job);
+  await writeFile(manifest, stoppedJob);
+  const recover = (args) => run(video, { action: 'video_gen', args: { args } });
+  const status = await recover('recover campaign/parallel');
+  assert.match(status.data.message, /a: cancelled/);
+  for (const args of [
+    'recover campaign/parallel a reset',
+    'recover campaign/parallel a adopt remote-task',
+    'recover parallel adopt remote-task',
+  ]) {
+    const denied = await recover(args);
+    assert.equal(await readFile(manifest, 'utf8'), stoppedJob);
+    assert.match(denied.data.error.message, /read-only/);
+  }
+  assert.equal(submissions, 2);
   // A matching job ID in a different directory does not authorize its recovery handles.
   const otherJob = join(cwd, '.video-gen', 'other', 'parallel');
   await mkdir(otherJob, { recursive: true });
@@ -475,6 +492,10 @@ test('Roam session programs preserve the image as the first video frame', async 
     PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
   });
   assert.ok(emptyVersion.data.error);
+  const reload = await run(image, { command: 'reload' }, false, {
+    PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
+  });
+  assert.equal(reload.data.message, 'pi-image-gen settings reloaded.');
   assert.equal(imageRequests, beforeRegistry);
   const registry = await run(image, {
     prompt: 'sea',

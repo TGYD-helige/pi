@@ -52,7 +52,12 @@ export async function main(input: Input, stop: AbortSignal) {
         runtime.reloadSettings(ctx);
         if (input.action === 'video_gen') {
           const args = input.args.args?.trim() ?? '';
-          const action = args.split(/\s+/)[0];
+          const [action, , recoveryEdit] = args.split(/\s+/, 3);
+          if (action === 'recover' && recoveryEdit)
+            throw new VideoGenError(
+              'Roam recovery is read-only. Ask the user to verify the provider task and use /video-gen recover in Pi CLI for reset or adopt. No job was changed.',
+              'manual recovery required',
+            );
           if (!['', 'doctor', 'models', 'reload', 'recover'].includes(action ?? ''))
             throw new VideoGenError(
               'Use the corresponding video tool for this operation.',

@@ -43,7 +43,7 @@ export default defineFacet((host, self) => {
       {
         name: 'video_gen',
         description:
-          'Video command: models, reload, doctor or recover <job> [shot] [reset|adopt <taskId>]. Use the dedicated tools for generate, compose and render.',
+          'Video command: models, reload, doctor or recover <recoveryPath> (read-only). Ask the user to reset or adopt through Pi CLI. Use the dedicated tools for generate, compose and render.',
       },
       obj({ args: opt(str()) }),
     ],

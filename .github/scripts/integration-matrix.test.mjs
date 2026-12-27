@@ -252,15 +252,15 @@ test('checks screenshot tool results even when stderr diagnostics are mixed into
   assert.notEqual(scenario.assert_visual_analysis, true);
   const assertion = workflow.slice(workflow.indexOf('          # Cases with assert_tool'), workflow.indexOf('          # Image generation may'))
     .replace(/\$\{\{ matrix\.(assert_tool_pattern \|\| matrix\.assert_pattern|assert_tool_count \|\| 0|assert_tool_count|allow_tool_error \|\| false|allow_tool_error|assert_tool) \}\}/g, (_, key) => String(scenario[key.split(' || ')[0]] ?? (key === 'allow_tool_error || false' ? 'false' : '')));
-  const result = { type: 'tool_execution_end', toolName: 'browser_take_screenshot', isError: false,
-    result: { content: [{ type: 'text', text: 'Took a screenshot of the current page’s viewport.' }] } };
-  for (const text of [result.result.content[0].text, 'Page loaded', 'Screenshot failed']) {
-    const event = { ...result, result: { content: [{ type: 'text', text }] } };
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+  const text = { type: 'text', text: 'Took a screenshot of the current page’s viewport.' };
+  for (const item of [image, { ...image, data: '' }, { ...image, mimeType: 'text/plain' }, text]) {
+    const event = { type: 'tool_execution_end', toolName: scenario.assert_tool, isError: false, result: { content: [item] } };
     const events = JSON.stringify({ type: 'tool_execution_start', toolName: scenario.assert_tool }) + '\n' + JSON.stringify(event);
     const run = () => execFileSync('bash', ['-c', assertion], { encoding: 'utf8', stdio: 'pipe', env: {
       PATH: process.env.PATH, output: `[pi-telemetry] export completed\n${events}\nstartup diagnostic`, EVENTS_JSON: events,
     } });
-    if (text === result.result.content[0].text) assert.doesNotThrow(run);
+    if (item === image) assert.doesNotThrow(run);
     else assert.throws(run);
   }
 });
