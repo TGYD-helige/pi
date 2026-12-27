@@ -18,9 +18,10 @@ const approval = {
   describe: ({ prompt }: { prompt: string }) => prompt,
   waiting: 'Waiting for approval',
 } as const;
-export const Approval = profile.approval
-  ? extension.request('approval', { ...approval, answer: obj({ allow: bool() }) })
-  : undefined;
+export const Approval =
+  profile.approval || profile.authorize
+    ? extension.request('approval', { ...approval, answer: obj({ allow: bool() }) })
+    : undefined;
 export const Grant = profile.authorize
   ? extension.request('grant', {
       ...approval,

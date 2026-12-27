@@ -1,12 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
-  approval: undefined as string | undefined,
   serve: vi.fn(),
   resume: vi.fn(async () => {}),
   tools: [] as Array<{ execute: Function }>,
 }));
 vi.mock('@earendil-works/pi-roam/v1', () => ({
+  admin: 'admin',
+  bool: vi.fn(),
+  obj: vi.fn(),
+  oneOf: vi.fn(),
+  str: vi.fn(),
+  plugin: () => ({
+    thing: (name: string) => ({ name }),
+    thingValue: vi.fn(),
+    request: (name: string) => name,
+  }),
   defineFacet: (init: Function) => init({}, {}),
   agentTool: (_: unknown, name: string) => name,
   withTicks: () => ({ disabled: { value: [] } }),
@@ -14,7 +23,10 @@ vi.mock('@earendil-works/pi-roam/v1', () => ({
   BACKGROUND_CONTEXT: {},
 }));
 vi.mock('@earendil-works/pi-roam/v1/server', () => ({ serveRequestTypes: fixture.serve }));
-vi.mock('@earendil-works/pi-roam/v1/harness', () => ({ switchesValue: vi.fn() }));
+vi.mock('@earendil-works/pi-roam/v1/harness', () => ({
+  switchesValue: vi.fn(),
+  toolSwitches: vi.fn(),
+}));
 vi.mock('@earendil-works/pi-roam/v1/server/harness', () => ({ serveToolSwitches: vi.fn() }));
 vi.mock('@earendil-works/pi-roam/v1/worker', () => ({
   normalizeMcpInputSchema: vi.fn(),
@@ -33,16 +45,7 @@ vi.mock('@earendil-works/pi-roam/v1/worker/harness', () => ({
   },
 }));
 vi.mock('./agent-error.ts', () => import('../packages/shared/src/agent-error.ts'));
-vi.mock('./identity.ts', () => ({ id: 'fixture' }));
-vi.mock('../packages/shared/roam/extension/plugin.ts', () => ({
-  names: [],
-  Tools: { name: 'fixture' },
-  Grant: 'grant',
-  get Approval() {
-    return fixture.approval;
-  },
-  extension: { thingValue: vi.fn() },
-}));
+vi.mock('./identity.ts', () => ({ id: 'fixture', profile: { authorize: true } }));
 vi.mock('../packages/shared/roam/extension/hooks.ts', () => ({ createHooks: () => [] }));
 vi.mock('../packages/shared/roam/extension/pool.ts', () => ({
   createPool: () => ({
@@ -57,12 +60,11 @@ vi.mock('../packages/shared/roam/extension/pool.ts', () => ({
   }),
 }));
 describe('Roam approval facets', () => {
-  it('serves grants independently of ordinary approvals', async () => {
+  it('serves one-time approvals and session grants for an authorize-only profile', async () => {
     await import('../packages/shared/roam/extension/server.ts');
-    expect(fixture.serve).toHaveBeenCalledWith({}, ['grant']);
+    expect(fixture.serve).toHaveBeenCalledWith({}, ['approval', 'grant']);
   });
   it('declines an outstanding confirmation when no request can be raised', async () => {
-    fixture.approval = 'approval';
     await import('../packages/shared/roam/extension/worker.ts');
     const result = await fixture.tools[0].execute({}, { env: {}, callId: 'call' }, {});
     expect(result.isError).toBe(true);
