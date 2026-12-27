@@ -275,6 +275,36 @@ describe('runDream', () => {
     expect(await runDream(options)).toBe(false);
   });
 
+  it('keeps scheduled work separate from an independently due CLI batch', async () => {
+    const memoryDir = path.join(home, 'memories');
+    const stateDir = path.join(home, 'room');
+    const scheduled = ['pi-task-scheduler'];
+    const policyForInputs = vi.fn(() => vi.fn());
+    const options = {
+      memoryDir,
+      stateDir,
+      sessionDir,
+      modelRegistry: modelRegistry(),
+      recentTurns: [roamTurn()],
+      dreaming: { minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+      policyForInputs,
+      historyPlugins: () => scheduled,
+    };
+    runConsolidationMock.mockRejectedValueOnce(new Error('denied'));
+    await expect(runDream({ ...options, inputPlugins: scheduled })).rejects.toThrow('denied');
+    expect(runConsolidationMock.mock.calls[0]![0].turns).toMatchObject([{ sessionId: 'roam' }]);
+    expect(policyForInputs).toHaveBeenLastCalledWith(scheduled);
+    expect(await runDream(options)).toBe(true);
+    expect(runConsolidationMock.mock.calls[1]![0].turns).toMatchObject([
+      { sessionId: 'dream-test' },
+    ]);
+    expect(policyForInputs).toHaveBeenLastCalledWith([]);
+    expect((await readDreamingState(memoryDir)).lastSessionCount).toBe(1);
+    expect((await readDreamingState(stateDir)).lastConsolidatedAt).toBeNull();
+    expect(await runDream(options)).toBe(true);
+    expect(policyForInputs).toHaveBeenLastCalledWith(scheduled);
+  });
+
   it('includes machine CLI history alongside the active Roam conversation', async () => {
     const recent = roamTurn();
     expect(

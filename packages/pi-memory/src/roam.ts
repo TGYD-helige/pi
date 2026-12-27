@@ -72,15 +72,18 @@ export function registerFeature(host: WorkHost) {
         pending = {
           ...options,
           currentModel,
-          policyForTurns(turns) {
-            const plugins = new Set(sources?.plugins);
+          inputPlugins: sources?.plugins ?? [],
+          policyForInputs: (inputPlugins) => backgroundPolicy({ ...ctx, inputPlugins }, 'dream'),
+          historyPlugins(turns) {
+            if (!sources?.history.length) return [];
+            const plugins = new Set<string>();
             const times = new Set(
               turns.map((turn) => (messages[Number(turn.id)] as { timestamp: number }).timestamp),
             );
             for (const [time, plugin] of sources?.history ?? []) {
               if (times.has(time)) plugins.add(plugin);
             }
-            return backgroundPolicy({ ...ctx, inputPlugins: [...plugins] }, 'dream');
+            return [...plugins];
           },
           sessionDir,
           stateDir,

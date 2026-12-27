@@ -38,7 +38,11 @@ export interface DreamingConfig {
 export interface RunDreamOptions {
   /** Host-supplied conversation history has its own checkpoint, separate from CLI files. */
   recentTurns?: DreamTurn[];
-  policyForTurns?: (turns: DreamTurn[]) => NonNullable<ConsolidationOptions['beforeToolCall']>;
+  inputPlugins?: readonly string[];
+  historyPlugins?: (turns: DreamTurn[]) => string[];
+  policyForInputs?: (
+    plugins: readonly string[],
+  ) => NonNullable<ConsolidationOptions['beforeToolCall']>;
   historyCapturedAt?: number;
   stateDir?: string;
   dreaming?: DreamingConfig;
@@ -96,7 +100,11 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     const now = Date.now();
     const interval = (config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS) * 60 * 60 * 1000;
     const due = (at: string | null, until: number) => !at || until - Date.parse(at) >= interval;
-    const scanFiles = !!state && (!!state.scanCursor || due(state.lastConsolidatedAt, now));
+    // A plugin-triggered run must not consume unrelated CLI history.
+    const scanFiles =
+      !options.inputPlugins?.length &&
+      !!state &&
+      (!!state.scanCursor || due(state.lastConsolidatedAt, now));
     const historyCapturedAt = options.historyCapturedAt ?? now;
     const fresh =
       recent && due(recent.lastConsolidatedAt, historyCapturedAt)
@@ -118,13 +126,15 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     );
     if (!inputs || options.signal?.aborted) return false;
     const { credentials } = inputs;
-    const paging = state?.scanCursor || inputs.hasMore;
-    const full = Object.keys(state?.pendingRoam ?? {}).length >= MAX_PENDING_ROAM;
-    // A full receipt table prevents a mixed commit. Leave a small CLI batch
-    // untouched so an eligible conversation can still advance independently.
+    const paging = scanFiles && (state?.scanCursor || inputs.hasMore);
+    const authors = fresh?.length ? (options.historyPlugins?.(fresh) ?? []) : [];
+    // Never mix plugin-authored history with CLI work. A full receipt table
+    // also requires separate commits. Prefer a due CLI batch, then live history.
+    const separate =
+      authors.length > 0 || Object.keys(state?.pendingRoam ?? {}).length >= MAX_PENDING_ROAM;
     const saveFiles =
-      scanFiles && (paging || !options.stateDir || inputs.turnCount >= (full ? minTurns : 1));
-    const live = !inputs.hasMore && (!saveFiles || !full) ? fresh : undefined;
+      scanFiles && (paging || !options.stateDir || inputs.turnCount >= (separate ? minTurns : 1));
+    const live = !inputs.hasMore && (!saveFiles || !separate) ? fresh : undefined;
     const turns = saveFiles ? inputs.turns : [];
     if (live) turns.push(...live);
     const turnCount = (saveFiles ? inputs.turnCount : 0) + (live?.length ?? 0);
@@ -147,7 +157,11 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     // Consolidation
     const succeeded = await runConsolidation({
       guidanceFile: config.guidanceFile,
-      ...(options.policyForTurns && { beforeToolCall: options.policyForTurns(live ?? []) }),
+      ...(options.policyForInputs && {
+        beforeToolCall: options.policyForInputs([
+          ...new Set([...(options.inputPlugins ?? []), ...(live ? authors : [])]),
+        ]),
+      }),
       memoryDir: options.memoryDir,
       turns,
       modelConfig,

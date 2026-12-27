@@ -39,6 +39,7 @@ import { formatRecalledMemory, redactMemoryText, scopeMemoryUserId } from './pri
 import {
   addUserMemory,
   createMem0Provider,
+  deleteMemory,
   type Mem0Provider,
   normalizeMem0Mode,
   normalizeMemoryMode,
@@ -165,6 +166,7 @@ export function registerFeature(
       if (activeToolEnabled) {
         const tool = createMem0MemoryTool({
           getProvider: () => providerReady,
+          verifyDeleteScope: !!host.commandsAsTools,
           getUserId: () => userId,
           getAgentId: () => agentId,
           isEnabled: () => activeToolEnabled,
@@ -547,7 +549,7 @@ export function registerFeature(
             ctx.ui.notify('Usage: /mem0 delete <memory-id>', host.commandFailureLevel);
             break;
           }
-          await provider.delete(rest, ctx.signal ? { signal: ctx.signal } : {});
+          await deleteMemory(provider, rest, ctx.signal, host.commandsAsTools ? scope : undefined);
           ctx.ui.notify(`Deleted memory ${rest}.`, 'info');
           break;
         }

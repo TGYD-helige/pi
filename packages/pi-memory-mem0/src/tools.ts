@@ -21,7 +21,12 @@ import { StringEnum } from '@earendil-works/pi-ai';
 import { truncateHead, truncateLine } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { formatRecalledMemory, redactMemoryText } from './privacy.js';
-import { addUserMemory, type Mem0Provider, waitWithCancellation } from './provider.js';
+import {
+  addUserMemory,
+  deleteMemory,
+  type Mem0Provider,
+  waitWithCancellation,
+} from './provider.js';
 import type { MemoryItem } from './types.js';
 
 /** Tool results land in model context — keep the block small. */
@@ -40,6 +45,7 @@ export interface Mem0MemoryToolOptions {
    * if init failed or the session was replaced).
    */
   getProvider: () => Mem0Provider | undefined | Promise<Mem0Provider | undefined>;
+  verifyDeleteScope?: boolean;
   getUserId: () => string;
   getAgentId: () => string | undefined;
   /**
@@ -230,7 +236,12 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
                 'memory_id is required for the delete action.',
                 'mem0_id_required',
               );
-            await provider.delete(memoryId, signalOpts);
+            await deleteMemory(
+              provider,
+              memoryId,
+              signal,
+              opts.verifyDeleteScope ? scope : undefined,
+            );
             return textResult(`Deleted memory ${memoryId}.`, { deletedId: memoryId });
           }
           default:

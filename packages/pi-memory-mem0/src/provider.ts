@@ -77,6 +77,26 @@ export interface Mem0Provider {
   delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
+// Roam exposes both entry points to the model. Reuse the bounded, paginated
+// maintenance reads so an ID alone cannot grant access to another scope.
+export async function deleteMemory(
+  provider: Mem0Provider,
+  id: string,
+  signal: AbortSignal | undefined,
+  scope?: Mem0ScopeOptions,
+) {
+  if (scope) {
+    const groups = await provider.getDedupGroups?.({ ...scope, ...(signal && { signal }) });
+    signal?.throwIfAborted();
+    if (!groups?.some((group) => group.some((item) => item.id === id))) {
+      throw new ValidationError(
+        'Cannot verify this ID in the configured memory scope. Deletion did not start.',
+      );
+    }
+  }
+  await provider.delete(id, signal ? { signal } : {});
+}
+
 export function normalizeMem0Mode(mode: unknown): Mem0Mode {
   if (mode === undefined || mode === null) return 'platform';
   if (mode === 'open-source') return 'embedded';

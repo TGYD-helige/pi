@@ -45,10 +45,13 @@ const deleted = [];
 let memories = ['first', 'second', 'latest'];
 const mem0 = createServer((req, res) => {
   if (req.method === 'DELETE') deleted.push(req.url);
+  const scoped = new URL(req.url, 'http://localhost').searchParams
+    .get('user_id')
+    ?.startsWith('fixture:project:');
   res.setHeader('content-type', 'application/json');
   res.end(
     JSON.stringify({
-      results: memories.map((id, i) => ({
+      results: (scoped ? memories : [...memories, 'foreign']).map((id, i) => ({
         id,
         memory: 'same',
         created_at: 2023 + i + '-01-01',
@@ -217,8 +220,9 @@ try {
   }, ctx);
 
   for (const mode of packs
-    ? ['scheduler', 'dream', 'full', 'deny-second', 'stale-batch', 'allow-batch']
+    ? ['scheduler', 'dream', 'full', 'scope', 'deny-second', 'stale-batch', 'allow-batch']
     : ['allow', 'reject', 'grant']) {
+    deleted.length = 0;
     memories = ['first', 'second', 'latest'];
     // The faux model indexes replies by assistant count. Only the background
     // agent exposes the unnamespaced tool, so only it can perform this write.
@@ -234,29 +238,42 @@ try {
         workspace: project,
         by: person,
         script:
-          mode === 'scheduler'
+          mode === 'scope'
             ? [
-                write,
                 callAnswer('codemode', {
-                  code: 'await tools.pi_task_scheduler__tools__scheduler_list({}); const {task}=await tools.pi_task_scheduler__tools__scheduler_create({type:"once",schedule:"+30m",prompt:"Scheduled check"}); return await tools.pi_task_scheduler__tools__scheduler_run_now({taskId:task.id})',
+                  code: 'return await tools.pi_memory_mem0__tools__mem0({args:"delete foreign"})',
                 }),
-                'Scheduled',
                 callAnswer('codemode', {
-                  code: 'return await tools.pi_task_scheduler__tools__scheduler_list({})',
+                  code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"foreign"})',
                 }),
-                'Checked policy',
-                'Followup reply',
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"first"})',
+                }),
+                'Scope checked',
               ]
-            : mode === 'dream' || mode === 'full'
-              ? [write, 'First reply', 'Next reply', 'Last reply']
-              : [
-                  packs
-                    ? callAnswer('codemode', {
-                        code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
-                      })
-                    : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
-                  'Finished',
-                ],
+            : mode === 'scheduler'
+              ? [
+                  write,
+                  callAnswer('codemode', {
+                    code: 'await tools.pi_task_scheduler__tools__scheduler_list({}); const {task}=await tools.pi_task_scheduler__tools__scheduler_create({type:"once",schedule:"+30m",prompt:"Scheduled check"}); return await tools.pi_task_scheduler__tools__scheduler_run_now({taskId:task.id})',
+                  }),
+                  'Scheduled',
+                  callAnswer('codemode', {
+                    code: 'return await tools.pi_task_scheduler__tools__scheduler_list({})',
+                  }),
+                  'Checked policy',
+                  'Followup reply',
+                ]
+              : mode === 'dream' || mode === 'full'
+                ? [write, 'First reply', 'Next reply', 'Last reply']
+                : [
+                    packs
+                      ? callAnswer('codemode', {
+                          code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
+                        })
+                      : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
+                    'Finished',
+                  ],
       },
       ctx,
     );
@@ -284,6 +301,29 @@ try {
       });
       const conversation = await until(sessionAgent.main, (x) => x !== null, within('main', c));
       const feed = await c.get(AgentConversation, { session, conversation });
+      if (mode === 'scope') {
+        await withTicks(feed, 'send').submit(
+          { parts: ['Check delete scope'], whenBusy: 'steer', requestId: uuidv7() },
+          c,
+        );
+        const view = await until(
+          withTicks(feed, 'read').view,
+          (v) =>
+            v?.entries.some(
+              (e) => e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('Scope checked'),
+            ),
+          within('delete scope', c),
+        );
+        const results = view.entries
+          .filter((e) => e.kind === 'pi.tool-result')
+          .map((e) => e.model[0]);
+        assert.deepEqual(deleted, ['/memories/first']);
+        for (const result of results.slice(0, 2))
+          assert.match(JSON.stringify(result), /configured memory scope/);
+        assert.equal(results[2].isError, false);
+        console.log('Verified scoped Mem0 deletion through both Roam entry points');
+        return;
+      }
       if (mode === 'scheduler') {
         // Failed jobs leave no checkpoint. Wait for the lock release of each
         // pass, including the first request's empty history.
