@@ -153,6 +153,9 @@ describe('piChannelsExtension', () => {
       new Promise((resolve) => events.get('channel:reload')!({ callback: resolve }));
     const first = reload();
     await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    const status = await new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(status).toMatchObject({ ok: false });
+    expect(status).not.toHaveProperty('connectedAt');
     const changed = { adapters: { changed: { type: 'bad' } } } as never;
     vi.mocked(configModule.loadChannelConfig)
       .mockReturnValueOnce(changed)
@@ -433,6 +436,60 @@ describe('piChannelsExtension', () => {
         method: 'POST',
       }),
     );
+  });
+
+  test('listener retries report the current attempt without clearing another adapter’s failure', async () => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, mockCtx());
+    let offline = true;
+    for (const name of ['first', 'second']) {
+      events.get('channel:register')?.({
+        name,
+        adapter: {
+          direction: 'incoming',
+          async start() {
+            if (offline) throw Error('offline');
+          },
+        },
+      });
+    }
+    const listen = (adapter: string) =>
+      new Promise((callback) => events.get('channel:ensure-listening')?.({ adapter, callback }));
+    const status = () => new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(await listen('first')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('offline'),
+    });
+    offline = false;
+    expect(await listen('first')).toEqual({ ok: true });
+    expect(await status()).toMatchObject({
+      ok: false,
+      errors: [{ adapter: 'second' }],
+      adapterStates: { first: { state: 'connected' }, second: { state: 'error' } },
+    });
+    expect(await listen('second')).toEqual({ ok: true });
+    expect(await status()).toMatchObject({ ok: true, errors: [] });
+    await handlers.get('session_shutdown')?.({}, mockCtx());
+  });
+
+  test('an invalid scoped request leaves the live connection healthy', async () => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, mockCtx());
+    const result = await new Promise((callback) =>
+      events.get('channel:ensure-listening')?.({
+        adapter: 'webhook',
+        config: { adapters: { webhook: { type: 'typo' } } },
+        callback,
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('Unknown adapter') });
+    const status = await new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(status).toMatchObject({
+      ok: true,
+      errors: [],
+      adapterStates: { webhook: { state: 'connected' } },
+    });
+    await handlers.get('session_shutdown')?.({}, mockCtx());
   });
 
   test('channel:status reports active session health', async () => {

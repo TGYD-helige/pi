@@ -260,6 +260,56 @@ describe('ChannelRegistry', () => {
     bridge.stop();
   });
 
+  it('tracks pending runtime starts and continues past a slow listener on reload', async () => {
+    vi.useFakeTimers();
+    const registry = new ChannelRegistry();
+    const pending = deferred<void>();
+    try {
+      const slow = vi.fn(() => pending.promise);
+      const ready = vi.fn(async () => {});
+      registry.register('slow', { direction: 'incoming', start: slow });
+      registry.register('ready', { direction: 'incoming', start: ready });
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(registry.getErrors()).toEqual([
+        { adapter: 'slow', error: expect.stringContaining('timed out') },
+      ]);
+      ready.mockClear();
+      await Promise.all([registry.startListening(), vi.advanceTimersByTimeAsync(10000)]);
+      expect(ready).toHaveBeenCalledOnce();
+      expect(registry.getErrors()).toEqual([
+        { adapter: 'slow', error: expect.stringContaining('timed out') },
+      ]);
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(slow).toHaveBeenCalledOnce();
+      expect(registry.getErrors()).toEqual([]);
+    } finally {
+      pending.resolve();
+      await registry.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'runtime',
+    'configured',
+  ])('reports a failed %s handoff until the next successful install', async (mode) => {
+    const registry = new ChannelRegistry();
+    const stop = vi.fn(async () => {}).mockRejectedValueOnce(Error('busy'));
+    registry.register('bot', { direction: 'outgoing', stop });
+    const install = () =>
+      mode === 'runtime'
+        ? registry.register('bot', { direction: 'outgoing' })
+        : registry.loadAdapter('bot', { type: 'webhook' }, '.');
+    await expect(install()).rejects.toThrow('busy');
+    expect(registry.getStates()).toMatchObject({ bot: { state: 'error' } });
+    expect(registry.getRegistration('bot')).toBeUndefined();
+    await install();
+    expect(registry.getStates()).toMatchObject({ bot: { state: 'connected' } });
+    expect(registry.getErrors()).toEqual([]);
+    await registry.stopAll();
+  });
+
   it('does not resume starting listeners from a retired configuration', async () => {
     const registry = new ChannelRegistry();
     const first = { direction: 'incoming' as const, start: vi.fn(async () => {}) };

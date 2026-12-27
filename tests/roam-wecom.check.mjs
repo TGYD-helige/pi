@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -42,17 +43,13 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
     });
   });
   const wsUrl = 'ws://127.0.0.1:' + server.address().port;
-  await writeFile(
-    join(home, 'settings.json'),
-    JSON.stringify({
-      'pi-channels': {
-        adapters: {
-          wx: { type: 'wecom', botId: 'fixture', secret: 'local', wsUrl, maxReconnectAttempts: 0 },
-        },
-        bridge: { enabled: true, persistSessions: false },
-      },
-    }),
-  );
+  const config = {
+    adapters: {
+      wx: { type: 'wecom', botId: 'fixture', secret: 'local', wsUrl, maxReconnectAttempts: 0 },
+    },
+    bridge: { enabled: true, persistSessions: false },
+  };
+  await writeFile(join(home, 'settings.json'), JSON.stringify({ 'pi-channels': config }));
   const sessions = [];
   t.after(async () => {
     for (const session of sessions) {
@@ -85,7 +82,15 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   }
   const owner = await boot();
   assert.equal(sockets.length, 1);
-  await boot();
+  const standby = await boot();
+  const listen = (adapter, config) =>
+    new Promise((callback) =>
+      standby.emit('channel:ensure-listening', { adapter, config, callback }),
+    );
+  const status = (bus) => new Promise((callback) => bus.emit('channel:status', { callback }));
+  assert.equal((await listen('wx')).ok, false, 'standby reported a connection it did not own');
+  assert.equal((await listen('wx', config)).ok, false);
+  assert.equal((await status(standby)).errors.length, 1);
   assert.equal(sockets.length, 1, 'standby displaced an active connection');
   const closed = once(sockets[0], 'close', { signal: AbortSignal.timeout(3000) });
   const queued = new Promise((callback) =>
@@ -104,8 +109,40 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   assert.equal(accepted, true);
   assert.equal((await queued).ok, false);
   assert.deepEqual(messages, []);
-  await boot();
+  assert.deepEqual(await listen('wx', config), { ok: true });
+  const recovered = await status(standby);
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.adapterStates.wx.state, 'connected');
+  assert.deepEqual(recovered.errors, []);
   assert.equal(sockets.length, 2, 'replacement retained the bot lock');
+
+  // Retry another listener on the same session without displacing its WeCom connection.
+  const occupied = createServer().listen(0, '127.0.0.1');
+  await once(occupied, 'listening');
+  const port = occupied.address().port;
+  const feishu = {
+    type: 'feishu',
+    appId: 'id',
+    appSecret: 'fixture',
+    encryptKey: 'fixture',
+    eventMode: 'http',
+    incoming: { port },
+  };
+  const bind = () => listen('feishu', { adapters: { feishu } });
+  try {
+    assert.equal((await bind()).ok, false);
+    assert.equal((await bind()).ok, false, 'a failed bind was mistaken for an open port');
+    assert.equal((await status(standby)).adapterStates.wx.state, 'connected');
+  } finally {
+    await new Promise((resolve) => occupied.close(resolve));
+  }
+  assert.deepEqual(await listen('feishu'), { ok: true });
+  const probe = connect(port, '127.0.0.1');
+  await once(probe, 'connect');
+  probe.destroy();
+  await once(probe, 'close');
+  assert.equal((await status(standby)).ok, true);
+
   const kicked = once(sockets[1], 'close', { signal: AbortSignal.timeout(3000) });
   sockets[1].send(
     JSON.stringify({
@@ -124,10 +161,7 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   const deadline = AbortSignal.timeout(3000);
   for (;;) {
     deadline.throwIfAborted();
-    const status = await new Promise((callback) =>
-      reconnecting.emit('channel:status', { callback }),
-    );
-    if (status.adapterStates.wx.state === 'error') break;
+    if ((await status(reconnecting)).adapterStates.wx.state === 'error') break;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   await boot();

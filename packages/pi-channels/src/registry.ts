@@ -49,8 +49,15 @@ type Registration = {
   fingerprint?: string;
   requiresRoute?: boolean;
   listening?: boolean;
-  starting?: Promise<void>;
+  starting?: Promise<string | undefined>;
   stopping?: Promise<void>;
+};
+
+type AdapterState = {
+  state: 'connected' | 'connecting' | 'disconnected' | 'error';
+  updatedAt: string;
+  connectedAt?: string;
+  error?: string;
 };
 
 export class ChannelRegistry {
@@ -58,7 +65,7 @@ export class ChannelRegistry {
   private retiring = new Map<string, Registration>();
   private shutdown: Promise<void> | undefined;
   private routes = new Map<string, ChannelRouteConfig>();
-  private errors: Array<{ adapter: string; error: string }> = [];
+  private states = new Map<string, AdapterState>();
   private onIncoming: OnIncomingMessage = () => undefined;
   private log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
 
@@ -75,7 +82,7 @@ export class ChannelRegistry {
     const active = this.active;
     await shutdown;
     if (active !== this.active) return;
-    this.errors = [];
+    this.states.clear();
 
     this.loadRoutes(config);
 
@@ -108,35 +115,43 @@ export class ChannelRegistry {
         }
         for (const [alias, route] of scoped) this.routes.set(alias, route);
       }
-      active.set(name, entry);
+      if (!active.has(name)) {
+        active.set(name, entry);
+        this.setState(name, 'connected');
+      }
       return { entry, routes: scoped };
     };
     const current = active.get(name);
     if (current?.fingerprint === fingerprint) return bind(current);
-    this.errors = this.errors.filter((error) => error.adapter !== name);
     const factory = adapterFactories[config.type];
     if (!factory) {
-      this.errors.push({ adapter: name, error: `Unknown adapter type: ${config.type}` });
+      const error = `Unknown adapter type: ${config.type}`;
+      if (current) throw Error(error);
+      this.setState(name, 'error', error);
       return;
     }
     const previous = current ?? this.retiring.get(name);
-    if (previous) await waitForAdapter(this.stopAdapter(name, previous));
+    if (previous) await this.stopForReplacement(name, previous);
     if (active !== this.active || active.has(name)) return;
     try {
+      let adapter: ChannelAdapter;
       const context: AdapterFactoryContext = this.log
         ? {
             cwd,
-            log: (event, data, level) =>
-              this.log?.(event, { adapter: name, ...(data ?? {}) }, level),
+            log: (event, data, level) => {
+              if (this.active.get(name)?.adapter === adapter)
+                this.log?.(event, { ...data, adapter: name }, level);
+            },
           }
         : { cwd };
+      adapter = factory(config, context);
       return bind({
-        adapter: factory(config, context),
+        adapter,
         fingerprint,
         requiresRoute: isCredentialedWebhook(config),
       });
     } catch (error) {
-      this.errors.push({ adapter: name, error: errorMessage(error) });
+      this.setState(name, 'error', errorMessage(error));
     }
   }
 
@@ -147,11 +162,7 @@ export class ChannelRegistry {
       return { entry: existing, routes: undefined };
     }
     const adapterConfig = config.adapters?.[name];
-    if (!adapterConfig) {
-      this.errors = this.errors.filter((error) => error.adapter !== name);
-      this.errors.push({ adapter: name, error: `No adapter config "${name}"` });
-      return;
-    }
+    if (!adapterConfig) throw Error(`No adapter config "${name}"`);
     return this.loadAdapter(name, adapterConfig, cwd, config.routes ?? {});
   }
 
@@ -160,43 +171,61 @@ export class ChannelRegistry {
     return false;
   }
 
-  async startListening(adapterName?: string): Promise<void> {
+  async startListening(adapterName?: string) {
     for (const [name, entry] of this.active) {
       if (adapterName && name !== adapterName) continue;
       const starting = this.startAdapter(name, entry);
-      if (starting) await waitForAdapter(starting);
-      if (adapterName) return;
+      if (adapterName) return starting;
+      if (starting) await starting;
     }
   }
 
   private startAdapter(name: string, entry: Registration) {
     const { adapter } = entry;
     if (!adapter.start || adapter.direction === 'outgoing') return;
-    if (entry.starting) return entry.starting;
-    entry.listening = true;
     const listen = async (message: IncomingMessage) => {
       if (this.active.get(name) !== entry) return;
       try {
         await this.onIncoming({ ...message, adapter: name });
       } catch (error) {
-        this.errors.push({
-          adapter: name,
-          error: `Incoming handler failed: ${errorMessage(error)}`,
-        });
+        if (this.active.get(name) === entry)
+          this.setState(name, 'error', `Incoming handler failed: ${errorMessage(error)}`);
       }
     };
-    entry.starting = (async () => {
+    const start = async () => {
+      this.setState(name, 'connecting');
+      entry.listening = true;
       try {
         await adapter.start?.(listen);
+        if (this.active.get(name) === entry) this.setState(name, 'connected');
       } catch (error) {
         if (this.active.get(name) !== entry) return;
         entry.listening = false;
-        this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
+        const failure = `Failed to start: ${errorMessage(error)}`;
+        this.setState(name, 'error', failure);
+        return failure;
       }
-    })();
-    return entry.starting.finally(() => {
+    };
+    entry.starting ??= start().finally(() => {
       delete entry.starting;
     });
+    // A timeout ends the wait, not the start. Its eventual result still owns this entry.
+    return waitForAdapter(entry.starting).catch((error: Error) => {
+      if (this.active.get(name) === entry) this.setState(name, 'error', error.message);
+      return error.message;
+    });
+  }
+
+  private async stopForReplacement(name: string, entry: Registration) {
+    const active = this.active;
+    this.setState(name, 'connecting');
+    try {
+      await waitForAdapter(this.stopAdapter(name, entry));
+    } catch (error) {
+      if (active === this.active && !active.has(name))
+        this.setState(name, 'error', 'Failed to stop adapter');
+      throw error;
+    }
   }
 
   private stopAdapter(name: string, entry: Registration): Promise<void> {
@@ -225,6 +254,7 @@ export class ChannelRegistry {
     const previous = this.active;
     this.active = new Map();
     if (this.shutdown) return this.shutdown;
+    for (const name of this.states.keys()) this.setState(name, 'disconnected');
     const stops = [...this.retiring, ...previous].map(([name, entry]) =>
       this.stopAdapter(name, entry),
     );
@@ -250,17 +280,18 @@ export class ChannelRegistry {
       if (active !== this.active || active.has(name)) return false;
       const entry = { adapter };
       active.set(name, entry);
-      void this.startAdapter(name, entry);
+      if (!this.startAdapter(name, entry)) this.setState(name, 'connected');
       return true;
     };
-    return previous ? waitForAdapter(this.stopAdapter(name, previous)).then(install) : install();
+    return previous ? this.stopForReplacement(name, previous).then(install) : install();
   }
 
   unregister(name: string): boolean {
     const entry = this.active.get(name);
     if (!entry) return false;
+    this.states.delete(name);
     void this.stopAdapter(name, entry).catch(() => {
-      this.errors.push({ adapter: name, error: 'Failed to stop adapter' });
+      this.setState(name, 'error', 'Failed to stop adapter');
     });
     return true;
   }
@@ -400,8 +431,26 @@ export class ChannelRegistry {
     return result;
   }
 
+  setState(name: string, state: AdapterState['state'], error?: string) {
+    const updatedAt = new Date().toISOString();
+    this.states.set(name, {
+      state,
+      updatedAt,
+      ...(state === 'connected' ? { connectedAt: updatedAt } : {}),
+      ...(error ? { error } : {}),
+    });
+  }
+
+  getStates() {
+    return Object.fromEntries(this.states);
+  }
+
   getErrors(): Array<{ adapter: string; error: string }> {
-    return [...this.errors];
+    const errors = [];
+    for (const [adapter, { error }] of this.states) {
+      if (error) errors.push({ adapter, error });
+    }
+    return errors;
   }
 }
 

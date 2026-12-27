@@ -679,7 +679,7 @@ export function createFeishuAdapter(
 
     if (eventMode === 'websocket') {
       if (channel) return;
-      channel = lark.createLarkChannel({
+      const opening = lark.createLarkChannel({
         appId,
         appSecret,
         transport: 'websocket',
@@ -704,13 +704,20 @@ export function createFeishuAdapter(
           ? { wsConfig: { pingTimeout: cfg.wsPingTimeoutSeconds } }
           : {}),
       });
-      channel.on('message', (msg) => {
+      opening.on('message', (msg) => {
         void handleNormalizedMessage(msg, onMessage);
       });
-      channel.on('error', (error) => {
+      opening.on('error', (error) => {
         context.log?.('feishu-channel-error', { error: error.message, code: error.code }, 'ERROR');
       });
-      await channel.connect();
+      try {
+        await opening.connect();
+        channel = opening;
+      } catch (error) {
+        // The SDK's disconnect() is a no-op before the first successful handshake.
+        opening.rawWsClient?.close({ force: true });
+        throw error;
+      }
       return;
     }
 
@@ -735,16 +742,17 @@ export function createFeishuAdapter(
       },
     });
     const handler = lark.adaptDefault(path, dispatcher, { autoChallenge: true });
-    server = createServer((request, response) => {
+    const listener = createServer((request, response) => {
       void handler(request, response);
     });
     await new Promise<void>((resolve, reject) => {
-      server!.once('error', reject);
-      server!.listen(port, host, () => {
-        server!.off('error', reject);
+      listener.once('error', reject);
+      listener.listen(port, host, () => {
+        listener.off('error', reject);
         resolve();
       });
     });
+    server = listener;
   }
 
   return {

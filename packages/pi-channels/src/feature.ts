@@ -26,13 +26,6 @@ type CaptureWaiter = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-type AdapterConnectionState = {
-  state: 'connected' | 'connecting' | 'disconnected' | 'error';
-  updatedAt: string;
-  connectedAt?: string;
-  error?: string;
-};
-
 type ChannelRuntimeContext = {
   cwd: string;
   ui: Pick<FeatureContext['ui'], 'notify' | 'setStatus'>;
@@ -82,8 +75,7 @@ export function registerFeature(
   let configFingerprint = '';
   let activeReload: Promise<ReturnType<ChannelRegistry['getErrors']>> | undefined;
   let connectedAt: string | undefined;
-  let lastError: string | undefined;
-  let adapterStates: Record<string, AdapterConnectionState> = {};
+  let reloadError: string | undefined;
   let reconnectAttempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectResetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -102,18 +94,9 @@ export function registerFeature(
     if (event === 'wecom-server-disconnected' || event === 'wecom-client-error') {
       const error = typeof data?.error === 'string' ? data.error : event;
       const adapter = typeof data?.adapter === 'string' ? data.adapter : undefined;
-      lastError = error;
+      if (adapter) registry.setState(adapter, 'error', error);
+      else reloadError = error;
       connectedAt = undefined;
-      if (adapter) {
-        adapterStates = {
-          ...adapterStates,
-          [adapter]: {
-            state: 'error',
-            updatedAt: new Date().toISOString(),
-            error,
-          },
-        };
-      }
       scheduleReconnect(event, error);
     }
     if (level === 'ERROR') console.error('[pi-channels]', event, data ?? {});
@@ -155,18 +138,14 @@ export function registerFeature(
       try {
         const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
         const nextFingerprint = JSON.stringify(config);
-        if (!force && nextFingerprint === configFingerprint && !lastError)
-          return registry.getErrors();
+        if (
+          !force &&
+          nextFingerprint === configFingerprint &&
+          !reloadError &&
+          !registry.getErrors().length
+        )
+          return [];
         configFingerprint = nextFingerprint;
-        adapterStates = Object.fromEntries(
-          Object.keys(config.adapters ?? {}).map((adapter) => [
-            adapter,
-            {
-              state: 'connecting',
-              updatedAt: new Date().toISOString(),
-            } satisfies AdapterConnectionState,
-          ]),
-        );
 
         bridge?.stop();
         bridge = null;
@@ -188,9 +167,8 @@ export function registerFeature(
         }
 
         const errors = registry.getErrors();
-        lastError = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || undefined;
+        reloadError = undefined;
         connectedAt = errors.length === 0 ? new Date().toISOString() : undefined;
-        adapterStates = adapterStatesForRegistry(config, errors, connectedAt);
         if (errors.length === 0) scheduleReconnectAttemptReset();
         for (const error of errors) {
           ctx.ui.notify(`pi-channels: ${error.adapter}: ${error.error}`, 'warning');
@@ -202,7 +180,7 @@ export function registerFeature(
         return errors;
       } catch (error) {
         if (activeReload !== reload) return cancelled;
-        lastError = error instanceof Error ? error.message : String(error);
+        reloadError = error instanceof Error ? error.message : String(error);
         connectedAt = undefined;
         throw error;
       } finally {
@@ -230,17 +208,8 @@ export function registerFeature(
     sessionCtx = null;
     currentCtx = null;
     connectedAt = undefined;
-    lastError = undefined;
+    reloadError = undefined;
     clearReconnectTimers();
-    adapterStates = Object.fromEntries(
-      Object.keys(adapterStates).map((adapter) => [
-        adapter,
-        {
-          state: 'disconnected',
-          updatedAt: new Date().toISOString(),
-        } satisfies AdapterConnectionState,
-      ]),
-    );
     rejectCaptureWaiters('pi-channels session is shutting down.');
     bridge?.stop();
     bridge = null;
@@ -493,16 +462,22 @@ export function registerFeature(
         errors: Array<{ adapter: string; error: string }>;
         items: ReturnType<ChannelRegistry['list']>;
         bridgeActive: boolean;
-        adapterStates: Record<string, AdapterConnectionState>;
+        adapterStates: ReturnType<ChannelRegistry['getStates']>;
       }) => void;
     };
     const errors = registry.getErrors();
-    const error = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || lastError;
+    const error = errors.map((item) => `${item.adapter}: ${item.error}`).join('; ') || reloadError;
+    const adapterStates = registry.getStates();
+    const ok =
+      Boolean(currentCtx) &&
+      !activeReload &&
+      !error &&
+      !Object.values(adapterStates).some((item) => item.state === 'connecting');
     data.callback?.({
-      ok: Boolean(currentCtx) && errors.length === 0 && !lastError,
+      ok,
       active: Boolean(currentCtx),
       ...(currentCtx ? { cwd: currentCtx.cwd } : {}),
-      ...(connectedAt ? { connectedAt } : {}),
+      ...(ok && connectedAt ? { connectedAt } : {}),
       ...(error ? { error } : {}),
       errors,
       items: registry.list(),
@@ -611,18 +586,7 @@ export function registerFeature(
     const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
-    if (config) updateAdapterState(adapter);
     return registry.deliver(target, undefined, binding.routes);
-  }
-
-  function updateAdapterState(adapter: string, error?: string) {
-    const updatedAt = new Date().toISOString();
-    adapterStates = {
-      ...adapterStates,
-      [adapter]: error
-        ? { state: 'error', updatedAt, error }
-        : { state: 'connected', updatedAt, connectedAt: updatedAt },
-    };
   }
 
   function connectionFailed(adapter: string) {
@@ -638,12 +602,11 @@ export function registerFeature(
     const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
-    await registry.startListening(adapter);
+    const error = await registry.startListening(adapter);
     if (binding.entry !== registry.getRegistration(adapter)) return connectionFailed(adapter);
-    if (!config) return { ok: true };
-    const error = registry.getErrors().find((item) => item.adapter === adapter);
-    updateAdapterState(adapter, error?.error);
-    return error ? { ok: false, error: error.error } : { ok: true };
+    if (error) return { ok: false, error };
+    connectedAt ??= new Date().toISOString();
+    return { ok: true };
   }
 
   function rejectCaptureWaiters(error: string): void {
@@ -716,30 +679,6 @@ function channelContextFromReload(data: { cwd?: unknown }): ChannelRuntimeContex
 
 function sessionAutostartDisabled(): boolean {
   return /^(1|true|yes)$/i.test(process.env.PI_CHANNELS_DISABLE_SESSION_AUTOSTART ?? '');
-}
-
-function adapterStatesForRegistry(
-  config: ChannelConfig,
-  errors: Array<{ adapter: string; error: string }>,
-  connectedAt: string | undefined,
-): Record<string, AdapterConnectionState> {
-  const updatedAt = new Date().toISOString();
-  const errorsByAdapter = new Map(errors.map((error) => [error.adapter, error.error]));
-  return Object.fromEntries(
-    Object.keys(config.adapters ?? {}).map((adapter) => {
-      const error = errorsByAdapter.get(adapter);
-      return [
-        adapter,
-        error
-          ? { state: 'error', updatedAt, error }
-          : {
-              state: 'connected',
-              updatedAt,
-              ...(connectedAt ? { connectedAt } : {}),
-            },
-      ] satisfies [string, AdapterConnectionState];
-    }),
-  );
 }
 
 function channelIncomingTurn(message: IncomingMessage):
