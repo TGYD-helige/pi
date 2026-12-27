@@ -31,8 +31,11 @@ vi.mock('../dedup.js', () => ({
   dedupProviderMemories: mockDedupProviderMemories,
 }));
 
+import { cliFeatureHost, parseSubcommand } from '@amaster.ai/pi-shared';
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
+import { operation } from '../command-policy.js';
 import mem0Extension from '../index.js';
+import { registerFeature } from '../roam.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -1439,6 +1442,51 @@ describe('/mem0 command — active subcommands', () => {
       'Mem0 dedup preview: scanned 3 memories; no exact duplicates found.',
       'info',
     );
+  });
+
+  it('checks every Roam dedup deletion before the first write and keeps checks inert', async () => {
+    const provider = mockActiveProvider({
+      getDedupGroups: async () => [
+        [
+          { id: 'old', memory: 'same', updated_at: '2026-01-01' },
+          { id: 'protected:id/2', memory: 'same', updated_at: '2026-01-02' },
+          { id: 'keep', memory: 'same', updated_at: '2026-01-03' },
+        ],
+      ],
+    });
+    const { dedupProviderMemories } =
+      await vi.importActual<typeof import('../dedup.js')>('../dedup.js');
+    mockDedupProviderMemories.mockImplementation(dedupProviderMemories);
+    const { pi, handlers, commands } = createMockPi();
+    registerFeature({
+      ...cliFeatureHost(pi as never),
+      commandsAsTools: true,
+      commandFailureLevel: 'error',
+    });
+    const checked: unknown[] = [];
+    const confirm = async (
+      _title: string,
+      _message: string,
+      options?: { policyChecks: string[] },
+    ) => {
+      for (const args of options?.policyChecks ?? []) {
+        const check = operation(args, parseSubcommand);
+        checked.push(check);
+        if (check && 'memory_id' in check.input && check.input.memory_id === 'protected:id/2')
+          return false;
+        await commands.mem0!.handler(args, ctx);
+      }
+      return true;
+    };
+    const ctx = { ...createMockCtx(), hasUI: true, ui: { ...createMockCtx().ui, confirm } };
+    await handlers.session_start![0]!({}, ctx);
+    await commands.mem0!.handler('dedup --apply', ctx);
+    expect(provider.delete).not.toHaveBeenCalled();
+    expect(checked).toEqual([
+      { toolName: 'mem0_memory', input: { action: 'delete', memory_id: 'old' } },
+      { toolName: 'mem0_memory', input: { action: 'delete', memory_id: 'protected:id/2' } },
+    ]);
+    expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
   });
 
   it('applies exact dedup only after interactive confirmation', async () => {

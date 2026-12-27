@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import type { RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { runDream, sessionEntriesToTurns } from './dream.js';
+import { type RunDreamOptions, runDream, sessionEntriesToTurns } from './dream.js';
 import { registerFeature as register } from './feature.js';
 
 export const profile = {
@@ -19,27 +19,48 @@ export const profile = {
 export function registerFeature(host: WorkHost) {
   register(host, undefined, undefined, async (options) => {
     if (options.dreaming?.enabled === false) return false;
-    // Roam grants models and conversation history only when a task starts.
-    host.onHistory((messages, currentModel) => {
-      const entries = messages.map((message, index) => ({
-        type: 'message',
-        id: String(index),
-        message,
-      })) as SessionEntry[];
-      void runDream({
+    const sessionDir = join(
+      resolveConfigDir(),
+      'sessions',
+      `--${process
+        .cwd()
+        .replace(/^[/\\]/, '')
+        .replace(/[/\\:]/g, '-')}--`,
+    );
+    const stateDir = join(resolveHome(), 'roam', 'pi-memory', host.sessionId);
+
+    // Each input supplies a complete history window. Keep only the latest while a pass holds the lock.
+    let running = false;
+    let pending: RunDreamOptions | undefined;
+    host.onHistory(async (messages, currentModel) => {
+      if (options.signal?.aborted) return;
+      pending = {
         ...options,
         currentModel,
-        sessionDir: join(
-          resolveConfigDir(),
-          'sessions',
-          `--${process
-            .cwd()
-            .replace(/^[/\\]/, '')
-            .replace(/[/\\:]/g, '-')}--`,
-        ),
-        stateDir: join(resolveHome(), 'roam', 'pi-memory', host.sessionId),
-        recentTurns: sessionEntriesToTurns(entries, host.sessionId, undefined),
-      }).catch(() => console.error('[pi-memory] Roam consolidation failed'));
+        sessionDir,
+        stateDir,
+        // Decode off the prompt path, only if the conversation checkpoint is due.
+        get recentTurns() {
+          const entries = messages.map((message, index) => ({
+            type: 'message',
+            id: String(index),
+            message,
+          })) as SessionEntry[];
+          return sessionEntriesToTurns(entries, host.sessionId, undefined);
+        },
+      };
+      if (running) return;
+      running = true;
+      while (pending) {
+        const pass = pending;
+        pending = undefined;
+        try {
+          await runDream(pass);
+        } catch {
+          if (!options.signal?.aborted) console.error('[pi-memory] Roam consolidation failed');
+        }
+      }
+      running = false;
     });
     return false;
   });

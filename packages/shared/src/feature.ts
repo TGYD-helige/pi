@@ -89,7 +89,15 @@ export interface FeatureContext {
   ui: {
     notify(text: string, level?: 'info' | 'warning' | 'error'): void;
     setStatus(key: string, text: string | undefined): void;
-    confirm?(title: string, message: string, options?: { signal?: AbortSignal }): Promise<boolean>;
+    confirm?(
+      title: string,
+      message: string,
+      options?: {
+        signal?: AbortSignal;
+        /** Inert command arguments to check via Roam tool hooks before allowing any writes. */
+        policyChecks?: string[];
+      },
+    ): Promise<boolean>;
     select?(title: string, options: string[]): Promise<string | undefined>;
   };
 }

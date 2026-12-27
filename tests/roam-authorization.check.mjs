@@ -1,10 +1,14 @@
 // After building packages/shared, run with Node 26.15.1:
 // node tests/roam-authorization.check.mjs /path/to/node_modules/@earendil-works/pi-roam
+// Pass a second argument with packed pi-security, pi-memory-mem0 and pi-memory to exercise the real policies.
 // A server-owned worker delivers signed-in answers to suspended tool calls.
 import { buildRoamExtension } from '../packages/shared/roam/extension/build.mjs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  globSync,
   mkdirSync,
   symlinkSync,
   realpathSync,
@@ -33,8 +37,76 @@ Object.assign(process.env, {
 });
 const api = (path) => import(pathToFileURL(join(sdk, 'dist', path + '.js')).href);
 
+const packs = process.argv[3];
 let server;
-try {
+const deleted = [];
+const mem0 = createServer((req, res) => {
+  if (req.method === 'DELETE') deleted.push(req.url);
+  res.setHeader('content-type', 'application/json');
+  res.end(
+    JSON.stringify({
+      results: ['first', 'second', 'latest'].map((id, i) => ({
+        id,
+        memory: 'same',
+        created_at: 2023 + i + '-01-01',
+      })),
+    }),
+  );
+});
+
+function install(id) {
+  const { version } = JSON.parse(readFileSync(resolve('packages', id, 'package.json'), 'utf8'));
+  const plugin = join(home, id);
+  mkdirSync(plugin);
+  execFileSync('tar', [
+    '-xzf',
+    resolve(packs, 'amaster.ai-' + id + '-' + version + '.tgz'),
+    '--strip-components=1',
+    '-C',
+    plugin,
+  ]);
+  return plugin;
+}
+
+function policy(deny, dream = false) {
+  writeFileSync(
+    join(agent, 'settings.json'),
+    JSON.stringify({
+      'pi-memory': {
+        dreaming: { enabled: dream, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+      },
+      'pi-memory-mem0': {
+        mode: 'self-hosted',
+        memoryMode: 'active',
+        userId: 'fixture',
+        baseUrl: 'http://127.0.0.1:' + mem0.address().port,
+      },
+      'pi-security': {
+        profile: 'fixture',
+        security: {
+          profiles: {
+            fixture: {
+              extends: 'default',
+              rules: deny
+                ? [
+                    {
+                      id: 'guard',
+                      tools: ['mem0_memory'],
+                      args: { action: 'delete', memory_id: 'second' },
+                      priority: 999,
+                      decision: { kind: 'deny', reason: 'Protect the second entry' },
+                    },
+                  ]
+                : [],
+            },
+          },
+        },
+      },
+    }),
+  );
+}
+
+async function fixture() {
   const root = join(home, 'fixture');
   const plugin = join(home, 'installed');
   mkdirSync(join(root, 'src'), { recursive: true });
@@ -73,6 +145,18 @@ export function registerFeature(host) {
   execFileSync('tar', ['-czf', archive, '-C', root, 'package.json', 'dist']);
   mkdirSync(plugin);
   execFileSync('tar', ['-xzf', archive, '-C', plugin]);
+  return plugin;
+}
+
+try {
+  if (packs) {
+    mem0.listen(0, '127.0.0.1');
+    await once(mem0, 'listening');
+    policy(false);
+  }
+  const plugins = packs
+    ? ['pi-security', 'pi-memory-mem0', 'pi-memory'].map(install)
+    : [await fixture()];
   await api('src/api/v1/testing-register');
   const {
     BACKGROUND_CONTEXT,
@@ -92,7 +176,7 @@ export function registerFeature(host) {
   const { testServer, TEST_MODEL_PROVIDER, owner, callAnswer, testModelProvider, ids, within } =
     await api('src/api/v1/testing');
   const ctx = withAbortSignal(AbortSignal.timeout(60000), BACKGROUND_CONTEXT);
-  server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, ctx);
+  server = await testServer({ plugins: [...plugins, TEST_MODEL_PROVIDER] }, ctx);
   const person = await owner(server, ctx),
     client = await server.client(person, ctx);
   const by = { kind: 'person', person: person.person };
@@ -113,14 +197,27 @@ export function registerFeature(host) {
     ).workspace;
   }, ctx);
 
-  for (const mode of ['allow', 'reject', 'grant']) {
+  for (const mode of packs
+    ? ['dream', 'deny-second', 'allow-batch']
+    : ['allow', 'reject', 'grant']) {
+    if (packs) policy(false, mode === 'dream');
     const path = join(folder, mode + '.txt');
     const provider = await testModelProvider(
       server,
       {
         workspace: project,
         by: person,
-        script: [callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }), 'Finished'],
+        script:
+          mode === 'dream'
+            ? ['First reply', 'Next reply', 'Next reply', 'Next reply']
+            : [
+                packs
+                  ? callAnswer('codemode', {
+                      code: 'return await tools.pi_memory_mem0__tools__mem0({args:"dedup --apply"})',
+                    })
+                  : callAnswer('bash', { command: 'echo checked >> ' + mode + '.txt' }),
+                'Finished',
+              ],
       },
       ctx,
     );
@@ -142,12 +239,42 @@ export function registerFeature(host) {
     await client.root(async (c) => {
       const list = await c.get(ThingsList, { workspace: session, kind: AgentKind.name, from: '' });
       const [row] = (await until(list.list, (x) => x.rows.length > 0, within('agent', c))).rows;
-      const agent = await c.get(AgentKind.contract, {
+      const sessionAgent = await c.get(AgentKind.contract, {
         workspace: session,
         thing: idOf(AgentKind, row),
       });
-      const conversation = await until(agent.main, (x) => x !== null, within('main', c));
+      const conversation = await until(sessionAgent.main, (x) => x !== null, within('main', c));
       const feed = await c.get(AgentConversation, { session, conversation });
+      if (mode === 'dream') {
+        const state = () =>
+          globSync('*/dreaming-state.json', { cwd: join(agent, 'roam/pi-memory') });
+        for (const part of ['First', 'Next']) {
+          await withTicks(feed, 'send').submit(
+            { parts: [part + ' message'], whenBusy: 'steer', requestId: uuidv7() },
+            c,
+          );
+          await until(
+            withTicks(feed, 'read').view,
+            (v) =>
+              v?.entries.some(
+                (e) =>
+                  e.kind === 'pi.assistant' && JSON.stringify(e.model).includes(part + ' reply'),
+              ),
+            within('answer', c),
+          );
+          if (part === 'First') assert.deepEqual(state(), []);
+        }
+        const deadline = AbortSignal.timeout(10000);
+        while (!state().length) {
+          deadline.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        const saved = JSON.parse(readFileSync(join(agent, 'roam/pi-memory', state()[0]), 'utf8'));
+        assert.equal(saved.lastSessionCount, 1);
+        assert.ok(Number.isFinite(Date.parse(saved.lastConsolidatedAt)));
+        console.log('Verified consolidation on the second input');
+        return;
+      }
       const inbox = await c.get(RequestInbox, {});
       const watching = await inbox.revision.watch(c);
       try {
@@ -181,18 +308,27 @@ export function registerFeature(host) {
         }
         assert.equal(existsSync(path), false);
 
+        assert.deepEqual(deleted, []);
+        if (mode === 'deny-second') policy(true);
         await (await c.get(Request, { request: item.request })).answer(
           {
             answer:
               mode === 'grant'
                 ? { choice: 'Allow similar for this session' }
-                : { allow: mode === 'allow' },
+                : { allow: !!packs || mode === 'allow' },
           },
           c,
         );
         const view = await finished;
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
 
+        if (packs) {
+          const denied = mode === 'deny-second';
+          assert.deepEqual(deleted, denied ? [] : ['/memories/first', '/memories/second']);
+          assert.match(JSON.stringify(result), denied ? /tool_call_blocked/ : /removed 2/);
+          console.log('Verified Mem0 policy', mode);
+          return;
+        }
         assert.equal(result.toolName, 'bash');
         assert.equal(
           Boolean(result.isError),
@@ -208,6 +344,7 @@ export function registerFeature(host) {
     }, ctx);
   }
 } finally {
+  if (mem0.listening) await new Promise((resolve) => mem0.close(resolve));
   if (server) await server.close((await api('src/api/v1/index')).BACKGROUND_CONTEXT);
   rmSync(home, { recursive: true, force: true });
 }

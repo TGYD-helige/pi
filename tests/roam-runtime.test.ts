@@ -168,6 +168,20 @@ describe('Work lifecycle listeners', () => {
 });
 
 describe('Work approvals', () => {
+  it('rejects oversized batch checks before requesting approval', async () => {
+    const approvals = createApprovals();
+    const tool: FeatureTool = {
+      name: 'batch', label: 'Batch', description: 'test', parameters: {},
+      async execute(_call, _args, _signal, _update, ctx) {
+        await ctx.ui.confirm?.('confirm', 'batch', { policyChecks: ['x'.repeat(1024 * 1024 + 1)] });
+        return { content: [], details: undefined };
+      },
+    };
+    await expect(
+      approvals.execute(tool, 'batch', {}, new AbortController().signal, { ui: {} } as FeatureContext),
+    ).rejects.toThrow('policy_check_limit');
+  });
+
   it('cancels queued desktop input before dispatch and keeps the next action behind approval', async () => {
     const approvals = createApprovals();
     const life = new AbortController();

@@ -17,7 +17,7 @@ export interface DedupOptions {
   resolveProvider?: ProviderResolver;
   signal?: AbortSignal;
   dryRun?: boolean;
-  approve?: (preview: DedupResult) => boolean | Promise<boolean>;
+  approve?: (preview: DedupResult, duplicateIds: readonly string[]) => boolean | Promise<boolean>;
 }
 
 export interface DedupResult {
@@ -76,7 +76,7 @@ export async function dedupProviderMemories(
   };
   if (dryRun) return preview;
   if (approve) {
-    const approved = await approve(preview);
+    const approved = await approve(preview, [...duplicateIds]);
     signal?.throwIfAborted();
     if (!approved) return preview;
   }

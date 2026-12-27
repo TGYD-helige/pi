@@ -4,7 +4,8 @@ export function operation(
   args: string,
   parseSubcommand: (args: string) => { subcommand: string; rest: string },
 ) {
-  const { subcommand: action, rest } = parseSubcommand(args);
+  const { subcommand, rest } = parseSubcommand(args);
+  const action = subcommand === 'dedup-check' ? 'delete' : subcommand;
   if (action === 'status') return;
   return {
     toolName: 'mem0_memory',

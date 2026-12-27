@@ -330,10 +330,7 @@ export function createSession(
       ctx: Context,
     ) {
       messages = history;
-      if (historyListener && currentModel) {
-        historyListener(messages, currentModel);
-        historyListener = undefined;
-      }
+      if (currentModel) historyListener?.(messages.slice(), currentModel);
       const input = await emit('input', { text, images, source: 'rpc' }, ctx);
       const start = await emit(
         'before_agent_start',

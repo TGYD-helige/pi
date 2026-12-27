@@ -6,6 +6,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDream } from '../dream.js';
 import { readDreamingState, writeDreamingState } from '../dreaming-state.js';
+import { registerFeature } from '../roam.js';
 
 const { runConsolidationMock, metadata, openFile, readDirectory } = vi.hoisted(() => ({
   runConsolidationMock: vi.fn(),
@@ -49,6 +50,54 @@ describe('runDream', () => {
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     rmSync(home, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('rechecks the latest Roam history when inputs overlap the initial empty scan', async () => {
+    await mkdir(path.join(home, 'pi-agent'), { recursive: true });
+    const settings = { 'pi-memory': { dreaming: { minTurnsSinceLastRun: 1 } } };
+    await writeFile(path.join(home, 'pi-agent/settings.json'), JSON.stringify(settings));
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+    let history!: (messages: unknown[], model: unknown) => void;
+    registerFeature({
+      listen: handlers.set.bind(handlers),
+      sessionId: 'room',
+      onHistory: (listener: typeof history) => {
+        history = listener;
+      },
+      command: vi.fn(),
+      tool: vi.fn(),
+      appendEntry: vi.fn(),
+    } as never);
+    const registry = modelRegistry();
+    const ctx = {
+      cwd: home,
+      modelRegistry: registry,
+      sessionManager: { getSessionId: () => 'room', getEntries: () => [], getBranch: () => [] },
+      ui: { setStatus: vi.fn(), notify: vi.fn() },
+    };
+    const turn = (content: string) => [
+      { role: 'user', content, timestamp: 1 },
+      { role: 'assistant', content: 'answer', timestamp: 2 },
+    ];
+    const model = { provider: 'test', id: 'demo' };
+    vi.stubEnv('PI_AGENT_HOME', home);
+    try {
+      await handlers.get('session_start')!({}, ctx);
+      history([], model);
+      history(turn('older'), model);
+      history(turn('latest'), model);
+      const checkpoint = path.join(home, 'roam', 'pi-memory', 'room');
+      await vi.waitFor(async () => {
+        expect((await readDreamingState(checkpoint)).lastSessionCount).toBe(1);
+      });
+      expect(runConsolidationMock).toHaveBeenCalledTimes(1);
+      expect(runConsolidationMock.mock.calls[0]![0].turns[0].userMessage).toBe('latest');
+      expect(registry.find).toHaveBeenCalledTimes(2);
+    } finally {
+      await handlers.get('session_shutdown')!({}, ctx);
+      vi.unstubAllEnvs();
+      await vi.waitFor(() => expect(existsSync(path.join(home, 'memories.lock'))).toBe(false));
+    }
   });
 
   it('shares the CLI scan checkpoint across Roam sessions without skipping their own history', async () => {

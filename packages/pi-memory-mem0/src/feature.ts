@@ -409,6 +409,12 @@ export function registerFeature(
         return;
       }
 
+      // Nested Roam calls run the delete policy, but only the retained batch may write.
+      if (host.commandsAsTools && subcommand === 'dedup-check') {
+        if (!rest || /\s/.test(rest)) ctx.ui.notify('Invalid memory ID.', 'error');
+        return;
+      }
+
       switch (subcommand) {
         case 'status': {
           ctx.ui.notify(
@@ -505,7 +511,7 @@ export function registerFeature(
             ...scope,
             dryRun: false,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
-            approve: async (candidate) => {
+            approve: async (candidate, ids) => {
               preview = candidate;
               if (candidate.duplicatesFound === 0) return false;
               const noun = candidate.duplicatesFound === 1 ? 'duplicate' : 'duplicates';
@@ -513,6 +519,9 @@ export function registerFeature(
                 (await ctx.ui.confirm?.(
                   'Remove exact duplicate memories?',
                   `${candidate.duplicatesFound} ${noun} will be permanently deleted.`,
+                  ...(host.commandsAsTools
+                    ? [{ policyChecks: ids.map((id) => `dedup-check ${id}`) }]
+                    : []),
                 )) ?? false;
               return approved;
             },
