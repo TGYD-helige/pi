@@ -40,6 +40,7 @@ export interface ExtractionModelConfig {
 }
 
 export interface ExtractionRunnerOptions {
+  beforeToolCall?: Agent['beforeToolCall'];
   guidanceFile?: string | undefined;
   store: MemoryStore;
   modelConfig: ExtractionModelConfig;
@@ -227,6 +228,7 @@ export function createSessionExtractionRunner(
     let turnCount = 0;
     const modelErrors = createModelErrorCapture();
     const agent = new Agent({
+      ...(opts.beforeToolCall ? { beforeToolCall: opts.beforeToolCall } : {}),
       initialState: {
         systemPrompt,
         model: model as never,

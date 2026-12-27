@@ -92,7 +92,10 @@ describe('telemetryExtension', () => {
     expect(messages).not.toHaveBeenCalled();
   });
 
-  it('keeps usage and first-token timing without reading payloads when capture is disabled', async () => {
+  it.each([
+    { type: 'text_delta', delta: 'a' },
+    { type: 'roam_partial', attempt: 1 },
+  ])('keeps usage and first-token timing for $type without reading payloads when capture is disabled', async (update) => {
     vi.mocked(loadConfigFromFile).mockReturnValueOnce({ includePayloads: false });
     telemetryExtension(mockPi as any);
     await fireEvent('session_start', {});
@@ -118,8 +121,7 @@ describe('telemetryExtension', () => {
     });
     await fireEvent('message_update', {
       assistantMessageEvent: {
-        type: 'text_delta',
-        delta: 'a',
+        ...update,
         get large() {
           return readContent();
         },

@@ -203,6 +203,111 @@ describe('consolidation', () => {
       }
     });
 
+    it.each([
+      'unset',
+      'allow',
+      'deny',
+      'ask',
+      'revoked',
+    ])('controls Roam background memory writes with %s authorization', async (decision) => {
+      const { registerFeature } = await import('../roam.js');
+      const provider = registerFauxProvider({ provider: 'pi-memory-authorization' });
+      const model = provider.getModel();
+      const config = (enabled: boolean | undefined) =>
+        JSON.stringify({
+          'pi-memory': {
+            dataDir: memoryDir,
+            dreaming: { enabled, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+          },
+          'pi-security': {
+            profile: 'fixture',
+            security: {
+              profiles: {
+                fixture: {
+                  extends: 'default',
+                  rules: [
+                    {
+                      id: 'write',
+                      priority: 999,
+                      tools: ['memory_add'],
+                      decision: {
+                        kind: decision === 'revoked' || decision === 'unset' ? 'allow' : decision,
+                        reason: 'test rule',
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      const settings = path.join(memoryDir, 'settings.json');
+      vi.stubEnv('PI_AGENT_HOME', memoryDir);
+      vi.stubEnv('PI_CODING_AGENT_DIR', memoryDir);
+      const handlers = new Map();
+      let history: ((messages: unknown[], model: unknown) => Promise<void>) | undefined;
+      registerFeature({
+        listen: handlers.set.bind(handlers),
+        sessionId: 'room',
+        onHistory: (fn: typeof history) => {
+          history = fn;
+        },
+        command: vi.fn(),
+        tool: vi.fn(),
+        appendEntry: vi.fn(),
+      } as never);
+      const ctx = {
+        cwd: memoryDir,
+        model,
+        modelRegistry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+        },
+        sessionManager: { getSessionId: () => 'room', getEntries: () => [], getBranch: () => [] },
+        ui: { setStatus: vi.fn(), notify: vi.fn() },
+      };
+      const results: unknown[] = [];
+      provider.setResponses([
+        () =>
+          fauxAssistantMessage(
+            fauxToolCall('memory_add', { target: 'memory', content: 'Project uses Node 24.' }),
+            { stopReason: 'toolUse' },
+          ),
+        (context) => {
+          results.push(context.messages.at(-1));
+          return fauxAssistantMessage('Done.');
+        },
+      ]);
+      try {
+        await writeFile(settings, config(decision === 'unset' ? undefined : true));
+        await handlers.get('session_start')({}, ctx);
+        if (decision === 'unset') {
+          expect(history).toBeUndefined();
+          return;
+        }
+        if (decision === 'revoked') await writeFile(settings, config(false));
+        await history!(
+          [
+            { role: 'user', content: 'Remember Node 24.', timestamp: 1 },
+            { role: 'assistant', content: 'Okay.', timestamp: 2 },
+          ],
+          model,
+        );
+        expect(results).toMatchObject([
+          { role: 'toolResult', toolName: 'memory_add', isError: decision !== 'allow' },
+        ]);
+        const saved = await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8').catch((error) => {
+          if (error.code === 'ENOENT') return '';
+          throw error;
+        });
+        expect(saved.includes('Project uses Node 24.')).toBe(decision === 'allow');
+      } finally {
+        await handlers.get('session_shutdown')?.({}, ctx);
+        provider.unregister();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('executes memory tools and preserves their results through the real Agent loop', async () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-test' });
       const model = provider.getModel();

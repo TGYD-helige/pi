@@ -4,7 +4,7 @@ import {
   type Context,
   withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
-import type { ExecutionEnv, JsonObject, Message, Models } from '@earendil-works/pi-roam/v1/worker';
+import type { ExecutionEnv, JsonObject, Models } from '@earendil-works/pi-roam/v1/worker';
 import type { MachineProcessStarter } from '@earendil-works/pi-roam/v1/worker/environments';
 import { fitsTrace, historyWindow, textTail } from './history.ts';
 import { id, frameLimit as limit, profile } from './identity.ts';
@@ -424,11 +424,22 @@ export function createSession(
       return request('afterTools', [], ctx);
     },
     response(...[message, ctx]: Parameters<Session['response']>) {
-      if (profile.observe && (!capturePayloads || !fitsTrace(message.content))) {
-        message = {
-          ...message,
+      if (profile.observe && (!capturePayloads || !fitsTrace(message))) {
+        if (message.role !== 'assistant') return Promise.resolve();
+        // Provider errors, diagnostics and deferred handles can contain private data.
+        const metadata = {
+          role: message.role,
+          timestamp: message.timestamp,
+          model: message.model,
+          provider: message.provider,
+          api: message.api,
+          responseId: message.responseId,
+          responseModel: message.responseModel,
+          usage: message.usage,
+          stopReason: message.stopReason,
           content: capturePayloads ? [{ type: 'text', text: '[truncated]' }] : [],
-        } as Message;
+        };
+        return request('response', [metadata], ctx);
       }
       return request('response', [message], ctx);
     },

@@ -1,6 +1,7 @@
 import type { JsonObject, JsonValue } from '@amaster.ai/pi-shared';
 
 export function hasFirstToken(update: Record<string, unknown>, message: unknown): boolean {
+  if (update.type === 'roam_partial') return true;
   if (
     ['text_delta', 'thinking_delta', 'toolcall_delta'].includes(String(update.type)) &&
     typeof update.delta === 'string' &&

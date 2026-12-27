@@ -9,6 +9,7 @@ import {
   createSessionExtractionRunner,
   type ExtractionModelConfig,
   type ExtractionRunner,
+  type ExtractionRunnerOptions,
 } from './session-extraction.js';
 import { MemoryStore } from './store.js';
 import { scanForThreats } from './threat-patterns.js';
@@ -114,6 +115,10 @@ export function registerFeature(
   injectedConfig?: PiMemoryExtensionConfig,
   extract = createSessionExtractionRunner,
   dream?: typeof runDream,
+  backgroundPolicy?: (
+    ctx: FeatureContext,
+    kind: 'dream' | 'extract',
+  ) => NonNullable<ExtractionRunnerOptions['beforeToolCall']>,
 ): void {
   let store: MemoryStore | undefined;
   let extractionRunner: ExtractionRunner | undefined;
@@ -161,6 +166,7 @@ export function registerFeature(
 
       if (config.extractionModel && store) {
         extractionRunner = extract({
+          ...(backgroundPolicy && { beforeToolCall: backgroundPolicy(ctx, 'extract') }),
           guidanceFile: config.dreaming?.guidanceFile,
           store,
           modelConfig: config.extractionModel,
@@ -172,6 +178,7 @@ export function registerFeature(
 
       const sessionDir = ctx.sessionManager.getSessionDir?.();
       void dream?.({
+        ...(backgroundPolicy && { beforeToolCall: backgroundPolicy(ctx, 'dream') }),
         includeGlobalSessions:
           !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
         memoryDir: store.dir,

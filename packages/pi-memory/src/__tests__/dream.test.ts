@@ -55,7 +55,9 @@ describe('runDream', () => {
   it('rechecks the latest Roam history when inputs overlap the initial empty scan', async () => {
     await mkdir(path.join(home, 'pi-agent'), { recursive: true });
     const settings = {
-      'pi-memory': { dreaming: { minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 } },
+      'pi-memory': {
+        dreaming: { enabled: true, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+      },
     };
     await writeFile(path.join(home, 'pi-agent/settings.json'), JSON.stringify(settings));
     const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
@@ -146,16 +148,104 @@ describe('runDream', () => {
     expect(readDirectory).not.toHaveBeenCalled();
   });
 
-  it('includes machine CLI history alongside the active Roam conversation', async () => {
-    const recent = {
-      id: '1',
-      sessionId: 'roam',
-      conversationId: 'roam',
-      userMessage: 'question',
-      assistantMessage: 'answer',
-      model: { provider: 'test', model: 'demo' },
-      createdAt: new Date().toISOString(),
+  it.each(['CLI', 'Roam'])('isolates a malformed %s checkpoint until repaired', async (bad) => {
+    const memoryDir = path.join(home, 'memories');
+    const stateDir = path.join(home, 'room');
+    const broken = bad === 'CLI' ? memoryDir : stateDir;
+    await mkdir(broken);
+    const file = path.join(broken, 'dreaming-state.json');
+    await writeFile(file, '{broken');
+    const options = {
+      memoryDir,
+      stateDir,
+      sessionDir,
+      modelRegistry: modelRegistry(),
+      dreaming: { minTurnsSinceLastRun: 1 },
+      recentTurns: [roamTurn()],
     };
+    expect(await runDream(options)).toBe(true);
+    expect(runConsolidationMock.mock.calls[0]![0].turns).toMatchObject([
+      { sessionId: bad === 'CLI' ? 'roam' : 'dream-test' },
+    ]);
+    expect(await readFile(file, 'utf8')).toBe('{broken');
+    await writeDreamingState({ lastConsolidatedAt: null, lastSessionCount: 0 }, broken);
+    expect(await runDream(options)).toBe(true);
+    expect(runConsolidationMock.mock.calls[1]![0].turns).toMatchObject([
+      { sessionId: bad === 'CLI' ? 'dream-test' : 'roam' },
+    ]);
+  });
+
+  it('recovers a mixed pass after a failed Roam checkpoint write without replaying memory edits', async () => {
+    const stateDir = path.join(home, 'room');
+    const options = {
+      memoryDir: path.join(home, 'memories'),
+      stateDir,
+      sessionDir,
+      modelRegistry: modelRegistry(),
+      dreaming: { minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+      recentTurns: [roamTurn()],
+      historyCapturedAt: Date.now(),
+    };
+    runConsolidationMock.mockImplementationOnce(async () => {
+      await writeFile(stateDir, 'temporarily unavailable');
+      return true;
+    });
+    await expect(runDream(options)).rejects.toThrow();
+    expect(runConsolidationMock.mock.calls[0]![0].turns).toHaveLength(2);
+    const next = Date.now() + 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(next);
+    appendTurn(session, 2, next);
+    await utimes(session.getSessionFile()!, new Date(next), new Date(next));
+    const { memoryDir, dreaming } = options;
+    expect(
+      await runDream({ memoryDir, modelRegistry: options.modelRegistry, dreaming, sessionDir }),
+    ).toBe(true);
+    expect(runConsolidationMock.mock.calls[1]![0].turns).toMatchObject([
+      { userMessage: 'Remember preference 2' },
+    ]);
+
+    rmSync(stateDir);
+    expect(await runDream(options)).toBe(false);
+    expect(runConsolidationMock).toHaveBeenCalledTimes(2);
+    expect(await readDreamingState(memoryDir)).toEqual({
+      lastConsolidatedAt: new Date(next).toISOString(),
+      lastSessionCount: 1,
+    });
+    expect(await readDreamingState(stateDir)).toEqual({
+      lastConsolidatedAt: new Date(options.historyCapturedAt).toISOString(),
+      lastSessionCount: 1,
+    });
+  });
+
+  it('keeps Roam-only history eligible when failed mixed writes reach capacity', async () => {
+    const memoryDir = path.join(home, 'memories');
+    await writeDreamingState(
+      {
+        lastConsolidatedAt: null,
+        lastSessionCount: 0,
+        pendingRoam: Object.fromEntries(
+          Array.from({ length: 32 }, (_, index) => [
+            index.toString().padStart(64, '0'),
+            { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 1 },
+          ]),
+        ),
+      },
+      memoryDir,
+    );
+    expect(
+      await runDream({
+        memoryDir,
+        stateDir: path.join(home, 'room'),
+        modelRegistry: modelRegistry(),
+        recentTurns: [roamTurn()],
+        dreaming: { minTurnsSinceLastRun: 1 },
+      }),
+    ).toBe(true);
+    expect(runConsolidationMock.mock.calls[0]![0].turns).toMatchObject([{ sessionId: 'roam' }]);
+  });
+
+  it('includes machine CLI history alongside the active Roam conversation', async () => {
+    const recent = roamTurn();
     expect(
       await runDream({
         memoryDir: path.join(home, 'memories'),
@@ -870,4 +960,16 @@ function appendTurn(session: SessionManager, index: number, timestamp = Date.par
     model: 'test-model',
     timestamp,
   } as never);
+}
+
+function roamTurn() {
+  return {
+    id: '1',
+    sessionId: 'roam',
+    conversationId: 'roam',
+    userMessage: 'question',
+    assistantMessage: 'answer',
+    model: { provider: 'test', model: 'demo' },
+    createdAt: new Date().toISOString(),
+  };
 }

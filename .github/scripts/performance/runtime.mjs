@@ -175,7 +175,8 @@ if (mode === '--self-test') {
         if (name === '@earendil-works/pi-coding-agent') throw Error('Pi unavailable');
         return next(name, context);
       } });
-      const { SecurityPolicyEngine } = await import('@amaster.ai/pi-security');
+      const { default: extension, SecurityPolicyEngine } = await import('@amaster.ai/pi-security');
+      assert.equal(typeof extension, 'function');
       assert.equal(typeof SecurityPolicyEngine, 'function');
     `], { cwd: path.join(root, 'packages/pi-security'), timeout: 30_000 });
   }

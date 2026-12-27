@@ -466,6 +466,8 @@ When `toolEnabled` is false, the Roam command tool accepts only `status`. Automa
 
 For both Platform and embedded OSS modes, install `mem0ai` on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1`.
 
+For embedded Qdrant, install its optional client in the same directory on the Work machine, including when Work runs remotely. Use `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1 "@qdrant/js-client-rest@~1.18.0"`. The SDK uses `client.search()`, which was removed in 1.19.
+
 With `useRegistryKeys` enabled (the default), embedded Mem0 reads provider settings from the selected Work machine’s Pi config directory. Set `providers.<name>.baseUrl`, `api` and `apiKey` in `models.json`. A stored `api_key` entry in `auth.json` takes precedence. Use `$NAME` or `${NAME}` to reference a Work environment variable. Explicit keys in the Mem0 settings take precedence over both files. Restart the worker after changing credentials.
 
 Roam does not forward server credentials to Work. CLI-only dynamic providers, OAuth sessions and shell-command key sources are unavailable to embedded Mem0. Configure an equivalent provider on Work or use the self-hosted backend.

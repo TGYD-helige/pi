@@ -11,10 +11,18 @@ import {
 import lockfile from 'proper-lockfile';
 import {
   type ConsolidationModelRegistry,
+  type ConsolidationOptions,
   type DreamTurn,
   runConsolidation,
 } from './consolidation.js';
-import { type DreamScanCursor, readDreamingState, writeDreamingState } from './dreaming-state.js';
+import {
+  type DreamScanCursor,
+  MAX_PENDING_ROAM,
+  readDreamingState,
+  recoverRoamProgress,
+  saveRoamProgress,
+  writeDreamingState,
+} from './dreaming-state.js';
 import { historyExcerpt } from './history-text.js';
 
 export interface DreamingConfig {
@@ -30,6 +38,7 @@ export interface DreamingConfig {
 export interface RunDreamOptions {
   /** Host-supplied conversation history has its own checkpoint, separate from CLI files. */
   recentTurns?: DreamTurn[];
+  beforeToolCall?: ConsolidationOptions['beforeToolCall'];
   historyCapturedAt?: number;
   stateDir?: string;
   dreaming?: DreamingConfig;
@@ -76,51 +85,67 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
 
   const discovery: { active?: Promise<unknown> } = {};
   try {
-    const state = await readDreamingState(options.memoryDir);
-    const recent = options.stateDir ? await readDreamingState(options.stateDir) : state;
+    const state = options.stateDir
+      ? await readDreamingState(options.memoryDir).catch(skipCheckpoint('CLI'))
+      : await readDreamingState(options.memoryDir);
+    const recent = options.stateDir
+      ? await recoverRoamProgress(options.memoryDir, options.stateDir, state).catch(
+          skipCheckpoint('Roam'),
+        )
+      : state;
     const now = Date.now();
     const interval = (config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS) * 60 * 60 * 1000;
     const due = (at: string | null, until: number) => !at || until - Date.parse(at) >= interval;
-    const scanFiles = !!state.scanCursor || due(state.lastConsolidatedAt, now);
+    const scanFiles = !!state && (!!state.scanCursor || due(state.lastConsolidatedAt, now));
     const historyCapturedAt = options.historyCapturedAt ?? now;
-    const fresh = due(recent.lastConsolidatedAt, historyCapturedAt)
-      ? options.recentTurns?.filter(
-          (t) => !recent.lastConsolidatedAt || t.createdAt > recent.lastConsolidatedAt,
-        )
-      : undefined;
+    const fresh =
+      recent && due(recent.lastConsolidatedAt, historyCapturedAt)
+        ? options.recentTurns?.filter(
+            (t) => !recent.lastConsolidatedAt || t.createdAt > recent.lastConsolidatedAt,
+          )
+        : undefined;
     const minTurns =
       config.minTurnsSinceLastRun ?? config.minSessionsSinceLastRun ?? DEFAULT_MIN_TURNS;
 
     if (!scanFiles && (!fresh?.length || fresh.length < minTurns)) return false;
     const inputs = await readDreamInputs(
       options,
-      state.lastConsolidatedAt,
+      state?.lastConsolidatedAt ?? null,
       model,
       discovery,
       scanFiles,
-      fresh,
-      state.scanCursor,
+      state?.scanCursor,
     );
     if (!inputs || options.signal?.aborted) return false;
-    const { turns, turnCount, credentials } = inputs;
-    const { scanCursor: _previousCursor, ...previous } = state;
+    const { turns, credentials } = inputs;
+    const saveFiles =
+      scanFiles && (inputs.turnCount || state?.scanCursor || inputs.hasMore || !options.stateDir);
+    // Only include the live conversation on the last page. When receipts are full,
+    // defer mixed work instead of dropping another session's recovery data.
+    const canMix = !saveFiles || Object.keys(state?.pendingRoam ?? {}).length < MAX_PENDING_ROAM;
+    const live = !inputs.hasMore && canMix ? fresh : undefined;
+    if (live) turns.push(...live);
+    const turnCount = inputs.turnCount + (live?.length ?? 0);
+    const { scanCursor: _previousCursor, ...previous } = state ?? {};
     const progress = {
+      lastConsolidatedAt: null,
       ...previous,
       lastSessionCount: turnCount,
       ...(inputs.hasMore && inputs.cursor
         ? { scanCursor: inputs.cursor }
         : { lastConsolidatedAt: new Date(now).toISOString() }),
     };
-    if (turns.length === 0 && (state.scanCursor || inputs.hasMore)) {
+    if (turns.length === 0 && (state?.scanCursor || inputs.hasMore)) {
       await writeDreamingState(progress, options.memoryDir);
       return false;
     }
     // Finish a paged scan even when its final batch has fewer than the normal gate.
-    if (turnCount < (state.scanCursor || inputs.hasMore ? 1 : minTurns)) return false;
+    if (turnCount < (state?.scanCursor || inputs.hasMore ? 1 : minTurns)) return false;
 
     // Consolidation
     const succeeded = await runConsolidation({
       guidanceFile: config.guidanceFile,
+      ...(options.beforeToolCall ? { beforeToolCall: options.beforeToolCall } : {}),
       memoryDir: options.memoryDir,
       turns,
       modelConfig,
@@ -134,17 +159,18 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
 
     if (!succeeded || options.signal?.aborted) return false;
 
-    if (scanFiles && (inputs.fileCount || state.scanCursor || inputs.hasMore || !options.stateDir))
-      await writeDreamingState(progress, options.memoryDir);
-    if (options.stateDir && fresh?.length && !inputs.hasMore) {
-      await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-      await writeDreamingState(
+    if (options.stateDir && live?.length) {
+      await saveRoamProgress(
+        options.memoryDir,
+        options.stateDir,
         {
           lastConsolidatedAt: new Date(historyCapturedAt).toISOString(),
-          lastSessionCount: fresh.length,
+          lastSessionCount: live.length,
         },
-        options.stateDir,
+        saveFiles ? progress : undefined,
       );
+    } else if (saveFiles) {
+      await writeDreamingState(progress, options.memoryDir);
     }
     return true;
   } finally {
@@ -159,6 +185,15 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     if (discovery.active) void discovery.active.then(unlock, unlock);
     else await unlock();
   }
+}
+
+function skipCheckpoint(source: string) {
+  return () => {
+    console.error(
+      `[pi-memory] skipping ${source} history until its consolidation checkpoint is repaired`,
+    );
+    return undefined;
+  };
 }
 
 // Consolidation already uses a recent transcript window; bound discovery and decoding too.
@@ -222,7 +257,6 @@ async function readDreamInputs(
   model: unknown,
   discovery: { active?: Promise<unknown> },
   scanFiles: boolean,
-  fresh: DreamTurn[] | undefined,
   cursor?: DreamScanCursor,
 ) {
   const signal = AbortSignal.any([
@@ -248,14 +282,7 @@ async function readDreamInputs(
             'Some history could not be read. The checkpoint was not advanced; restore access before retrying consolidation.',
           );
         });
-    // Add live conversation turns only to the final page, so advancing a file cursor
-    // does not repeatedly consolidate the same conversation.
-    const fileCount = history.turnCount;
-    if (!history.hasMore && fresh) {
-      history.turns.push(...fresh);
-      history.turnCount += fresh.length;
-    }
-    return signal.aborted ? undefined : { ...history, fileCount, credentials };
+    return signal.aborted ? undefined : { ...history, credentials };
   })();
   discovery.active = operation;
   void operation.then(

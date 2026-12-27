@@ -290,6 +290,9 @@ try {
         return;
       }
       if (mode === 'dream') {
+        const cli = join(agent, 'memories', 'dreaming-state.json');
+        mkdirSync(join(agent, 'memories'), { recursive: true });
+        writeFileSync(cli, '{invalid');
         const state = () =>
           globSync('*/dreaming-state.json', { cwd: join(agent, 'roam/pi-memory') });
         for (const part of ['First', 'Next']) {
@@ -316,7 +319,8 @@ try {
         const saved = JSON.parse(readFileSync(join(agent, 'roam/pi-memory', state()[0]), 'utf8'));
         assert.equal(saved.lastSessionCount, 1);
         assert.ok(Number.isFinite(Date.parse(saved.lastConsolidatedAt)));
-        console.log('Verified consolidation on the second input');
+        assert.equal(readFileSync(cli, 'utf8'), '{invalid');
+        console.log('Verified independent Roam progress with an unreadable CLI checkpoint');
         return;
       }
       const inbox = await c.get(RequestInbox, {});

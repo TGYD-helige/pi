@@ -78,7 +78,9 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             (!known.lastChange || change.id > known.lastChange)
           ) {
             const compact = change.kind === CompactionEntry.kind;
-            const summary = change.model?.[0]?.content;
+            // An empty summary still records a completed compaction without sending its text.
+            const summary =
+              profile.observe && !known.feature.capturePayloads ? '' : change.model?.[0]?.content;
             await known.feature.emit(
               compact ? 'session_compact' : 'session_tree',
               compact
@@ -200,13 +202,13 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                     attempt = generation.attempt;
                   }
                   if (seen || !generation.message?.content?.length) return;
-                  const first = generation.message.content.find(
+                  const hasContent = generation.message.content.some(
                     (block) =>
                       block.type === 'toolCall' ||
                       (block.type === 'text' && block.text) ||
                       (block.type === 'thinking' && block.thinking),
                   );
-                  if (!first) return;
+                  if (!hasContent) return;
                   seen = true;
                   // A committed partial has a timestamp, but is not a raw provider frame.
                   void session.feature
@@ -214,15 +216,6 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                       'message_update',
                       {
                         assistantMessageEvent: { type: 'roam_partial', attempt },
-                        message: {
-                          content: [
-                            first.type === 'text'
-                              ? { type: first.type, text: first.text.slice(0, 1) }
-                              : first.type === 'thinking'
-                                ? { type: first.type, thinking: first.thinking.slice(0, 1) }
-                                : { type: first.type, name: first.name.slice(0, 128) },
-                          ],
-                        },
                       },
                       pool.lifetime,
                     )

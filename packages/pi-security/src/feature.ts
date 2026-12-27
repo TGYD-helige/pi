@@ -8,8 +8,11 @@ import type {
   ToolSource,
 } from '@amaster.ai/pi-shared';
 import { agentToolErrorResult, type FeatureHost } from '@amaster.ai/pi-shared';
-import { isProjectTrusted, loadPiSettingsAsync } from '@amaster.ai/pi-shared/settings';
-import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import {
+  isProjectTrusted,
+  loadPiSettingsAsync,
+  resolveConfigDir,
+} from '@amaster.ai/pi-shared/settings';
 import {
   canonicalizeSecurityPath,
   type SecurityAuditEvent,
@@ -68,6 +71,7 @@ export type PiSecurityExtensionState = {
   auditLog: SecurityAuditEvent[];
   grants: PiSecuritySessionGrant[];
   settingsBacked?: boolean;
+  getAgentDir?: () => string;
   projectTrusted?: boolean;
 };
 
@@ -79,12 +83,13 @@ export type ResolvedPiSecurityExtensionConfig = {
   allowSessionGrants: boolean;
 };
 
-export function registerFeature(host: FeatureHost): void {
+export function registerFeature(host: FeatureHost, getAgentDir = () => resolveConfigDir()): void {
   const state: PiSecurityExtensionState = {
     config: resolvePiSecurityConfig(),
     auditLog: [],
     grants: [],
     settingsBacked: true,
+    getAgentDir,
   };
 
   host.listen('session_start', async (_event, ctx) => {
@@ -93,8 +98,8 @@ export function registerFeature(host: FeatureHost): void {
     delete state.projectTrusted;
     state.config = resolvePiSecurityConfig();
     const trusted = isProjectTrusted(ctx);
-    const configDir = getAgentDir();
     try {
+      const configDir = getAgentDir();
       const config = await refreshConfiguration(
         (signal) =>
           loadPiSettingsAsync<PiSecurityExtensionConfig>(SETTINGS_KEY, {
@@ -255,7 +260,7 @@ async function createGate(
   const initialConfig = state.config;
   const settingsBacked = state.settingsBacked;
   const requestedTrust = isProjectTrusted(ctx);
-  const configDir = getAgentDir();
+  const configDir = state.getAgentDir?.() ?? resolveConfigDir();
   const { config, filePolicies, trusted } = await refreshConfiguration(
     async (signal) => {
       const projectTrusted = requestedTrust && isProjectTrusted(ctx);

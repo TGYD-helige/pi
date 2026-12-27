@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import {
   awaitWithContext,
   type Context,
@@ -6,7 +7,6 @@ import {
   type FacetHost,
   forbidden,
   type PiRoamPrincipal,
-  plugin,
   sleep,
   untilAborted,
   withAbortSignal,
@@ -38,11 +38,10 @@ import { id, profile } from './identity.ts';
 import { createSession, type Tool } from './machine.ts';
 import { extension } from './plugin.ts';
 
-type Observer = (key: string, location: Location, event: object) => void;
-// Optional registries belong to the consumer. A standalone extension must not
-// wait for a telemetry plugin to be installed.
-const usage = (producer: string) =>
-  plugin(producer).registry<Observer, Observer | undefined>('model-usage', { version: 1 });
+// Optional producers and telemetry share a session worker. Chord contributions
+// to an absent plugin would generate registry_undeclared on every standalone load.
+const usage = channel('@amaster.ai/pi-shared:model-usage');
+type Usage = { runtime: string; producer: string; key: string; location: Location; event: object };
 type Session = {
   key: string;
   yielded?: boolean;
@@ -107,8 +106,6 @@ export function createPool(
             runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx),
         })
       : undefined;
-  let observe: Observer | undefined;
-  if (profile.models) host.serve(usage(id), { compose: (table) => table[0]?.value });
   let busy: ((value: number) => void) | undefined;
   let discovery: ReturnType<typeof discover> | undefined;
   const denied = new Set<string>();
@@ -322,7 +319,14 @@ export function createPool(
         },
         (event) => {
           try {
-            observe?.(key, location, event);
+            if (profile.models && usage.hasSubscribers)
+              usage.publish({
+                runtime: runtimeId,
+                producer: id,
+                key,
+                location,
+                event,
+              } satisfies Usage);
           } catch {
             /* Telemetry is optional. */
           }
@@ -404,21 +408,17 @@ export function createPool(
       part.contribute(WorkerBusy, running);
       busy = (value) => running.set(value);
     }
-    if (profile.observe) {
-      for (const producer of profile.producers ?? [])
-        part.contribute(usage(producer), (key, location, event) => {
-          const session = sessions.get(key);
-          if (
-            !session ||
-            session.location.machine !== location.machine ||
-            session.location.folder !== location.folder
-          )
-            return;
-          void session.feature.emit('auxiliary', event, lifetime).catch(() => {});
-        });
-    } else if (profile.models) {
-      const sink = part.registry(usage(id));
-      observe = (key, location, event) => sink.value?.(key, location, event);
+    function observe(message: unknown) {
+      const { runtime, producer, key, location, event } = message as Usage;
+      if (runtime !== runtimeId || !profile.producers?.includes(producer)) return;
+      const session = sessions.get(key);
+      if (
+        !session ||
+        session.location.machine !== location.machine ||
+        session.location.folder !== location.folder
+      )
+        return;
+      void session.feature.emit('auxiliary', event, lifetime).catch(() => {});
     }
     const runtime = part.registry(WorkerRuntime);
     const harness = part.registry(SessionHarness);
@@ -471,6 +471,7 @@ export function createPool(
         });
       }
       try {
+        if (profile.observe) usage.subscribe(observe);
         opened.start(follow);
         holding.start(async () => {
           const retry = [...denied];
@@ -488,6 +489,7 @@ export function createPool(
         await follow();
         await untilAborted(ctx);
       } finally {
+        if (profile.observe) usage.unsubscribe(observe);
         starter = undefined;
         open = undefined;
         clear();
