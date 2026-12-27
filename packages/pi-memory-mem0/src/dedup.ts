@@ -8,7 +8,12 @@
  * vector store is the source of truth and its IDs remain stable across restarts.
  */
 import { ValidationError } from '@amaster.ai/pi-shared';
-import { createMem0Provider, type Mem0Provider, type ProviderResolver } from './provider.js';
+import {
+  createMem0Provider,
+  deletionRefused,
+  type Mem0Provider,
+  type ProviderResolver,
+} from './provider.js';
 import type { Mem0ExtensionConfig, MemoryItem } from './types.js';
 
 export interface DedupOptions {
@@ -72,7 +77,8 @@ export async function dedupProviderMemories(
   }
   if (!plan.size) return preview;
 
-  const release = provider.claimDeletion?.();
+  const release = provider.claimDeletion?.(Array.from(plan.values(), (entry) => entry.keep));
+  const unconfirmed: string[] = [];
   try {
     if (approve && opts.revalidate) {
       const current = deletionPlan(await provider.getDedupGroups(scope), signal);
@@ -93,12 +99,14 @@ export async function dedupProviderMemories(
       signal?.throwIfAborted();
       try {
         await (signal ? provider.delete(id, { signal }) : provider.delete(id));
-        signal?.throwIfAborted();
-        removed++;
-      } catch {
+      } catch (error) {
+        if (release && !deletionRefused(error)) unconfirmed.push(id);
         signal?.throwIfAborted();
         failures++;
+        continue;
       }
+      signal?.throwIfAborted();
+      removed++;
     }
 
     return {
@@ -108,7 +116,7 @@ export async function dedupProviderMemories(
       deleteFailures: failures,
     };
   } finally {
-    release?.();
+    release?.(unconfirmed);
   }
 }
 

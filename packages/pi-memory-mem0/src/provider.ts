@@ -1,6 +1,7 @@
 import {
   classifyError,
   readErrorBodyText,
+  readResponseBytes,
   SafeToolError,
   ValidationError,
 } from '@amaster.ai/pi-shared';
@@ -40,6 +41,7 @@ type Mem0AddOptions = Mem0ScopeOptions & {
   timeoutMs?: number;
 };
 type Mem0SearchOptions = Mem0ScopeOptions & { topK?: number };
+type ClaimDeletion = (survivors?: readonly string[]) => (unconfirmed?: readonly string[]) => void;
 const DEDUP_PAGE_SIZE = 200;
 const MAX_DEDUP_ITEMS_PER_SCOPE = 10_000;
 const MAX_DEDUP_PAGES = MAX_DEDUP_ITEMS_PER_SCOPE / DEDUP_PAGE_SIZE;
@@ -74,13 +76,33 @@ export interface Mem0Provider {
   /** Enumerate maintenance groups that may be deduplicated independently. */
   getDedupGroups?(opts: Mem0ScopeOptions): Promise<MemoryItem[][]>;
 
-  /** Hold exclusive deletion access from the final scope check through the last delete. */
-  claimDeletion?(): () => void;
+  hasScopedMemory?(id: string, opts: Mem0ScopeOptions): Promise<boolean>;
+
+  /** Keep a batch from relying on an in-flight or unconfirmed deletion. */
+  claimDeletion?: ClaimDeletion;
   delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
-// Roam exposes both entry points to the model. Reuse the bounded, paginated
-// maintenance reads so an ID alone cannot grant access to another scope.
+// Embedded and self-hosted Mem0 require all configured filters. Only trust
+// record-level ownership fields, never user-supplied metadata.
+function matchesScope(record: unknown, id: string, scope: Mem0ScopeOptions): boolean {
+  const item = record as Record<string, unknown> | null;
+  return (
+    item?.id === id &&
+    item.user_id === scope.userId &&
+    (!scope.agentId || item.agent_id === scope.agentId)
+  );
+}
+
+// REST exposes the HTTP status directly. The Platform SDK uses HTTP_<status>.
+export function deletionRefused(error: unknown): boolean {
+  const failure = error as { status?: number; errorCode?: string } | undefined;
+  const status = failure?.status ?? Number(String(failure?.errorCode).replace(/^HTTP_/, ''));
+  return status >= 400 && status < 500 && status !== 408;
+}
+
+// Both Roam entry points are model-callable. Check the individual record
+// without requiring an exhaustive dedup scan.
 export async function deleteMemory(
   provider: Mem0Provider,
   id: string,
@@ -88,19 +110,39 @@ export async function deleteMemory(
   scope?: Mem0ScopeOptions,
 ) {
   const release = provider.claimDeletion?.();
+  let started = false;
+  let unconfirmed: string[] | undefined;
   try {
     if (scope) {
-      const groups = await provider.getDedupGroups?.({ ...scope, ...(signal && { signal }) });
       signal?.throwIfAborted();
-      if (!groups?.some((group) => group.some((item) => item.id === id))) {
+      const allowed =
+        id !== '.' &&
+        id !== '..' &&
+        (await provider.hasScopedMemory?.(id, { ...scope, ...(signal && { signal }) }));
+      signal?.throwIfAborted();
+      if (!allowed) {
         throw new ValidationError(
           'Cannot verify this ID in the configured memory scope. Deletion did not start.',
         );
       }
     }
+    started = true;
     await provider.delete(id, signal ? { signal } : {});
+  } catch (error) {
+    if (!scope) throw error;
+    if (started && !deletionRefused(error)) unconfirmed = [id];
+    if (signal?.aborted || (!started && error instanceof ValidationError)) throw error;
+    const cause = error instanceof SafeToolError ? (error.cause ?? error) : error;
+    if (!started) throw new SafeToolError('Mem0 scope check', cause, 'Deletion did not start.');
+    throw new SafeToolError(
+      'Mem0 deletion',
+      cause,
+      unconfirmed
+        ? 'The outcome is unknown. Inspect stored memories before retrying.'
+        : 'The server refused the deletion.',
+    );
   } finally {
-    release?.();
+    release?.(unconfirmed);
   }
 }
 
@@ -287,6 +329,7 @@ interface PlatformClient {
     opts: Record<string, unknown>,
   ): Promise<unknown>;
   search(query: string, opts: Record<string, unknown>): Promise<unknown>;
+  get(id: string): Promise<{ id: string; userId?: string; agentId?: string | null } | null>;
   getAll(opts: Record<string, unknown>): Promise<unknown>;
   delete(memoryId: string): Promise<unknown>;
 }
@@ -386,6 +429,19 @@ class PlatformProvider implements Mem0Provider {
       opts.signal,
     );
     return normalizeResults(results);
+  }
+
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    await waitWithCancellation(this.ensureClient(), opts.signal);
+    const item = await waitWithCancellation(
+      this.runWithSignal(opts.signal, () => this.client!.get(id)),
+      opts.signal,
+    );
+    // Platform lists the union of the user and agent entities.
+    return (
+      item?.id === id &&
+      (item.userId === opts.userId || (!!opts.agentId && item.agentId === opts.agentId))
+    );
   }
 
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {
@@ -524,6 +580,9 @@ class SelfHostedProvider implements Mem0Provider {
       );
     }
     try {
+      if (init.method === 'GET' && path.startsWith('/memories/')) {
+        return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, 1024 * 1024)));
+      }
       return await response.json();
     } catch (error) {
       if (callerSignal?.aborted) throw cancellationReason(callerSignal);
@@ -588,6 +647,15 @@ class SelfHostedProvider implements Mem0Provider {
     return normalizeResults(result);
   }
 
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    const item = await this.request(
+      `/memories/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+      opts.signal,
+    );
+    return matchesScope(item, id, opts);
+  }
+
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {
     const params = new URLSearchParams({ user_id: opts.userId });
     if (opts.agentId) params.set('agent_id', opts.agentId);
@@ -643,7 +711,7 @@ export function mapApiToMem0Provider(api: string | undefined, fallback: string):
 }
 
 class OSSProvider implements Mem0Provider {
-  declare claimDeletion?: () => () => void;
+  declare claimDeletion?: ClaimDeletion;
   private memory: unknown;
   private initializing: Promise<void>;
   private retryAt = Infinity;
@@ -962,6 +1030,12 @@ class OSSProvider implements Mem0Provider {
       opts.signal,
     );
     return normalizeResults(results);
+  }
+
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    await waitWithCancellation(this.ready, opts.signal);
+    const memory = this.memory as { get(id: string): Promise<unknown> };
+    return matchesScope(await waitWithCancellation(memory.get(id), opts.signal), id, opts);
   }
 
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {

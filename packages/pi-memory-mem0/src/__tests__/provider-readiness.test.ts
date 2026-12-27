@@ -7,7 +7,15 @@ const sdk = vi.hoisted(() => ({
   search: vi.fn().mockResolvedValue([]),
   add: vi.fn().mockResolvedValue({ results: [] }),
   getAll: vi.fn().mockResolvedValue([]),
+  get: vi.fn(),
   delete: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('mem0ai', () => ({
+  MemoryClient: class {
+    _fetchWithErrorHandling = vi.fn();
+    get = sdk.get;
+    delete = sdk.delete;
+  },
 }));
 vi.mock('mem0ai/oss', () => ({
   Memory: class {
@@ -15,6 +23,7 @@ vi.mock('mem0ai/oss', () => ({
       sdk.constructed();
     }
     search = sdk.search;
+    get = sdk.get;
     add = sdk.add;
     delete = sdk.delete;
     getAll(options: { filters: { user_id: string } }) {
@@ -33,6 +42,49 @@ function deferred() {
   return { promise, resolve, reject };
 }
 const options = { config: { mode: 'embedded' as const, oss: { disableHistory: true } } };
+
+describe('scoped Mem0 deletion', () => {
+  const scope = { userId: 'user', agentId: 'agent' };
+  it('retains only unconfirmed Platform deletes when releasing the guard', async () => {
+    const provider = await createMem0Provider({ config: { mode: 'platform', apiKey: 'fixture' } });
+    const release = vi.fn();
+    provider.claimDeletion = () => release;
+    sdk.get.mockResolvedValue({ id: 'key', userId: 'user' });
+    sdk.delete.mockRejectedValueOnce(
+      Object.assign(new Error('Forbidden'), { errorCode: 'HTTP_403' }),
+    );
+    await expect(deleteMemory(provider, 'key', undefined, scope)).rejects.toThrow(/refused/);
+    expect(release).toHaveBeenLastCalledWith(undefined);
+
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled');
+    sdk.delete.mockImplementationOnce(async () => controller.abort(reason));
+    await expect(deleteMemory(provider, 'key', controller.signal, scope)).rejects.toBe(reason);
+    expect(release).toHaveBeenLastCalledWith(['key']);
+  });
+
+  it.each([
+    ['platform', { id: 'key', userId: 'user' }, true],
+    ['platform', { id: 'key', agentId: 'agent' }, true],
+    ['platform', { id: 'key', userId: 'other' }, false],
+    ['embedded', { id: 'key', user_id: 'user', agent_id: 'agent' }, true],
+    ['embedded', { id: 'key', user_id: 'user', agent_id: 'other' }, false],
+    ['embedded', { id: 'other', user_id: 'user', agent_id: 'agent' }, false],
+    ['embedded', { id: 'key', metadata: { user_id: 'user', agent_id: 'agent' } }, false],
+  ] as const)('checks %s ownership on the requested ID (%j)', async (mode, record, allowed) => {
+    vi.clearAllMocks();
+    sdk.get.mockResolvedValueOnce(record);
+    const provider = await createMem0Provider(
+      mode === 'platform' ? { config: { mode, apiKey: 'fixture' } } : options,
+    );
+    const result = deleteMemory(provider, 'key', undefined, scope);
+    if (allowed) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toThrow('configured memory scope');
+    expect(sdk.get).toHaveBeenCalledWith('key');
+    expect(sdk.getAll).not.toHaveBeenCalled();
+    expect(sdk.delete).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+});
 
 describe('embedded Mem0 readiness', () => {
   beforeEach(() => {

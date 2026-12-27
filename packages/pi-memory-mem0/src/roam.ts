@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type RoamProfile, ValidationError } from '@amaster.ai/pi-shared';
@@ -62,13 +63,33 @@ function credential(value: unknown) {
   );
 }
 
-// Each Work conversation has its own process. Never queue an overlapping
-// delete: the approved batch may have kept that very record as its survivor.
-function claimDeletion() {
+// A backend may still finish a DELETE after the client times out. A fresh
+// read cannot prove that such a record is safe to keep as the only copy.
+function claimDeletion(survivors: readonly string[] = []) {
   const db = new DatabaseSync(join(resolveHome(), 'roam', 'pi-memory-mem0', 'delete.sqlite'));
+  const digest = (id: string) => createHash('sha256').update(id).digest('hex');
   try {
     db.exec('BEGIN IMMEDIATE');
-    return () => db.close();
+    db.exec('CREATE TABLE IF NOT EXISTS unconfirmed (digest TEXT PRIMARY KEY)');
+    const pending = db.prepare('SELECT 1 FROM unconfirmed WHERE digest = ?');
+    for (const id of new Set(survivors)) {
+      if (pending.get(digest(id))) {
+        throw new ValidationError(
+          'A previous deletion of a Mem0 survivor is unconfirmed. No deletions were started. Verify the record on the server before cleanup.',
+        );
+      }
+    }
+    return (unconfirmed: readonly string[] = []) => {
+      try {
+        if (unconfirmed.length) {
+          const save = db.prepare('INSERT OR IGNORE INTO unconfirmed VALUES (?)');
+          for (const id of unconfirmed) save.run(digest(id));
+        }
+        db.exec('COMMIT');
+      } finally {
+        db.close();
+      }
+    };
   } catch (error) {
     db.close();
     if ((error as { errcode?: number }).errcode === 5)

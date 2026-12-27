@@ -5,6 +5,7 @@
 import { buildRoamExtension } from '../packages/shared/roam/extension/build.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -44,10 +45,34 @@ let server;
 const deleted = [];
 let otherSession;
 let holdDelete;
+let delayLatest = false;
+let finishLateDelete;
+const userId = 'fixture:project:' + createHash('sha256').update(folder).digest('hex').slice(0, 12);
 let memories = ['first', 'second', 'latest'];
 const mem0 = createServer((req, res) => {
+  res.setHeader('content-type', 'application/json');
+  if (req.method === 'GET' && req.url.startsWith('/memories/')) {
+    const id = req.url.slice('/memories/'.length);
+    if (id === 'missing') {
+      res.writeHead(404).end('Record not found');
+      return;
+    }
+    res.end(JSON.stringify({ id, user_id: memories.includes(id) ? userId : 'other' }));
+    return;
+  }
   if (req.method === 'DELETE') {
     deleted.push(req.url);
+    if (req.url === '/memories/latest') {
+      if (!delayLatest) {
+        res.writeHead(403).end('No permission');
+        return;
+      }
+      finishLateDelete = () => {
+        memories = memories.filter((id) => id !== 'latest');
+        res.end('{}');
+      };
+      return;
+    }
     memories = memories.filter((id) => req.url !== '/memories/' + id);
     if (holdDelete && req.url === '/memories/first') {
       holdDelete.resolve(res);
@@ -57,7 +82,6 @@ const mem0 = createServer((req, res) => {
   const scoped = new URL(req.url, 'http://localhost').searchParams
     .get('user_id')
     ?.startsWith('fixture:project:');
-  res.setHeader('content-type', 'application/json');
   res.end(
     JSON.stringify({
       results: (scoped ? memories : [...memories, 'foreign']).map((id, i) => ({
@@ -98,6 +122,7 @@ function policy(mode) {
         mode: 'self-hosted',
         memoryMode: 'active',
         userId: 'fixture',
+        ...(mode === 'late-delete' && { requestTimeoutMs: 800 }),
         baseUrl: 'http://127.0.0.1:' + mem0.address().port,
       },
       'pi-security': {
@@ -229,10 +254,14 @@ try {
   }, ctx);
 
   for (const mode of packs
-    ? ['scheduler', 'dream', 'full', 'scope', 'deny-second', 'stale-batch', 'allow-batch']
+    ? [
+        'scheduler', 'dream', 'full', 'scope', 'deny-second',
+        'stale-batch', 'allow-batch', 'late-delete', 'after-timeout',
+      ]
     : ['allow', 'reject', 'grant']) {
     deleted.length = 0;
-    memories = ['first', 'second', 'latest'];
+    if (mode !== 'after-timeout') memories = ['first', 'second', 'latest'];
+    if (mode === 'scope') memories.push(...Array.from({ length: 998 }, (_, i) => String(i)));
     // The faux model indexes replies by assistant count. Only the background
     // agent exposes the unnamespaced tool, so only it can perform this write.
     const write = callAnswer('memory_add', {
@@ -258,6 +287,15 @@ try {
                 callAnswer('codemode', {
                   code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"first"})',
                 }),
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0({args:"delete second"})',
+                }),
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"missing"})',
+                }),
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0({args:"delete latest"})',
+                }),
                 'Scope checked',
                 callAnswer('codemode', {
                   code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"latest"})',
@@ -266,6 +304,10 @@ try {
                   code: 'return await tools.pi_memory_mem0__tools__mem0({args:"delete latest"})',
                 }),
                 'Concurrent check done',
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"latest"})',
+                }),
+                'Delete timed out',
               ]
             : mode === 'scheduler'
               ? [
@@ -334,10 +376,17 @@ try {
         const results = view.entries
           .filter((e) => e.kind === 'pi.tool-result')
           .map((e) => e.model[0]);
-        assert.deepEqual(deleted, ['/memories/first']);
+        assert.deepEqual(deleted, ['/memories/first', '/memories/second', '/memories/latest']);
+        assert.deepEqual(results.map((r) => r.details.calls[0].status), [
+          'error', 'error', 'ok', 'ok', 'error', 'error',
+        ]);
         for (const result of results.slice(0, 2))
           assert.match(JSON.stringify(result), /configured memory scope/);
-        assert.equal(results[2].isError, false);
+        assert.match(JSON.stringify(results[4]), /deletion did not start/i);
+        assert.match(JSON.stringify(results[4]), /Record not found/);
+        assert.match(JSON.stringify(results[5]), /403|No permission/);
+        assert.equal(memories.length, 999);
+        assert(!memories.includes('first') && !memories.includes('second'));
         console.log('Verified scoped Mem0 deletion through both Roam entry points');
         return;
       }
@@ -494,6 +543,30 @@ try {
         if (mode === 'deny-second') policy(mode);
         if (mode === 'stale-batch') memories.pop();
         if (mode === 'allow-batch') holdDelete = Promise.withResolvers();
+        async function runOtherSession(reply) {
+          const other = await c.get(AgentConversation, otherSession);
+          await withTicks(other, 'send').submit(
+            { parts: ['Try another delete'], whenBusy: 'steer', requestId: uuidv7() },
+            c,
+          );
+          const observed = await until(
+            withTicks(other, 'read').view,
+            (v) => v?.entries.some(
+              (e) => e.kind === 'pi.assistant' && JSON.stringify(e.model).includes(reply),
+            ),
+            within('concurrent deletion', c),
+          );
+          return observed.entries.filter((e) => e.kind === 'pi.tool-result').map((e) => e.model[0]);
+        }
+        if (mode === 'late-delete') {
+          // The other worker stops waiting, but the backend can still commit its DELETE.
+          delayLatest = true;
+          const attempt = (await runOtherSession('Delete timed out')).at(-1);
+          assert.equal(attempt.details.calls[0].status, 'error');
+          assert.match(JSON.stringify(attempt), /timed out|timeout/i);
+          assert.match(JSON.stringify(attempt), /outcome is unknown/i);
+          assert.deepEqual(deleted, ['/memories/latest']);
+        }
         await (await c.get(Request, { request: item.request })).answer(
           {
             answer:
@@ -508,25 +581,12 @@ try {
           // public entry points from a second conversation before the first DELETE returns.
           const response = await Promise.race([holdDelete.promise, premature()]);
           try {
-            const other = await c.get(AgentConversation, otherSession);
-            await withTicks(other, 'send').submit(
-              { parts: ['Try another delete'], whenBusy: 'steer', requestId: uuidv7() },
-              c,
-            );
-            const observed = await until(
-              withTicks(other, 'read').view,
-              (v) =>
-                v?.entries.some(
-                  (e) => e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('Concurrent check done'),
-                ),
-              within('concurrent deletion', c),
-            );
+            const attempts = (await runOtherSession('Concurrent check done')).slice(-2);
             assert.deepEqual(deleted, ['/memories/first']);
-            const attempts = observed.entries.filter((e) => e.kind === 'pi.tool-result').slice(-2);
             assert.equal(attempts.length, 2);
             for (const attempt of attempts) {
-              assert.equal(attempt.model[0].details.calls[0].status, 'error');
-              assert.match(JSON.stringify(attempt.model), /deletion in progress/i);
+              assert.equal(attempt.details.calls[0].status, 'error');
+              assert.match(JSON.stringify(attempt), /deletion in progress/i);
             }
           } finally {
             holdDelete = undefined;
@@ -538,6 +598,22 @@ try {
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
 
         if (packs) {
+          if (mode === 'late-delete') {
+            finishLateDelete();
+            assert.deepEqual(memories, ['first', 'second']);
+            assert.deepEqual(deleted, ['/memories/latest']);
+            assert.equal(result.details.calls[0].status, 'error');
+            assert.match(JSON.stringify(result), /unconfirmed/i);
+            console.log('Verified Mem0 survivor protection after a timed-out deletion');
+            return;
+          }
+          if (mode === 'after-timeout') {
+            assert.deepEqual(deleted, ['/memories/first']);
+            assert.deepEqual(memories, ['second']);
+            assert.equal(result.details.calls[0].status, 'ok');
+            console.log('Verified cleanup resumes with a confirmed survivor');
+            return;
+          }
           if (mode === 'stale-batch') {
             assert.deepEqual(deleted, []);
             assert.match(JSON.stringify(result), /dedup.*changed/i);
