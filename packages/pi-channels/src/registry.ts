@@ -17,6 +17,7 @@ import type {
 
 export type AdapterFactoryContext = {
   cwd: string;
+  claimWeCom?: (botId: string) => () => void;
   log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
 };
 
@@ -33,6 +34,9 @@ const adapterFactories: Record<string, AdapterFactory> = {
 };
 
 export class ChannelRegistry {
+  constructor(private readonly claimWeCom?: (botId: string) => () => void) {}
+
+  private listening = new Set<string>();
   private adapters = new Map<string, ChannelAdapter>();
   private adapterFingerprints = new Map<string, string>();
   private routes = new Map<string, ChannelRouteConfig>();
@@ -51,8 +55,6 @@ export class ChannelRegistry {
 
   async loadConfig(config: ChannelConfig, cwd: string): Promise<void> {
     await this.stopAll();
-    this.adapters.clear();
-    this.adapterFingerprints.clear();
     this.routes.clear();
     this.credentialedWebhookRecipients.clear();
     this.errors = [];
@@ -83,6 +85,7 @@ export class ChannelRegistry {
     }
     const previous = this.adapters.get(name);
     await previous?.stop?.();
+    this.listening.delete(name);
     this.adapters.delete(name);
     this.adapterFingerprints.delete(name);
     try {
@@ -93,6 +96,7 @@ export class ChannelRegistry {
               this.log?.(event, { adapter: name, ...(data ?? {}) }, level),
           }
         : { cwd };
+      if (this.claimWeCom) context.claimWeCom = this.claimWeCom;
       const adapter = await factory(config, context);
       this.adapters.set(name, adapter);
       this.adapterFingerprints.set(name, fingerprint);
@@ -109,6 +113,10 @@ export class ChannelRegistry {
       return;
     }
     await this.loadAdapter(name, adapterConfig, cwd);
+  }
+
+  hasListeners() {
+    return this.listening.size > 0;
   }
 
   async startListening(adapterName?: string): Promise<void> {
@@ -135,6 +143,7 @@ export class ChannelRegistry {
             });
           }
         });
+        if (this.adapters.get(name) === adapter) this.listening.add(name);
       } catch (error) {
         this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
       }
@@ -146,15 +155,19 @@ export class ChannelRegistry {
       await adapter.stop?.();
     }
     this.adapters.clear();
+    this.listening.clear();
     this.adapterFingerprints.clear();
   }
 
   register(name: string, adapter: ChannelAdapter): void {
     this.adapters.set(name, adapter);
+    this.listening.delete(name);
     if (adapter.start && adapter.direction !== 'outgoing') {
+      this.listening.add(name);
       adapter
         .start((message) => this.onIncoming({ ...message, adapter: name }))
         .catch((error) => {
+          if (this.adapters.get(name) === adapter) this.listening.delete(name);
           this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
         });
     }
@@ -163,6 +176,7 @@ export class ChannelRegistry {
   unregister(name: string): boolean {
     const adapter = this.adapters.get(name);
     adapter?.stop?.();
+    this.listening.delete(name);
     return this.adapters.delete(name);
   }
 

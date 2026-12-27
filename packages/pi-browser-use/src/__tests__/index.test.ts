@@ -53,12 +53,6 @@ const mockCallTool = vi.fn(
 
 const mockConnect = vi.fn(() => Promise.resolve());
 const mockClose = vi.fn(() => Promise.resolve());
-const mockComplete = vi.fn((..._args: any[]) =>
-  Promise.resolve({ content: [{ type: 'text', text: 'Visual result' }] }),
-);
-
-vi.mock('@earendil-works/pi-ai/compat', () => ({ complete: mockComplete }));
-
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: class {
     connect = mockConnect;
@@ -199,7 +193,6 @@ describe('browserUseExtension', () => {
     mockConnect.mockClear();
     mockCallTool.mockClear();
     mockClose.mockClear();
-    mockComplete.mockClear();
     mockListAllTools.mockClear();
     mockPrepareBrowserProfile.mockClear();
   });
@@ -606,184 +599,10 @@ describe('browserUseExtension', () => {
       expect(snapshotTool!.description).toContain('Call this FIRST');
     });
 
-    test('registers analyze_screenshot when visionModel is configured', async () => {
-      await startExtension({
-        visionModel: { provider: 'openai', model: 'gpt-4o' },
-      });
-
-      const tool = registeredTools.get('browser_analyze_screenshot');
-      expect(tool).toBeDefined();
-      expect(tool!.parameters).toMatchObject({
-        properties: { pageId: { type: 'number' } },
-        required: ['pageId'],
-      });
-      expect(tool!.promptSnippet).toContain('browser_list_pages');
-    });
-
-    it.each([
-      ['error', 'http_error'],
-      ['aborted', 'cancelled'],
-      ['empty', 'invalid_response'],
-    ])('marks %s vision results as failed analysis', async (kind, category) => {
-      await startExtension({ visionModel: { provider: 'fixture', model: 'fixture' } });
-      mockCallTool.mockResolvedValueOnce({
-        content: [{ type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' }],
-      });
-      mockComplete.mockResolvedValueOnce(
-        Object.assign(
-          { content: [{ type: 'text', text: kind === 'empty' ? '  ' : 'partial test-token' }] },
-          {
-            stopReason: kind === 'empty' ? 'stop' : kind,
-            errorMessage: kind === 'error' ? 'HTTP 403: test-token' : 'test-token',
-          },
-        ),
-      );
-      const result = await registeredTools
-        .get('browser_analyze_screenshot')!
-        .execute('id', {}, undefined, undefined, {
-          modelRegistry: {
-            find: () => ({ id: 'fixture', provider: 'fixture' }),
-            getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
-          },
-        });
-      expect(result).toMatchObject({
-        isError: true,
-        structuredContent: {
-          errorCategory: category,
-          ...(kind !== 'empty'
-            ? { error: { cause: { message: expect.stringContaining('test-token') } } }
-            : {}),
-        },
-      });
-      expect(JSON.stringify(result)).not.toContain('Fields:');
-    });
-
-    it('omits temperature when the configured vision model uses reasoning', async () => {
-      await startExtension({
-        visionModel: { provider: 'deepseek-integration', model: 'kimi-k2.6' },
-      });
-      mockCallTool.mockResolvedValueOnce({
-        content: [{ type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' }],
-      } as any);
-      const tool = registeredTools.get('browser_analyze_screenshot')!;
-      const ctx = {
-        modelRegistry: {
-          find: vi.fn(() => ({
-            id: 'kimi-k2.6',
-            provider: 'deepseek-integration',
-            reasoning: true,
-          })),
-          getApiKeyAndHeaders: vi.fn(() => Promise.resolve({ ok: true, apiKey: 'key' })),
-        },
-      };
-
-      await tool.execute('call-1', { pageId: 7 }, undefined, undefined, ctx);
-
-      const options = mockComplete.mock.calls[0]![2] as Record<string, unknown>;
-      expect(options).toMatchObject({ maxTokens: 2048 });
-      expect(options).not.toHaveProperty('temperature');
-    });
-
-    it("uses Pi's registry so providers registered by extensions work", async () => {
-      await startExtension({ visionModel: { provider: 'claude-sdk', model: 'claude-opus' } });
-      mockCallTool.mockResolvedValueOnce({
-        content: [{ type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' }],
-      } as any);
-      // Like Pi's ModelRegistry, streamSimple is a method that needs its receiver.
-      const modelRegistry = {
-        result: { content: [{ type: 'text', text: 'Registry analysis' }] },
-        find: () => ({ id: 'claude-opus', provider: 'claude-sdk', api: 'claude-agent-sdk' }),
-        getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'resolved-once' }),
-        streamSimple: vi.fn(function (
-          this: { result: unknown },
-          _m: unknown,
-          _c: unknown,
-          _o?: object,
-        ) {
-          return { result: () => Promise.resolve(this.result) };
-        }),
-      };
-      const result = await registeredTools
-        .get('browser_analyze_screenshot')!
-        .execute('id', {}, undefined, undefined, { modelRegistry });
-      expect(JSON.stringify(result)).toContain('Registry analysis');
-      expect(mockComplete).not.toHaveBeenCalled();
-      // The registry resolves credentials per request.
-      expect(modelRegistry.streamSimple.mock.calls[0]![2]).not.toHaveProperty('apiKey');
-    });
-
-    test('does not register analyze_screenshot without visionModel', async () => {
-      await startExtension();
-
+    test('ignores legacy visionModel settings and keeps native screenshots', async () => {
+      await startExtension({ visionModel: { provider: 'fixture', model: 'old' } });
       expect(registeredTools.has('browser_analyze_screenshot')).toBe(false);
-    });
-
-    it('returns visual analysis failures as tool errors', async () => {
-      await startExtension({
-        visionModel: { provider: 'openai', model: 'gpt-4o' },
-      });
-      const tool = registeredTools.get('browser_analyze_screenshot')!;
-
-      const result = (await tool.execute('call-1', { pageId: 7 }, undefined, undefined, {})) as {
-        isError?: boolean;
-      };
-
-      expect(result.isError).toBe(true);
-    });
-
-    it.each([
-      ['HTTP 403: test-token', 'http_error'],
-      ['Timed out after 5000 ms: test-token', 'timeout'],
-      ['test-token', 'request_failed'],
-    ])('preserves explicit upstream failures in Cause: %s', async (message, category) => {
-      await startExtension();
-      mockCallTool.mockResolvedValueOnce({
-        isError: true,
-        content: [
-          { type: 'text', text: message },
-          { type: 'image', data: 'test-token', mimeType: 'image/png' },
-        ],
-        structuredContent: { error: 'test-token', body: 'private body' },
-      });
-      const result = await registeredTools
-        .get('browser_click')!
-        .execute('call-1', {}, undefined, undefined, {});
-      expect(result).toMatchObject({
-        isError: true,
-        content: [
-          {
-            type: 'text',
-            text: expect.stringContaining(`Cause (chrome-devtools-mcp): ${message}`),
-          },
-        ],
-        structuredContent: {
-          errorCategory: category,
-          error: {
-            cause: {
-              source: 'chrome-devtools-mcp',
-              message,
-            },
-          },
-        },
-      });
-    });
-
-    it('forwards the Pi abort signal during visual screenshot capture', async () => {
-      await startExtension({
-        visionModel: { provider: 'openai', model: 'gpt-4o' },
-      });
-      const tool = registeredTools.get('browser_analyze_screenshot')!;
-      const controller = new AbortController();
-
-      await tool.execute('call-1', { pageId: 7 }, controller.signal, undefined, {});
-
-      expect(mockCallTool).toHaveBeenCalledWith(
-        'take_screenshot',
-        { pageId: 7 },
-        expect.any(AbortSignal),
-      );
-      controller.abort();
-      expect(mockCallTool.mock.calls.at(-1)![2]!.aborted).toBe(true);
+      expect(registeredTools.has('browser_take_screenshot')).toBe(true);
     });
   });
 

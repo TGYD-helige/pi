@@ -13,15 +13,14 @@ import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { createFetchVisionCaller, handleAnalyzeScreenshot } from './analyze-screenshot.js';
 import { type BrowserUseConfig, resolveConfig } from './config.js';
-import { DevToolsClient } from './index.js';
+import { DevToolsClient } from './devtools-client.js';
 import { prepareBrowserProfile } from './profile.js';
 import { readBrowserSessionBinding } from './session-backend.js';
 import { parseBrowserHeaders } from './session-connection.js';
 import {
+  SESSION_ACTIONS,
   SESSION_DESCRIPTION,
-  sessionParameters,
   sessionRefusalResult,
   sessionToolResult,
 } from './session-control.js';
@@ -167,7 +166,11 @@ async function main(): Promise<void> {
       tools.push({
         name: 'browser_session',
         description: SESSION_DESCRIPTION,
-        inputSchema: sessionParameters,
+        inputSchema: {
+          type: 'object' as const,
+          required: ['action'],
+          properties: { action: { type: 'string', enum: SESSION_ACTIONS } },
+        },
       });
     }
 
@@ -179,33 +182,6 @@ async function main(): Promise<void> {
         ...tool,
         name: prefixedName,
         description: augmentToolDescription(tool.name, tool.description ?? ''),
-      });
-    }
-
-    if (config.visionModel) {
-      const name = `${TOOL_PREFIX}analyze_screenshot`;
-      toolNameMap.set(name, 'analyze_screenshot');
-      tools.push({
-        name,
-        description: 'Analyze the current page visually using a screenshot.',
-        inputSchema: {
-          type: 'object' as const,
-          properties: {
-            ...(config.experimentalPageIdRouting
-              ? {
-                  pageId: {
-                    type: 'number',
-                    description: 'Numeric page ID returned by browser_list_pages.',
-                  },
-                }
-              : {}),
-            instruction: {
-              type: 'string',
-              description: 'What to identify or analyze visually.',
-            },
-          },
-          required: config.experimentalPageIdRouting ? ['pageId'] : [],
-        },
       });
     }
 
@@ -229,11 +205,6 @@ async function main(): Promise<void> {
                 : undefined,
               signal,
             );
-
-          if (originalName === 'analyze_screenshot' && config.visionModel) {
-            const callVision = createFetchVisionCaller(config.visionModel);
-            return await handleAnalyzeScreenshot(client, callVision, params, signal);
-          }
 
           try {
             const result = await client.callTool(originalName, params, signal);

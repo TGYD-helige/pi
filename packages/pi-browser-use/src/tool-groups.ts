@@ -11,7 +11,6 @@
 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 export const CORE_TOOLS: readonly string[] = [
   // Pages and navigation
@@ -56,8 +55,8 @@ const require = createRequire(import.meta.url);
 
 async function loadUpstreamTools() {
   const entrypoint = require.resolve('chrome-devtools-mcp');
-  const toolsUrl = pathToFileURL(join(dirname(entrypoint), 'tools', 'tools.js'));
-  const mod = (await import(toolsUrl.href)) as {
+  const toolsPath = join(dirname(entrypoint), 'tools', 'tools.js');
+  const mod = require(toolsPath) as {
     createTools: (args: { slim: boolean }) => Array<{
       name: string;
       annotations?: { category?: string };

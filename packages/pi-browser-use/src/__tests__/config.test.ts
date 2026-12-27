@@ -319,6 +319,12 @@ describe('configToArgs', () => {
     expect(args).toContain('--no-performance-crux');
   });
 
+  it('keeps isolated launches independent of the persistent profile', () => {
+    const args = configToArgs({ headless: true, isolated: true });
+    expect(args).toContain('--isolated');
+    expect(args.some((arg) => arg.startsWith('--user-data-dir='))).toBe(false);
+  });
+
   test('boolean flags', () => {
     const args = configToArgs({ headless: true, isolated: true, autoConnect: true });
     expect(args).toContain('--headless');
