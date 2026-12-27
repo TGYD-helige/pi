@@ -11,9 +11,7 @@ export function extensionSourcePaths(packageName: string): string[] {
   const packageDir = join(packagesDir, packageName);
   const { pi } = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const entries: string[] = pi?.extensions;
-  assert(Array.isArray(entries) && entries.length > 0, `${packageName} must declare pi.extensions`);
+  assert.deepEqual(entries, ['./dist/index.js'], `${packageName} must use ./dist/index.js`);
 
-  return entries.map((entry) =>
-    join(packageDir, entry.replace(/^\.\/dist\//, './src/').replace(/\.js$/, '.ts')),
-  );
+  return [join(packageDir, 'src/index.ts')];
 }

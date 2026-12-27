@@ -15,6 +15,27 @@ function provider(add = vi.fn().mockResolvedValue({ results: [] })): Mem0Provide
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('CaptureQueue', () => {
+  it.each([
+    [{}, /outcome is unknown/],
+    [{ status: 'FAILED' }, /write failed/],
+  ] as const)('reports a paused queue and preserves pending turns for %j', async (response, expected) => {
+    const backend = provider(vi.fn().mockResolvedValue(response));
+    const save = vi.fn();
+    const notify = vi.fn();
+    const queue = new CaptureQueue(backend, { userId: 'alice' }, {}, save, [], notify);
+    try {
+      expect(queue.enqueue(turn)).toBe(true);
+      await settled();
+      expect(notify).toHaveBeenCalledWith(expect.stringMatching(expected));
+      expect(queue.enqueue(turn)).toBe(true);
+      await settled();
+      expect(backend.add).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenLastCalledWith([turn, turn]);
+    } finally {
+      queue.close();
+    }
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -1,4 +1,4 @@
-import type { RuntimeTelemetryOptions } from '../index.js';
+import type { RuntimeTelemetryOptions } from '../api.js';
 
 export type PhoenixDestinationConfig = {
   endpoint: string;

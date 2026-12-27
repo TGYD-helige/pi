@@ -105,6 +105,23 @@ describe('embedded Mem0 readiness', () => {
     expect(sdk.getAll).not.toHaveBeenCalled();
   });
 
+  it('retries a failed warmup once for concurrent callers after cooldown', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10000);
+    sdk.warmup.mockRejectedValueOnce(new Error('offline')).mockResolvedValue([]);
+    const provider = await createMem0Provider(options);
+    await expect(provider.ready).rejects.toThrow('offline');
+    await expect(provider.search('first', { userId: 'u' })).rejects.toThrow('offline');
+    clock.mockReturnValue(11000);
+    await Promise.all([
+      provider.search('second', { userId: 'u' }),
+      provider.getAll({ userId: 'u' }),
+    ]);
+    expect(sdk.warmup).toHaveBeenCalledTimes(2);
+    expect(sdk.constructed).toHaveBeenCalledOnce();
+    expect(sdk.search).toHaveBeenCalledOnce();
+  });
+
   it('cancels only one waiter while initialization continues for other operations', async () => {
     const warmup = deferred();
     sdk.warmup.mockReturnValue(warmup.promise);

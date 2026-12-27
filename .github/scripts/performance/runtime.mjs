@@ -159,6 +159,8 @@ if (mode === '--self-test') {
   const root = candidate ?? process.cwd();
   const packages = await discoverExtensions(root);
   for (const name of packages) {
+    const manifest = JSON.parse(readFileSync(path.join(root, 'packages', name, 'package.json'), 'utf8'));
+    assert.deepEqual(manifest.pi.extensions, ['./dist/index.js'], name + ' must use ./dist/index.js');
     execFileSync(process.execPath, [script, '--import', path.resolve(root, 'packages', name)], {
       stdio: ['ignore', 'ignore', 'inherit'],
       timeout: 30_000,

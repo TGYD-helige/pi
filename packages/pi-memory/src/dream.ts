@@ -28,6 +28,9 @@ export interface DreamingConfig {
 }
 
 export interface RunDreamOptions {
+  /** Host-supplied conversation history has its own checkpoint, separate from CLI files. */
+  recentTurns?: DreamTurn[];
+  stateDir?: string;
   dreaming?: DreamingConfig;
   memoryDir: string;
   modelRegistry: ConsolidationModelRegistry;
@@ -73,23 +76,27 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
   const discovery: { active?: Promise<unknown> } = {};
   try {
     const state = await readDreamingState(options.memoryDir);
+    const recent = options.stateDir ? await readDreamingState(options.stateDir) : state;
     const now = Date.now();
-    const minHours = config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS;
+    const interval = (config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS) * 60 * 60 * 1000;
+    const due = (at: string | null) => !at || now - Date.parse(at) >= interval;
+    const scanFiles = !!state.scanCursor || due(state.lastConsolidatedAt);
+    const fresh = due(recent.lastConsolidatedAt)
+      ? options.recentTurns?.filter(
+          (t) => !recent.lastConsolidatedAt || t.createdAt > recent.lastConsolidatedAt,
+        )
+      : undefined;
     const minTurns =
       config.minTurnsSinceLastRun ?? config.minSessionsSinceLastRun ?? DEFAULT_MIN_TURNS;
 
-    // Gate check: enough time since last run?
-    if (state.lastConsolidatedAt && !state.scanCursor) {
-      const elapsed = now - new Date(state.lastConsolidatedAt).getTime();
-      if (elapsed < minHours * 60 * 60 * 1000) return false;
-    }
-
-    // Gate check: enough Pi session turns since last run?
+    if (!scanFiles && (!fresh?.length || fresh.length < minTurns)) return false;
     const inputs = await readDreamInputs(
       options,
       state.lastConsolidatedAt,
       model,
       discovery,
+      scanFiles,
+      fresh,
       state.scanCursor,
     );
     if (!inputs || options.signal?.aborted) return false;
@@ -125,7 +132,15 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
 
     if (!succeeded || options.signal?.aborted) return false;
 
-    await writeDreamingState(progress, options.memoryDir);
+    if (scanFiles && (inputs.fileCount || state.scanCursor || inputs.hasMore || !options.stateDir))
+      await writeDreamingState(progress, options.memoryDir);
+    if (options.stateDir && fresh?.length && !inputs.hasMore) {
+      await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
+      await writeDreamingState(
+        { lastConsolidatedAt: new Date(now).toISOString(), lastSessionCount: fresh.length },
+        options.stateDir,
+      );
+    }
     return true;
   } finally {
     const unlock = async () => {
@@ -201,6 +216,8 @@ async function readDreamInputs(
   lastConsolidatedAt: string | null,
   model: unknown,
   discovery: { active?: Promise<unknown> },
+  scanFiles: boolean,
+  fresh: DreamTurn[] | undefined,
   cursor?: DreamScanCursor,
 ) {
   const signal = AbortSignal.any([
@@ -211,20 +228,29 @@ async function readDreamInputs(
   const operation = (async () => {
     const credentials = await options.modelRegistry.getApiKeyAndHeaders(model);
     if (!credentials.ok || signal.aborted) return undefined;
-    const history = await scanPiSessionTurns(
-      options.sessionDir,
-      lastConsolidatedAt,
-      options.includeGlobalSessions ?? false,
-      signal,
-      cursor,
-    ).catch((error) => {
-      throw new SafeToolError(
-        'Read memory session history',
-        error,
-        'Some history could not be read. The checkpoint was not advanced; restore access before retrying consolidation.',
-      );
-    });
-    return signal.aborted ? undefined : { ...history, credentials };
+    const history = !scanFiles
+      ? { turns: [] as DreamTurn[], turnCount: 0, hasMore: false, cursor: undefined }
+      : await scanPiSessionTurns(
+          options.sessionDir,
+          lastConsolidatedAt,
+          options.includeGlobalSessions ?? false,
+          signal,
+          cursor,
+        ).catch((error) => {
+          throw new SafeToolError(
+            'Read memory session history',
+            error,
+            'Some history could not be read. The checkpoint was not advanced; restore access before retrying consolidation.',
+          );
+        });
+    // Add live conversation turns only to the final page, so advancing a file cursor
+    // does not repeatedly consolidate the same conversation.
+    const fileCount = history.turnCount;
+    if (!history.hasMore && fresh) {
+      history.turns.push(...fresh);
+      history.turnCount += fresh.length;
+    }
+    return signal.aborted ? undefined : { ...history, fileCount, credentials };
   })();
   discovery.active = operation;
   void operation.then(
@@ -440,7 +466,7 @@ async function scanPiSessionTurns(
   return { turns, turnCount, hasMore, cursor: files.at(-1) };
 }
 
-function sessionEntriesToTurns(
+export function sessionEntriesToTurns(
   entries: SessionEntry[],
   sessionId: string,
   since: number | undefined,

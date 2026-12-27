@@ -46,7 +46,7 @@
   "scripts": {
     "fetch-skills": "node scripts/fetch-skills.mjs",
     "prebuild": "node scripts/fetch-skills.mjs",
-    "prepack": "node scripts/fetch-skills.mjs",
+    "prepack": "node scripts/fetch-skills.mjs && node ../shared/roam/extension/build.mjs",
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run src"
@@ -70,5 +70,10 @@
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"
+  },
+  "chord": {
+    "plugins": [
+      "dist/roam"
+    ]
   }
 }
