@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMem0Provider } from '../provider.js';
+import { createMem0Provider, deleteMemory } from '../provider.js';
 
 const sdk = vi.hoisted(() => ({
   constructed: vi.fn(),
@@ -40,6 +40,28 @@ describe('embedded Mem0 readiness', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps the deletion guard until an uncancellable embedded write finishes', async () => {
+    const controller = new AbortController();
+    const pending = deferred();
+    const release = vi.fn();
+    sdk.warmup.mockResolvedValueOnce([]);
+    sdk.delete.mockReturnValueOnce(pending.promise);
+    const provider = await createMem0Provider(options);
+    provider.claimDeletion = () => release;
+    const done = deleteMemory(provider, 'old', controller.signal).catch((error) => error);
+    try {
+      await vi.waitFor(() => expect(sdk.delete).toHaveBeenCalledWith('old'));
+      controller.abort();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve();
+      await done;
+    }
+    expect(await done).toBe(controller.signal.reason);
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it('returns during warmup and gates every concurrent operation on one initialization', async () => {

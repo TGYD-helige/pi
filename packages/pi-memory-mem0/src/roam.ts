@@ -1,6 +1,7 @@
 import { join } from 'node:path';
-import type { RoamProfile } from '@amaster.ai/pi-shared';
-import { readBoundedConfig, resolveConfigDir } from '@amaster.ai/pi-shared/settings';
+import { DatabaseSync } from 'node:sqlite';
+import { type RoamProfile, ValidationError } from '@amaster.ai/pi-shared';
+import { readBoundedConfig, resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import { registerFeature as register } from './feature.js';
 import type { ResolvedProviderInfo } from './provider.js';
 
@@ -61,22 +62,41 @@ function credential(value: unknown) {
   );
 }
 
+// Each Work conversation has its own process. Never queue an overlapping
+// delete: the approved batch may have kept that very record as its survivor.
+function claimDeletion() {
+  const db = new DatabaseSync(join(resolveHome(), 'roam', 'pi-memory-mem0', 'delete.sqlite'));
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    return () => db.close();
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode === 5)
+      throw new ValidationError(
+        'Mem0 deletion in progress. This request did not start. Review the remaining memories before retrying.',
+      );
+    throw error;
+  }
+}
+
+async function resolveProvider(name: string, signal?: AbortSignal) {
+  const [models, auth] = await Promise.all([
+    config('models.json', signal),
+    config('auth.json', signal),
+  ]);
+  signal?.throwIfAborted();
+  const provider = fields(fields(models.providers)[name]);
+  const stored = fields(auth[name]);
+  const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
+  const result: ResolvedProviderInfo = {};
+  if (key) result.apiKey = key;
+  if (typeof provider.baseUrl === 'string') result.baseUrl = provider.baseUrl;
+  const first = Array.isArray(provider.models) ? fields(provider.models[0]) : {};
+  const api = first.api ?? provider.api;
+  if (typeof api === 'string') result.api = api;
+  return result;
+}
+
 export function registerFeature(host: Parameters<typeof register>[0]) {
-  register(host, async (name, signal) => {
-    const [models, auth] = await Promise.all([
-      config('models.json', signal),
-      config('auth.json', signal),
-    ]);
-    signal?.throwIfAborted();
-    const provider = fields(fields(models.providers)[name]);
-    const stored = fields(auth[name]);
-    const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
-    const result: ResolvedProviderInfo = {};
-    if (key) result.apiKey = key;
-    if (typeof provider.baseUrl === 'string') result.baseUrl = provider.baseUrl;
-    const first = Array.isArray(provider.models) ? fields(provider.models[0]) : {};
-    const api = first.api ?? provider.api;
-    if (typeof api === 'string') result.api = api;
-    return result;
-  });
+  register(host, resolveProvider, claimDeletion);
 }

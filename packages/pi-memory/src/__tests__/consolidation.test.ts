@@ -210,12 +210,16 @@ describe('consolidation', () => {
       'ask',
       'revoked',
       'scheduled',
+      'scheduled unanswered',
+      'scheduled already consolidated',
       'scheduled extraction',
     ])('controls Roam background memory writes with %s authorization', async (decision) => {
       const { registerFeature } = await import('../roam.js');
       const provider = registerFauxProvider({ provider: 'pi-memory-authorization' });
       const model = provider.getModel();
       const scheduled = decision.startsWith('scheduled');
+      const previous = decision === 'scheduled already consolidated';
+      const allowed = decision === 'allow' || previous;
       const config = (enabled: boolean | undefined) =>
         JSON.stringify({
           'pi-memory': {
@@ -318,23 +322,39 @@ describe('consolidation', () => {
           );
           await vi.waitFor(() => expect(results).toHaveLength(1));
         } else {
+          if (previous) {
+            const { writeDreamingState } = await import('../dreaming-state.js');
+            await writeDreamingState(
+              { lastConsolidatedAt: new Date(2).toISOString(), lastSessionCount: 1 },
+              path.join(memoryDir, 'roam', 'pi-memory', 'room'),
+            );
+          }
           await history!(
             [
-              { role: 'user', content: 'Remember Node 24.', timestamp: 1 },
-              { role: 'assistant', content: 'Okay.', timestamp: 2 },
+              ...(previous
+                ? [
+                    { role: 'user', content: 'Scheduled check.', timestamp: 1 },
+                    { role: 'assistant', content: 'Done.', timestamp: 2 },
+                  ]
+                : []),
+              { role: 'user', content: 'Remember Node 24.', timestamp: previous ? 3 : 1 },
+              ...(decision === 'scheduled unanswered'
+                ? [{ role: 'user', content: 'Please continue.', timestamp: 2 }]
+                : []),
+              { role: 'assistant', content: 'Okay.', timestamp: 4 },
             ],
             model,
             { plugins: [], history: scheduled ? [[1, 'pi-task-scheduler']] : [] },
           );
         }
         expect(results).toMatchObject([
-          { role: 'toolResult', toolName: 'memory_add', isError: decision !== 'allow' },
+          { role: 'toolResult', toolName: 'memory_add', isError: !allowed },
         ]);
         const saved = await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8').catch((error) => {
           if (error.code === 'ENOENT') return '';
           throw error;
         });
-        expect(saved.includes('Project uses Node 24.')).toBe(decision === 'allow');
+        expect(saved.includes('Project uses Node 24.')).toBe(allowed);
       } finally {
         await handlers.get('session_shutdown')?.({}, ctx);
         provider.unregister();

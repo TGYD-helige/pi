@@ -76,6 +76,7 @@ function resolveUserId(configUserId?: string, scope: MemoryUserIdScope = 'projec
 export function registerFeature(
   host: FeatureHost,
   workProvider?: (name: string, signal?: AbortSignal) => Promise<ResolvedProviderInfo>,
+  claimDeletion?: Mem0Provider['claimDeletion'],
 ): void {
   let provider: Mem0Provider | undefined;
   let providerReady: Promise<Mem0Provider | undefined> = Promise.resolve(undefined);
@@ -199,6 +200,7 @@ export function registerFeature(
         },
       });
       if (epoch !== sessionEpoch) return;
+      if (claimDeletion) newProvider.claimDeletion = claimDeletion;
       provider = newProvider;
       userId = scopeMemoryUserId(resolvedUserId, ctx.cwd, config.userIdScope);
       agentId = resolvedAgentId;

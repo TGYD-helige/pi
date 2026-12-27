@@ -42,9 +42,18 @@ const api = (path) => import(pathToFileURL(join(sdk, 'dist', path + '.js')).href
 const packs = process.argv[3];
 let server;
 const deleted = [];
+let otherSession;
+let holdDelete;
 let memories = ['first', 'second', 'latest'];
 const mem0 = createServer((req, res) => {
-  if (req.method === 'DELETE') deleted.push(req.url);
+  if (req.method === 'DELETE') {
+    deleted.push(req.url);
+    memories = memories.filter((id) => req.url !== '/memories/' + id);
+    if (holdDelete && req.url === '/memories/first') {
+      holdDelete.resolve(res);
+      return;
+    }
+  }
   const scoped = new URL(req.url, 'http://localhost').searchParams
     .get('user_id')
     ?.startsWith('fixture:project:');
@@ -250,6 +259,13 @@ try {
                   code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"first"})',
                 }),
                 'Scope checked',
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0_memory({action:"delete", memory_id:"latest"})',
+                }),
+                callAnswer('codemode', {
+                  code: 'return await tools.pi_memory_mem0__tools__mem0({args:"delete latest"})',
+                }),
+                'Concurrent check done',
               ]
             : mode === 'scheduler'
               ? [
@@ -302,6 +318,7 @@ try {
       const conversation = await until(sessionAgent.main, (x) => x !== null, within('main', c));
       const feed = await c.get(AgentConversation, { session, conversation });
       if (mode === 'scope') {
+        otherSession = { session, conversation };
         await withTicks(feed, 'send').submit(
           { parts: ['Check delete scope'], whenBusy: 'steer', requestId: uuidv7() },
           c,
@@ -476,6 +493,7 @@ try {
         assert.deepEqual(deleted, []);
         if (mode === 'deny-second') policy(mode);
         if (mode === 'stale-batch') memories.pop();
+        if (mode === 'allow-batch') holdDelete = Promise.withResolvers();
         await (await c.get(Request, { request: item.request })).answer(
           {
             answer:
@@ -485,6 +503,37 @@ try {
           },
           c,
         );
+        if (mode === 'allow-batch') {
+          // The batch already reread the survivor. Try removing it through both
+          // public entry points from a second conversation before the first DELETE returns.
+          const response = await Promise.race([holdDelete.promise, premature()]);
+          try {
+            const other = await c.get(AgentConversation, otherSession);
+            await withTicks(other, 'send').submit(
+              { parts: ['Try another delete'], whenBusy: 'steer', requestId: uuidv7() },
+              c,
+            );
+            const observed = await until(
+              withTicks(other, 'read').view,
+              (v) =>
+                v?.entries.some(
+                  (e) => e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('Concurrent check done'),
+                ),
+              within('concurrent deletion', c),
+            );
+            assert.deepEqual(deleted, ['/memories/first']);
+            const attempts = observed.entries.filter((e) => e.kind === 'pi.tool-result').slice(-2);
+            assert.equal(attempts.length, 2);
+            for (const attempt of attempts) {
+              assert.equal(attempt.model[0].details.calls[0].status, 'error');
+              assert.match(JSON.stringify(attempt.model), /deletion in progress/i);
+            }
+          } finally {
+            holdDelete = undefined;
+            response.setHeader('content-type', 'application/json');
+            response.end('{}');
+          }
+        }
         const view = await finished;
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
 
@@ -498,6 +547,7 @@ try {
           const denied = mode === 'deny-second';
           assert.deepEqual(deleted, denied ? [] : ['/memories/first', '/memories/second']);
           assert.match(JSON.stringify(result), denied ? /tool_call_blocked/ : /removed 2/);
+          if (!denied) assert.deepEqual(memories, ['latest']);
           console.log('Verified Mem0 policy', mode);
           return;
         }

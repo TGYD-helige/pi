@@ -69,7 +69,12 @@ export async function dedupProviderMemories(
     const approved = await approve(preview, [...plan.keys()]);
     signal?.throwIfAborted();
     if (!approved) return preview;
-    if (opts.revalidate && plan.size) {
+  }
+  if (!plan.size) return preview;
+
+  const release = provider.claimDeletion?.();
+  try {
+    if (approve && opts.revalidate) {
       const current = deletionPlan(await provider.getDedupGroups(scope), signal);
       signal?.throwIfAborted();
       for (const [id, original] of plan) {
@@ -81,28 +86,30 @@ export async function dedupProviderMemories(
         }
       }
     }
-  }
 
-  let removed = 0;
-  let failures = 0;
-  for (const id of plan.keys()) {
-    signal?.throwIfAborted();
-    try {
-      await (signal ? provider.delete(id, { signal }) : provider.delete(id));
+    let removed = 0;
+    let failures = 0;
+    for (const id of plan.keys()) {
       signal?.throwIfAborted();
-      removed++;
-    } catch {
-      signal?.throwIfAborted();
-      failures++;
+      try {
+        await (signal ? provider.delete(id, { signal }) : provider.delete(id));
+        signal?.throwIfAborted();
+        removed++;
+      } catch {
+        signal?.throwIfAborted();
+        failures++;
+      }
     }
-  }
 
-  return {
-    total,
-    duplicatesFound: plan.size,
-    duplicatesRemoved: removed,
-    deleteFailures: failures,
-  };
+    return {
+      total,
+      duplicatesFound: plan.size,
+      duplicatesRemoved: removed,
+      deleteFailures: failures,
+    };
+  } finally {
+    release?.();
+  }
 }
 
 type Duplicate = { keep: string; text: string };

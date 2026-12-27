@@ -74,6 +74,8 @@ export interface Mem0Provider {
   /** Enumerate maintenance groups that may be deduplicated independently. */
   getDedupGroups?(opts: Mem0ScopeOptions): Promise<MemoryItem[][]>;
 
+  /** Hold exclusive deletion access from the final scope check through the last delete. */
+  claimDeletion?(): () => void;
   delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
@@ -85,16 +87,21 @@ export async function deleteMemory(
   signal: AbortSignal | undefined,
   scope?: Mem0ScopeOptions,
 ) {
-  if (scope) {
-    const groups = await provider.getDedupGroups?.({ ...scope, ...(signal && { signal }) });
-    signal?.throwIfAborted();
-    if (!groups?.some((group) => group.some((item) => item.id === id))) {
-      throw new ValidationError(
-        'Cannot verify this ID in the configured memory scope. Deletion did not start.',
-      );
+  const release = provider.claimDeletion?.();
+  try {
+    if (scope) {
+      const groups = await provider.getDedupGroups?.({ ...scope, ...(signal && { signal }) });
+      signal?.throwIfAborted();
+      if (!groups?.some((group) => group.some((item) => item.id === id))) {
+        throw new ValidationError(
+          'Cannot verify this ID in the configured memory scope. Deletion did not start.',
+        );
+      }
     }
+    await provider.delete(id, signal ? { signal } : {});
+  } finally {
+    release?.();
   }
-  await provider.delete(id, signal ? { signal } : {});
 }
 
 export function normalizeMem0Mode(mode: unknown): Mem0Mode {
@@ -636,6 +643,7 @@ export function mapApiToMem0Provider(api: string | undefined, fallback: string):
 }
 
 class OSSProvider implements Mem0Provider {
+  declare claimDeletion?: () => () => void;
   private memory: unknown;
   private initializing: Promise<void>;
   private retryAt = Infinity;
@@ -977,9 +985,13 @@ class OSSProvider implements Mem0Provider {
   }
 
   async delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void> {
-    await waitWithCancellation(this.ready, opts?.signal);
-    // biome-ignore lint/suspicious/noExplicitAny: mem0ai/oss lacks type definitions
-    await waitWithCancellation((this.memory as any).delete(memoryId), opts?.signal);
+    const signal = opts?.signal;
+    await waitWithCancellation(this.ready, signal);
+    signal?.throwIfAborted();
+    // Work cancels the caller's wait independently. Keep the guard until the SDK settles.
+    const memory = this.memory as { delete(id: string): Promise<unknown> };
+    await waitWithCancellation(memory.delete(memoryId), this.claimDeletion ? undefined : signal);
+    signal?.throwIfAborted();
   }
 }
 

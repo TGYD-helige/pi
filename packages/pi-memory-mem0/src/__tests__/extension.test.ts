@@ -1242,7 +1242,10 @@ describe('passive capture', () => {
     await handlers.session_shutdown![0]!({}, resumed);
   });
 
-  it('archives unsupported history by reference and leaves live capture available', async () => {
+  it.each([
+    'append-only',
+    'replaceable',
+  ])('archives unsupported history for %s sessions', async (storage) => {
     const first = mockActiveProvider({
       supportsAddCancellation: true,
       add: vi.fn(
@@ -1263,7 +1266,7 @@ describe('passive capture', () => {
       ...createMockCtx({ entries }),
       sessionManager: {
         ...createMockCtx({ entries }).sessionManager,
-        getLeafId: () => entries.at(-1)?.id ?? null,
+        getLeafId: () => (storage === 'append-only' ? (entries.at(-1)?.id ?? null) : undefined),
       },
     };
     mem0Extension(pi as never);
@@ -1275,8 +1278,23 @@ describe('passive capture', () => {
     const next = mockActiveProvider({ supportsObservationDates: false });
     await handlers.session_start![0]!({}, ctx);
     const archived = entries.find((entry) => entry.customType === 'mem0-deferred-capture')!.data;
-    expect(archived).toEqual(expect.objectContaining({ sourceEntryId: 'entry-0', indices: [0] }));
-    expect(JSON.stringify(archived)).not.toContain('I prefer tea');
+    if (storage === 'append-only') {
+      expect(archived).toMatchObject({ sourceEntryId: 'entry-0', indices: [0] });
+      expect(JSON.stringify(archived)).not.toContain('I prefer tea');
+    } else {
+      expect(archived).toMatchObject({
+        turns: [
+          {
+            messages: [
+              { role: 'user', content: 'I prefer tea' },
+              { role: 'assistant', content: 'Noted.' },
+            ],
+            observedAt: expect.any(String),
+          },
+        ],
+      });
+      expect(entries.at(-1)?.data).toMatchObject({ pending: [] });
+    }
     await emitInput(handlers, { text: 'I now prefer coffee' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await new Promise((resolve) => setImmediate(resolve));

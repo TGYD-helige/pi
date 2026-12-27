@@ -77,10 +77,17 @@ export function registerFeature(host: WorkHost) {
           historyPlugins(turns) {
             if (!sources?.history.length) return [];
             const plugins = new Set<string>();
-            const times = new Set(
-              turns.map((turn) => (messages[Number(turn.id)] as { timestamp: number }).timestamp),
-            );
-            for (const [time, plugin] of sources?.history ?? []) {
+            // A failed generation can leave several inputs sharing the next reply.
+            // The CLI turn parser retains only the last user message in that group.
+            const times = new Set<number>();
+            for (const turn of turns) {
+              for (let i = Number(turn.id); i >= 0; i--) {
+                const message = messages[i] as { role: string; timestamp: number };
+                if (message.role !== 'user') break;
+                times.add(message.timestamp);
+              }
+            }
+            for (const [time, plugin] of sources.history) {
               if (times.has(time)) plugins.add(plugin);
             }
             return [...plugins];
