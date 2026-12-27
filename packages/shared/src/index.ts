@@ -493,6 +493,19 @@ export type SandboxFileEntry = {
   modifiedAt?: string;
 };
 
+export { cliFeatureHost } from './cli.js';
+export { parseSubcommand } from './command-policy.js';
+export type {
+  FeatureContext,
+  FeatureEvents,
+  FeatureHost,
+  FeatureServices,
+  FeatureTool,
+  FeatureToolResult,
+  RoamProfile,
+  WorkHost,
+} from './feature.js';
+export { modelParameters } from './model-parameters.js';
 export {
   assertPublicHttpUrl,
   type DnsLookup,

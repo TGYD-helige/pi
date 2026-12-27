@@ -1,0 +1,542 @@
+import { randomUUID } from 'node:crypto';
+import {
+  awaitWithContext,
+  type Context,
+  contribute,
+  type FacetHost,
+  forbidden,
+  type PiRoamPrincipal,
+  plugin,
+  sleep,
+  untilAborted,
+  withAbortSignal,
+} from '@earendil-works/pi-roam/v1';
+import { conversationId, conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
+import {
+  type ConversationId,
+  defineExtension,
+  defineTask,
+  type Message,
+  WorkerBusy,
+  WorkerRuntime,
+} from '@earendil-works/pi-roam/v1/worker';
+import {
+  MachineProcesses,
+  type MachineProcessStarter,
+} from '@earendil-works/pi-roam/v1/worker/environments';
+import {
+  HarnessPlugins,
+  HeldThings,
+  type OpenHarness,
+  SessionHarness,
+} from '@earendil-works/pi-roam/v1/worker/harness';
+import { capacity, idleKey } from './capacity.ts';
+import { catalog } from './catalog.ts';
+import { discover } from './discovery.ts';
+import { id, profile } from './identity.ts';
+import { createSession, type Tool } from './machine.ts';
+import { extension } from './plugin.ts';
+
+type Observer = (key: string, location: Location, event: object) => void;
+// Optional registries belong to the consumer. A standalone extension must not
+// wait for a telemetry plugin to be installed.
+const usage = (producer: string) =>
+  plugin(producer).registry<Observer, Observer | undefined>('model-usage', { version: 1 });
+type Session = {
+  running: boolean;
+  probe: boolean;
+  retry?: ReturnType<typeof setTimeout>;
+  failures: number;
+  started: number;
+  detach?: () => void;
+  location: Location;
+  feature: ReturnType<typeof createSession>;
+  ready: Promise<void>;
+  tools: Tool[];
+  skills?: string;
+  skillsOnly?: boolean;
+
+  run?: Message[];
+  inputTime?: number;
+  compacting?: boolean;
+  lastChange?: number;
+  selected?: string;
+  transformed?: Message;
+  instructions?: string;
+  guidelines?: string[];
+};
+
+export function createPool(
+  host: FacetHost<PiRoamPrincipal>,
+  enabled: () => boolean,
+  refresh: () => void,
+) {
+  const sessions = new Map<string, Session>();
+  // Roam exposes provider access on tasks and hooks, not on OpenHarness.
+  // A cold channel can request the catalog without submitting an owner turn.
+  const boot =
+    profile.background && profile.models === true
+      ? defineTask<number, { phase: 'load' }, null>({
+          name: extension.id('load-models'),
+          version: 1,
+          initial: () => ({ phase: 'load' }),
+          phases: {
+            async load(task, runtime, ctx) {
+              const key = conversationKey(task.conversationId);
+              const ref = (await runtime.agent(ctx)).model;
+              const session = sessions.get(key);
+              if (session?.started === task.input && enabled() && !session.feature.closed) {
+                const models = runtime.models;
+                session.feature.useModels(models);
+                await session.feature.selectModel(
+                  ref ? models.getModel(ref.provider, ref.modelId) : undefined,
+                  ctx,
+                );
+              }
+              await runtime.commit(
+                () => ({ status: 'terminal', outcome: { status: 'completed', result: null } }),
+                ctx,
+              );
+            },
+          },
+          abort: (_task, runtime, ctx) =>
+            runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx),
+        })
+      : undefined;
+  let observe: Observer | undefined;
+  if (profile.models) host.serve(usage(id), { compose: (table) => table[0]?.value });
+  let busy: ((value: number) => void) | undefined;
+  let discovery: ReturnType<typeof discover> | undefined;
+  const denied = new Set<string>();
+  let scanning = false;
+  function activity() {
+    busy?.(
+      Number(scanning) +
+        [...sessions.values()].filter((s) => s.retry || (!s.feature.closed && s.feature.retained))
+          .length,
+    );
+  }
+  let runtimeId: string;
+  let lifetime: Context;
+  let open: OpenHarness | undefined;
+  let places: Readonly<Record<string, Location>> = {};
+  let starter: MachineProcessStarter | undefined;
+  const closing = new Set<Promise<void>>();
+  function release(session: Session) {
+    clearTimeout(session.retry);
+    session.detach?.();
+    if (session.skillsOnly && session.feature.closed) return Promise.resolve();
+    const done = session.feature
+      .close()
+      .catch(() => console.error(`[${id}] shutdown failed`))
+      .finally(() => closing.delete(done));
+    closing.add(done);
+    return done;
+  }
+
+  function clear() {
+    for (const session of sessions.values()) release(session);
+    sessions.clear();
+    discovery?.abort();
+    discovery = undefined;
+    denied.clear();
+    scanning = false;
+    activity();
+  }
+  // A lost process may have committed its last operation. Restart only the
+  // service, never the interrupted request, and recheck Work access each time.
+  function recover(key: string, session: Session) {
+    if (sessions.get(key) !== session || !enabled()) return;
+    activity();
+    if (!profile.background) {
+      sessions.delete(key);
+      release(session);
+      refresh();
+      return;
+    }
+
+    clearTimeout(session.retry);
+    const delay = Math.min(30000, 500 * 2 ** Math.min(6, session.failures));
+    session.retry = setTimeout(async () => {
+      if (sessions.get(key) !== session || !enabled() || !open) return;
+      try {
+        const location = await open.location(
+          key as Parameters<OpenHarness['location']>[0],
+          lifetime,
+        );
+        if (sessions.get(key) !== session || !enabled()) return;
+        await get(key, location, lifetime, session.failures + 1);
+      } catch {
+        if (sessions.get(key) === session) {
+          session.failures++;
+          recover(key, session);
+        }
+      }
+    }, delay);
+    activity();
+  }
+  async function get(
+    key: string,
+    location: Location | undefined,
+    ctx: Context,
+    failures = 0,
+    mode?: 'seed' | 'probe',
+  ) {
+    const source = open;
+    const env = location && (await source?.env(location, ctx));
+    if (open !== source) return;
+    const active = places[key];
+    if (
+      active &&
+      location &&
+      (active.machine !== location.machine || active.folder !== location.folder)
+    )
+      return;
+    ctx.abortSignal?.throwIfAborted();
+    if (mode && !active) return;
+    if (profile.background && active && enabled() && location && !env) denied.add(key);
+    else denied.delete(key);
+    const previous = sessions.get(key);
+    if (!enabled() || !env || !location || !starter) {
+      if (previous) release(previous);
+      sessions.delete(key);
+      activity();
+      return;
+    }
+    if (
+      previous &&
+      (!previous.feature.closed || previous.skillsOnly) &&
+      previous.location.machine === location.machine &&
+      previous.location.folder === location.folder
+    ) {
+      if (!mode && previous.probe) {
+        previous.probe = false;
+        refresh();
+      }
+      // Map insertion order is the LRU order. Do not evict a live run.
+      sessions.delete(key);
+      sessions.set(key, previous);
+      await awaitWithContext(previous.ready, ctx);
+      return sessions.get(key) === previous ? previous : undefined;
+    }
+    if (previous) release(previous);
+    if (!previous && sessions.size >= capacity) {
+      // Timers and approvals can settle between calls. Recheck stale pins
+      // only on pressure, never on the ordinary prompt path.
+      if (idleKey(sessions) === undefined) {
+        const check = withAbortSignal(AbortSignal.timeout(1500), ctx);
+        await Promise.all(
+          [...sessions.values()]
+            .filter((s) => !s.running && !s.feature.busy && s.feature.retained && !s.feature.closed)
+            .map((s) => s.feature.checkRetention(check).catch(() => {})),
+        );
+        ctx.abortSignal?.throwIfAborted();
+        if (open !== source || !enabled()) return;
+        if (sessions.has(key) || sessions.size < capacity || idleKey(sessions) !== undefined)
+          return get(key, location, ctx, failures, mode);
+      }
+      const victim = idleKey(sessions);
+      if (victim === undefined || closing.size >= capacity)
+        throw Error('[extension_busy] Too many active conversations.');
+      release(sessions.get(victim)!);
+      sessions.delete(victim);
+      refresh();
+    }
+    let loading: Promise<void> | undefined;
+    async function loadModels() {
+      if (!source || !boot) throw forbidden('Model access unavailable');
+      const ctx = withAbortSignal(AbortSignal.timeout(15000), lifetime);
+      await source.ready(ctx);
+      if (
+        !location ||
+        !(await source.env(location, ctx)) ||
+        source !== open ||
+        sessions.get(key) !== session ||
+        !enabled()
+      )
+        throw forbidden('Model access unavailable');
+      const task = await source.durable.commit(
+        (tx) =>
+          tx.createTask(boot, session.started, {
+            conversationId: conversationId(key as Parameters<typeof conversationId>[0]),
+            ownership: { kind: 'conversation' },
+            background: true,
+            abandonOnRestart: true,
+          }),
+        ctx,
+      );
+      await source.durable.waitForTask(task, ctx);
+    }
+    const session: Session = {
+      running: false,
+      probe: mode === 'probe',
+      failures,
+      started: Date.now(),
+      location,
+      ready: Promise.resolve(),
+      feature: createSession(
+        starter,
+        env,
+        `${runtimeId}:${key}`,
+        async (text, signal) => {
+          const requestId = randomUUID();
+          const ctx = withAbortSignal(
+            AbortSignal.any([signal, AbortSignal.timeout(14000)]),
+            lifetime,
+          );
+          if (
+            profile.background !== 'submit' ||
+            !source ||
+            !(await source.env(location, ctx)) ||
+            source !== open ||
+            !enabled() ||
+            session.feature.closed ||
+            sessions.get(key) !== session ||
+            ctx.abortSignal?.aborted
+          )
+            throw forbidden('Submission unavailable');
+          await source.submit(
+            key as Parameters<OpenHarness['submit']>[0],
+            {
+              text,
+              requestId,
+              author: { kind: 'plugin', plugin: extension.name, name: id },
+              whenBusy: 'followUp',
+            },
+            ctx,
+          );
+        },
+        (event) => {
+          try {
+            observe?.(key, location, event);
+          } catch {
+            /* Telemetry is optional. */
+          }
+        },
+        (tools) => {
+          if (sessions.get(key) !== session || !enabled()) return;
+          session.tools = tools;
+          session.guidelines = [...new Set(tools.flatMap((t) => t.promptGuidelines ?? []))];
+          if (session.probe) return;
+          refresh();
+        },
+        () => {
+          if (Date.now() - session.started > 60000) session.failures = 0;
+          recover(key, session);
+        },
+        activity,
+        boot
+          ? (signal) => {
+              loading ??= loadModels().finally(() => {
+                loading = undefined;
+              });
+              return awaitWithContext(loading, withAbortSignal(signal, lifetime));
+            }
+          : undefined,
+      ),
+      tools: [],
+    };
+    sessions.set(key, session);
+    session.ready = session.feature
+      .start(lifetime)
+      .then(async ({ skills, disposable }) => {
+        if (sessions.get(key) !== session || !enabled()) return;
+        session.skills = skills;
+        // Keep a snapshot only when its files outlive the machine process.
+        if (!session.tools.length && disposable) {
+          session.skillsOnly = true;
+          await release(session);
+        }
+        // A successful retry can be idle from its first frame.
+        activity();
+      })
+      .catch(() => {
+        release(session);
+        if (sessions.get(key) === session) {
+          if (profile.background && !session.probe) recover(key, session);
+          else sessions.delete(key);
+        }
+        activity();
+        lifetime.abortSignal?.throwIfAborted();
+        throw Error('[extension_start_failed] Work extension initialization failed.');
+      });
+    await awaitWithContext(session.ready, ctx);
+    if (sessions.get(key) !== session || !enabled()) return;
+    return session;
+  }
+  async function current(conversationId: ConversationId, ctx: Context) {
+    const key = conversationKey(conversationId);
+    const source = open;
+    const location = await source?.location(key, ctx);
+    if (source === open) return get(key, location, ctx);
+  }
+  contribute(host, extension.id('runtime'), (part) => {
+    if (boot)
+      part.contribute(HarnessPlugins, [
+        defineExtension({ name: extension.id('tasks'), tasks: [boot] }),
+      ]);
+    if (profile.background) {
+      const running = part.writable(0);
+      part.contribute(WorkerBusy, running);
+      busy = (value) => running.set(value);
+    }
+    if (profile.observe) {
+      for (const producer of profile.producers ?? [])
+        part.contribute(usage(producer), (key, location, event) => {
+          const session = sessions.get(key);
+          if (
+            !session ||
+            session.location.machine !== location.machine ||
+            session.location.folder !== location.folder
+          )
+            return;
+          void session.feature.emit('auxiliary', event, lifetime).catch(() => {});
+        });
+    } else if (profile.models) {
+      const sink = part.registry(usage(id));
+      observe = (key, location, event) => sink.value?.(key, location, event);
+    }
+    const runtime = part.registry(WorkerRuntime);
+    const harness = part.registry(SessionHarness);
+
+    const processes = part.registry(MachineProcesses);
+    const held = part.registry(HeldThings);
+    part.onLive(async (ctx) => {
+      runtimeId = runtime.value.session;
+      lifetime = ctx;
+      starter = processes.value;
+      const opened = await harness.watch(ctx);
+      const holding = await held.watch(ctx);
+      let stop: (() => Promise<unknown>) | undefined;
+      async function follow() {
+        await stop?.();
+        clear();
+        places = {};
+        open = harness.value;
+        if (!open) return;
+        const locations = await open.locations.watch(ctx);
+        places = locations.value;
+        stop = () => locations.stop();
+        locations.start(async (event) => {
+          if (event.kind !== 'value') return;
+          const previous = places;
+          places = event.value;
+          for (const [key, session] of sessions) {
+            const location = places[key];
+            if (
+              !location ||
+              location.machine !== session.location.machine ||
+              location.folder !== session.location.folder
+            ) {
+              release(session);
+              sessions.delete(key);
+              activity();
+              refresh();
+            }
+          }
+          if (discovery) {
+            for (const key of denied) if (!places[key]) denied.delete(key);
+            discovery.enqueue(
+              Object.keys(places).filter(
+                (key) =>
+                  previous[key]?.machine !== places[key]?.machine ||
+                  previous[key]?.folder !== places[key]?.folder,
+              ),
+            );
+          }
+        });
+      }
+      try {
+        opened.start(follow);
+        holding.start(async () => {
+          const retry = [...denied];
+          for (const [key, session] of [...sessions]) {
+            if (!(await open?.env(session.location, ctx)) && sessions.get(key) === session) {
+              if (discovery) denied.add(key);
+              release(session);
+              sessions.delete(key);
+              activity();
+              refresh();
+            }
+          }
+          discovery?.enqueue(retry);
+        });
+        await follow();
+        await untilAborted(ctx);
+      } finally {
+        starter = undefined;
+        open = undefined;
+        clear();
+        await Promise.all(closing);
+        await opened.stop();
+        await holding.stop();
+        await stop?.();
+      }
+    });
+  });
+
+  async function restore(key: string, ctx: Context, probe: boolean) {
+    // A pending probe must never evict a running task or an approval.
+    while (
+      places[key] &&
+      !sessions.has(key) &&
+      sessions.size >= capacity &&
+      idleKey(sessions) === undefined
+    )
+      await sleep(1000, ctx);
+    if (!enabled() || sessions.has(key) || !places[key]) return true;
+    try {
+      const session = await get(
+        key,
+        places[key],
+        ctx,
+        0,
+        probe && sessions.size ? 'probe' : 'seed',
+      );
+      if (session?.probe && sessions.get(key) === session) {
+        // A foreground request claims its probe before awaiting startup.
+        if (session.feature.retained || session.feature.busy) {
+          session.probe = false;
+          refresh();
+        } else {
+          sessions.delete(key);
+          await release(session);
+        }
+      }
+      return true;
+    } catch {
+      ctx.abortSignal?.throwIfAborted();
+      console.error(`[${id}] Work startup failed`);
+      return false;
+    }
+  }
+
+  return {
+    clear,
+    current,
+    lookup: (id: ConversationId) => sessions.get(conversationKey(id)),
+    tools: () => catalog([...sessions.values()].filter((s) => !s.probe)),
+    get open() {
+      return open;
+    },
+    get lifetime() {
+      return lifetime;
+    },
+    async ready(ctx: Context) {
+      if (!open || discovery) return;
+      const [first, ...rest] = Object.keys(places);
+      if (!profile.background) {
+        if (first && !sessions.size) await restore(first, ctx, false);
+        return;
+      }
+      // A catalog update replaces the harness part and cancels its ready
+      // context. Recovery belongs to the open session, not the first catalog.
+      discovery = discover(lifetime, first, rest, restore, (active) => {
+        scanning = active;
+        activity();
+      });
+      if (discovery.seed) await awaitWithContext(discovery.seed, ctx);
+    },
+  };
+}
+export type Pool = ReturnType<typeof createPool>;
