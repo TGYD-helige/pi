@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createPool } from '../packages/shared/roam/extension/pool.ts';
 
@@ -14,7 +15,15 @@ vi.mock('@earendil-works/pi-roam/v1', () => ({
   sleep: state.sleep,
   withAbortSignal: (abortSignal: AbortSignal) => ({ abortSignal }),
   contribute: (_host: unknown, _id: string, run: Function) => run(_host),
-  awaitWithContext: (value: unknown) => value,
+  awaitWithContext: (value: Promise<unknown>, { abortSignal }: { abortSignal?: AbortSignal }) => {
+    if (!abortSignal) return value;
+    return new Promise((resolve, reject) => {
+      abortSignal.throwIfAborted();
+      const abort = () => reject(abortSignal.reason);
+      abortSignal.addEventListener('abort', abort, { once: true });
+      value.then(resolve, reject).finally(() => abortSignal.removeEventListener('abort', abort));
+    });
+  },
   untilAborted: (ctx: { done: Promise<void> }) => ctx.done,
 }));
 vi.mock('@earendil-works/pi-roam/v1/harness', () => ({ conversationKey: String }));
@@ -227,10 +236,16 @@ describe('background Work recovery', () => {
       (session.feature as unknown as { disconnect(): void }).disconnect();
       const controller = new AbortController();
       const waiting = pool.current('0' as never, { abortSignal: controller.signal } as never);
-      await retiring.promise;
-      controller.abort();
-      drained.resolve();
-      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      try {
+        await retiring.promise;
+        controller.abort();
+        // Cancellation must reach the caller while shutdown is still blocked.
+        await expect(Promise.race([waiting, nextTurn('still waiting')])).rejects.toBe(
+          controller.signal.reason,
+        );
+      } finally {
+        drained.resolve();
+      }
       await vi.waitFor(() => expect(state.opened).toEqual(['test:0', 'test:0']), { timeout: 2000 });
     });
   });
