@@ -151,7 +151,7 @@ test('Roam session programs preserve the image as the first video frame', async 
       },
     }),
   );
-  async function run(program, args, cancel = false, env = {}) {
+  async function run(program, args, cancel = false, env = {}, catalog = []) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
       cwd,
       env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent, ...env },
@@ -159,7 +159,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     });
     const done = once(child, 'close');
     if (cancel) cancelChild = child;
-    child.stdin.write(JSON.stringify([program, args]) + '\n');
+    child.stdin.write(JSON.stringify([program, args, catalog]) + '\n');
     let output = '';
     for await (const chunk of child.stdout) output += chunk;
     assert.equal((await done)[0], 0);
@@ -436,6 +436,11 @@ test('Roam session programs preserve the image as the first video frame', async 
   const release = join(agent, 'install', 'releases', 'test');
   await mkdir(release, { recursive: true });
   await writeFile(join(agent, 'install', 'current-version'), 'removed');
+  const catalogFailure = {
+    error: { code: 'image_catalog_failed', message: 'Cannot list Roam image models.' },
+    errorCategory: 'image_catalog_failed',
+    message: '[image_catalog_failed] Cannot list Roam image models.',
+  };
   const gateway = { api: 'openai', apiKey: 'test', baseUrl: base + '/v1' };
   for (const config of [
     { defaultModel: 'my-sd/sd-3-large', customProviders: { 'my-sd': gateway } },
@@ -443,7 +448,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     { defaultModel: 'alias/art', customProviders: { other: { ...gateway, models: [{ id: 'art', alias: 'alias/art' }] } } },
   ]) {
     await writeFile(join(agent, 'settings.json'), JSON.stringify({ ...settings, 'pi-image-gen': config }));
-    const direct = await run(image, { prompt: 'sea' });
+    const direct = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
     assert.equal(direct.error, undefined);
     assert.equal(direct.data.totalImages, 1);
   }
@@ -473,6 +478,9 @@ test('Roam session programs preserve the image as the first video frame', async 
   await writeFile(settingsFile, JSON.stringify(settings));
   const dataHome = join(cwd, 'separate-data');
   const beforeRegistry = imageRequests;
+  const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
+  assert.deepEqual(unavailable.data, catalogFailure);
+  assert.equal(imageRequests, beforeRegistry);
   const managed = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(managed.data.provider, 'studio');
   assert.equal(imageRequests, beforeRegistry, 'unexpected OpenAI fallback request');
@@ -494,7 +502,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.ok(emptyVersion.data.error);
   const reload = await run(image, { command: 'reload' }, false, {
     PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
-  });
+  }, catalogFailure);
   assert.equal(reload.data.message, 'pi-image-gen settings reloaded.');
   assert.equal(imageRequests, beforeRegistry);
   const registry = await run(image, {

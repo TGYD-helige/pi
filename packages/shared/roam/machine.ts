@@ -136,18 +136,9 @@ export function machineRunner(host: FacetHost) {
   };
 }
 
-async function execute(
-  starter: MachineProcessStarter,
-  env: ExecutionEnv,
-  json: string,
-  ctx: Context,
-  stop: AbortSignal,
-  onStart: () => void,
-  models?: Models,
-  typed?: TypedModelAccess,
-) {
+async function imageCatalog(ctx: Context, models?: Models, typed?: TypedModelAccess) {
   const rows = await typed?.list('image', undefined, ctx);
-  const catalog =
+  return (
     rows?.flatMap((row) =>
       row.models.map((m) => ({
         id: m.model,
@@ -158,7 +149,29 @@ async function execute(
     ) ??
     models
       ?.getModelsOfType('image')
-      .map(({ id, provider, input, api }) => ({ id, provider, input, api }));
+      .map(({ id, provider, input, api }) => ({ id, provider, input, api }))
+  );
+}
+
+async function execute(
+  starter: MachineProcessStarter,
+  env: ExecutionEnv,
+  json: string,
+  ctx: Context,
+  stop: AbortSignal,
+  onStart: () => void,
+  models?: Models,
+  typed?: TypedModelAccess,
+) {
+  const catalog = await imageCatalog(ctx, models, typed).catch((error) => {
+    stop.throwIfAborted();
+    if (error?.name === 'AbortError') throw error;
+    return failure(
+      'image_catalog_failed',
+      'Cannot list Roam image models. No request was sent.',
+      error,
+    );
+  });
   const chunks: Uint8Array[] = [];
   let imageRequest = false;
   let requested = false;

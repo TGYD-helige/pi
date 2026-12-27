@@ -51,6 +51,32 @@ it('returns actionable launcher failures before a media request is submitted', a
   });
 });
 
+it('lets the runner decide whether a failed image catalog is needed', async () => {
+  const run = await createRunner();
+  const ctx = { abortSignal: new AbortController().signal } as never;
+  const typed = { list: vi.fn().mockRejectedValue(Error('catalog unavailable')) };
+  const write = vi.fn();
+  runtime.start.mockImplementationOnce((_, { onStdout }) => {
+    onStdout(Buffer.from('{"data":{"message":"ok"}}'));
+    return { write, close: vi.fn(), exited: Promise.resolve(0) };
+  });
+  const result = await run({} as never, { prompt: 'sea' }, ctx, 30000, undefined, typed as never);
+  expect(result).toEqual({ message: 'ok' });
+  expect(JSON.parse(write.mock.calls[0]![0])[2]).toMatchObject({
+    error: { code: 'image_catalog_failed', cause: { message: 'catalog unavailable' } },
+  });
+});
+
+it('does not launch a media process after catalog cancellation', async () => {
+  const run = await createRunner();
+  const ctx = { abortSignal: new AbortController().signal } as never;
+  const typed = { list: vi.fn().mockRejectedValue(new DOMException('Cancelled', 'AbortError')) };
+  runtime.start.mockClear();
+  const result = await run({} as never, { prompt: 'sea' }, ctx, 30000, undefined, typed as never);
+  expect(result.error.code).toBe('media_start_failed');
+  expect(runtime.start).not.toHaveBeenCalled();
+});
+
 it('signals a polling deadline to the runner before closing stdin', async () => {
   const run = await createRunner();
   const deadline = new AbortController();

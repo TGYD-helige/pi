@@ -343,7 +343,10 @@ describe('WeCom adapter', () => {
   });
 });
 
-test('two Work conversations cannot displace the same WeCom connection', async () => {
+test.each([
+  'Work',
+  'CLI',
+])('%s cannot displace an existing Work WeCom connection', async (second) => {
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -356,13 +359,22 @@ test('two Work conversations cannot displace the same WeCom connection', async (
   const ctx = { cwd: dir, ui: { notify: vi.fn(), setStatus: vi.fn() } };
   const boot = async (sessionId: string) => {
     const hooks = new Map<string, (event: object, ctx: unknown) => Promise<void>>();
-    registerFeature({
-      sessionId,
-      listen: hooks.set.bind(hooks),
-      tool: vi.fn(),
-      command: vi.fn(),
-      events: { on: vi.fn() },
-    } as never);
+    if (sessionId === 'CLI') {
+      const { default: cli } = await import('../index.js');
+      cli({
+        on: hooks.set.bind(hooks),
+        registerTool: vi.fn(),
+        registerCommand: vi.fn(),
+        events: { on: vi.fn() },
+      } as never);
+    } else
+      registerFeature({
+        sessionId,
+        listen: hooks.set.bind(hooks),
+        tool: vi.fn(),
+        command: vi.fn(),
+        events: { on: vi.fn() },
+      } as never);
     await hooks.get('session_start')!({}, ctx);
     return () => hooks.get('session_shutdown')!({}, ctx);
   };
@@ -377,10 +389,10 @@ test('two Work conversations cannot displace the same WeCom connection', async (
         },
       }),
     );
-    stops.push(await boot('first'), await boot('second'));
+    stops.push(await boot('first'), await boot(second));
     expect(mock.clients.map((c) => c.connectCount)).toEqual([1, 0]);
     await stops.shift()!();
-    stops.push(await boot('third'));
+    stops.push(await boot(second));
     expect(mock.clients[2]?.connectCount).toBe(1);
   } finally {
     for (const stop of stops) await stop();

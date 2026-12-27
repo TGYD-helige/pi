@@ -280,6 +280,14 @@ pnpm test       # vitest run src
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-web-access`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-web-access
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-web-access"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Roam exposes configured tools such as `pi_web_access__tools__web_search` and `pi_web_access__tools__web_fetch`. The machine’s settings determine which providers and tools are active. Summary models use the Roam task’s model catalog.

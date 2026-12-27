@@ -62,8 +62,8 @@ export function registerFeature(
     cwd: string,
     registry: ChannelRegistry,
   ) => ChannelBridge,
-  registry = new ChannelRegistry(),
 ): void {
+  const registry = new ChannelRegistry();
   const registerTool = (tool: FeatureTool) =>
     host.tool({
       ...tool,

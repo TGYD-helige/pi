@@ -397,6 +397,10 @@ describe('piChannelsExtension', () => {
   async function roamBridge() {
     const home = await mkdtemp(join(tmpdir(), 'pi-channels-roam-'));
     vi.stubEnv('PI_AGENT_HOME', home);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
     const start = (persistSessions: boolean) => {
       vi.mocked(configModule.loadChannelConfig).mockReturnValueOnce({
         adapters: {},

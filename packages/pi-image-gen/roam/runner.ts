@@ -104,7 +104,7 @@ async function outputDirectory(cwd: string, explicit?: string, configured?: stri
 export async function main(
   params: GenerateImageParams | { command: string },
   stop: AbortSignal,
-  native?: ImageRegistry,
+  native?: ImageRegistry | { error: unknown; message: string; errorCategory: string },
 ) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
@@ -119,6 +119,10 @@ export async function main(
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
       if ('providerKey' in route && route.providerKey && route.remoteId) {
+        if (native && 'error' in native) {
+          console.log(JSON.stringify({ data: native }));
+          return;
+        }
         if (native?.findOfType('image', route.providerKey, route.remoteId)) registry = native;
         else {
           models = await imageRegistry(signal);

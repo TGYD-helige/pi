@@ -42,8 +42,8 @@ export default defineFacet((host, self) => {
           { command: args.args ?? 'list' },
           ctx,
           300000,
-          api.models,
-          catalog(),
+          args.args === 'reload' ? undefined : api.models,
+          args.args === 'reload' ? undefined : catalog(),
         );
         return value.error ? mediaFailureReply(value) : answered(value);
       },

@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describeToolError, SafeToolError } from '@amaster.ai/pi-shared';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { createDingTalkAdapter } from './adapters/dingtalk.js';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import { createWebhookAdapter } from './adapters/webhook.js';
@@ -33,9 +38,25 @@ const adapterFactories: Record<string, AdapterFactory> = {
   wecom: createWeComAdapter,
 };
 
-export class ChannelRegistry {
-  constructor(private readonly claimWeCom?: (botId: string) => () => void) {}
+// WeCom replaces an existing socket when the same bot connects again.
+// A per-bot SQLite lock is released by the OS even if the process is killed.
+function claimWeCom(botId: string) {
+  const dir = join(resolveHome(), 'roam', 'pi-channels');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = createHash('sha256').update(botId).digest('hex');
+  const db = new DatabaseSync(join(dir, `wecom-${key}.sqlite`));
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    return () => db.close();
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode === 5)
+      throw Error('Another Pi session owns this WeCom bot. Close it and reload the channel.');
+    throw error;
+  }
+}
 
+export class ChannelRegistry {
   private listening = new Set<string>();
   private adapters = new Map<string, ChannelAdapter>();
   private adapterFingerprints = new Map<string, string>();
@@ -96,7 +117,7 @@ export class ChannelRegistry {
               this.log?.(event, { adapter: name, ...(data ?? {}) }, level),
           }
         : { cwd };
-      if (this.claimWeCom) context.claimWeCom = this.claimWeCom;
+      if (config.type === 'wecom') context.claimWeCom = claimWeCom;
       const adapter = await factory(config, context);
       this.adapters.set(name, adapter);
       this.adapterFingerprints.set(name, fingerprint);

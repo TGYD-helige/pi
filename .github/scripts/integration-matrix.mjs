@@ -253,10 +253,16 @@ function run() {
   const forceAll = eventName === 'workflow_dispatch' || !base || !head || /^0+$/.test(base);
   const files = forceAll ? [] : changedFiles(base, head, eventName);
   let include = selectIntegrationMatrix(files, { forceAll, browserSessionOnly: process.env.BROWSER_SESSION_ONLY === 'true' });
-  // pull_request_target executes base YAML; it cannot run a newly added scenario.
+  // pull_request_target executes the base workflow against the head matrix.
   if (eventName === 'pull_request_target') {
     const workflow = execFileSync('git', ['show', `${process.env.GITHUB_WORKFLOW_SHA}:.github/workflows/integration.yml`], { encoding: 'utf8' });
     if (!workflow.includes('node .github/scripts/browser-session-model-e2e.mjs')) include = include.filter(entry => entry.extension !== 'pi-browser-use' || entry.scenario !== 'session');
+    // Older workflows can only match the successful tool's text, not image MIME types.
+    if (!workflow.includes('if $tool == "browser_take_screenshot" then')) {
+      include = include.map(entry => entry.assert_tool === 'browser_take_screenshot'
+        ? { ...entry, assert_tool_pattern: '^Took a screenshot' }
+        : entry);
+    }
   }
   const output = [`matrix=${JSON.stringify({ include })}`, `has_extensions=${include.length > 0}`].join('\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);

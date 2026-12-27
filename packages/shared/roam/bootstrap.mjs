@@ -44,7 +44,7 @@ input.once('line', async (line) => {
   );
   try {
     controller.signal.throwIfAborted();
-    await main(args, controller.signal, images);
+    await main(args, controller.signal, catalog?.error ? catalog : images);
   } finally {
     input.close();
     process.stdin.destroy();

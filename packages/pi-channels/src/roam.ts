@@ -8,7 +8,7 @@ import { completeModelRequest } from '@amaster.ai/pi-shared/models';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { ChannelBridge, type ChannelPrompt, formatBridgePrompt } from './bridge-core.js';
 import { registerFeature as register } from './feature.js';
-import { ChannelRegistry } from './registry.js';
+import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig } from './types.js';
 
 export const profile = { models: true, selectModel: true, background: true } satisfies RoamProfile;
@@ -21,24 +21,6 @@ const failures = {
 };
 
 type Message = Parameters<typeof completeModelRequest>[2]['messages'][number];
-
-// WeCom replaces an existing socket when the same bot connects again.
-// A per-bot SQLite lock is released by the OS even if Work is killed.
-function claimWeCom(botId: string) {
-  const dir = join(resolveHome(), 'roam', 'pi-channels');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const key = createHash('sha256').update(botId).digest('hex');
-  const db = new DatabaseSync(join(dir, `wecom-${key}.sqlite`));
-  try {
-    db.exec('BEGIN EXCLUSIVE');
-    return () => db.close();
-  } catch (error) {
-    db.close();
-    if ((error as { errcode?: number }).errcode === 5)
-      throw Error('Another Work session owns this WeCom bot. Close it and reload the channel.');
-    throw error;
-  }
-}
 
 // Each channel conversation has its own history. Never inject inbound channel messages into
 // the owner's interactive conversation or grant them its workspace tools.
@@ -195,6 +177,5 @@ export function registerFeature(host: WorkHost) {
         });
       }
     },
-    new ChannelRegistry(claimWeCom),
   );
 }
