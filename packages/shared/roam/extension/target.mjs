@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { frameLimit, id, profile } from './identity.ts';
 import { registerFeature, resolveHome, withAgentToolErrors } from './feature.js';
 import { validateToolArguments } from '@earendil-works/pi-ai/validation';
@@ -23,7 +24,7 @@ export async function run(lines, key, start) {
         send({ cancel: callback });
         reject(signal.reason);
       };
-      send({ callback, action, data });
+      send({ callback, action, data, owner: scope.getStore()?.owner });
       signal.addEventListener('abort', abort, { once: true });
       pending.set(callback, ({ value, error }) => {
         signal.removeEventListener('abort', abort);
@@ -42,11 +43,15 @@ export async function run(lines, key, start) {
     (warning) => send({ warning }),
     (signal) => ask('loadModels', null, signal),
   );
-  let catalog = [];
+  const scope = new AsyncLocalStorage();
+  // Lifecycle tasks may outlive a hook. A tool only owns its active call.
+  let sessionCatalog = [];
+  let toolCatalog = [];
+  const available = () => scope.getStore()?.catalog ?? sessionCatalog;
   let published;
   session.useModels({
-    getModels: () => catalog,
-    getModel: (provider, id) => catalog.find((m) => m.provider === provider && m.id === id),
+    getModels: available,
+    getModel: (provider, id) => available().find((m) => m.provider === provider && m.id === id),
     streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
       const signals = [AbortSignal.timeout(300000)];
@@ -84,8 +89,7 @@ export async function run(lines, key, start) {
       return stream;
     },
   });
-  async function dispatch({ action, args, models }, ctx) {
-    if (models) catalog = models;
+  async function dispatch({ action, args }, ctx) {
     switch (action) {
       case 'retained':
         return session.retained();
@@ -159,14 +163,21 @@ export async function run(lines, key, start) {
       }
       const controller = new AbortController();
       active.set(id, controller);
-      void dispatch(request, { abortSignal: controller.signal })
+      let access;
+      if (request.owner !== undefined) {
+        if (request.models) toolCatalog = request.models;
+        access = { owner: request.owner, catalog: toolCatalog };
+      } else if (request.models) sessionCatalog = request.models;
+      void scope
+        .run(access, dispatch, request, { abortSignal: controller.signal })
         .then((value) => {
           const tools = session.tools();
           send({
             id,
             value,
             retained: retention(),
-            capturePayloads: action === 'start' && profile.observe ? session.capturePayloads : undefined,
+            capturePayloads:
+              action === 'start' && profile.observe ? session.capturePayloads : undefined,
             hooks: action === 'start' ? session.hooks() : undefined,
             tools:
               tools === published

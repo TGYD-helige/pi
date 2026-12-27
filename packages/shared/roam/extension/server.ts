@@ -6,6 +6,7 @@ import { Approval, extension, Grant, names, Tools } from './plugin.ts';
 
 const switches = extension.thingValue(Tools, 'switches', switchesValue(names));
 export default defineFacet((host, self) => {
-  if (Approval) serveRequestTypes(self, Grant ? [Approval, Grant] : [Approval]);
+  const requests = [Approval, Grant].filter((type) => type !== undefined);
+  if (requests.length) serveRequestTypes(self, requests);
   serveToolSwitches(host, Tools, names, switches);
 });

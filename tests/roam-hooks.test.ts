@@ -9,11 +9,13 @@ vi.mock('@earendil-works/pi-roam/v1/worker', () => ({
   CompactionEntry: { kind: 'compact' },
   ResetEntry: { kind: 'reset' },
 }));
+const profile = vi.hoisted(() => ({ compaction: true, observe: 'telemetry', continuation: false }));
+// Generated modules have no source path. Vitest matches their literal import IDs.
 vi.mock('./identity.ts', () => ({
   id: 'test',
-  profile: { compaction: true, observe: 'telemetry' },
+  profile,
 }));
-vi.mock('./policies.ts', () => ({}));
+vi.mock('./policies.ts', () => ({ commandOperation: vi.fn() }));
 vi.mock('../packages/shared/roam/extension/plugin.ts', () => ({}));
 
 describe('Roam generation hooks', () => {
@@ -40,6 +42,40 @@ describe('Roam generation hooks', () => {
       tool: hooks.find((h) => h.beforeTool)!,
     };
   }
+  it('finishes ordinary listeners without observation or continuation', async () => {
+    const end = vi.fn();
+    const session = { feature: { has: (name: string) => name === 'agent_settled', end } };
+    profile.observe = '';
+    try {
+      const hooks = createHooks({ lookup: () => session } as never) as unknown as Array<
+        Record<string, Function>
+      >;
+      await hooks
+        .find((h) => h.onRunEnd)!
+        .onRunEnd({ kind: 'answered' }, { conversationId: 1 }, {});
+      expect(end).toHaveBeenCalledWith({}, 'completed');
+    } finally {
+      profile.observe = 'telemetry';
+    }
+  });
+  it('does not repeat completion on run end after a yield', async () => {
+    const end = vi.fn();
+    const session = { feature: { has: () => true, end } };
+    profile.continuation = true;
+    try {
+      const hooks = createHooks({
+        lookup: () => session,
+        current: async () => session,
+      } as never) as unknown as Array<Record<string, Function>>;
+      const generation = hooks.find((h) => h.onYield)!;
+      const api = { conversationId: 1 };
+      await generation.onYield({ role: 'assistant', content: [] }, api, {});
+      await generation.onRunEnd({ kind: 'answered' }, api, {});
+      expect(end).toHaveBeenCalledTimes(1);
+    } finally {
+      profile.continuation = false;
+    }
+  });
   it('delivers the latest head once even after more than 16 newer entries', async () => {
     const { emit, generation, api, latestHeadMarker } = fixture();
     for (let i = 0; i < 2; i++) await generation.beforeRequest({ messages: [] }, api, {});

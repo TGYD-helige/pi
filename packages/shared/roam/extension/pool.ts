@@ -30,6 +30,7 @@ import {
   type OpenHarness,
   SessionHarness,
 } from '@earendil-works/pi-roam/v1/worker/harness';
+import { agentToolErrorResult } from './agent-error.ts';
 import { capacity, idleKey } from './capacity.ts';
 import { catalog } from './catalog.ts';
 import { discover } from './discovery.ts';
@@ -43,6 +44,8 @@ type Observer = (key: string, location: Location, event: object) => void;
 const usage = (producer: string) =>
   plugin(producer).registry<Observer, Observer | undefined>('model-usage', { version: 1 });
 type Session = {
+  key: string;
+  yielded?: boolean;
   running: boolean;
   probe: boolean;
   retry?: ReturnType<typeof setTimeout>;
@@ -121,16 +124,18 @@ export function createPool(
   let open: OpenHarness | undefined;
   let places: Readonly<Record<string, Location>> = {};
   let starter: MachineProcessStarter | undefined;
-  const closing = new Set<Promise<void>>();
+  const closing = new Map<string, Promise<void>>();
   function release(session: Session) {
+    const pending = closing.get(session.key);
+    if (pending) return pending;
     clearTimeout(session.retry);
     session.detach?.();
     if (session.skillsOnly && session.feature.closed) return Promise.resolve();
     const done = session.feature
       .close()
       .catch(() => console.error(`[${id}] shutdown failed`))
-      .finally(() => closing.delete(done));
-    closing.add(done);
+      .finally(() => closing.delete(session.key));
+    closing.set(session.key, done);
     return done;
   }
 
@@ -219,8 +224,15 @@ export function createPool(
       await awaitWithContext(previous.ready, ctx);
       return sessions.get(key) === previous ? previous : undefined;
     }
-    if (previous) release(previous);
-    if (!previous && sessions.size >= capacity) {
+    // A shutdown listener can still write to this conversation's snapshot.
+    const retiring = previous ? release(previous) : closing.get(key);
+    if (retiring) {
+      if (previous) sessions.delete(key);
+      await awaitWithContext(retiring, ctx);
+      if (source !== open || !enabled()) return;
+      return get(key, location, ctx, failures, mode);
+    }
+    if (sessions.size >= capacity) {
       // Timers and approvals can settle between calls. Recheck stale pins
       // only on pressure, never on the ordinary prompt path.
       if (idleKey(sessions) === undefined) {
@@ -268,6 +280,7 @@ export function createPool(
       await source.durable.waitForTask(task, ctx);
     }
     const session: Session = {
+      key,
       running: false,
       probe: mode === 'probe',
       failures,
@@ -350,7 +363,7 @@ export function createPool(
         // A successful retry can be idle from its first frame.
         activity();
       })
-      .catch(() => {
+      .catch((error) => {
         release(session);
         if (sessions.get(key) === session) {
           if (profile.background && !session.probe) recover(key, session);
@@ -358,7 +371,16 @@ export function createPool(
         }
         activity();
         lifetime.abortSignal?.throwIfAborted();
-        throw Error('[extension_start_failed] Work extension initialization failed.');
+        throw Error(
+          agentToolErrorResult({
+            code: 'extension_start_failed',
+            message: 'Work extension initialization failed.',
+            cause: {
+              source: 'roam',
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }).content[0]!.text,
+        );
       });
     await awaitWithContext(session.ready, ctx);
     if (sessions.get(key) !== session || !enabled()) return;
@@ -467,7 +489,7 @@ export function createPool(
         starter = undefined;
         open = undefined;
         clear();
-        await Promise.all(closing);
+        await Promise.all(closing.values());
         await opened.stop();
         await holding.stop();
         await stop?.();

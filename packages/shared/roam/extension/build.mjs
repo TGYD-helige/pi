@@ -163,7 +163,7 @@ const require=makeRequire(featureURL);`,
       'plugin.ts',
       (await read('plugin.ts')).replace('plugin(id)', 'plugin(' + JSON.stringify(id) + ')'),
     ),
-    profile.approval
+    profile.approval || profile.authorize
       ? cp(source('request-form.ts'), join(dir, 'web.ts'))
       : rm(join(dir, 'web.ts'), { force: true }),
     write('plugin.json', { name: id, version, title: id, description }),

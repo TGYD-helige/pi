@@ -29,5 +29,6 @@ export function failureResult(text: string, command = false) {
     : agentToolErrorResult({
         code: 'extension_failed',
         message: 'Execution could not be confirmed.',
+        cause: { message: text },
       });
 }

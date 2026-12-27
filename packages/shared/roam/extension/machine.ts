@@ -46,7 +46,7 @@ type Frame = {
 } & (
   | { callback: number; action: 'submit'; data: string }
   | { callback: number; action: 'loadModels' }
-  | { callback: number; action: 'model'; data: ModelRequest }
+  | { callback: number; action: 'model'; owner?: string; data: ModelRequest }
   | { callback?: undefined }
 );
 const producer = id;
@@ -83,7 +83,8 @@ export function createSession(
   let capturePayloads = false;
   let hooks: string[] = [];
   let models: Models | undefined;
-  let catalog: string | undefined;
+  const catalogs = { tool: '', session: '' };
+  const grants = new Map<string, Models>();
   let sequence = 0;
   const pending = new Map<number, (error?: Error, value?: unknown) => void>();
   const callbacks = new Map<number, AbortController>();
@@ -137,8 +138,14 @@ export function createSession(
         send({ callback });
       } else if (frame.action === 'model') {
         const { provider, id, context, maxTokens, temperature, reasoning } = frame.data;
-        const model = models?.getModel(provider, id);
-        if (!models || !model) throw Error('Model unavailable');
+        const registry =
+          frame.owner !== undefined
+            ? grants.get(frame.owner)
+            : profile.models === true
+              ? models
+              : undefined;
+        const model = registry?.getModel(provider, id);
+        if (!registry || !model) throw Error('Model unavailable');
         const started = Date.now();
         const event = {
           llmGenerationId: crypto.randomUUID(),
@@ -149,7 +156,7 @@ export function createSession(
         observe({ ...event, status: 'started', createdAt: new Date(started).toISOString() });
 
         try {
-          const value = await models
+          const value = await registry
             .streamSimple(model, context, {
               maxTokens,
               temperature,
@@ -242,10 +249,15 @@ export function createSession(
     action: K,
     args: unknown[],
     ctx?: Context,
+    tool?: { name: string; call: string; models: Models },
   ): Promise<Reply<K>> {
     return new Promise((resolve, reject) => {
       if (pending.size >= 16) throw Error('Too many active machine requests');
       const ticket = ++sequence;
+      // An approval resumes the existing tool promise under its original call ID.
+      const owner =
+        tool && (profile.models === true || profile.models === tool.name) ? tool.call : undefined;
+      if (owner !== undefined && grants.has(owner)) throw Error('Duplicate Work call');
       const deadline = AbortSignal.timeout(
         action === 'execute' || action === 'resume' ? 900000 : action === 'end' ? 300000 : 30000,
       );
@@ -257,6 +269,7 @@ export function createSession(
       };
       const done = (error?: Error, value?: unknown) => {
         pending.delete(ticket);
+        if (owner !== undefined) grants.delete(owner);
         signal.removeEventListener('abort', abort);
         if (error) reject(error);
         else resolve(value as Reply<K>);
@@ -264,20 +277,25 @@ export function createSession(
       pending.set(ticket, done);
       signal.addEventListener('abort', abort, { once: true });
       try {
-        const needsModels =
-          profile.models === true
-            ? action === 'input' || action === 'execute' || action === 'selectModel'
-            : action === 'execute' && profile.models === args[0];
-        const list = models && needsModels ? models.getModels().map(describe) : undefined;
+        const kind = tool ? 'tool' : 'session';
+        let registry: Models | undefined;
+        if (tool && owner !== undefined) {
+          registry = tool.models;
+          grants.set(owner, registry);
+        } else if (action === 'input' || action === 'selectModel') {
+          registry = models;
+        }
+        const list = registry?.getModels().map(describe);
         const snapshot = list && JSON.stringify(list);
         send({
           ...(action === 'start' ? { source, key } : {}),
           id: ticket,
+          owner,
           action,
           args,
-          models: snapshot !== catalog ? list : undefined,
+          models: snapshot !== catalogs[kind] ? list : undefined,
         });
-        if (snapshot) catalog = snapshot;
+        if (snapshot) catalogs[kind] = snapshot;
       } catch (error) {
         done(error as Error);
       }
@@ -359,10 +377,10 @@ export function createSession(
     },
     has: (name: string) => hooks.includes(name),
     useModels(value: Models) {
-      if (profile.models) models = value;
+      if (profile.models === true) models = value;
     },
-    execute(tool: Tool, ...[call, args, ctx]: Tail<Parameters<Session['execute']>>) {
-      return request('execute', [tool.name, call, args], ctx);
+    execute(tool: Tool, call: string, args: JsonObject, ctx: Context, models: Models) {
+      return request('execute', [tool.name, call, args], ctx, { name: tool.name, call, models });
     },
     emit(...[type, data, ctx]: Parameters<Session['emit']>) {
       return request('emit', [type, data], ctx);
@@ -389,8 +407,15 @@ export function createSession(
         ctx,
       );
     },
-    resume(call: string, token: string, allow: boolean, ctx: Context) {
-      return request('resume', [call, token, allow], ctx);
+    resume(
+      call: string,
+      token: string,
+      allow: boolean,
+      ctx: Context,
+      name: string,
+      models: Models,
+    ) {
+      return request('resume', [call, token, allow], ctx, { name, call, models });
     },
     authorize(data: object, approved: { digest: string; session: boolean } | null, ctx: Context) {
       return request('authorize', [data, approved], ctx);
@@ -424,4 +449,3 @@ export function createSession(
     },
   };
 }
-type Tail<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;

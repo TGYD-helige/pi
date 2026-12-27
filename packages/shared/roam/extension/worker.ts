@@ -1,9 +1,11 @@
 import {
   agentTool,
+  BACKGROUND_CONTEXT,
   defineFacet,
   forbidden,
   type JsonValue,
   type RequestId,
+  withAbortSignal,
   withTicks,
 } from '@earendil-works/pi-roam/v1';
 import {
@@ -50,7 +52,6 @@ export default defineFacet((host, self) => {
           const session = await current(api.conversationId, ctx);
           const definition = session?.tools.find((t) => t.name === name);
           if (!session || !definition) throw Error('[tool_unavailable] Tool is not enabled here.');
-          session.feature.useModels(api.models);
           const checkpoint = api.checkpoint as { request: RequestId; token: string } | undefined;
           const signal = checkpoint
             ? await api.readSignal(RequestSettled, checkpoint.request, ctx)
@@ -67,26 +68,44 @@ export default defineFacet((host, self) => {
                 checkpoint.token,
                 signal?.kind === 'value' && approved(signal.value),
                 ctx,
+                name,
+                api.models,
               )
             : await session.feature.execute(
                 definition,
                 api.callId,
                 args as Record<string, JsonValue>,
                 ctx,
+                api.models,
               );
           if (!result) throw Error('[extension_failed] Missing tool result.');
           if ('token' in result) {
-            if (!Approval) throw Error('[approval_unavailable] Unable to request confirmation.');
-            const { request } = await raiseAsAgents(
-              Approval,
-              { input: { prompt: result.prompt }, why: `Confirmation required by ${name}` },
-              withRequestInvocation(api, ctx),
-            );
-            return {
-              kind: 'sleep' as const,
-              signals: [RequestSettled.key(request)],
-              checkpoint: { request, token: result.token },
-            };
+            try {
+              if (!Approval) throw Error('[approval_unavailable] Unable to request confirmation.');
+              const { request } = await raiseAsAgents(
+                Approval,
+                { input: { prompt: result.prompt }, why: `Confirmation required by ${name}` },
+                withRequestInvocation(api, ctx),
+              );
+              return {
+                kind: 'sleep' as const,
+                signals: [RequestSettled.key(request)],
+                checkpoint: { request, token: result.token },
+              };
+            } catch (error) {
+              // No checkpoint will resume this prompt. Release its sequential slot now.
+              await session.feature
+                .resume(
+                  api.callId,
+                  result.token,
+                  false,
+                  withAbortSignal(AbortSignal.timeout(1500), BACKGROUND_CONTEXT),
+                  name,
+                  api.models,
+                )
+                .catch(() => {});
+              throw error;
+            }
           }
           const value = (result.structuredContent ?? result.details ?? result.content) as JsonValue;
           if (result.isError)

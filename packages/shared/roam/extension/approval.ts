@@ -56,14 +56,17 @@ export function createApprovals() {
       args: JsonObject,
       signal: AbortSignal,
       base: FeatureContext,
+      onSuccess?: () => void,
     ) {
       const pending = Promise.withResolvers<{ prompt: string; token: string }>();
 
+      let allowed = true;
       const confirm = async (
         title: string,
         message: string,
         options?: { signal?: AbortSignal },
       ) => {
+        allowed = false;
         if (waiting.size >= 16 || asked) return false;
         asked = true;
         const prompt = `${title}\n${message}`;
@@ -97,7 +100,8 @@ export function createApprovals() {
         });
         pending.resolve({ prompt, token });
         try {
-          return await decision.promise;
+          allowed = await decision.promise;
+          return allowed;
         } finally {
           stop.removeEventListener('abort', expire);
         }
@@ -112,7 +116,12 @@ export function createApprovals() {
           hasUI: true,
           ui: { ...base.ui, confirm },
         });
-      const result = tool.executionMode === 'sequential' ? sequential(workSignal, run) : run();
+      const result = (
+        tool.executionMode === 'sequential' ? sequential(workSignal, run) : run()
+      ).then((value) => {
+        if (allowed && !value.isError) onSuccess?.();
+        return value;
+      });
       return Promise.race([result, pending.promise]);
     },
   };

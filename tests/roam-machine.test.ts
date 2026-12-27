@@ -56,7 +56,8 @@ it('signals a polling deadline to the runner before closing stdin', async () => 
   const deadline = new AbortController();
   const writes: string[] = [];
   const exited = Promise.withResolvers<number>();
-  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const timeout = vi
+    .spyOn(AbortSignal, 'timeout')
     .mockReturnValueOnce(new AbortController().signal)
     .mockReturnValueOnce(deadline.signal);
   try {
@@ -145,4 +146,45 @@ it('leads with the formatted failure and keeps the recovery data visible to the 
   expect(reply.output[0].text).toBe(
     '[failed] Download failed.\n{"jobId":"job-1","taskId":"task-2"}',
   );
+});
+
+it('aborts orphaned image work and holds its slot until the provider settles', async () => {
+  const run = await createRunner();
+  const pending = Promise.withResolvers<never>();
+  const signals: AbortSignal[] = [];
+  const models = {
+    getModelsOfType: () => [],
+    getModelOfType: () => ({}),
+    generateImages: (_model: unknown, _input: unknown, { signal }: { signal: AbortSignal }) => {
+      signals.push(signal);
+      return pending.promise;
+    },
+  };
+  const request = () =>
+    run(
+      {} as never,
+      {},
+      { abortSignal: new AbortController().signal } as never,
+      30000,
+      models as never,
+    );
+  const tasks = [];
+  try {
+    for (let i = 0; i < 4; i++) {
+      runtime.start.mockImplementationOnce((_env, { onStdout }) => ({
+        write: () => onStdout(Buffer.from('@{"context":{}}\n')),
+        exited: Promise.resolve(1),
+        close() {},
+        closeStdin() {},
+      }));
+      tasks.push(request());
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(signals).toHaveLength(4);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(await request()).toMatchObject({ error: { code: 'media_busy' } });
+  } finally {
+    pending.reject(Error('stopped'));
+    await Promise.all(tasks);
+  }
 });

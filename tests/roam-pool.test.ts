@@ -29,6 +29,7 @@ vi.mock('@earendil-works/pi-roam/v1/worker/harness', () => ({
   HeldThings: 'held',
   SessionHarness: 'harness',
 }));
+vi.mock('./agent-error.ts', () => import('../packages/shared/src/agent-error.ts'));
 vi.mock('./identity.ts', () => ({ id: 'scheduler', profile: state.profile }));
 vi.mock('../packages/shared/roam/extension/plugin.ts', () => ({ extension: { id: String } }));
 vi.mock('../packages/shared/roam/extension/machine.ts', () => ({
@@ -39,7 +40,10 @@ vi.mock('../packages/shared/roam/extension/machine.ts', () => ({
     async start() {
       state.opened.push(key);
       if (state.fail.delete(key)) throw Error('fail once');
-      return { skills: state.profile.skills ? 'Fixture skills' : '', disposable: state.profile.skills };
+      return {
+        skills: state.profile.skills ? 'Fixture skills' : '',
+        disposable: state.profile.skills,
+      };
     },
     closed: false,
     async close() {
@@ -195,6 +199,28 @@ describe('background Work recovery', () => {
       state.denied.add('0');
       await held();
       expect(pool.lookup('0' as never)).toBeUndefined();
+    });
+  });
+
+  it('returns the startup cause and waits for the previous owner before reopening', async () => {
+    await withPool(async (pool) => {
+      state.profile.background = false;
+      state.fail.add('test:0');
+      const open = () => pool.current('0' as never, {} as never);
+      await expect(open()).rejects.toThrow(/Cause.*fail once/);
+      const old = await open();
+      const drained = Promise.withResolvers<void>();
+      old!.feature.close = () => drained.promise;
+      pool.clear();
+      const replacement = open();
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(state.opened).toHaveLength(2);
+      } finally {
+        drained.resolve();
+      }
+      expect(await replacement).toBeDefined();
+      expect(state.opened).toHaveLength(3);
     });
   });
 

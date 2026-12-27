@@ -30,6 +30,7 @@ export function approved(value: { status: string; result?: JsonValue | undefined
     answer.allow === true
   );
 }
+const completion = ['agent_end', 'agent_before_settle', 'agent_settled'];
 export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
   const { current } = pool;
   return [
@@ -52,6 +53,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
         const known = await current(api.conversationId, ctx);
         if (!known || (known.feature.closed && !known.skillsOnly)) return;
         known.running = true;
+        known.yielded = false;
         known.feature.useModels(api.models);
         if (profile.selectModel) {
           const { model } = await api.agent(ctx);
@@ -102,7 +104,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
         const needsInput =
           known.feature.has('input') ||
           known.feature.has('before_agent_start') ||
-          known.feature.has('agent_end');
+          completion.some(known.feature.has);
         if (!needsInput && !known.skills && !known.guidelines?.length) return;
         const last = messages.findLast((m) => m.role === 'user');
         if (last?.role !== 'user') return;
@@ -241,18 +243,18 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
           session.running = false;
           delete session.run;
         }
-        if (!profile.observe) return;
+        if (!session || session.yielded || !completion.some(session.feature.has)) return;
         const outcome =
           end.kind === 'answered' && !end.cut
             ? 'completed'
             : end.reason === 'aborted'
               ? 'aborted'
               : 'error';
-        await session?.feature.end(ctx, outcome);
+        await session.feature.end(ctx, outcome);
       },
       async afterResponse(message, api, ctx) {
         const known = pool.lookup(api.conversationId);
-        if (!known || !['turn_end', 'message_end', 'agent_end'].some(known.feature.has)) return;
+        if (!known || !['turn_end', 'message_end', ...completion].some(known.feature.has)) return;
         const session = await current(api.conversationId, ctx);
         await session?.feature.response(message, ctx);
       },
@@ -269,6 +271,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
         if (!session) return;
         const run = session.run ?? [];
         delete session.run;
+        session.yielded = true;
         const next = await session.feature.end(
           ctx,
           'completed',

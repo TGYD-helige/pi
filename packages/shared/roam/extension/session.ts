@@ -306,19 +306,21 @@ export function createSession(
     async execute(tool: Tool, call: string, args: JsonObject, ctx: Context) {
       const signal = signalFor(ctx);
       signal.throwIfAborted();
+      const recordWrite = () => {
+        if (!profile.trackWrites || writes.length >= 32) return;
+        const name =
+          commandOperation(`${id.replaceAll('-', '_')}__tools__${tool.name}`, args.args)
+            ?.toolName ?? tool.name;
+        if (profile.trackWrites.includes(name)) writes.push({ toolName: name, isError: false });
+      };
       if (profile.approval === true || profile.approval === tool.name) {
-        return approvals.execute(tool, call, args, signal, context(signal));
+        return approvals.execute(tool, call, args, signal, context(signal), recordWrite);
       }
       const run = () => tool.execute(call, args, signal, undefined, context(signal));
       const result = await (tool.executionMode === 'sequential'
         ? approvals.sequential(signal, run)
         : run());
-      if (profile.trackWrites && !result.isError && writes.length < 32) {
-        const name =
-          commandOperation(`${id.replaceAll('-', '_')}__tools__${tool.name}`, args.args)
-            ?.toolName ?? tool.name;
-        if (profile.trackWrites.includes(name)) writes.push({ toolName: name, isError: false });
-      }
+      if (!result.isError) recordWrite();
       return result;
     },
     async input(

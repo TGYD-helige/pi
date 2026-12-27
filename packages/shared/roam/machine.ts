@@ -162,20 +162,23 @@ async function execute(
   const chunks: Uint8Array[] = [];
   let imageRequest = false;
   let requested = false;
+  let generation: Promise<void> | undefined;
+  const lifetime = new AbortController();
+  const providerSignal = AbortSignal.any([stop, lifetime.signal]);
   const maxImageBytes = 48 * 1024 * 1024;
   async function generate(request: string) {
     try {
-      stop.throwIfAborted();
+      providerSignal.throwIfAborted();
       const { provider, id, context, aspectRatio, size } = JSON.parse(request);
       const model = typed
-        ? await typed.model(provider, id, 'image', ctx)
+        ? await typed.model(provider, id, 'image', withAbortSignal(providerSignal, ctx))
         : models?.getModelOfType('image', provider, id);
-      stop.throwIfAborted();
+      providerSignal.throwIfAborted();
       if (!model || !models) throw Error('Unknown image model');
       const { output, stopReason, errorMessage } = await models.generateImages(
         model,
         { input: context.input },
-        { signal: stop, aspectRatio, size },
+        { signal: providerSignal, aspectRatio, size },
       );
       const line = JSON.stringify({
         output,
@@ -183,9 +186,9 @@ async function execute(
         errorMessage: errorMessage?.slice(0, 4096),
       });
       if (Buffer.byteLength(line) > maxImageBytes) throw Error('Image response too large');
-      if (!stop.aborted) child.write(line + '\n');
+      if (!providerSignal.aborted) child.write(line + '\n');
     } catch {
-      if (!stop.aborted)
+      if (!providerSignal.aborted)
         child.write(
           '{"stopReason":"error","output":[],"errorMessage":"Roam image request failed. Check the provider before retrying."}\n',
         );
@@ -212,7 +215,7 @@ async function execute(
           bytes = 0;
           imageRequest = false;
           requested = true;
-          void generate(request);
+          generation = generate(request);
         }
       },
     },
@@ -242,6 +245,8 @@ async function execute(
   } finally {
     stop.removeEventListener('abort', cancel);
     clearTimeout(kill);
+    lifetime.abort();
     child.close();
+    await generation;
   }
 }
