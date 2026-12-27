@@ -193,7 +193,7 @@ const MAX_POLICY_BYTES = 2 * 1024 * 1024;
 const MAX_POLICY_FILES = 128;
 const MAX_POLICY_ENTRIES = 1024;
 
-async function readBoundedConfig(path: string, maxBytes: number, signal?: AbortSignal) {
+export async function readBoundedConfig(path: string, maxBytes: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {

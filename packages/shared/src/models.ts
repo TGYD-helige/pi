@@ -6,7 +6,13 @@ import type {
   Model,
   SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
-import { complete, streamSimple } from '@earendil-works/pi-ai/compat';
+import { dispatch } from './model-compat.js';
+
+// Registry-only hosts omit the global transport from their bundles.
+function legacyDispatch() {
+  if (!dispatch) throw new Error('This host requires a model registry.');
+  return dispatch;
+}
 
 /** Credentials from `ModelRegistry.getApiKeyAndHeaders`, used only when Pi lacks registry requests. */
 export type ModelRequestAuth = Pick<SimpleStreamOptions, 'apiKey' | 'headers'>;
@@ -110,7 +116,7 @@ export function streamModelRequest(
     if (registry.streamSimple) {
       return registry.streamSimple(model, context, options as SimpleStreamOptions);
     }
-    return streamSimple(model, context, {
+    return legacyDispatch().streamSimple(model, context, {
       ...(options as SimpleStreamOptions),
       ...definedAuth(auth),
     });
@@ -172,7 +178,7 @@ export function streamModelRequest(
   } as unknown as SimpleStreamOptions;
   const inner = registry.streamSimple
     ? registry.streamSimple(model, context, dispatchOptions)
-    : streamSimple(model, context, { ...dispatchOptions, ...definedAuth(auth) });
+    : legacyDispatch().streamSimple(model, context, { ...dispatchOptions, ...definedAuth(auth) });
 
   if (upstreamObserved) {
     return inner;
@@ -196,7 +202,7 @@ export function completeModelRequest(
   if (options.telemetry || registry.streamSimple) {
     return streamModelRequest(registry, model, context, options, auth).result();
   }
-  return complete(model, context, {
+  return legacyDispatch().complete(model, context, {
     ...(options as SimpleStreamOptions),
     ...definedAuth(auth),
   });
