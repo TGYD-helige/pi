@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChannelBridge } from '../bridge-core.js';
 import { ChannelRegistry } from '../registry.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -9,6 +10,102 @@ vi.mock('@amaster.ai/pi-shared', async (importOriginal) => ({
 }));
 
 describe('ChannelRegistry', () => {
+  it('does not resume starting listeners from a retired configuration', async () => {
+    const registry = new ChannelRegistry();
+    const first = { direction: 'incoming' as const, start: vi.fn(async () => {}) };
+    const second = { direction: 'incoming' as const, start: vi.fn(async () => {}) };
+    registry.register('first', first);
+    registry.register('second', second);
+    let resume!: () => void;
+    first.start.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resume = resolve;
+        }),
+    );
+    const starting = registry.startListening();
+    await registry.stopAll();
+    resume();
+    await starting;
+    expect(second.start).toHaveBeenCalledOnce();
+    expect(registry.hasListeners()).toBe(false);
+  });
+
+  it('restarts the same instance only after its previous stop finishes', async () => {
+    const registry = new ChannelRegistry();
+    const calls: string[] = [];
+    const adapter = {
+      direction: 'incoming' as const,
+      async start() {
+        calls.push('start');
+      },
+      async stop() {
+        await Promise.resolve();
+        calls.push('stop');
+      },
+    };
+    registry.register('bot', adapter);
+    registry.unregister('bot');
+    expect(await registry.register('bot', adapter)).toBe(true);
+    expect(calls).toEqual(['start', 'stop', 'start']);
+    await registry.stopAll();
+  });
+
+  it('stops every listener even if one fails, and rejects registration during shutdown', async () => {
+    const registry = new ChannelRegistry();
+    const stop = vi.fn(async () => {});
+    registry.register('bad', {
+      direction: 'incoming',
+      stop: async () => {
+        throw Error('cannot stop');
+      },
+    });
+    registry.register('other', { direction: 'incoming', stop });
+    const shutdown = registry.stopAll();
+    expect(registry.register('late', { direction: 'incoming' })).toBe(false);
+    await expect(shutdown).rejects.toThrow('cannot stop');
+    expect(stop).toHaveBeenCalledOnce();
+    expect(registry.list()).toEqual([]);
+  });
+
+  it.each(['replace', 'restart'])('discards late channel replies after %s', async (mode) => {
+    const registry = new ChannelRegistry();
+    const send = vi.fn(async () => {});
+    const old = { direction: 'bidirectional' as const, send };
+    registry.register('bot', old);
+    let finish!: (value: { ok: boolean; response: string }) => void;
+    const bridge = new ChannelBridge(
+      { persistSessions: false },
+      '.',
+      registry,
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    bridge.start();
+    await bridge.handleMessage({
+      adapter: 'bot',
+      sender: 'chat',
+      text: 'hello',
+      metadata: { id: 'old' },
+    });
+    await bridge.handleMessage({ adapter: 'bot', sender: 'chat', text: 'queued' });
+    expect(bridge.stats()).toMatchObject({ activePrompts: 1, queued: 1 });
+    if (mode === 'restart') {
+      bridge.stop();
+      bridge.start();
+    } else {
+      await registry.register('bot', { ...old });
+    }
+    finish({ ok: true, response: 'private reply' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(bridge.stats()).toMatchObject({ activePrompts: 0, queued: 0 });
+    expect(send).not.toHaveBeenCalled();
+    bridge.stop();
+    await registry.stopAll();
+  });
+
   it('returns timeout classification, ambiguous delivery outcome, and upstream cause', async () => {
     const registry = new ChannelRegistry();
     registry.register('fixture', {

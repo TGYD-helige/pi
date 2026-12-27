@@ -119,24 +119,23 @@ export async function main(
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
       if ('providerKey' in route && route.providerKey && route.remoteId) {
-        if (
-          native &&
-          'findOfType' in native &&
-          native.findOfType('image', route.providerKey, route.remoteId)
-        ) {
-          registry = native;
-        } else {
-          models = await imageRegistry(signal);
-          signal.throwIfAborted();
-          registry = models?.registry;
-          // A failed catalog lookup only permits an exact managed match, never a catch-all.
-          if (
-            native &&
-            'error' in native &&
-            !('registry' in resolveModel(settings.defaultModel, settings, registry))
-          ) {
-            console.log(JSON.stringify({ data: native }));
-            return;
+        models = await imageRegistry(signal);
+        signal.throwIfAborted();
+        registry = models?.registry;
+        // Never redirect an existing managed route to a same-named Roam account.
+        if (native && !registry?.findOfType('image', route.providerKey, route.remoteId)) {
+          if ('findOfType' in native) {
+            registry = native;
+          } else {
+            // A known built-in with credentials is unambiguous. An unavailable
+            // catalog must not send private inputs to a catch-all provider.
+            const fallback = resolveModel(settings.defaultModel, settings);
+            if (
+              !('provider' in fallback && fallback.provider.builtIn && fallback.provider.apiKey)
+            ) {
+              console.log(JSON.stringify({ data: native }));
+              return;
+            }
           }
         }
       }

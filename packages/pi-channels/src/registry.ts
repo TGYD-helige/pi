@@ -59,6 +59,8 @@ function claimWeCom(botId: string) {
 export class ChannelRegistry {
   private listening = new Set<string>();
   private adapters = new Map<string, ChannelAdapter>();
+  private stopping = new Map<ChannelAdapter, Promise<void>>();
+  private shutdown: Promise<void> | undefined;
   private adapterFingerprints = new Map<string, string>();
   private routes = new Map<string, ChannelRouteConfig>();
   private credentialedWebhookRecipients = new Map<string, Set<string>>();
@@ -75,7 +77,10 @@ export class ChannelRegistry {
   }
 
   async loadConfig(config: ChannelConfig, cwd: string): Promise<void> {
-    await this.stopAll();
+    const shutdown = this.stopAll();
+    const adapters = this.adapters;
+    await shutdown;
+    if (adapters !== this.adapters) return;
     this.routes.clear();
     this.credentialedWebhookRecipients.clear();
     this.errors = [];
@@ -83,6 +88,7 @@ export class ChannelRegistry {
     this.loadRoutes(config);
 
     for (const [name, adapterConfig] of Object.entries(config.adapters ?? {})) {
+      if (adapters !== this.adapters) return;
       await this.loadAdapter(name, adapterConfig, cwd);
     }
   }
@@ -95,6 +101,8 @@ export class ChannelRegistry {
   }
 
   async loadAdapter(name: string, config: AdapterConfig, cwd: string): Promise<void> {
+    if (this.shutdown) return;
+    const adapters = this.adapters;
     this.setCredentialedWebhookPolicy(name, config);
     const fingerprint = JSON.stringify(config);
     if (this.adapters.has(name) && this.adapterFingerprints.get(name) === fingerprint) return;
@@ -105,7 +113,8 @@ export class ChannelRegistry {
       return;
     }
     const previous = this.adapters.get(name);
-    await previous?.stop?.();
+    if (previous) await this.stopAdapter(previous);
+    if (adapters !== this.adapters || adapters.get(name) !== previous) return;
     this.listening.delete(name);
     this.adapters.delete(name);
     this.adapterFingerprints.delete(name);
@@ -119,6 +128,10 @@ export class ChannelRegistry {
         : { cwd };
       if (config.type === 'wecom') context.claimWeCom = claimWeCom;
       const adapter = await factory(config, context);
+      if (adapters !== this.adapters || adapters.has(name)) {
+        await this.stopAdapter(adapter);
+        return;
+      }
       this.adapters.set(name, adapter);
       this.adapterFingerprints.set(name, fingerprint);
     } catch (error) {
@@ -143,9 +156,11 @@ export class ChannelRegistry {
   async startListening(adapterName?: string): Promise<void> {
     for (const [name, adapter] of this.adapters) {
       if (adapterName && name !== adapterName) continue;
-      if (!adapter.start || adapter.direction === 'outgoing') continue;
+      if (this.stopping.has(adapter) || !adapter.start || adapter.direction === 'outgoing')
+        continue;
       try {
         await adapter.start((message: IncomingMessage) => {
+          if (this.getAdapter(name) !== adapter) return;
           const withAdapter = { ...message, adapter: name };
           try {
             const maybePromise = this.onIncoming(withAdapter);
@@ -164,32 +179,54 @@ export class ChannelRegistry {
             });
           }
         });
-        if (this.adapters.get(name) === adapter) this.listening.add(name);
+        if (this.getAdapter(name) === adapter) this.listening.add(name);
       } catch (error) {
         this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
       }
     }
   }
 
-  async stopAll(): Promise<void> {
-    for (const adapter of this.adapters.values()) {
-      await adapter.stop?.();
-    }
-    this.adapters.clear();
+  private stopAdapter(adapter: ChannelAdapter): Promise<void> {
+    const pending = this.stopping.get(adapter);
+    if (pending) return pending;
+    const done = Promise.resolve()
+      .then(() => adapter.stop?.())
+      .finally(() => this.stopping.delete(adapter));
+    this.stopping.set(adapter, done);
+    return done;
+  }
+
+  stopAll(): Promise<void> {
+    // Detach synchronously so a pending replacement cannot start during teardown.
+    const previous = this.adapters;
+    this.adapters = new Map();
     this.listening.clear();
     this.adapterFingerprints.clear();
+    if (this.shutdown) return this.shutdown;
+    for (const adapter of previous.values()) this.stopAdapter(adapter);
+    previous.clear(); // End any startListening loop suspended on the previous map.
+    this.shutdown = Promise.allSettled(this.stopping.values()).then((results) => {
+      this.shutdown = undefined;
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    });
+    return this.shutdown;
   }
 
   register(name: string, adapter: ChannelAdapter): boolean | Promise<boolean> {
-    const previous = this.adapters.get(name);
-    if (previous === adapter) return true;
-    if (previous?.stop) {
-      return Promise.resolve(previous.stop()).then(() => {
-        if (this.adapters.get(name) !== previous) return false;
-        return this.installRuntimeAdapter(name, adapter);
-      });
-    }
-    return this.installRuntimeAdapter(name, adapter);
+    if (this.shutdown) return false;
+    const adapters = this.adapters;
+    const previous = adapters.get(name);
+    const retiring = this.stopping.get(adapter);
+    if (previous === adapter) return !retiring;
+    if (!retiring && !previous?.stop) return this.installRuntimeAdapter(name, adapter);
+
+    // A removed instance may be registered again before its own stop completes.
+    const release = previous?.stop ? this.stopAdapter(previous) : undefined;
+    return Promise.all([retiring, release]).then(() => {
+      if (adapters !== this.adapters || adapters.get(name) !== previous) return false;
+      return this.installRuntimeAdapter(name, adapter);
+    });
   }
 
   private installRuntimeAdapter(name: string, adapter: ChannelAdapter): boolean {
@@ -199,9 +236,12 @@ export class ChannelRegistry {
     if (adapter.start && adapter.direction !== 'outgoing') {
       this.listening.add(name);
       adapter
-        .start((message) => this.onIncoming({ ...message, adapter: name }))
+        .start((message) => {
+          if (this.getAdapter(name) === adapter)
+            return this.onIncoming({ ...message, adapter: name });
+        })
         .catch((error) => {
-          if (this.adapters.get(name) === adapter) this.listening.delete(name);
+          if (this.getAdapter(name) === adapter) this.listening.delete(name);
           this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
         });
     }
@@ -210,7 +250,10 @@ export class ChannelRegistry {
 
   unregister(name: string): boolean {
     const adapter = this.adapters.get(name);
-    adapter?.stop?.();
+    if (adapter)
+      void this.stopAdapter(adapter).catch(() => {
+        this.errors.push({ adapter: name, error: 'Failed to stop adapter' });
+      });
     this.listening.delete(name);
     return this.adapters.delete(name);
   }
@@ -227,7 +270,7 @@ export class ChannelRegistry {
       );
       return { ok: false, error };
     }
-    const adapter = this.adapters.get(resolved.adapter);
+    const adapter = this.getAdapter(resolved.adapter);
     if (!adapter) {
       const error = `No adapter "${resolved.adapter}"`;
       this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
@@ -285,7 +328,8 @@ export class ChannelRegistry {
   }
 
   getAdapter(name: string): ChannelAdapter | undefined {
-    return this.adapters.get(name);
+    const adapter = this.adapters.get(name);
+    return adapter && !this.stopping.has(adapter) ? adapter : undefined;
   }
 
   list(): Array<{

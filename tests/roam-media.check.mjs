@@ -482,6 +482,28 @@ test('Roam session programs preserve the image as the first video frame', async 
   settings['pi-image-gen'].customProviders = { fallback: gateway };
   await writeFile(settingsFile, JSON.stringify(settings));
   const dataHome = join(cwd, 'separate-data');
+  const duplicate = [{ provider: 'studio', id: 'vendor/art', api: 'native-only', input: ['text'] }];
+  const collision = await run(image, { command: 'list' }, false, {}, duplicate);
+  assert.match(collision.data.message, /Pi registry studio \[openrouter-images\]/);
+  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' }, false, {}, duplicate);
+  assert.deepEqual(await readFile(preferred.data.images[0].path), photo);
+
+  // Exercise the environment-only provider without allowing external traffic.
+  await writeFile(settingsFile, JSON.stringify({ 'pi-image-gen': { defaultModel: 'openai/gpt-image-2' } }));
+  await writeFile(join(cwd, 'loopback.mjs'), `
+    const request = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      if (String(url) !== 'https://api.openai.com/v1/images/generations') throw Error('Unexpected endpoint');
+      return request(${JSON.stringify(base + '/v1/images/generations')}, options);
+    };
+  `);
+  const builtin = await run(image, { prompt: 'sea', filename: 'builtin' }, false, {
+    OPENAI_API_KEY: 'test',
+    NODE_OPTIONS: '--import=./loopback.mjs',
+  }, catalogFailure);
+  assert.equal(builtin.data.provider, 'openai', builtin.data.message);
+  assert.deepEqual(await readFile(builtin.data.images[0].path), photo);
+  await writeFile(settingsFile, JSON.stringify(settings));
   const beforeRegistry = imageRequests;
   const recovered = await run(image, { prompt: 'sea', filename: 'recovered' }, false, {}, catalogFailure);
   assert.equal(recovered.data.provider, 'studio', recovered.data.message);
@@ -494,6 +516,8 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.match(listed.data.message, /routes to: Pi registry studio/);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
   await writeFile(settingsFile, JSON.stringify(settings));
+  const native = await run(image, { command: 'list' }, false, {}, [{ ...duplicate[0], id: 'vendor/missing' }]);
+  assert.match(native.data.message, /Pi registry studio \[native-only\]/);
   const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
   assert.deepEqual(unavailable.data, catalogFailure);
   assert.equal(imageRequests, beforeRegistry);

@@ -80,7 +80,7 @@ export function registerFeature(
   let sessionCtx: ChannelRuntimeContext | null = null;
   let currentCtx: ChannelRuntimeContext | null = null;
   let configFingerprint = '';
-  let configReloading = false;
+  let activeReload: symbol | undefined;
   let connectedAt: string | undefined;
   let lastError: string | undefined;
   let adapterStates: Record<string, AdapterConnectionState> = {};
@@ -91,7 +91,7 @@ export function registerFeature(
 
   host.retainWhile?.(
     () =>
-      configReloading ||
+      !!activeReload ||
       !!reconnectTimer ||
       registry.hasListeners() ||
       captureWaiters.size > 0 ||
@@ -137,8 +137,10 @@ export function registerFeature(
     reason: string,
     force = false,
   ): Promise<Array<{ adapter: string; error: string }>> {
-    if (configReloading) return registry.getErrors();
-    configReloading = true;
+    if (activeReload) return registry.getErrors();
+    const reload = Symbol();
+    activeReload = reload;
+    const cancelled = [{ adapter: 'registry', error: 'Session closed during channel reload.' }];
     try {
       sessionCwd = ctx.cwd;
       const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
@@ -159,6 +161,7 @@ export function registerFeature(
       bridge?.stop();
       bridge = null;
       await registry.loadConfig(config, ctx.cwd);
+      if (activeReload !== reload) return cancelled;
       log(reason === 'session_start' ? 'session_start' : 'config_reload', {
         reason,
         cwd: ctx.cwd,
@@ -171,6 +174,7 @@ export function registerFeature(
         // A callback may arrive in the same packet as the subscription acknowledgement.
         bridge.start();
         await registry.startListening();
+        if (activeReload !== reload) return cancelled;
       }
 
       const errors = registry.getErrors();
@@ -187,11 +191,12 @@ export function registerFeature(
       );
       return errors;
     } catch (error) {
+      if (activeReload !== reload) return cancelled;
       lastError = error instanceof Error ? error.message : String(error);
       connectedAt = undefined;
       throw error;
     } finally {
-      configReloading = false;
+      if (activeReload === reload) activeReload = undefined;
     }
   }
 
@@ -210,6 +215,8 @@ export function registerFeature(
   });
 
   host.listen('session_shutdown', async (_event: unknown, ctx: FeatureContext) => {
+    activeReload = undefined;
+    configFingerprint = '';
     sessionCtx = null;
     currentCtx = null;
     connectedAt = undefined;

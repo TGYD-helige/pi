@@ -28,7 +28,7 @@ type BridgeRunResult = {
 };
 
 type QueuedMessage = {
-  id: string;
+  current: () => boolean;
   message: IncomingMessage;
 };
 
@@ -56,8 +56,6 @@ const DEFAULTS: Required<BridgeConfig> = {
   env: {},
   extensions: [],
 };
-
-let idCounter = 0;
 
 export class ChannelBridge {
   private config: Required<BridgeConfig>;
@@ -90,7 +88,7 @@ export class ChannelBridge {
       session.abortController?.abort();
       for (const queued of session.queue) void cleanupBridgeAttachments(queued.message.attachments);
     }
-    this.sessions.clear();
+    this.sessions = new Map();
     this.activeCount = 0;
   }
 
@@ -121,7 +119,16 @@ export class ChannelBridge {
     }
 
     const senderKey = channelSessionKey(message);
+    // A channel name can be reused while a command or model request is in flight.
+    const sessions = this.sessions;
+    const adapter = this.registry.getAdapter(message.adapter);
+    const current = () =>
+      this.sessions === sessions && this.registry.getAdapter(message.adapter) === adapter;
     const builtInReply = await this.handleBuiltInCommand(message, text);
+    if (!current()) {
+      await cleanupBridgeAttachments(message.attachments);
+      return;
+    }
     if (builtInReply !== null) {
       try {
         await this.registry.send({
@@ -151,7 +158,7 @@ export class ChannelBridge {
       return;
     }
 
-    session.queue.push({ id: `msg-${Date.now()}-${++idCounter}`, message });
+    session.queue.push({ current, message });
     void persistChannelTurnStarted({
       apiBase: this.config.apiBase,
       enabled: this.config.persistSessions,
@@ -288,8 +295,30 @@ export class ChannelBridge {
     const queued = session.queue.shift();
     if (!queued) return;
 
+    const sessions = this.sessions;
     session.processing = true;
     this.activeCount++;
+    try {
+      if (queued.current()) await this.reply(senderKey, session, queued);
+      else await cleanupBridgeAttachments(queued.message.attachments);
+    } catch {
+      console.error('[pi-channels] channel reply failed');
+    } finally {
+      session.abortController = undefined;
+      session.processing = false;
+      if (sessions === this.sessions) {
+        this.activeCount--;
+        if (session.queue.length > 0) void this.processNext(senderKey);
+        this.drainWaiting();
+      }
+    }
+  }
+
+  private async reply(
+    senderKey: string,
+    session: SessionState,
+    queued: QueuedMessage,
+  ): Promise<void> {
     const ac = new AbortController();
     session.abortController = ac;
     const adapter = this.registry.getAdapter(queued.message.adapter);
@@ -325,6 +354,7 @@ export class ChannelBridge {
       await cleanupBridgeAttachments(queued.message.attachments);
     }
 
+    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
     const reply = result.ok
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
@@ -337,18 +367,13 @@ export class ChannelBridge {
       model: bridgeModel,
       provider: bridgeProvider,
     });
+    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
     await this.registry.send({
       adapter: queued.message.adapter,
       recipient: queued.message.sender,
       text: reply,
       ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
     });
-
-    session.abortController = undefined;
-    session.processing = false;
-    this.activeCount--;
-    if (session.queue.length > 0) void this.processNext(senderKey);
-    this.drainWaiting();
   }
 
   private drainWaiting(): void {

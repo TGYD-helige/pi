@@ -109,12 +109,36 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
     }),
   );
   await kicked;
-  await boot();
+  const reconnecting = await boot();
   assert.equal(sockets.length, 3, 'disconnected owner retained the bot lock');
   const exhausted = once(sockets[2], 'close', { signal: AbortSignal.timeout(3000) });
   sockets[2].close();
   await exhausted;
+  // The server's close event can precede the client's terminal SDK callback.
+  const deadline = AbortSignal.timeout(3000);
+  for (;;) {
+    deadline.throwIfAborted();
+    const status = await new Promise((callback) => reconnecting.emit('channel:status', { callback }));
+    if (status.adapterStates.wx.state === 'error') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   await boot();
   assert.equal(sockets.length, 4, 'SDK exhausted its retries but kept the bot lock');
   assert.equal(subscriptions, 4);
+
+  const register = (adapter) =>
+    new Promise((callback) => owner.emit('channel:register', { name: 'race', adapter, callback }));
+  const stopped = Promise.withResolvers();
+  const calls = [];
+  await register({ direction: 'outgoing', stop: () => {
+    calls.push('stop');
+    return stopped.promise;
+  } });
+  const pending = register({ direction: 'incoming', start: async () => calls.push('start') });
+  const shutdown = sessions[0].extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
+  await new Promise((resolve) => setImmediate(resolve));
+  stopped.resolve();
+  await shutdown;
+  assert.equal(await pending, false);
+  assert.deepEqual(calls, ['stop']);
 });

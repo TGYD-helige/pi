@@ -117,6 +117,21 @@ describe('piChannelsExtension', () => {
     expect(tools.has('notify')).toBe(true);
   });
 
+  test('shutdown cancels a pending reload and a new session rebuilds the same config', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    const reloading = new Promise((resolve) =>
+      events.get('channel:reload')!({ callback: resolve }),
+    );
+    await handlers.get('session_shutdown')?.({}, ctx);
+    expect(await reloading).toMatchObject({ ok: false });
+    const next = mockCtx();
+    await handlers.get('session_start')?.({}, next);
+    expect(next.ui.setStatus).toHaveBeenCalledWith('pi-channels', 'channels: 1');
+    await handlers.get('session_shutdown')?.({}, next);
+  });
+
   test('notify list shows configured adapters and routes after session_start', async () => {
     piChannelsExtension(mockPi as never);
     const ctx = mockCtx();
