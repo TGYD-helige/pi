@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { loadPiPolicyProfiles, loadPiPolicyProfilesAsync } from '@amaster.ai/pi-shared/settings';
-import type { SecurityProfileConfig } from './index.js';
+import type { SecurityProfileConfig } from './gate.js';
 
 export function loadPolicyDir(dirPath: string): Record<string, SecurityProfileConfig> {
   const result: Record<string, SecurityProfileConfig> = {};

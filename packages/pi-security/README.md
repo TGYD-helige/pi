@@ -8,7 +8,7 @@ The core engine classifies tool calls into resources (files, shell commands, net
 
 ## Pi extension
 
-Install the extension entry point `@amaster.ai/pi-security/extension` and load the `pi-security` settings key through Pi `SettingsManager`:
+Pi loads `dist/index.js` from the installed package. The `@amaster.ai/pi-security/extension` import remains available for programmatic use. Configure the `pi-security` key in Pi settings.
 
 ```json
 {
@@ -124,3 +124,9 @@ Sensitive paths such as SSH keys, `.env`, credentials, tokens, private keys, and
 The extension refreshes inline settings and file policies asynchronously for each authorization decision, rechecks trust after awaited reads, and clears session grants when effective configuration or trust changes. Policy changes, deletion, and project trust changes apply to the next decision; authorization profiles are not held in a TTL cache. Policy loading accepts at most 128 JSON files, 128 KiB per file, 2 MiB combined, and 1,024 directory entries across layers. Settings files are limited to 1 MiB each. Limits, malformed configuration, and read errors block authorization with a visible error instead of dropping policy.
 
 Configuration refresh has one 5-second deadline covering queue waits, settings, policies, and trust-triggered reloads, and accepts caller cancellation. Concurrent callers with the same authority scope admitted before a read starts share that fresh read, each with independent cancellation and deadline. Callers arriving after the read starts require a new refresh. Native filesystem operations that cannot be stopped remain tracked until they settle; subsequent reads wait within their own budget, preventing repeated stalled I/O without caching authorization snapshots. Timeout or cancellation blocks execution, removes waiting listeners, and prevents late reads from publishing configuration or starting further I/O.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+The Roam gate checks direct and nested tool calls before execution. Command aliases for memory, Mem0, issues and scheduled tasks also pass through the policy for the corresponding structured operation. It blocks calls when Work access is unavailable. It reads machine policies with project trust disabled. When a policy asks, the call waits for a signed-in Roam admin to answer the native request. The worker checks the policy and call again before execution. If enabled, session grants use the CLI’s matching rules and can be cleared with `pi_security_reset`. A declined, expired or unverifiable approval blocks the call. CLI user shell shortcuts have no corresponding event here. Keep the extension enabled and grant Work where the policy should apply.

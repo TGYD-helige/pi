@@ -1,3 +1,4 @@
+import { SafeToolError } from '@amaster.ai/pi-shared';
 import { Value } from 'typebox/value';
 import { describe, expect, it, vi } from 'vitest';
 import type { Mem0Provider } from '../provider.js';
@@ -38,10 +39,18 @@ async function execute(
 }
 
 describe('mem0_memory tool', () => {
-  it('retains timeout classification, write uncertainty, and upstream cause', async () => {
+  it.each([
+    new DOMException('mem0 deadline exceeded', 'TimeoutError'),
+    new SafeToolError(
+      'Mem0 request',
+      Object.assign(new Error('mem0 deadline exceeded'), {
+        code: 'UND_ERR_HEADERS_TIMEOUT',
+      }),
+    ),
+  ])('retains write uncertainty and cause for $name', async (error) => {
     const tool = createTool(
       mockProvider({
-        add: vi.fn().mockRejectedValue(new DOMException('mem0 deadline exceeded', 'TimeoutError')),
+        add: vi.fn().mockRejectedValue(error),
       }),
     );
     const result = await tool.execute(
@@ -54,7 +63,9 @@ describe('mem0_memory tool', () => {
     expect(result.structuredContent).toHaveProperty('errorCategory', 'timeout');
     expect(result.content[0]).toHaveProperty(
       'text',
-      expect.stringContaining('Inspect stored memories before retrying'),
+      expect.stringContaining(
+        'The write outcome is unknown. Inspect stored memories before retrying',
+      ),
     );
     expect(result.content[0]).toHaveProperty(
       'text',

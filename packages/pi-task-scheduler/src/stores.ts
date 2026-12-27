@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { readJsonFile, writeJsonFile } from './json-file.js';
 import {
   matchesScheduledTaskScope,
   normalizeScheduledTask,
@@ -7,8 +8,7 @@ import {
   type ScheduledTaskStore,
   type SchedulerLock,
   type TaskSchedulerScope,
-} from './index.js';
-import { readJsonFile, writeJsonFile } from './json-file.js';
+} from './scheduler.js';
 
 export class JsonScheduledTaskStore implements ScheduledTaskStore {
   private loaded = false;

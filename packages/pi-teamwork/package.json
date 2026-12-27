@@ -17,6 +17,9 @@
       "default": "./package.json"
     }
   },
+  "chord": {
+    "plugins": ["dist/roam"]
+  },
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-teamwork/preview.png",
     "extensions": [
@@ -39,7 +42,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "node ../shared/roam/extension/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"

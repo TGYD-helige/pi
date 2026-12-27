@@ -1,5 +1,5 @@
 import { existsSync, rmSync } from 'node:fs';
-import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -31,13 +31,12 @@ describe('runDream', () => {
   let session: SessionManager;
   let originalAgentDir: string | undefined;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     readDirectory.mockClear();
     metadata.mockClear();
     openFile.mockClear();
     originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-    home = path.join(tmpdir(), 'pi-memory-dream-test');
-    rmSync(home, { recursive: true, force: true });
+    home = await mkdtemp(path.join(tmpdir(), 'pi-memory-dream-test-'));
     process.env.PI_CODING_AGENT_DIR = path.join(home, 'pi-agent');
     sessionDir = path.join(home, 'sessions');
     session = SessionManager.create(home, sessionDir, { id: 'dream-test' });
@@ -50,6 +49,57 @@ describe('runDream', () => {
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     rmSync(home, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('shares the CLI scan checkpoint across Roam sessions without skipping their own history', async () => {
+    const options = {
+      memoryDir: path.join(home, 'memories'),
+      sessionDir,
+      modelRegistry: modelRegistry(),
+      dreaming: { minTurnsSinceLastRun: 1 },
+    };
+    const recent = {
+      id: '1',
+      sessionId: 'second',
+      conversationId: 'second',
+      userMessage: 'question',
+      assistantMessage: 'answer',
+      model: { provider: 'test', model: 'demo' },
+      createdAt: new Date().toISOString(),
+    };
+    expect(
+      await runDream({ ...options, stateDir: path.join(home, 'first'), recentTurns: [] }),
+    ).toBe(true);
+    readDirectory.mockClear();
+    expect(
+      await runDream({ ...options, stateDir: path.join(home, 'second'), recentTurns: [recent] }),
+    ).toBe(true);
+    expect(runConsolidationMock.mock.calls[1]![0].turns).toEqual([recent]);
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
+
+  it('includes machine CLI history alongside the active Roam conversation', async () => {
+    const recent = {
+      id: '1',
+      sessionId: 'roam',
+      conversationId: 'roam',
+      userMessage: 'question',
+      assistantMessage: 'answer',
+      model: { provider: 'test', model: 'demo' },
+      createdAt: new Date().toISOString(),
+    };
+    expect(
+      await runDream({
+        memoryDir: path.join(home, 'memories'),
+        modelRegistry: modelRegistry(),
+        sessionDir,
+        recentTurns: [recent],
+        dreaming: { minTurnsSinceLastRun: 2 },
+      }),
+    ).toBe(true);
+    expect(
+      runConsolidationMock.mock.calls[0]![0].turns.map((t: typeof recent) => t.sessionId),
+    ).toEqual(['dream-test', 'roam']);
   });
 
   it.each([

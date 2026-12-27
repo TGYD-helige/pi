@@ -1,4 +1,4 @@
-import type { RuntimeTelemetryOptions } from '../index.js';
+import type { RuntimeTelemetryOptions } from '../api.js';
 import type { PhoenixDestinationConfig } from '../phoenix/types.js';
 
 export type OtelExporterConfig = {
