@@ -3,7 +3,7 @@ import type { FeatureContext } from '@amaster.ai/pi-shared';
 import { describeToolError, type FeatureHost, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted, loadPiSettings, resolveHome } from '@amaster.ai/pi-shared/settings';
 import { parseMemoryCommand } from './command-policy.js';
-import type { DreamingConfig, runDream } from './dream.js';
+import type { DreamingConfig, RunDreamOptions } from './dream.js';
 import { MEMORY_GUIDANCE } from './guidance.js';
 import {
   createSessionExtractionRunner,
@@ -114,11 +114,10 @@ export function registerFeature(
   host: FeatureHost,
   injectedConfig?: PiMemoryExtensionConfig,
   extract = createSessionExtractionRunner,
-  dream?: typeof runDream,
+  dream?: (options: RunDreamOptions, ctx: FeatureContext) => Promise<boolean>,
   backgroundPolicy?: (
     ctx: FeatureContext,
-    kind: 'dream' | 'extract',
-  ) => NonNullable<ExtractionRunnerOptions['beforeToolCall']>,
+  ) => NonNullable<ExtractionRunnerOptions['policyForInputs']>,
 ): void {
   let store: MemoryStore | undefined;
   let extractionRunner: ExtractionRunner | undefined;
@@ -166,7 +165,7 @@ export function registerFeature(
 
       if (config.extractionModel && store) {
         extractionRunner = extract({
-          ...(backgroundPolicy && { beforeToolCall: backgroundPolicy(ctx, 'extract') }),
+          ...(backgroundPolicy && { policyForInputs: backgroundPolicy(ctx) }),
           guidanceFile: config.dreaming?.guidanceFile,
           store,
           modelConfig: config.extractionModel,
@@ -177,17 +176,19 @@ export function registerFeature(
       }
 
       const sessionDir = ctx.sessionManager.getSessionDir?.();
-      void dream?.({
-        ...(backgroundPolicy && { beforeToolCall: backgroundPolicy(ctx, 'dream') }),
-        includeGlobalSessions:
-          !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
-        memoryDir: store.dir,
-        modelRegistry: ctx.modelRegistry,
-        ...(ctx.model ? { currentModel: ctx.model } : {}),
-        ...(sessionDir ? { sessionDir } : {}),
-        ...(config.dreaming ? { dreaming: config.dreaming } : {}),
-        signal,
-      }).catch((error) => {
+      void dream?.(
+        {
+          includeGlobalSessions:
+            !config.store && config.dataDir === path.join(resolveHome(), 'memories'),
+          memoryDir: store.dir,
+          modelRegistry: ctx.modelRegistry,
+          ...(ctx.model ? { currentModel: ctx.model } : {}),
+          ...(sessionDir ? { sessionDir } : {}),
+          ...(config.dreaming ? { dreaming: config.dreaming } : {}),
+          signal,
+        },
+        ctx,
+      ).catch((error) => {
         if (signal.aborted) return;
         const failure = describeToolError('Background memory dream', error);
         console.error(`[pi-memory] ${failure.errorCategory}: ${failure.error}`);
@@ -201,9 +202,9 @@ export function registerFeature(
     }
   });
 
-  host.listen('turn_end', async (event) => {
+  host.listen('turn_end', async (event, ctx) => {
     if (!extractionRunner) return;
-    extractionRunner.onTurnEnd(event);
+    extractionRunner.onTurnEnd(event, ctx.inputPlugins);
   });
 
   host.listen('before_agent_start', (event) => {

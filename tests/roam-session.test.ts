@@ -75,10 +75,11 @@ if (process.argv[2] === 'issue') {
     try {
       await session.selectModel(model as never, ctx);
       await session.input('first', undefined, [], ctx);
-      await session.input('second', undefined, history as never, ctx);
+      const sources = {plugins:['fixture'], history:[]};
+      await session.input('second', undefined, history as never, ctx,sources);
       expect(listener.mock.calls).toEqual([
-        [[], model],
-        [history, model],
+        [[], model, undefined],
+        [history, model,sources],
       ]);
     } finally {
       await session.close();

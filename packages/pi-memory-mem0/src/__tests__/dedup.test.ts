@@ -10,7 +10,7 @@ vi.mock('../provider.js', async (importOriginal) => {
   };
 });
 
-import { dedupMemories } from '../dedup.js';
+import { dedupMemories, dedupProviderMemories } from '../dedup.js';
 import { createMem0Provider } from '../provider.js';
 
 const mockCreateProvider = vi.mocked(createMem0Provider);
@@ -32,6 +32,27 @@ function mockProviderWith(items: MemoryItem[]) {
 }
 
 describe('dedupMemories', () => {
+  it('refuses changed duplicate content even if both IDs still match', async () => {
+    const pair = (text: string) => [
+      makeItem('old', text, '2026-01-01'),
+      makeItem('new', text, '2026-01-02'),
+    ];
+    const provider = {
+      add: vi.fn(),
+      search: vi.fn(),
+      getAll: vi.fn(),
+      delete: vi.fn(),
+      getDedupGroups: vi
+        .fn()
+        .mockResolvedValueOnce([pair('before')])
+        .mockResolvedValueOnce([pair('after')]),
+    };
+    await expect(
+      dedupProviderMemories(provider, { userId: 'user', approve: () => true, revalidate: true }),
+    ).rejects.toThrow(/changed during approval/);
+    expect(provider.delete).not.toHaveBeenCalled();
+  });
+
   it('refuses providers that cannot separate entity scopes safely', async () => {
     mockCreateProvider.mockResolvedValue({
       add: vi.fn(),

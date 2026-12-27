@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { JsonValue, RequestId } from '@earendil-works/pi-roam/v1';
+import type { Context, JsonValue, RequestId } from '@earendil-works/pi-roam/v1';
 import { inputAuthor } from '@earendil-works/pi-roam/v1/harness';
 import {
   CompactionEntry,
   CompactionTask,
+  type ConversationId,
   GenerationTask,
   hook,
   LiveDoc,
@@ -21,6 +22,56 @@ import { Approval, extension, Grant } from './plugin.ts';
 import { commandOperation } from './policies.ts';
 
 import type { Pool } from './pool.ts';
+
+async function runPlugins(pool: Pool, conversationId: ConversationId, ctx: Context) {
+  // A boundary can place multiple inputs together. A continuation also retains
+  // the failed run's first entry even when its submissions have settled.
+  const inputPlugins = await pool.open?.durable.commit(async (tx) => {
+    const { run } = await tx.doc(LiveDoc, conversationId);
+    if (!run || run.inputs.length > 128) throw Error('Cannot verify run inputs');
+    const entries = new Set(run.first ? [run.first] : []);
+    for (const id of run.inputs) {
+      const input = await tx.submission(id);
+      if (!input) throw Error('Missing run input');
+      if (input.type === 'input' && input.status === 'placed') entries.add(input.entry);
+    }
+    const plugins = new Set<string>();
+    for (const id of entries) {
+      const entry = await tx.entry(id);
+      if (!entry) throw Error('Missing run entry');
+      const author = inputAuthor(entry);
+      if (author?.kind === 'plugin') plugins.add(author.plugin);
+    }
+    return [...plugins];
+  }, ctx);
+  if (inputPlugins === undefined) throw Error('Missing run');
+
+  return inputPlugins;
+}
+
+async function inputSources(
+  pool: Pool,
+  conversationId: ConversationId,
+  ctx: Context,
+  includeHistory: boolean,
+) {
+  const plugins = await runPlugins(pool, conversationId, ctx);
+  const history: [number, string][] = [];
+  if (includeHistory) {
+    const conversation = await pool.open?.durable.conversation(conversationId, ctx);
+    const view = await conversation?.context(ctx);
+    if (!view) throw Error('Missing conversation');
+    for (const [index, entry] of view.entries.entries()) {
+      const author = inputAuthor(entry);
+      if (author?.kind !== 'plugin') continue;
+      for (const message of view.contributions[index] ?? []) {
+        if (message.role === 'user') history.push([message.timestamp, author.plugin]);
+      }
+    }
+  }
+  return { plugins, history };
+}
+
 export function approved(value: { status: string; result?: JsonValue | undefined }) {
   const answer = value.result;
   return (
@@ -129,7 +180,11 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
               ? undefined
               : last.content.filter((c) => c.type === 'image');
           session.feature.useModels(api.models);
-          const reply = await session.feature.input(text, images, [...messages], ctx);
+          const sources =
+            session.feature.has('history') || session.feature.has('input_plugins')
+              ? await inputSources(pool, api.conversationId, ctx, session.feature.has('history'))
+              : undefined;
+          const reply = await session.feature.input(text, images, [...messages], ctx, sources);
           session.inputTime = last.timestamp;
           session.instructions = reply.prompt?.slice(0, 64000);
           // Recalled data has user-level authority, even when supplied by an extension.
@@ -330,28 +385,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   return {
                     block: '[tool_call_blocked] No authorized working folder for policy checks.',
                   };
-                // A boundary can place multiple inputs together. A continuation also retains
-                // the failed run's first entry even when its submissions have settled.
-                const inputPlugins = await pool.open?.durable.commit(async (tx) => {
-                  const { run } = await tx.doc(LiveDoc, api.conversationId);
-                  if (!run || run.inputs.length > 128) throw Error('Cannot verify run inputs');
-                  const entries = new Set(run.first ? [run.first] : []);
-                  for (const id of run.inputs) {
-                    const input = await tx.submission(id);
-                    if (!input) throw Error('Missing run input');
-                    if (input.type === 'input' && input.status === 'placed')
-                      entries.add(input.entry);
-                  }
-                  const plugins = new Set<string>();
-                  for (const id of entries) {
-                    const entry = await tx.entry(id);
-                    if (!entry) throw Error('Missing run entry');
-                    const author = inputAuthor(entry);
-                    if (author?.kind === 'plugin') plugins.add(author.plugin);
-                  }
-                  return [...plugins];
-                }, ctx);
-                if (inputPlugins === undefined) throw Error('Missing run');
+                const inputPlugins = await runPlugins(pool, api.conversationId, ctx);
                 const name =
                   call.name.startsWith('pi_') && call.name.includes('__tools__')
                     ? call.name.split('__tools__').at(-1)

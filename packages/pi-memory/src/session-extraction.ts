@@ -40,7 +40,7 @@ export interface ExtractionModelConfig {
 }
 
 export interface ExtractionRunnerOptions {
-  beforeToolCall?: Agent['beforeToolCall'];
+  policyForInputs?: (plugins: readonly string[]) => NonNullable<Agent['beforeToolCall']>;
   guidanceFile?: string | undefined;
   store: MemoryStore;
   modelConfig: ExtractionModelConfig;
@@ -54,7 +54,7 @@ export interface ExtractionRunnerOptions {
 
 export interface ExtractionRunner {
   /** Called on every turn_end event from the extension. Manages cadence internally. */
-  onTurnEnd(event: TurnEndEvent): void;
+  onTurnEnd(event: TurnEndEvent, plugins?: readonly string[]): void;
   /** Signal that the session is ending — abort any in-flight extraction. */
   shutdown(): void;
 }
@@ -125,12 +125,12 @@ export function createSessionExtractionRunner(
   let activeAgent: Agent | undefined;
 
   /** Rolling buffer of conversation messages for the sub-agent's context. */
-  const messageBuffer: Array<{ role: string; text: string }> = [];
+  const messageBuffer: Array<{ role: string; text: string; plugins: readonly string[] }> = [];
   let bufferedChars = 0;
 
-  function onTurnEnd(event: TurnEndEvent): void {
+  function onTurnEnd(event: TurnEndEvent, plugins: readonly string[] = []): void {
     if (shutdownFlag) return;
-    bufferMessage(event);
+    bufferMessage(event, plugins);
     turnsSinceExtraction++;
 
     if (!shouldExtract(event)) return;
@@ -141,7 +141,7 @@ export function createSessionExtractionRunner(
     bufferedChars = 0;
 
     // Fire-and-forget: never block the main agent.
-    runExtraction(messagesToAnalyze)
+    runExtraction(messagesToAnalyze, plugins)
       .then((actionCount) => {
         warnedOnce = false;
         if (actionCount > 0 && onNotify) {
@@ -182,11 +182,11 @@ export function createSessionExtractionRunner(
     return true;
   }
 
-  function bufferMessage(event: TurnEndEvent): void {
+  function bufferMessage(event: TurnEndEvent, plugins: readonly string[]): void {
     const text = extractTextFromMessage(event.message);
     if (text) {
       const bounded = text.slice(0, MAX_CONTEXT_CHARS);
-      messageBuffer.push({ role: event.message.role, text: bounded });
+      messageBuffer.push({ role: event.message.role, text: bounded, plugins });
       bufferedChars += bounded.length;
       while (bufferedChars > MAX_CONTEXT_CHARS && messageBuffer.length > 1) {
         bufferedChars -= messageBuffer.shift()!.text.length;
@@ -198,7 +198,10 @@ export function createSessionExtractionRunner(
    * Spawn a sub-agent with memory tools, let it analyze conversation and write.
    * Returns the number of successful memory actions taken.
    */
-  async function runExtraction(messages: Array<{ role: string; text: string }>): Promise<number> {
+  async function runExtraction(
+    messages: typeof messageBuffer,
+    trigger: readonly string[],
+  ): Promise<number> {
     if (messages.length === 0) return 0;
 
     const registry = modelRegistry ?? (await fallback?.());
@@ -228,7 +231,11 @@ export function createSessionExtractionRunner(
     let turnCount = 0;
     const modelErrors = createModelErrorCapture();
     const agent = new Agent({
-      ...(opts.beforeToolCall ? { beforeToolCall: opts.beforeToolCall } : {}),
+      ...(opts.policyForInputs && {
+        beforeToolCall: opts.policyForInputs([
+          ...new Set([...trigger, ...messages.flatMap((m) => m.plugins)]),
+        ]),
+      }),
       initialState: {
         systemPrompt,
         model: model as never,

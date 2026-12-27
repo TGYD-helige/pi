@@ -209,15 +209,22 @@ describe('consolidation', () => {
       'deny',
       'ask',
       'revoked',
+      'scheduled',
+      'scheduled extraction',
     ])('controls Roam background memory writes with %s authorization', async (decision) => {
       const { registerFeature } = await import('../roam.js');
       const provider = registerFauxProvider({ provider: 'pi-memory-authorization' });
       const model = provider.getModel();
+      const scheduled = decision.startsWith('scheduled');
       const config = (enabled: boolean | undefined) =>
         JSON.stringify({
           'pi-memory': {
             dataDir: memoryDir,
             dreaming: { enabled, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+            ...(decision === 'scheduled extraction' && {
+              extractionModel: { provider: model.provider, model: model.id },
+              extractionInterval: 2,
+            }),
           },
           'pi-security': {
             profile: 'fixture',
@@ -228,10 +235,18 @@ describe('consolidation', () => {
                   rules: [
                     {
                       id: 'write',
+                      ...(scheduled && {
+                        triggers: ['cron'],
+                        senderTrusts: ['service'],
+                      }),
                       priority: 999,
                       tools: ['memory_add'],
                       decision: {
-                        kind: decision === 'revoked' || decision === 'unset' ? 'allow' : decision,
+                        kind: scheduled
+                          ? 'deny'
+                          : decision === 'revoked' || decision === 'unset'
+                            ? 'allow'
+                            : decision,
                         reason: 'test rule',
                       },
                     },
@@ -245,7 +260,9 @@ describe('consolidation', () => {
       vi.stubEnv('PI_AGENT_HOME', memoryDir);
       vi.stubEnv('PI_CODING_AGENT_DIR', memoryDir);
       const handlers = new Map();
-      let history: ((messages: unknown[], model: unknown) => Promise<void>) | undefined;
+      let history:
+        | ((messages: unknown[], model: unknown, sources: unknown) => Promise<void>)
+        | undefined;
       registerFeature({
         listen: handlers.set.bind(handlers),
         sessionId: 'room',
@@ -286,13 +303,30 @@ describe('consolidation', () => {
           return;
         }
         if (decision === 'revoked') await writeFile(settings, config(false));
-        await history!(
-          [
-            { role: 'user', content: 'Remember Node 24.', timestamp: 1 },
-            { role: 'assistant', content: 'Okay.', timestamp: 2 },
-          ],
-          model,
-        );
+        if (decision === 'scheduled extraction') {
+          const turn = handlers.get('turn_end');
+          await turn(
+            { message: { role: 'assistant', content: 'Remember Node 24.' }, toolResults: [] },
+            ctx,
+          );
+          await turn(
+            {
+              message: { role: 'assistant', content: [{ type: 'toolCall' }] },
+              toolResults: [{ toolName: 'scheduler_list', isError: false }],
+            },
+            { ...ctx, inputPlugins: ['pi-task-scheduler'] },
+          );
+          await vi.waitFor(() => expect(results).toHaveLength(1));
+        } else {
+          await history!(
+            [
+              { role: 'user', content: 'Remember Node 24.', timestamp: 1 },
+              { role: 'assistant', content: 'Okay.', timestamp: 2 },
+            ],
+            model,
+            { plugins: [], history: scheduled ? [[1, 'pi-task-scheduler']] : [] },
+          );
+        }
         expect(results).toMatchObject([
           { role: 'toolResult', toolName: 'memory_add', isError: decision !== 'allow' },
         ]);

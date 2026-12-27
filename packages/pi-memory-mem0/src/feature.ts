@@ -510,6 +510,7 @@ export function registerFeature(
           const result = await dedupProviderMemories(provider, {
             ...scope,
             dryRun: false,
+            ...(host.commandsAsTools && { revalidate: true }),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
             approve: async (candidate, ids) => {
               preview = candidate;

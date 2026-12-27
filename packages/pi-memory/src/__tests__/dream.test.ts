@@ -244,6 +244,37 @@ describe('runDream', () => {
     expect(runConsolidationMock.mock.calls[0]![0].turns).toMatchObject([{ sessionId: 'roam' }]);
   });
 
+  it('advances eligible Roam history alone when receipts are full and CLI has one turn', async () => {
+    const memoryDir = path.join(home, 'memories');
+    const stateDir = path.join(home, 'room');
+    const state = {
+      lastConsolidatedAt: null,
+      lastSessionCount: 0,
+      pendingRoam: Object.fromEntries(
+        Array.from({ length: 32 }, (_, i) => [
+          i.toString().padStart(64, '0'),
+          { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 1 },
+        ]),
+      ),
+    };
+    await writeDreamingState(state, memoryDir);
+    const options = {
+      memoryDir,
+      stateDir,
+      sessionDir,
+      modelRegistry: modelRegistry(),
+      recentTurns: Array.from({ length: 5 }, () => roamTurn()),
+      dreaming: { minHoursSinceLastRun: 0, minTurnsSinceLastRun: 5 },
+    };
+    expect(await runDream(options)).toBe(true);
+    expect(
+      runConsolidationMock.mock.calls[0]![0].turns.map((t: { sessionId: string }) => t.sessionId),
+    ).toEqual(Array(5).fill('roam'));
+    expect(await readDreamingState(memoryDir)).toEqual(state);
+    expect((await readDreamingState(stateDir)).lastSessionCount).toBe(5);
+    expect(await runDream(options)).toBe(false);
+  });
+
   it('includes machine CLI history alongside the active Roam conversation', async () => {
     const recent = roamTurn();
     expect(

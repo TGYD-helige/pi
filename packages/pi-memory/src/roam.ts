@@ -1,11 +1,11 @@
 import { join } from 'node:path';
 import type { FeatureContext, RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { loadPiSettingsAsync, resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
+import type { Agent } from '@earendil-works/pi-agent-core';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { authorizePiToolCall, resolvePiSecurityConfig } from '../../pi-security/src/feature.js';
 import { type RunDreamOptions, runDream, sessionEntriesToTurns } from './dream.js';
 import { type PiMemoryExtensionConfig, registerFeature as register } from './feature.js';
-import type { ExtractionRunnerOptions } from './session-extraction.js';
 
 export const profile = {
   models: true,
@@ -23,7 +23,7 @@ export const profile = {
 function backgroundPolicy(
   ctx: FeatureContext,
   kind: 'dream' | 'extract',
-): NonNullable<ExtractionRunnerOptions['beforeToolCall']> {
+): NonNullable<Agent['beforeToolCall']> {
   return async ({ toolCall, args }, parent) => {
     const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(parent ? [parent] : [])]);
     const config = await loadPiSettingsAsync<PiMemoryExtensionConfig>('pi-memory', {
@@ -52,7 +52,7 @@ export function registerFeature(host: WorkHost) {
     host,
     undefined,
     undefined,
-    async (options) => {
+    async (options, ctx) => {
       if (options.dreaming?.enabled !== true) return false;
       const sessionDir = join(
         resolveConfigDir(),
@@ -67,11 +67,21 @@ export function registerFeature(host: WorkHost) {
       // Each input supplies a complete history window. Keep only the latest while a pass holds the lock.
       let running = false;
       let pending: RunDreamOptions | undefined;
-      host.onHistory(async (messages, currentModel) => {
+      host.onHistory(async (messages, currentModel, sources) => {
         if (options.signal?.aborted) return;
         pending = {
           ...options,
           currentModel,
+          policyForTurns(turns) {
+            const plugins = new Set(sources?.plugins);
+            const times = new Set(
+              turns.map((turn) => (messages[Number(turn.id)] as { timestamp: number }).timestamp),
+            );
+            for (const [time, plugin] of sources?.history ?? []) {
+              if (times.has(time)) plugins.add(plugin);
+            }
+            return backgroundPolicy({ ...ctx, inputPlugins: [...plugins] }, 'dream');
+          },
           sessionDir,
           stateDir,
           historyCapturedAt: Date.now(),
@@ -100,6 +110,9 @@ export function registerFeature(host: WorkHost) {
       });
       return false;
     },
-    backgroundPolicy,
+    (ctx) => {
+      host.trackInputPlugins = true;
+      return (inputPlugins) => backgroundPolicy({ ...ctx, inputPlugins }, 'extract');
+    },
   );
 }

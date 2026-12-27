@@ -111,13 +111,14 @@ export async function run(lines, key, start) {
           throw Error('[invalid_arguments] Arguments do not match this Work tool.');
         }
       }
+      case 'input':
+        return session.input(args[0], args[1], args[2], ctx, args[3]);
       case 'end':
         return session.end(ctx, ...args);
       case 'resume':
       case 'authorize':
       case 'afterTools':
       case 'selectModel':
-      case 'input':
       case 'provider':
       case 'response':
       case 'emit':

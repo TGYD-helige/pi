@@ -385,7 +385,7 @@ export function createSession(
     emit(...[type, data, ctx]: Parameters<Session['emit']>) {
       return request('emit', [type, data], ctx);
     },
-    input(...[text, images, history, ctx]: Parameters<Session['input']>) {
+    input(...[text, images, history, ctx, sources]: Parameters<Session['input']>) {
       // Match the telemetry inline-media budget. Keep metadata for omitted
       // images without copying the attachment payload into a second frame.
       if (profile.observe && !capturePayloads) return request('input', ['', undefined, []], ctx);
@@ -403,6 +403,7 @@ export function createSession(
           textTail(text, 4 * 1024 * 1024),
           images,
           profile.history ? historyWindow(history, profile.history) : [],
+          sources,
         ],
         ctx,
       );

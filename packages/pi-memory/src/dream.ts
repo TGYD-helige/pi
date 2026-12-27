@@ -38,7 +38,7 @@ export interface DreamingConfig {
 export interface RunDreamOptions {
   /** Host-supplied conversation history has its own checkpoint, separate from CLI files. */
   recentTurns?: DreamTurn[];
-  beforeToolCall?: ConsolidationOptions['beforeToolCall'];
+  policyForTurns?: (turns: DreamTurn[]) => NonNullable<ConsolidationOptions['beforeToolCall']>;
   historyCapturedAt?: number;
   stateDir?: string;
   dreaming?: DreamingConfig;
@@ -117,15 +117,17 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
       state?.scanCursor,
     );
     if (!inputs || options.signal?.aborted) return false;
-    const { turns, credentials } = inputs;
+    const { credentials } = inputs;
+    const paging = state?.scanCursor || inputs.hasMore;
+    const full = Object.keys(state?.pendingRoam ?? {}).length >= MAX_PENDING_ROAM;
+    // A full receipt table prevents a mixed commit. Leave a small CLI batch
+    // untouched so an eligible conversation can still advance independently.
     const saveFiles =
-      scanFiles && (inputs.turnCount || state?.scanCursor || inputs.hasMore || !options.stateDir);
-    // Only include the live conversation on the last page. When receipts are full,
-    // defer mixed work instead of dropping another session's recovery data.
-    const canMix = !saveFiles || Object.keys(state?.pendingRoam ?? {}).length < MAX_PENDING_ROAM;
-    const live = !inputs.hasMore && canMix ? fresh : undefined;
+      scanFiles && (paging || !options.stateDir || inputs.turnCount >= (full ? minTurns : 1));
+    const live = !inputs.hasMore && (!saveFiles || !full) ? fresh : undefined;
+    const turns = saveFiles ? inputs.turns : [];
     if (live) turns.push(...live);
-    const turnCount = inputs.turnCount + (live?.length ?? 0);
+    const turnCount = (saveFiles ? inputs.turnCount : 0) + (live?.length ?? 0);
     const { scanCursor: _previousCursor, ...previous } = state ?? {};
     const progress = {
       lastConsolidatedAt: null,
@@ -135,17 +137,17 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
         ? { scanCursor: inputs.cursor }
         : { lastConsolidatedAt: new Date(now).toISOString() }),
     };
-    if (turns.length === 0 && (state?.scanCursor || inputs.hasMore)) {
+    if (turns.length === 0 && paging) {
       await writeDreamingState(progress, options.memoryDir);
       return false;
     }
     // Finish a paged scan even when its final batch has fewer than the normal gate.
-    if (turnCount < (state?.scanCursor || inputs.hasMore ? 1 : minTurns)) return false;
+    if (turnCount < (paging ? 1 : minTurns)) return false;
 
     // Consolidation
     const succeeded = await runConsolidation({
       guidanceFile: config.guidanceFile,
-      ...(options.beforeToolCall ? { beforeToolCall: options.beforeToolCall } : {}),
+      ...(options.policyForTurns && { beforeToolCall: options.policyForTurns(live ?? []) }),
       memoryDir: options.memoryDir,
       turns,
       modelConfig,

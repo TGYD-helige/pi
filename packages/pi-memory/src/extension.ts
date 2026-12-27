@@ -11,5 +11,7 @@ export default function memoryExtension(
   pi: ExtensionAPI,
   injectedConfig?: PiMemoryExtensionConfig,
 ): void {
-  registerFeature(cliFeatureHost(pi), injectedConfig, createExtractionRunner, runDream);
+  registerFeature(cliFeatureHost(pi), injectedConfig, createExtractionRunner, (options) =>
+    runDream(options),
+  );
 }

@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   globSync,
+  watch,
+  statSync,
   mkdirSync,
   symlinkSync,
   realpathSync,
@@ -40,12 +42,13 @@ const api = (path) => import(pathToFileURL(join(sdk, 'dist', path + '.js')).href
 const packs = process.argv[3];
 let server;
 const deleted = [];
+let memories = ['first', 'second', 'latest'];
 const mem0 = createServer((req, res) => {
   if (req.method === 'DELETE') deleted.push(req.url);
   res.setHeader('content-type', 'application/json');
   res.end(
     JSON.stringify({
-      results: ['first', 'second', 'latest'].map((id, i) => ({
+      results: memories.map((id, i) => ({
         id,
         memory: 'same',
         created_at: 2023 + i + '-01-01',
@@ -73,7 +76,11 @@ function policy(mode) {
     join(agent, 'settings.json'),
     JSON.stringify({
       'pi-memory': {
-        dreaming: { enabled: mode === 'dream', minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+        dreaming: {
+          enabled: ['scheduler', 'dream', 'full'].includes(mode),
+          minTurnsSinceLastRun: mode === 'full' ? 2 : 1,
+          minHoursSinceLastRun: 0,
+        },
       },
       'pi-memory-mem0': {
         mode: 'self-hosted',
@@ -92,7 +99,7 @@ function policy(mode) {
                   ? [
                       {
                         id: 'scheduled-list',
-                        tools: ['scheduler_list'],
+                        tools: ['scheduler_list', 'memory_add'],
                         triggers: ['cron'],
                         senderTrusts: ['service'],
                         priority: 999,
@@ -210,8 +217,15 @@ try {
   }, ctx);
 
   for (const mode of packs
-    ? ['scheduler', 'dream', 'deny-second', 'allow-batch']
+    ? ['scheduler', 'dream', 'full', 'deny-second', 'stale-batch', 'allow-batch']
     : ['allow', 'reject', 'grant']) {
+    memories = ['first', 'second', 'latest'];
+    // The faux model indexes replies by assistant count. Only the background
+    // agent exposes the unnamespaced tool, so only it can perform this write.
+    const write = callAnswer('memory_add', {
+      target: 'memory',
+      content: mode === 'full' ? 'Project uses Node 25.' : 'Project uses Node 24.',
+    });
     if (packs) policy(mode === 'deny-second' ? undefined : mode);
     const path = join(folder, mode + '.txt');
     const provider = await testModelProvider(
@@ -222,6 +236,7 @@ try {
         script:
           mode === 'scheduler'
             ? [
+                write,
                 callAnswer('codemode', {
                   code: 'await tools.pi_task_scheduler__tools__scheduler_list({}); const {task}=await tools.pi_task_scheduler__tools__scheduler_create({type:"once",schedule:"+30m",prompt:"Scheduled check"}); return await tools.pi_task_scheduler__tools__scheduler_run_now({taskId:task.id})',
                 }),
@@ -230,9 +245,10 @@ try {
                   code: 'return await tools.pi_task_scheduler__tools__scheduler_list({})',
                 }),
                 'Checked policy',
+                'Followup reply',
               ]
-            : mode === 'dream'
-              ? ['First reply', 'Next reply', 'Next reply', 'Next reply']
+            : mode === 'dream' || mode === 'full'
+              ? [write, 'First reply', 'Next reply', 'Last reply']
               : [
                   packs
                     ? callAnswer('codemode', {
@@ -269,10 +285,30 @@ try {
       const conversation = await until(sessionAgent.main, (x) => x !== null, within('main', c));
       const feed = await c.get(AgentConversation, { session, conversation });
       if (mode === 'scheduler') {
-        await withTicks(feed, 'send').submit(
-          { parts: ['Schedule a check'], whenBusy: 'steer', requestId: uuidv7() },
-          c,
-        );
+        // Failed jobs leave no checkpoint. Wait for the lock release of each
+        // pass, including the first request's empty history.
+        const submit = async (text, count) => {
+          const releases = new Set();
+          const watcher = watch(agent, (_, name) => {
+            if (name === 'memories.lock' && !existsSync(join(agent, name)))
+              releases.add(statSync(agent, { bigint: true }).mtimeNs);
+          });
+          try {
+            await withTicks(feed, 'send').submit(
+              { parts: [text], whenBusy: 'steer', requestId: uuidv7() },
+              c,
+            );
+            const deadline = AbortSignal.timeout(15000);
+            while (releases.size < count) {
+              deadline.throwIfAborted();
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            assert.equal(existsSync(join(agent, 'memories', 'MEMORY.md')), false);
+          } finally {
+            watcher.close();
+          }
+        };
+        await submit('Schedule a check', 2);
         const view = await until(
           withTicks(feed, 'read').view,
           (v) =>
@@ -283,19 +319,56 @@ try {
           within('scheduled answer', c),
         );
         const results = view.entries.filter((e) => e.kind === 'pi.tool-result');
-        assert.equal(results.length, 2);
-        assert.equal(results[0].model[0].isError, false);
+        assert.equal(results.length, 3);
+        assert.equal(results[1].model[0].isError, false);
         assert.match(JSON.stringify(results.at(-1)?.model), /Scheduled list denied/);
-        console.log('Verified scheduled tool policy');
+        await submit('Followup', 1);
+        await until(
+          withTicks(feed, 'read').view,
+          (v) =>
+            v?.entries.some(
+              (e) =>
+                e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('Followup reply'),
+            ),
+          within('follow-up', c),
+        );
+        console.log('Verified scheduled tool policy and background memory writes');
         return;
       }
-      if (mode === 'dream') {
+      if (mode === 'dream' || mode === 'full') {
         const cli = join(agent, 'memories', 'dreaming-state.json');
         mkdirSync(join(agent, 'memories'), { recursive: true });
-        writeFileSync(cli, '{invalid');
-        const state = () =>
+        let original = '{invalid';
+        if (mode === 'full') {
+          const { SessionManager } = await import(
+            '../packages/pi-memory/node_modules/@earendil-works/pi-coding-agent/dist/index.js'
+          );
+          const file = SessionManager.create(folder, join(agent, 'sessions', 'fixture'));
+          file.appendMessage({ role: 'user', content: 'One CLI turn', timestamp: 1 });
+          file.appendMessage({
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Done' }],
+            provider: 'fixture',
+            model: 'test',
+            timestamp: 2,
+          });
+          original = JSON.stringify({
+            lastConsolidatedAt: null,
+            lastSessionCount: 0,
+            pendingRoam: Object.fromEntries(
+              Array.from({ length: 32 }, (_, i) => [
+                String(i).padStart(64, '0'),
+                { lastConsolidatedAt: new Date().toISOString(), lastSessionCount: 1 },
+              ]),
+            ),
+          });
+        }
+        writeFileSync(cli, original);
+        const checkpoints = () =>
           globSync('*/dreaming-state.json', { cwd: join(agent, 'roam/pi-memory') });
-        for (const part of ['First', 'Next']) {
+        const existing = new Set(checkpoints());
+        const state = () => checkpoints().filter((path) => !existing.has(path));
+        for (const part of mode === 'full' ? ['First', 'Next', 'Last'] : ['First', 'Next']) {
           await withTicks(feed, 'send').submit(
             { parts: [part + ' message'], whenBusy: 'steer', requestId: uuidv7() },
             c,
@@ -317,10 +390,14 @@ try {
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         const saved = JSON.parse(readFileSync(join(agent, 'roam/pi-memory', state()[0]), 'utf8'));
-        assert.equal(saved.lastSessionCount, 1);
+        assert.equal(saved.lastSessionCount, mode === 'full' ? 2 : 1);
+        assert.match(
+          readFileSync(join(agent, 'memories', 'MEMORY.md'), 'utf8'),
+          mode === 'full' ? /Project uses Node 25/ : /Project uses Node 24/,
+        );
         assert.ok(Number.isFinite(Date.parse(saved.lastConsolidatedAt)));
-        assert.equal(readFileSync(cli, 'utf8'), '{invalid');
-        console.log('Verified independent Roam progress with an unreadable CLI checkpoint');
+        assert.equal(readFileSync(cli, 'utf8'), original);
+        console.log('Verified independent Roam progress', mode);
         return;
       }
       const inbox = await c.get(RequestInbox, {});
@@ -358,6 +435,7 @@ try {
 
         assert.deepEqual(deleted, []);
         if (mode === 'deny-second') policy(mode);
+        if (mode === 'stale-batch') memories.pop();
         await (await c.get(Request, { request: item.request })).answer(
           {
             answer:
@@ -371,6 +449,12 @@ try {
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
 
         if (packs) {
+          if (mode === 'stale-batch') {
+            assert.deepEqual(deleted, []);
+            assert.match(JSON.stringify(result), /dedup.*changed/i);
+            console.log('Verified no Mem0 deletion after survivor removal');
+            return;
+          }
           const denied = mode === 'deny-second';
           assert.deepEqual(deleted, denied ? [] : ['/memories/first', '/memories/second']);
           assert.match(JSON.stringify(result), denied ? /tool_call_blocked/ : /removed 2/);

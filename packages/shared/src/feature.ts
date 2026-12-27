@@ -227,11 +227,20 @@ export interface RoamProfile {
   observe?: string;
 }
 
+/** Authors from the durable run and user messages, keyed by message timestamp. */
+export interface InputSources {
+  plugins: string[];
+  history: [number, string][];
+}
+
 /** Extra services for Work-specific feature entries. */
 export interface WorkHost extends FeatureHost {
+  trackInputPlugins?: boolean;
   sessionId: string;
   modelContext(
     signal: AbortSignal,
   ): Promise<{ model: FeatureModel | undefined; registry: FeatureContext['modelRegistry'] }>;
-  onHistory(callback: (messages: unknown[], model: FeatureModel) => void): void;
+  onHistory(
+    callback: (messages: unknown[], model: FeatureModel, sources?: InputSources) => void,
+  ): void;
 }
