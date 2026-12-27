@@ -21,7 +21,7 @@ import { StringEnum } from '@earendil-works/pi-ai';
 import { truncateHead, truncateLine } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { formatRecalledMemory, redactMemoryText } from './privacy.js';
-import { getAddResult, type Mem0Provider, waitWithCancellation } from './provider.js';
+import { addUserMemory, type Mem0Provider, waitWithCancellation } from './provider.js';
 import type { MemoryItem } from './types.js';
 
 /** Tool results land in model context — keep the block small. */
@@ -208,11 +208,11 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
                 'content is required for the add action.',
                 'mem0_content_required',
               );
-            const result = await provider.add([{ role: 'user', content }], {
+            const result = await addUserMemory(provider, content, {
               ...scope,
               ...signalOpts,
             });
-            const { message, memories: created, isError, writeStatus } = getAddResult(result);
+            const { message, memories: created, isError, writeStatus } = result;
             if (message)
               return isError
                 ? errorResult(message, 'mem0_write_rejected')

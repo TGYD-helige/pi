@@ -1,4 +1,9 @@
-import { readErrorBodyText, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
+import {
+  classifyError,
+  readErrorBodyText,
+  SafeToolError,
+  ValidationError,
+} from '@amaster.ai/pi-shared';
 /**
  * Mem0 provider abstraction for Platform, embedded, and self-hosted REST modes.
  *
@@ -144,6 +149,19 @@ function normalizeResults(raw: unknown): MemoryItem[] {
     );
   }
   return [];
+}
+
+export async function addUserMemory(provider: Mem0Provider, content: string, opts: Mem0AddOptions) {
+  try {
+    return getAddResult(await provider.add([{ role: 'user', content }], opts));
+  } catch (error) {
+    if (opts.signal?.aborted || classifyError(error).errorCategory !== 'timeout') throw error;
+    throw new SafeToolError(
+      'Mem0 add',
+      error instanceof SafeToolError ? error.cause : error,
+      'The write outcome is unknown. Inspect stored memories before retrying a write.',
+    );
+  }
 }
 
 /** Preserve queued/unknown outcomes while accepting legacy synchronous result shapes. */

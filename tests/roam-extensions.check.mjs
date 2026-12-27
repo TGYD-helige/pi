@@ -105,7 +105,13 @@ const mem0 = createServer((req, res) => {
     });
     req.on('end', () => {
       captures.push(JSON.parse(body).messages);
+      // Accept the entire write but withhold the acknowledgement until the client aborts.
+      if (captures.at(-1)[0]?.content === 'timed write') return;
       res.setHeader('content-type', 'application/json');
+      if (captures.at(-1)[1]?.content === 'unavailable capture') {
+        res.statusCode = 503;
+        return res.end('private capture response');
+      }
       if (captures.at(-1)[1]?.content === 'second capture') return res.end('{"status":"FAILED"}');
       if (captures.at(-1)[1]?.content === 'pending archive') return res.end('{}');
       res.end(JSON.stringify({ results: [{ id: 'captured', memory: 'Fixture memory via Mem0' }] }));
@@ -277,6 +283,17 @@ esac
     'pi-web-access': { fetch: { provider: 'local' } },
     'pi-teamwork': { enabled: true, multica: { token: 'fixture' } },
   };
+  const cliChecks = [...checks];
+  if (contracts) {
+    settings['pi-memory-mem0'].requestTimeoutMs = 500;
+    cliChecks.push([
+      'pi-memory-mem0',
+      'mem0_memory',
+      { action: 'add', content: 'timed write' },
+      /write outcome is unknown.*Inspect stored memories before retrying/,
+      true,
+    ]);
+  }
   const driver = contracts && installDriver(home);
   if (driver) settings['pi-computer-use'] = { mode: 'path', binaryPath: driver };
   const save = () => writeFileSync(join(agent, 'settings.json'), JSON.stringify(settings));
@@ -387,7 +404,7 @@ esac
       if (event.type === 'tool_execution_end') executed.push(event);
     });
     scripted.setResponses([
-      ...checks.map(([, name, args]) =>
+      ...cliChecks.map(([, name, args]) =>
         ai.fauxAssistantMessage(ai.fauxToolCall(name, args), { stopReason: 'toolUse' }),
       ),
       ai.fauxAssistantMessage('completed'),
@@ -403,8 +420,8 @@ esac
         activated.some((name) => name.startsWith(prefix)),
         prefix + ' group never became available',
       );
-    assert.equal(executed.length, checks.length, JSON.stringify(executed.map((e) => e.toolName)));
-    for (const [i, [, name, , pattern, error = false]] of checks.entries()) {
+    assert.equal(executed.length, cliChecks.length, JSON.stringify(executed.map((e) => e.toolName)));
+    for (const [i, [, name, , pattern, error = false]] of cliChecks.entries()) {
       const event = executed[i];
       assert.equal(event.toolName, name);
       assert.equal(event.isError, error, JSON.stringify(event.result).slice(0, 280));
@@ -490,6 +507,10 @@ esac
     save();
     if (contracts) {
       await checkCliDesktop(session, scripted, ai, driver);
+      await assert.rejects(
+        runner.getCommand('mem0').handler('add timed write', runner.createCommandContext()),
+        /write outcome is unknown.*Inspect stored memories before retrying/,
+      );
       const notices = [];
       await runner.getCommand('memory').handler('replace memory absent -> new', {
         ...runner.createCommandContext(),
@@ -658,6 +679,19 @@ esac
         assert.equal(result.httpStatus, 503);
         assert.match(result.error.cause.message, /Fixture search unavailable/);
         assert(Buffer.byteLength(result.error.cause.message) <= 4096);
+      }
+      const timedWrites = () => captures.filter((turn) => turn[0]?.content === 'timed write').length;
+      for (const [name, args] of [
+        ['mem0', { args: 'add timed write' }],
+        ['mem0_memory', { action: 'add', content: 'timed write' }],
+      ]) {
+        const sent = timedWrites();
+        const result = await call('pi_memory_mem0__tools__' + name, args);
+        assert.equal(timedWrites(), sent + 1);
+        assert.equal(result.error.code, 'timeout');
+        assert.match(result.error.cause.message, /Mem0 request timed out/);
+        assert.match(result.error.message, /write outcome is unknown/i);
+        assert.match(result.error.message, /Inspect stored memories before retrying/);
       }
       const failure = await call('pi_memory__tools__memory', {
         args: 'replace memory absent -> new',
@@ -929,6 +963,7 @@ esac
         } finally {
           console.error = log;
         }
+        assert(!warnings.some((line) => line.includes('private capture response')));
         harness.respond([fauxAssistantMessage([fauxText(text + ' queued')])]);
         assert.equal((await harness.ask('next turn', ctx)).status, 'done');
         assert.equal(captures.length, sent + 1);
@@ -948,6 +983,10 @@ esac
       save();
       await harness.restart(ctx);
       await checkPausedCapture('second capture', 'write failed');
+      config.userId = 'unavailable-scope';
+      save();
+      await harness.restart(ctx);
+      await checkPausedCapture('unavailable capture', 'Capture paused with pending turns retained');
       config.userId = 'fixture';
       save();
       const beforeRestart = recalls;

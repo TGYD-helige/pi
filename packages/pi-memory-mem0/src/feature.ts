@@ -37,8 +37,8 @@ import { dedupProviderMemories } from './dedup.js';
 import { Prefetch } from './prefetch.js';
 import { formatRecalledMemory, redactMemoryText, scopeMemoryUserId } from './privacy.js';
 import {
+  addUserMemory,
   createMem0Provider,
-  getAddResult,
   type Mem0Provider,
   normalizeMem0Mode,
   normalizeMemoryMode,
@@ -453,11 +453,11 @@ export function registerFeature(
             ctx.ui.notify('Usage: /mem0 add <text>', host.commandFailureLevel);
             break;
           }
-          const result = await provider.add([{ role: 'user', content: redactMemoryText(rest) }], {
+          const result = await addUserMemory(provider, redactMemoryText(rest), {
             ...scope,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          const { message, memories: created, isError } = getAddResult(result);
+          const { message, memories: created, isError } = result;
           if (message) {
             ctx.ui.notify(message, isError ? 'error' : 'info');
           } else {

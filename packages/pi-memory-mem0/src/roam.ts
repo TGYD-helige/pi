@@ -15,6 +15,7 @@ export const profile = {
       'Mem0 returned no extraction result',
       'Memory write outcome is unknown. Capture paused with pending turns retained. Check stored memories before retrying.',
     ],
+    ['Capture paused; pending turns remain', 'Capture paused with pending turns retained.'],
     [
       'Mem0 automatic capture skipped',
       'Automatic capture skipped. Check the pending outbox and turn size.',
