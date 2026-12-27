@@ -10,6 +10,7 @@
 import { ValidationError } from '@amaster.ai/pi-shared';
 import {
   createMem0Provider,
+  deletionError,
   deletionRefused,
   type Mem0Provider,
   type ProviderResolver,
@@ -77,7 +78,10 @@ export async function dedupProviderMemories(
   }
   if (!plan.size) return preview;
 
-  const release = provider.claimDeletion?.(Array.from(plan.values(), (entry) => entry.keep));
+  const release = provider.claimDeletion?.(
+    plan.keys(),
+    Array.from(plan.values(), (entry) => entry.keep),
+  );
   const unconfirmed: string[] = [];
   try {
     if (approve && opts.revalidate) {
@@ -95,11 +99,13 @@ export async function dedupProviderMemories(
 
     let removed = 0;
     let failures = 0;
+    let firstFailure: unknown;
     for (const id of plan.keys()) {
       signal?.throwIfAborted();
       try {
         await (signal ? provider.delete(id, { signal }) : provider.delete(id));
       } catch (error) {
+        firstFailure ??= error;
         if (release && !deletionRefused(error)) unconfirmed.push(id);
         signal?.throwIfAborted();
         failures++;
@@ -109,6 +115,16 @@ export async function dedupProviderMemories(
       removed++;
     }
 
+    if (release && failures) {
+      const outcome = unconfirmed.length
+        ? `The outcome is unknown for ${unconfirmed.length}. Inspect stored memories before retrying.`
+        : 'The server refused the remaining deletions.';
+      throw deletionError(
+        'Mem0 dedup',
+        firstFailure,
+        `Removed ${removed} of ${plan.size}. ${outcome}`,
+      );
+    }
     return {
       total,
       duplicatesFound: plan.size,

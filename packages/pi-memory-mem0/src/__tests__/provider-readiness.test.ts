@@ -45,6 +45,26 @@ const options = { config: { mode: 'embedded' as const, oss: { disableHistory: tr
 
 describe('scoped Mem0 deletion', () => {
   const scope = { userId: 'user', agentId: 'agent' };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['GET', 'DELETE'])('reports what ran when %s returns invalid JSON', async (method) => {
+    const provider = await createMem0Provider({
+      config: { mode: 'self-hosted', baseUrl: 'http://localhost' },
+    });
+    const request = vi.fn(async (_url: string, init: RequestInit) =>
+      init.method === method
+        ? new Response('{')
+        : Response.json({ id: 'key', user_id: 'user', agent_id: 'agent' }),
+    );
+    vi.stubGlobal('fetch', request);
+    await expect(deleteMemory(provider, 'key', undefined, scope)).rejects.toThrow(
+      method === 'GET' ? /did not start/ : /outcome is unknown/,
+    );
+    expect(request).toHaveBeenCalledTimes(method === 'GET' ? 1 : 2);
+  });
+
   it('retains only unconfirmed Platform deletes when releasing the guard', async () => {
     const provider = await createMem0Provider({ config: { mode: 'platform', apiKey: 'fixture' } });
     const release = vi.fn();
@@ -94,17 +114,23 @@ describe('embedded Mem0 readiness', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps the deletion guard until an uncancellable embedded write finishes', async () => {
+  it.each([
+    'get',
+    'delete',
+  ] as const)('holds the guard until an uncancellable embedded %s finishes', async (operation) => {
     const controller = new AbortController();
     const pending = deferred();
     const release = vi.fn();
     sdk.warmup.mockResolvedValueOnce([]);
-    sdk.delete.mockReturnValueOnce(pending.promise);
+    if (operation === 'delete') sdk.get.mockResolvedValueOnce({ id: 'key', user_id: 'user' });
+    sdk[operation].mockReturnValueOnce(pending.promise);
     const provider = await createMem0Provider(options);
     provider.claimDeletion = () => release;
-    const done = deleteMemory(provider, 'old', controller.signal).catch((error) => error);
+    const done = deleteMemory(provider, 'key', controller.signal, { userId: 'user' }).catch(
+      (e) => e,
+    );
     try {
-      await vi.waitFor(() => expect(sdk.delete).toHaveBeenCalledWith('old'));
+      await vi.waitFor(() => expect(sdk[operation]).toHaveBeenCalledWith('key'));
       controller.abort();
       await new Promise((resolve) => setImmediate(resolve));
       expect(release).not.toHaveBeenCalled();
@@ -114,6 +140,7 @@ describe('embedded Mem0 readiness', () => {
     }
     expect(await done).toBe(controller.signal.reason);
     expect(release).toHaveBeenCalledOnce();
+    expect(sdk.delete).toHaveBeenCalledTimes(operation === 'delete' ? 1 : 0);
   });
 
   it('returns during warmup and gates every concurrent operation on one initialization', async () => {

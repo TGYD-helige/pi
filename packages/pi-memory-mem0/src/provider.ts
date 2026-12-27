@@ -41,7 +41,10 @@ type Mem0AddOptions = Mem0ScopeOptions & {
   timeoutMs?: number;
 };
 type Mem0SearchOptions = Mem0ScopeOptions & { topK?: number };
-type ClaimDeletion = (survivors?: readonly string[]) => (unconfirmed?: readonly string[]) => void;
+type ClaimDeletion = (
+  targets: Iterable<string>,
+  survivors?: readonly string[],
+) => (unconfirmed?: readonly string[]) => void;
 const DEDUP_PAGE_SIZE = 200;
 const MAX_DEDUP_ITEMS_PER_SCOPE = 10_000;
 const MAX_DEDUP_PAGES = MAX_DEDUP_ITEMS_PER_SCOPE / DEDUP_PAGE_SIZE;
@@ -101,6 +104,17 @@ export function deletionRefused(error: unknown): boolean {
   return status >= 400 && status < 500 && status !== 408;
 }
 
+// A provider wrapper alone cannot say whether a DELETE was dispatched.
+export function deletionError(operation: string, error: unknown, outcome: string) {
+  if (error instanceof ValidationError)
+    return new ValidationError(`${error.message} ${outcome}`, error.errorCategory);
+  return new SafeToolError(
+    operation,
+    error instanceof SafeToolError ? error.cause : error,
+    outcome,
+  );
+}
+
 // Both Roam entry points are model-callable. Check the individual record
 // without requiring an exhaustive dedup scan.
 export async function deleteMemory(
@@ -109,7 +123,7 @@ export async function deleteMemory(
   signal: AbortSignal | undefined,
   scope?: Mem0ScopeOptions,
 ) {
-  const release = provider.claimDeletion?.();
+  const release = provider.claimDeletion?.([id]);
   let started = false;
   let unconfirmed: string[] | undefined;
   try {
@@ -121,9 +135,7 @@ export async function deleteMemory(
         (await provider.hasScopedMemory?.(id, { ...scope, ...(signal && { signal }) }));
       signal?.throwIfAborted();
       if (!allowed) {
-        throw new ValidationError(
-          'Cannot verify this ID in the configured memory scope. Deletion did not start.',
-        );
+        throw new ValidationError('Cannot verify this ID in the configured memory scope.');
       }
     }
     started = true;
@@ -131,12 +143,11 @@ export async function deleteMemory(
   } catch (error) {
     if (!scope) throw error;
     if (started && !deletionRefused(error)) unconfirmed = [id];
-    if (signal?.aborted || (!started && error instanceof ValidationError)) throw error;
-    const cause = error instanceof SafeToolError ? (error.cause ?? error) : error;
-    if (!started) throw new SafeToolError('Mem0 scope check', cause, 'Deletion did not start.');
-    throw new SafeToolError(
+    if (signal?.aborted) throw error;
+    if (!started) throw deletionError('Mem0 scope check', error, 'Deletion did not start.');
+    throw deletionError(
       'Mem0 deletion',
-      cause,
+      error,
       unconfirmed
         ? 'The outcome is unknown. Inspect stored memories before retrying.'
         : 'The server refused the deletion.',
@@ -1035,7 +1046,12 @@ class OSSProvider implements Mem0Provider {
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
     await waitWithCancellation(this.ready, opts.signal);
     const memory = this.memory as { get(id: string): Promise<unknown> };
-    return matchesScope(await waitWithCancellation(memory.get(id), opts.signal), id, opts);
+    const item = await waitWithCancellation(
+      memory.get(id),
+      this.claimDeletion ? undefined : opts.signal,
+    );
+    opts.signal?.throwIfAborted();
+    return matchesScope(item, id, opts);
   }
 
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {

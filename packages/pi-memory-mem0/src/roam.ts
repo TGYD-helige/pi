@@ -63,13 +63,13 @@ function credential(value: unknown) {
   );
 }
 
-// A backend may still finish a DELETE after the client times out. A fresh
-// read cannot prove that such a record is safe to keep as the only copy.
-function claimDeletion(survivors: readonly string[] = []) {
+// Commit the intent before a backend can receive DELETE. Exclusive mode keeps
+// the lock across that commit until close, even if another session starts.
+function claimDeletion(targets: Iterable<string>, survivors: readonly string[] = []) {
   const db = new DatabaseSync(join(resolveHome(), 'roam', 'pi-memory-mem0', 'delete.sqlite'));
   const digest = (id: string) => createHash('sha256').update(id).digest('hex');
   try {
-    db.exec('BEGIN IMMEDIATE');
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
     db.exec('CREATE TABLE IF NOT EXISTS unconfirmed (digest TEXT PRIMARY KEY)');
     const pending = db.prepare('SELECT 1 FROM unconfirmed WHERE digest = ?');
     for (const id of new Set(survivors)) {
@@ -79,12 +79,21 @@ function claimDeletion(survivors: readonly string[] = []) {
         );
       }
     }
+    const save = db.prepare('INSERT OR IGNORE INTO unconfirmed VALUES (?)');
+    const added = new Map<string, string>();
+    for (const id of targets) {
+      const hash = digest(id);
+      if (save.run(hash).changes) added.set(id, hash);
+    }
+    db.exec('COMMIT');
     return (unconfirmed: readonly string[] = []) => {
       try {
-        if (unconfirmed.length) {
-          const save = db.prepare('INSERT OR IGNORE INTO unconfirmed VALUES (?)');
-          for (const id of unconfirmed) save.run(digest(id));
-        }
+        // A refused retry cannot clear an earlier request's unresolved outcome.
+        for (const id of unconfirmed) added.delete(id);
+        if (!added.size) return;
+        db.exec('BEGIN');
+        const clear = db.prepare('DELETE FROM unconfirmed WHERE digest = ?');
+        for (const hash of added.values()) clear.run(hash);
         db.exec('COMMIT');
       } finally {
         db.close();

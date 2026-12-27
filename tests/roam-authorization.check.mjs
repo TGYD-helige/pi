@@ -7,7 +7,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import {
   globSync,
   watch,
@@ -62,6 +63,18 @@ const mem0 = createServer((req, res) => {
   }
   if (req.method === 'DELETE') {
     deleted.push(req.url);
+    if (req.url === '/memories/interrupted') {
+      finishLateDelete = () => {
+        memories = memories.filter((id) => id !== 'interrupted');
+        res.end('{}');
+      };
+      mem0.emit('dispatched');
+      return;
+    }
+    if (req.url === '/memories/unavailable') {
+      res.writeHead(503).end('Storage temporarily unavailable');
+      return;
+    }
     if (req.url === '/memories/latest') {
       if (!delayLatest) {
         res.writeHead(403).end('No permission');
@@ -92,6 +105,37 @@ const mem0 = createServer((req, res) => {
     }),
   );
 });
+
+// Stop just this packed Work process after the backend accepted its DELETE.
+async function interruptDelete() {
+  const { bootstrap, source } = await import(
+    pathToFileURL(join(home, 'pi-memory-mem0/dist/roam/program.ts')).href
+  );
+  const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap, 'pi-memory-mem0'], {
+    cwd: folder,
+    timeout: 15000,
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(child, 'close');
+  const frames = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = (frame) => child.stdin.write(JSON.stringify(frame) + '\n');
+  try {
+    assert.ok(JSON.parse((await frames.next()).value).ready);
+    send({ id: 1, action: 'start', args: [], key: 'interrupted', source });
+    const ready = JSON.parse((await frames.next()).value);
+    assert.ok(ready.tools.some((tool) => tool.name === 'mem0_memory'));
+    const dispatched = once(mem0, 'dispatched', { signal: AbortSignal.timeout(10000) });
+    send({
+      id: 2,
+      action: 'execute',
+      args: ['mem0_memory', 'remove', { action: 'delete', memory_id: 'interrupted' }],
+    });
+    await dispatched;
+  } finally {
+    child.kill('SIGKILL');
+    await closed;
+  }
+}
 
 function install(id) {
   const { version } = JSON.parse(readFileSync(resolve('packages', id, 'package.json'), 'utf8'));
@@ -256,12 +300,14 @@ try {
   for (const mode of packs
     ? [
         'scheduler', 'dream', 'full', 'scope', 'deny-second',
-        'stale-batch', 'allow-batch', 'late-delete', 'after-timeout',
+        'stale-batch', 'allow-batch', 'interrupted', 'late-delete', 'after-timeout', 'uncertain-batch',
       ]
     : ['allow', 'reject', 'grant']) {
     deleted.length = 0;
     if (mode !== 'after-timeout') memories = ['first', 'second', 'latest'];
     if (mode === 'scope') memories.push(...Array.from({ length: 998 }, (_, i) => String(i)));
+    if (mode === 'interrupted') memories = ['first', 'second', 'interrupted'];
+    if (mode === 'uncertain-batch') memories = ['first', 'unavailable', 'kept'];
     // The faux model indexes replies by assistant count. Only the background
     // agent exposes the unnamespaced tool, so only it can perform this write.
     const write = callAnswer('memory_add', {
@@ -558,6 +604,7 @@ try {
           );
           return observed.entries.filter((e) => e.kind === 'pi.tool-result').map((e) => e.model[0]);
         }
+        if (mode === 'interrupted') await interruptDelete();
         if (mode === 'late-delete') {
           // The other worker stops waiting, but the backend can still commit its DELETE.
           delayLatest = true;
@@ -598,13 +645,21 @@ try {
         const result = view.entries.findLast((e) => e.kind === 'pi.tool-result').model[0];
 
         if (packs) {
-          if (mode === 'late-delete') {
+          if (mode === 'uncertain-batch') {
+            assert.equal(result.details.calls[0].status, 'error');
+            assert.deepEqual(memories, ['unavailable', 'kept']);
+            assert.match(JSON.stringify(result), /outcome.*unknown/i);
+            assert.match(JSON.stringify(result), /Storage temporarily unavailable/);
+            console.log('Verified partial dedup retains the original cause and reports uncertainty');
+            return;
+          }
+          if (mode === 'late-delete' || mode === 'interrupted') {
             finishLateDelete();
             assert.deepEqual(memories, ['first', 'second']);
-            assert.deepEqual(deleted, ['/memories/latest']);
+            assert.deepEqual(deleted, [mode === 'interrupted' ? '/memories/interrupted' : '/memories/latest']);
             assert.equal(result.details.calls[0].status, 'error');
             assert.match(JSON.stringify(result), /unconfirmed/i);
-            console.log('Verified Mem0 survivor protection after a timed-out deletion');
+            console.log('Verified Mem0 survivor protection', mode);
             return;
           }
           if (mode === 'after-timeout') {
