@@ -156,7 +156,7 @@ test('Roam session programs preserve the image as the first video frame', async 
       },
     }),
   );
-  async function run(program, args, cancel = false, env = {}, catalog = []) {
+  async function run(program, args, cancel = false, env = {}) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', program === image ? imageBootstrap : bootstrap], {
       cwd,
       env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent, ...env },
@@ -164,13 +164,9 @@ test('Roam session programs preserve the image as the first video frame', async 
     });
     const done = once(child, 'close');
     if (cancel) cancelChild = child;
-    child.stdin.write(JSON.stringify([program, args, typeof catalog === 'function' ? 'lazy' : catalog]) + '\n');
+    child.stdin.write(JSON.stringify([program, args]) + '\n');
     let output = '';
-    for await (const chunk of child.stdout) {
-      if (chunk.toString() === '?' && typeof catalog === 'function') {
-        child.stdin.write(JSON.stringify(catalog()) + '\n');
-      } else output += chunk;
-    }
+    for await (const chunk of child.stdout) output += chunk;
     assert.equal((await done)[0], 0);
     return JSON.parse(output);
   }
@@ -445,11 +441,6 @@ test('Roam session programs preserve the image as the first video frame', async 
   const release = join(agent, 'install', 'releases', 'test');
   await mkdir(release, { recursive: true });
   await writeFile(join(agent, 'install', 'current-version'), 'removed');
-  const catalogFailure = {
-    error: { code: 'image_catalog_failed', message: 'Cannot list Roam image models.' },
-    errorCategory: 'image_catalog_failed',
-    message: '[image_catalog_failed] Cannot list Roam image models.',
-  };
   const gateway = { api: 'openai', apiKey: 'test', baseUrl: base + '/v1' };
   for (const config of [
     { defaultModel: 'my-sd/sd-3-large', customProviders: { 'my-sd': gateway } },
@@ -457,7 +448,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     { defaultModel: 'alias/art', customProviders: { other: { ...gateway, models: [{ id: 'art', alias: 'alias/art' }] } } },
   ]) {
     await writeFile(join(agent, 'settings.json'), JSON.stringify({ ...settings, 'pi-image-gen': config }));
-    const direct = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
+    const direct = await run(image, { prompt: 'sea' });
     assert.equal(direct.error, undefined);
     assert.equal(direct.data.totalImages, 1);
   }
@@ -486,10 +477,9 @@ test('Roam session programs preserve the image as the first video frame', async 
   settings['pi-image-gen'].customProviders = { fallback: gateway };
   await writeFile(settingsFile, JSON.stringify(settings));
   const dataHome = join(cwd, 'separate-data');
-  const duplicate = [{ provider: 'studio', id: 'vendor/art', api: 'native-only', input: ['text'] }];
-  const collision = await run(image, { command: 'list' }, false, {}, duplicate);
-  assert.match(collision.data.message, /Pi registry studio \[openrouter-images\]/);
-  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' }, false, {}, () => assert.fail('Managed route queried Roam'));
+  const managedList = await run(image, { command: 'list' });
+  assert.match(managedList.data.message, /Pi registry studio \[openrouter-images\]/);
+  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' });
   assert.deepEqual(await readFile(preferred.data.images[0].path), photo);
 
   // Exercise the environment-only provider without allowing external traffic.
@@ -501,37 +491,34 @@ test('Roam session programs preserve the image as the first video frame', async 
       return request(${JSON.stringify(base + '/v1/images/generations')}, options);
     };
   `);
-  const sameName = [{ provider: 'openai', id: 'gpt-image-2', api: 'native-only', input: ['text'] }];
-  const route = await run(image, { command: 'list' }, false, { OPENAI_API_KEY: 'test' }, sameName);
-  assert.doesNotMatch(route.data.message, /native-only/);
+  const route = await run(image, { command: 'list' }, false, { OPENAI_API_KEY: 'test' });
+  assert.match(route.data.message, /routes to: openai .*apiKey: set/);
   const builtin = await run(image, { prompt: 'sea', filename: 'builtin' }, false, {
     OPENAI_API_KEY: 'test',
     NODE_OPTIONS: '--import=./loopback.mjs',
-  }, sameName);
+  });
   assert.equal(builtin.data.provider, 'openai', builtin.data.message);
   assert.deepEqual(await readFile(builtin.data.images[0].path), photo);
   await writeFile(settingsFile, JSON.stringify(settings));
   const beforeRegistry = imageRequests;
-  const recovered = await run(image, { prompt: 'sea', filename: 'recovered' }, false, {}, catalogFailure);
+  const recovered = await run(image, { prompt: 'sea', filename: 'recovered' });
   assert.equal(recovered.data.provider, 'studio', recovered.data.message);
   assert.deepEqual(await readFile(join(cwd, '.pi', 'images', 'recovered.jpg')), photo);
   cancelManaged = true;
-  const stoppedImage = await run(image, { prompt: 'sea' }, true, {}, catalogFailure);
+  const stoppedImage = await run(image, { prompt: 'sea' }, true);
   cancelManaged = false;
   assert.match(stoppedImage.data.error.message, /cancelled/);
-  const listed = await run(image, { command: 'list' }, false, {}, catalogFailure);
+  const listed = await run(image, { command: 'list' });
   assert.match(listed.data.message, /routes to: Pi registry studio/);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
   await writeFile(settingsFile, JSON.stringify(settings));
-  const routed = await run(image, { prompt: 'sea' }, false, {}, [{ ...duplicate[0], id: 'vendor/missing' }]);
+  const routed = await run(image, { prompt: 'sea' });
   assert.equal(routed.data.provider, 'fallback (custom)');
   assert.deepEqual(await readFile(routed.data.images[0].path), photo);
   delete settings['pi-image-gen'].customProviders;
   await writeFile(settingsFile, JSON.stringify(settings));
-  const native = await run(image, { command: 'list' }, false, {}, () => [{ ...duplicate[0], id: 'vendor/missing' }]);
-  assert.match(native.data.message, /Pi registry studio \[native-only\]/);
-  const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
-  assert.deepEqual(unavailable.data, catalogFailure);
+  const unavailable = await run(image, { prompt: 'sea' });
+  assert.match(unavailable.data.error.message, /Unknown image model/);
   assert.equal(imageRequests, beforeRegistry + 1);
   settings['pi-image-gen'].customProviders = { fallback: gateway };
   settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
@@ -557,7 +544,7 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.ok(emptyVersion.data.error);
   const reload = await run(image, { command: 'reload' }, false, {
     PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
-  }, catalogFailure);
+  });
   assert.equal(reload.data.message, 'pi-image-gen settings reloaded.');
   assert.equal(imageRequests, beforeRegistry + 1);
   const registry = await run(image, {

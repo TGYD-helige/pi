@@ -23,6 +23,11 @@ export class ChatBridge extends ChannelBridge {
   constructor(config: BridgeConfig | undefined, cwd: string, registry: ChannelRegistry) {
     super(config, cwd, registry, runPrompt);
   }
+
+  protected override get sessionApiBase(): string {
+    const port = trimToNull(process.env.DESKTOP_PORT) ?? trimToNull(process.env.PORT);
+    return super.sessionApiBase || (port ? `http://127.0.0.1:${port}` : '');
+  }
 }
 const runPrompt: ChannelPrompt = (options) => {
   return new Promise((resolve) => {

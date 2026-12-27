@@ -283,6 +283,122 @@ describe('piChannelsExtension', () => {
     );
   });
 
+  test.each([
+    'channel:send',
+    'channel:ensure-listening',
+  ])('%s rejects the losing configuration instead of using the winning connection', async (event) => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, { ...mockCtx(), cwd: '/first' });
+    let release!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    events.get('channel:register')?.({
+      name: 'hook',
+      adapter: { direction: 'outgoing', stop: () => stopped },
+    });
+    safeFetchMock.mockResolvedValue(new Response('', { status: 200 }));
+    const invoke = (name: string) =>
+      new Promise((callback) =>
+        events.get(event)?.({
+          adapter: event === 'channel:send' ? 'ops' : 'hook',
+          cwd: `/${name}`,
+          recipient: '',
+          text: name,
+          config: {
+            adapters: { hook: { type: 'webhook', headers: { 'X-Account': name } } },
+            routes: { ops: { adapter: 'hook', recipient: `https://example.test/${name}` } },
+          },
+          callback,
+        }),
+      );
+    const first = invoke('first');
+    const second = invoke('second');
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(await second).toMatchObject({ ok: false });
+    const status = vi.fn();
+    events.get('channel:status')?.({ callback: status });
+    expect(status).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/first' }));
+    if (event === 'channel:send') {
+      expect(safeFetchMock).toHaveBeenCalledExactlyOnceWith(
+        'https://example.test/first',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Account': 'first' }),
+          body: expect.stringContaining('"text":"first"'),
+        }),
+        expect.anything(),
+      );
+    }
+  });
+
+  test('publishes a new adapter and its routes together for concurrent unscoped sends', async () => {
+    piChannelsExtension(mockPi as never);
+    safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
+    const connectOther = () =>
+      new Promise((callback) =>
+        events.get('channel:ensure-listening')?.({
+          adapter: 'other',
+          config: {
+            adapters: { other: { type: 'webhook' }, hook: { type: 'webhook' } },
+            routes: { ops: { adapter: 'hook', recipient: 'https://example.test/old' } },
+          },
+          callback,
+        }),
+      );
+    const send = (config?: unknown) =>
+      new Promise((callback) =>
+        events.get('channel:send')?.({
+          adapter: 'ops',
+          recipient: '',
+          text: 'hi',
+          config,
+          callback,
+        }),
+      );
+    await connectOther();
+    const configured = send({
+      adapters: { hook: { type: 'webhook', method: 'PUT' } },
+      routes: { ops: { adapter: 'hook', recipient: 'https://example.test/new' } },
+    });
+    expect(await Promise.all([configured, send()])).toEqual([{ ok: true }, { ok: true }]);
+    await connectOther();
+    expect(await send()).toEqual({ ok: true });
+    expect(safeFetchMock.mock.calls.map(([url, request]) => [url, request.method])).toEqual([
+      ['https://example.test/new', 'PUT'],
+      ['https://example.test/new', 'PUT'],
+      ['https://example.test/new', 'PUT'],
+    ]);
+  });
+
+  test('checks each scoped destination against its own routes when credentials are shared', async () => {
+    piChannelsExtension(mockPi as never);
+    safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
+    const send = (name: string, recipient = '') =>
+      new Promise((callback) =>
+        events.get('channel:send')?.({
+          adapter: 'ops',
+          recipient,
+          text: name,
+          config: {
+            adapters: { hook: { type: 'webhook', headers: { 'X-Account': 'shared' } } },
+            routes: { ops: { adapter: 'hook', recipient: `https://example.test/${name}` } },
+          },
+          callback,
+        }),
+      );
+    const results = await Promise.all([
+      send('first'),
+      send('blocked', 'https://example.test/second'),
+      send('second'),
+    ]);
+    expect(results).toMatchObject([{ ok: true }, { ok: false }, { ok: true }]);
+    expect(safeFetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.test/first',
+      'https://example.test/second',
+    ]);
+  });
+
   test('channel:send can send with scoped config without loading unrelated adapters', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

@@ -28,15 +28,16 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const sockets = [];
-  let subscriptions = 0;
+  const subscriptions = [];
+  const messages = [];
   server.on('connection', (socket) => {
     sockets.push(socket);
     socket.on('message', (bytes) => {
       const { cmd, headers, body } = JSON.parse(bytes);
       if (cmd === 'aibot_subscribe') {
-        assert.equal(body.bot_id, 'fixture');
-        subscriptions++;
+        subscriptions.push(body.bot_id);
       }
+      if (body?.markdown) messages.push(body.markdown.content);
       socket.send(JSON.stringify({ headers, errcode: 0, errmsg: 'ok' }));
     });
   });
@@ -87,6 +88,9 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   await boot();
   assert.equal(sockets.length, 1, 'standby displaced an active connection');
   const closed = once(sockets[0], 'close', { signal: AbortSignal.timeout(3000) });
+  const queued = new Promise((callback) =>
+    owner.emit('channel:send', { adapter: 'wx', recipient: 'room', text: 'queued', callback }),
+  );
   const [accepted] = await Promise.all([
     new Promise((resolve) =>
       owner.emit('channel:register', {
@@ -98,6 +102,8 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
     closed,
   ]);
   assert.equal(accepted, true);
+  assert.equal((await queued).ok, false);
+  assert.deepEqual(messages, []);
   await boot();
   assert.equal(sockets.length, 2, 'replacement retained the bot lock');
   const kicked = once(sockets[1], 'close', { signal: AbortSignal.timeout(3000) });
@@ -118,13 +124,15 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   const deadline = AbortSignal.timeout(3000);
   for (;;) {
     deadline.throwIfAborted();
-    const status = await new Promise((callback) => reconnecting.emit('channel:status', { callback }));
+    const status = await new Promise((callback) =>
+      reconnecting.emit('channel:status', { callback }),
+    );
     if (status.adapterStates.wx.state === 'error') break;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   await boot();
   assert.equal(sockets.length, 4, 'SDK exhausted its retries but kept the bot lock');
-  assert.equal(subscriptions, 4);
+  assert.deepEqual(subscriptions, Array(4).fill('fixture'));
 
   const register = (adapter) =>
     new Promise((callback) => owner.emit('channel:register', { name: 'race', adapter, callback }));
@@ -136,33 +144,88 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   });
   const release = Promise.withResolvers();
   const closing = Promise.withResolvers();
-  assert.equal(await register({ direction: 'incoming', stop: () => {
-    closing.resolve();
-    return release.promise;
-  } }), true, 'pending connection prevented replacement');
+  assert.equal(
+    await register({
+      direction: 'incoming',
+      stop: () => {
+        closing.resolve();
+        return release.promise;
+      },
+    }),
+    true,
+    'pending connection prevented replacement',
+  );
   const replacement = Promise.withResolvers();
   let started = false;
-  owner.emit('channel:remove', { name: 'race', callback(removed) {
-    assert.equal(removed, true);
-    replacement.resolve(register({ direction: 'incoming', async start() { started = true; } }));
-  } });
+  owner.emit('channel:remove', {
+    name: 'race',
+    callback(removed) {
+      assert.equal(removed, true);
+      replacement.resolve(
+        register({
+          direction: 'incoming',
+          async start() {
+            started = true;
+          },
+        }),
+      );
+    },
+  });
   await closing.promise;
   assert.equal(started, false);
   release.resolve();
   assert.equal(await replacement.promise, true);
   assert.equal(started, true);
 
+  // Same-name connection handoff through the actual CLI event bus.
+  const retiring = Promise.withResolvers();
+  await register({ direction: 'outgoing', stop: () => retiring.promise });
+  const ensure = (botId) =>
+    new Promise((callback) =>
+      owner.emit('channel:ensure-listening', {
+        adapter: 'race',
+        config: { adapters: { race: { type: 'wecom', botId, secret: 'local', wsUrl } } },
+        callback,
+      }),
+    );
+  const winner = ensure('handoff');
+  const loser = ensure('other');
+  retiring.resolve();
+  assert.equal((await loser).ok, false);
+  assert.equal((await winner).ok, true);
+  assert.deepEqual(subscriptions, [...Array(4).fill('fixture'), 'handoff']);
+
+  let nested;
+  owner.emit('channel:register', {
+    name: 'shutdown',
+    adapter: {
+      direction: 'outgoing',
+      async stop() {
+        nested = await new Promise((callback) =>
+          owner.emit('channel:register', {
+            name: 'unexpected',
+            adapter: { direction: 'incoming', async start() {} },
+            callback,
+          }),
+        );
+      },
+    },
+  });
   const stopped = Promise.withResolvers();
   const calls = [];
-  await register({ direction: 'outgoing', stop: () => {
-    calls.push('stop');
-    return stopped.promise;
-  } });
+  await register({
+    direction: 'outgoing',
+    stop: () => {
+      calls.push('stop');
+      return stopped.promise;
+    },
+  });
   const pending = register({ direction: 'incoming', start: async () => calls.push('start') });
   const shutdown = sessions[0].extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
   await new Promise((resolve) => setImmediate(resolve));
   stopped.resolve();
   await shutdown;
   assert.equal(await pending, false);
+  assert.equal(nested, false);
   assert.deepEqual(calls, ['stop']);
 });

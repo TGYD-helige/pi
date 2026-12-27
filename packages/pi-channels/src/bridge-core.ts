@@ -109,6 +109,14 @@ export class ChannelBridge {
     return this.running;
   }
 
+  protected get sessionApiBase(): string {
+    const explicit =
+      trimToNull(this.config.apiBase) ??
+      trimToNull(process.env.PI_AGENT_API_BASE) ??
+      trimToNull(process.env.DESKTOP_API_BASE);
+    return explicit?.replace(/\/+$/, '') ?? '';
+  }
+
   stats(): { active: boolean; sessions: number; activePrompts: number; queued: number } {
     let queued = 0;
     for (const session of this.sessions.values()) queued += session.queue.length;
@@ -173,7 +181,7 @@ export class ChannelBridge {
 
     session.queue.push({ current, message });
     void persistChannelTurnStarted({
-      apiBase: this.config.apiBase,
+      apiBase: this.sessionApiBase,
       enabled: this.config.persistSessions,
       cwd: this.cwd,
       message,
@@ -311,10 +319,17 @@ export class ChannelBridge {
     const sessions = this.sessions;
     session.processing = true;
     this.activeCount++;
+    let released = false;
+    const releaseSlot = () => {
+      if (sessions !== this.sessions) return;
+      released = true;
+      this.activeCount--;
+      this.drainWaiting();
+    };
     try {
       if (!queued.current()) return await cleanupBridgeAttachments(queued.message.attachments);
       // Reset and reload must also wait for a reply already being delivered.
-      const reply = this.reply(senderKey, session, queued);
+      const reply = this.reply(senderKey, session, queued, releaseSlot);
       session.runDone = reply.catch(() => undefined);
       await reply;
     } catch {
@@ -322,11 +337,9 @@ export class ChannelBridge {
     } finally {
       session.abortController = undefined;
       session.processing = false;
-      if (sessions === this.sessions) {
-        this.activeCount--;
-        if (session.queue.length > 0) void this.processNext(senderKey);
-        this.drainWaiting();
-      }
+      if (!released) releaseSlot();
+      else if (sessions === this.sessions && session.queue.length > 0)
+        void this.processNext(senderKey);
     }
   }
 
@@ -334,6 +347,7 @@ export class ChannelBridge {
     senderKey: string,
     session: SessionState,
     queued: QueuedMessage,
+    releaseSlot: () => void,
   ): Promise<void> {
     const ac = new AbortController();
     session.abortController = ac;
@@ -370,7 +384,7 @@ export class ChannelBridge {
       : result.response || formatBridgeErrorReply(result.error);
     // The session API records model completion independently of transport delivery.
     await persistChannelTurn({
-      apiBase: this.config.apiBase,
+      apiBase: this.sessionApiBase,
       enabled: this.config.persistSessions,
       cwd: this.cwd,
       message: queued.message,
@@ -379,12 +393,15 @@ export class ChannelBridge {
       provider: bridgeProvider,
     });
     if (!queued.current() || this.sessions.get(senderKey) !== session) return;
-    const delivered = await this.registry.sendReply({
+    const delivery = await this.registry.sendReply({
       adapter: queued.message.adapter,
       recipient: queued.message.sender,
       text: reply,
       ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
     });
+    // A slow transport must only hold this sender. Keep runDone pending for reset and reload.
+    if (delivery.pending) releaseSlot();
+    const delivered = delivery.pending ? await delivery.pending : delivery;
     if (delivered.ok) result.commit?.();
   }
 
@@ -415,7 +432,7 @@ async function persistChannelTurn(input: {
   provider: string | null;
 }): Promise<void> {
   if (!input.enabled) return;
-  const apiBase = resolvePiAgentApiBase(input.apiBase);
+  const { apiBase } = input;
   if (!apiBase) return;
   const sessionId = channelSessionId(input.message);
   if (!sessionId) return;
@@ -464,7 +481,7 @@ async function persistChannelTurnStarted(input: {
   message: IncomingMessage;
 }): Promise<void> {
   if (!input.enabled) return;
-  const apiBase = resolvePiAgentApiBase(input.apiBase);
+  const { apiBase } = input;
   if (!apiBase) return;
   const sessionId = channelSessionId(input.message);
   if (!sessionId) return;
@@ -567,16 +584,6 @@ function modelPayload(
     ...(cleanProvider ? { provider: cleanProvider } : {}),
     ...(cleanModel ? { model: cleanModel } : {}),
   };
-}
-
-function resolvePiAgentApiBase(configured: string): string | undefined {
-  const explicit =
-    trimToNull(configured) ??
-    trimToNull(process.env.PI_AGENT_API_BASE) ??
-    trimToNull(process.env.DESKTOP_API_BASE);
-  if (explicit) return explicit.replace(/\/+$/, '');
-  const port = trimToNull(process.env.DESKTOP_PORT) ?? trimToNull(process.env.PORT);
-  return port ? `http://127.0.0.1:${port}` : undefined;
 }
 
 function channelPromptSessionFile(

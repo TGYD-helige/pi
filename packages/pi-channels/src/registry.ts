@@ -47,7 +47,7 @@ async function waitForAdapter<T>(work: Promise<T>, timeoutMs = 10000): Promise<T
 type Registration = {
   adapter: ChannelAdapter;
   fingerprint?: string;
-  recipients?: Set<string> | undefined;
+  requiresRoute?: boolean;
   listening?: boolean;
   starting?: Promise<void>;
   stopping?: Promise<void>;
@@ -86,22 +86,33 @@ export class ChannelRegistry {
   }
 
   loadRoutes(config: ChannelConfig): void {
-    this.routes.clear();
-    for (const [alias, target] of Object.entries(config.routes ?? {})) {
-      this.routes.set(alias, target);
-    }
+    this.routes = new Map(Object.entries(config.routes ?? {}));
   }
 
-  async loadAdapter(name: string, config: AdapterConfig, cwd: string): Promise<void> {
+  async loadAdapter(
+    name: string,
+    config: AdapterConfig,
+    cwd: string,
+    routes?: ChannelConfig['routes'],
+  ) {
     if (this.shutdown) return;
     const active = this.active;
     const fingerprint = JSON.stringify(config);
-    const recipients = this.webhookRecipients(name, config);
+    // Publish a connection and its routes together. A caller keeps its own policy
+    // even if another request reuses the connection before this one resumes.
+    const scoped = routes && Object.entries(routes).filter(([, route]) => route.adapter === name);
+    const bind = (entry: Registration) => {
+      if (scoped) {
+        for (const [alias, route] of this.routes) {
+          if (route.adapter === name) this.routes.delete(alias);
+        }
+        for (const [alias, route] of scoped) this.routes.set(alias, route);
+      }
+      active.set(name, entry);
+      return { entry, routes: scoped };
+    };
     const current = active.get(name);
-    if (current?.fingerprint === fingerprint) {
-      current.recipients = recipients;
-      return;
-    }
+    if (current?.fingerprint === fingerprint) return bind(current);
     this.errors = this.errors.filter((error) => error.adapter !== name);
     const factory = adapterFactories[config.type];
     if (!factory) {
@@ -119,21 +130,29 @@ export class ChannelRegistry {
               this.log?.(event, { adapter: name, ...(data ?? {}) }, level),
           }
         : { cwd };
-      const adapter = factory(config, context);
-      active.set(name, { adapter, fingerprint, recipients });
+      return bind({
+        adapter: factory(config, context),
+        fingerprint,
+        requiresRoute: isCredentialedWebhook(config),
+      });
     } catch (error) {
       this.errors.push({ adapter: name, error: errorMessage(error) });
     }
   }
 
-  async ensureAdapter(name: string, config: ChannelConfig, cwd: string): Promise<void> {
+  async ensureAdapter(name: string, config: ChannelConfig | undefined, cwd: string) {
+    if (!config) {
+      const existing = this.active.get(name);
+      if (!existing) throw Error(`No adapter "${name}"`);
+      return { entry: existing, routes: undefined };
+    }
     const adapterConfig = config.adapters?.[name];
     if (!adapterConfig) {
       this.errors = this.errors.filter((error) => error.adapter !== name);
       this.errors.push({ adapter: name, error: `No adapter config "${name}"` });
       return;
     }
-    await this.loadAdapter(name, adapterConfig, cwd);
+    return this.loadAdapter(name, adapterConfig, cwd, config.routes ?? {});
   }
 
   hasListeners() {
@@ -146,6 +165,7 @@ export class ChannelRegistry {
       if (adapterName && name !== adapterName) continue;
       const starting = this.startAdapter(name, entry);
       if (starting) await waitForAdapter(starting);
+      if (adapterName) return;
     }
   }
 
@@ -184,17 +204,20 @@ export class ChannelRegistry {
     this.active.delete(name);
     this.retiring.set(name, entry);
     const { adapter } = entry;
-    entry.stopping = (async () => {
-      // Some adapters need stop to release connect. Others finish opening after stop.
-      await adapter.stop?.();
-      if (entry.starting) {
-        await entry.starting;
+    // Install both stopping and shutdown before a stop callback can reenter the registry.
+    entry.stopping = Promise.resolve()
+      .then(async () => {
+        // Some adapters need stop to release connect. Others finish opening after stop.
         await adapter.stop?.();
-      }
-      this.retiring.delete(name);
-    })().finally(() => {
-      delete entry.stopping;
-    });
+        if (entry.starting) {
+          await entry.starting;
+          await adapter.stop?.();
+        }
+        this.retiring.delete(name);
+      })
+      .finally(() => {
+        delete entry.stopping;
+      });
     return entry.stopping;
   }
 
@@ -242,28 +265,43 @@ export class ChannelRegistry {
     return true;
   }
 
-  async send(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
-    return this.deliver(
-      { ...message, ...this.resolveTarget(message.adapter, message.recipient) },
-      signal,
-    );
+  resolveMessage(message: ChannelMessage, config?: ChannelConfig): ChannelMessage {
+    const route = config ? config.routes?.[message.adapter] : this.routes.get(message.adapter);
+    return route
+      ? { ...message, adapter: route.adapter, recipient: message.recipient || route.recipient }
+      : message;
+  }
+
+  send(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
+    return this.deliver(this.resolveMessage(message), signal);
   }
 
   // Inbound replies already identify a concrete connection, never an outbound alias.
-  async sendReply(message: ChannelMessage): Promise<SendResult> {
+  async sendReply(
+    message: ChannelMessage,
+  ): Promise<SendResult & { pending?: Promise<SendResult> }> {
     const controller = new AbortController();
+    const delivery = this.deliver(message, controller.signal);
     try {
-      return await waitForAdapter(this.deliver(message, controller.signal), 30000);
+      return await waitForAdapter(delivery, 30000);
     } catch {
       controller.abort();
       console.error('[pi-channels] Could not confirm reply delivery.');
-      return { ok: false, error: 'Reply delivery unconfirmed.' };
+      return {
+        ok: false,
+        error: 'Reply delivery unconfirmed.',
+        pending: delivery.catch(() => ({ ok: false })),
+      };
     }
   }
 
-  private async deliver(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
-    const allowedWebhookRecipients = this.active.get(message.adapter)?.recipients;
-    if (allowedWebhookRecipients && !allowedWebhookRecipients.has(message.recipient)) {
+  async deliver(
+    message: ChannelMessage,
+    signal?: AbortSignal,
+    routes: Iterable<[string, ChannelRouteConfig]> = this.routes,
+  ): Promise<SendResult> {
+    const { adapter, requiresRoute } = this.active.get(message.adapter) ?? {};
+    if (requiresRoute && !hasDestination(routes, message)) {
       const error = 'Credentialed webhook destinations must use a configured route.';
       this.log?.(
         'message_send_failed',
@@ -272,7 +310,6 @@ export class ChannelRegistry {
       );
       return { ok: false, error };
     }
-    const adapter = this.active.get(message.adapter)?.adapter;
     if (!adapter) {
       const error = `No adapter "${message.adapter}"`;
       this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
@@ -366,27 +403,29 @@ export class ChannelRegistry {
   getErrors(): Array<{ adapter: string; error: string }> {
     return [...this.errors];
   }
+}
 
-  resolveTarget(adapterName: string, recipient: string): { adapter: string; recipient: string } {
-    const route = this.routes.get(adapterName);
-    if (!route) return { adapter: adapterName, recipient };
-    return { adapter: route.adapter, recipient: recipient || route.recipient };
-  }
+function isCredentialedWebhook(config: AdapterConfig): boolean {
+  return (
+    config.type === 'webhook' &&
+    (Boolean(config.secret) ||
+      (config.headers !== null &&
+        typeof config.headers === 'object' &&
+        !Array.isArray(config.headers) &&
+        Object.keys(config.headers).length > 0))
+  );
+}
 
-  private webhookRecipients(name: string, config: AdapterConfig) {
-    const headers =
-      config.headers && typeof config.headers === 'object' && !Array.isArray(config.headers)
-        ? Object.keys(config.headers)
-        : [];
-    if (config.type !== 'webhook' || (!config.secret && headers.length === 0)) {
-      return;
-    }
-    return new Set(
-      [...this.routes.values()]
-        .filter((route) => route.adapter === name && route.recipient)
-        .map((route) => route.recipient),
-    );
+function hasDestination(routes: Iterable<[string, ChannelRouteConfig]>, message: ChannelMessage) {
+  for (const [, route] of routes) {
+    if (
+      route.adapter === message.adapter &&
+      route.recipient &&
+      route.recipient === message.recipient
+    )
+      return true;
   }
+  return false;
 }
 
 function recipientForDisplay(recipient: string): string {

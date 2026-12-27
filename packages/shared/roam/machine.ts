@@ -6,20 +6,13 @@ import {
   uuidv7,
   withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
-import { chord, type ExecutionEnv, type Models } from '@earendil-works/pi-roam/v1/worker';
+import { chord, type ExecutionEnv } from '@earendil-works/pi-roam/v1/worker';
 import {
   MachineProcesses,
   type MachineProcessStarter,
 } from '@earendil-works/pi-roam/v1/worker/environments';
-import type { TypedModelAccess } from '@earendil-works/pi-roam/v1/worker/providers';
 import { studio } from './plugin.ts';
 import { bootstrap, program } from './program.ts';
-
-type ImageAccess = {
-  operation: 'list' | 'generate';
-  models: Models;
-  typed: TypedModelAccess | undefined;
-};
 
 const maxBytes = 64 * 1024;
 const Runner = studio.local('runner', {
@@ -76,13 +69,7 @@ export function machineRunner(host: FacetHost) {
       },
     };
   });
-  return async (
-    env: ExecutionEnv | undefined,
-    args: object,
-    context: Context,
-    timeout: number,
-    images?: ImageAccess,
-  ) => {
+  return async (env: ExecutionEnv | undefined, args: object, context: Context, timeout: number) => {
     if (!env)
       return failure('missing_workspace', 'Select a working folder before generating media.');
     const json = JSON.stringify(args);
@@ -100,17 +87,9 @@ export function machineRunner(host: FacetHost) {
     active++;
     let started = false;
     calls.set(id, (starter) =>
-      execute(
-        starter,
-        env,
-        json,
-        ctx,
-        stop,
-        () => {
-          started = true;
-        },
-        images,
-      ),
+      execute(starter, env, json, ctx, stop, () => {
+        started = true;
+      }),
     );
     try {
       const output = await chord(
@@ -140,23 +119,6 @@ export function machineRunner(host: FacetHost) {
   };
 }
 
-async function imageCatalog(ctx: Context, models?: Models, typed?: TypedModelAccess) {
-  const rows = await typed?.list('image', undefined, ctx);
-  return (
-    rows?.flatMap((row) =>
-      row.models.map((m) => ({
-        id: m.model,
-        provider: row.provider,
-        input: m.input,
-        api: 'image',
-      })),
-    ) ??
-    models
-      ?.getModelsOfType('image')
-      .map(({ id, provider, input, api }) => ({ id, provider, input, api }))
-  );
-}
-
 async function execute(
   starter: MachineProcessStarter,
   env: ExecutionEnv,
@@ -164,57 +126,8 @@ async function execute(
   ctx: Context,
   stop: AbortSignal,
   onStart: () => void,
-  images?: ImageAccess,
 ) {
-  const { models, typed } = images ?? {};
-  let catalog: Promise<void> | undefined;
   const chunks: Uint8Array[] = [];
-  let imageRequest = false;
-  let requested = false;
-  let generation: Promise<void> | undefined;
-  const lifetime = new AbortController();
-  const providerSignal = AbortSignal.any([stop, lifetime.signal]);
-  const maxImageBytes = 48 * 1024 * 1024;
-  async function listImages() {
-    const result = await imageCatalog(withAbortSignal(providerSignal, ctx), models, typed).catch(
-      (error) =>
-        failure(
-          'image_catalog_failed',
-          'Cannot list Roam image models. No request was sent.',
-          error,
-        ),
-    );
-    if (!providerSignal.aborted) child.write(JSON.stringify(result ?? []) + '\n');
-  }
-
-  async function generate(request: string) {
-    try {
-      providerSignal.throwIfAborted();
-      const { provider, id, context, aspectRatio, size } = JSON.parse(request);
-      const model = typed
-        ? await typed.model(provider, id, 'image', withAbortSignal(providerSignal, ctx))
-        : models?.getModelOfType('image', provider, id);
-      providerSignal.throwIfAborted();
-      if (!model || !models) throw Error('Unknown image model');
-      const { output, stopReason, errorMessage } = await models.generateImages(
-        model,
-        { input: context.input },
-        { signal: providerSignal, aspectRatio, size },
-      );
-      const line = JSON.stringify({
-        output,
-        stopReason,
-        errorMessage: errorMessage?.slice(0, 4096),
-      });
-      if (Buffer.byteLength(line) > maxImageBytes) throw Error('Image response too large');
-      if (!providerSignal.aborted) child.write(line + '\n');
-    } catch {
-      if (!providerSignal.aborted)
-        child.write(
-          '{"stopReason":"error","output":[],"errorMessage":"Roam image request failed. Check the provider before retrying."}\n',
-        );
-    }
-  }
   let bytes = 0;
   const signal = ctx.abortSignal!;
   stop.throwIfAborted();
@@ -223,28 +136,8 @@ async function execute(
     {
       argv: ['node', '--input-type=module', '-e', bootstrap],
       onStdout(chunk) {
-        // Work asks for metadata only after checking local routes. Only the
-        // generation tool may submit a provider request, even if Work sends one.
-        if (!bytes && !catalog && !requested && images && chunk.length === 1 && chunk[0] === 63) {
-          catalog = listImages().catch(() => child.close());
-          return;
-        }
-        if (bytes === 0 && images?.operation === 'generate' && !requested && chunk[0] === 64)
-          imageRequest = true;
         bytes += chunk.byteLength;
-        if (bytes > (imageRequest ? maxImageBytes + 2 : maxBytes)) {
-          if (imageRequest) child.close();
-          return;
-        }
-        chunks.push(chunk);
-        if (imageRequest && chunk.at(-1) === 10) {
-          const request = Buffer.concat(chunks).toString('utf8', 1);
-          chunks.length = 0;
-          bytes = 0;
-          imageRequest = false;
-          requested = true;
-          generation = generate(request);
-        }
+        if (bytes <= maxBytes) chunks.push(chunk);
       },
     },
     ctx,
@@ -262,15 +155,7 @@ async function execute(
   try {
     stop.throwIfAborted();
     onStart();
-    child.write(
-      '[' +
-        JSON.stringify(program) +
-        ',' +
-        json +
-        ',' +
-        JSON.stringify(images ? 'lazy' : []) +
-        ']\n',
-    );
+    child.write(`[${JSON.stringify(program)},${json}]\n`);
     const code = await child.exited;
     signal.throwIfAborted();
     if (code !== 0) throw Error(`Media process exited with code ${code}.`);
@@ -279,8 +164,6 @@ async function execute(
   } finally {
     stop.removeEventListener('abort', cancel);
     clearTimeout(kill);
-    lifetime.abort();
     child.close();
-    await Promise.all([catalog, generation]);
   }
 }

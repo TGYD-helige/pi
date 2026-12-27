@@ -76,9 +76,9 @@ export function registerFeature(
     });
 
   let bridge: ChannelBridge | null = null;
-  let sessionCwd = process.cwd();
   let sessionCtx: ChannelRuntimeContext | null = null;
   let currentCtx: ChannelRuntimeContext | null = null;
+  const sessionCwd = () => currentCtx?.cwd ?? sessionCtx?.cwd ?? process.cwd();
   let configFingerprint = '';
   let activeReload: Promise<ReturnType<ChannelRegistry['getErrors']>> | undefined;
   let connectedAt: string | undefined;
@@ -125,7 +125,7 @@ export function registerFeature(
   registry.setOnIncoming(async (message) => {
     host.events.emit('channel:receive', message);
     const captured = notifyCaptureWaiters(message);
-    autoFillEmptyRouteRecipient(sessionCwd, isProjectTrusted(currentCtx), message, log);
+    autoFillEmptyRouteRecipient(sessionCwd(), isProjectTrusted(currentCtx), message, log);
     if (captured) return;
     const turn = bridge?.isActive() ? channelIncomingTurn(message) : undefined;
     if (turn) host.events.emit('channel:turn', turn);
@@ -153,7 +153,6 @@ export function registerFeature(
       const cancelled = [{ adapter: 'registry', error: 'Session closed during channel reload.' }];
       if (activeReload !== reload) return cancelled;
       try {
-        sessionCwd = ctx.cwd;
         const config = loadChannelConfig(ctx.cwd, isProjectTrusted(ctx));
         const nextFingerprint = JSON.stringify(config);
         if (!force && nextFingerprint === configFingerprint && !lastError)
@@ -214,7 +213,6 @@ export function registerFeature(
 
   host.listen('session_start', async (_event: unknown, ctx: FeatureContext) => {
     sessionCtx = ctx;
-    sessionCwd = ctx.cwd;
     if (sessionAutostartDisabled()) {
       log('session_start_skipped', {
         reason: 'PI_CHANNELS_DISABLE_SESSION_AUTOSTART',
@@ -419,8 +417,7 @@ export function registerFeature(
   host.events.on('channel:send', (raw: unknown) => {
     const data = raw as ChannelSendEvent;
     const { callback, config, cwd, ...message } = data;
-    void ensureSendAdapter(message, config, cwd)
-      .then((ensureResult) => (ensureResult.ok ? registry.send(message) : ensureResult))
+    void sendChannelMessage(message, config, cwd)
       .then((result) => callback?.(result))
       .catch((error) =>
         callback?.({ ok: false, error: error instanceof Error ? error.message : String(error) }),
@@ -504,7 +501,7 @@ export function registerFeature(
     data.callback?.({
       ok: Boolean(currentCtx) && errors.length === 0 && !lastError,
       active: Boolean(currentCtx),
-      ...(currentCtx ? { cwd: sessionCwd } : {}),
+      ...(currentCtx ? { cwd: currentCtx.cwd } : {}),
       ...(connectedAt ? { connectedAt } : {}),
       ...(error ? { error } : {}),
       errors,
@@ -574,7 +571,6 @@ export function registerFeature(
       return;
     }
     currentCtx = ctx;
-    sessionCwd = ctx.cwd;
     void applyChannelConfig(ctx, data.reason ?? 'event', data.force !== false)
       .then((errors) =>
         data.callback?.(
@@ -605,27 +601,33 @@ export function registerFeature(
     return captured;
   }
 
-  async function ensureSendAdapter(
+  async function sendChannelMessage(
     message: ChannelMessage,
     config: ChannelConfig | undefined,
     cwd: string | undefined,
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
-    if (!config) return { ok: true };
-    sessionCwd = cwd?.trim() || sessionCwd;
-    registry.loadRoutes(config);
-    const resolved = registry.resolveTarget(message.adapter, message.recipient);
-    await registry.ensureAdapter(resolved.adapter, config, sessionCwd);
-    const error = registry.getErrors().find((item) => item.adapter === resolved.adapter);
-    if (error) return { ok: false, error: error.error };
+  ) {
+    const target = registry.resolveMessage(message, config);
+    const { adapter } = target;
+    const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
+    if (!binding || binding.entry !== registry.getRegistration(adapter))
+      return connectionFailed(adapter);
+    if (config) updateAdapterState(adapter);
+    return registry.deliver(target, undefined, binding.routes);
+  }
+
+  function updateAdapterState(adapter: string, error?: string) {
+    const updatedAt = new Date().toISOString();
     adapterStates = {
       ...adapterStates,
-      [resolved.adapter]: {
-        state: 'connected',
-        updatedAt: new Date().toISOString(),
-        connectedAt: new Date().toISOString(),
-      },
+      [adapter]: error
+        ? { state: 'error', updatedAt, error }
+        : { state: 'connected', updatedAt, connectedAt: updatedAt },
     };
-    return { ok: true };
+  }
+
+  function connectionFailed(adapter: string) {
+    const failure = registry.getErrors().find((item) => item.adapter === adapter);
+    return { ok: false, error: failure?.error ?? `Channel "${adapter}" changed during setup.` };
   }
 
   async function ensureListeningAdapter(
@@ -633,31 +635,14 @@ export function registerFeature(
     config: ChannelConfig | undefined,
     cwd: string | undefined,
   ): Promise<{ ok: boolean; error?: string }> {
-    if (!config) {
-      const existing = registry.getRegistration(adapter);
-      if (!existing) return { ok: false, error: `No adapter "${adapter}"` };
-      await registry.startListening(adapter);
-      return { ok: true };
-    }
-    sessionCwd = cwd?.trim() || sessionCwd;
-    registry.loadRoutes(config);
-    await registry.ensureAdapter(adapter, config, sessionCwd);
+    const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
+    if (!binding || binding.entry !== registry.getRegistration(adapter))
+      return connectionFailed(adapter);
     await registry.startListening(adapter);
+    if (binding.entry !== registry.getRegistration(adapter)) return connectionFailed(adapter);
+    if (!config) return { ok: true };
     const error = registry.getErrors().find((item) => item.adapter === adapter);
-    adapterStates = {
-      ...adapterStates,
-      [adapter]: error
-        ? {
-            state: 'error',
-            updatedAt: new Date().toISOString(),
-            error: error.error,
-          }
-        : {
-            state: 'connected',
-            updatedAt: new Date().toISOString(),
-            connectedAt: new Date().toISOString(),
-          },
-    };
+    updateAdapterState(adapter, error?.error);
     return error ? { ok: false, error: error.error } : { ok: true };
   }
 

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
-import { loadImageGenSettings, resolveConfiguredImage, resolveModel } from '../src/config.js';
+import { loadImageGenSettings, resolveConfiguredImage } from '../src/config.js';
 import { ImageGenError } from '../src/errors.js';
 import { generateImage } from '../src/generate.js';
 import {
@@ -12,7 +12,6 @@ import {
   markdownImageUrl,
   resolveImageToolCapabilities,
 } from '../src/index.js';
-import type { ImageRegistry } from '../src/pi-model.js';
 import { imageOutput, imageToolFailure } from '../src/tool-output.js';
 import type { GenerateImageParams } from '../src/types.js';
 
@@ -101,12 +100,7 @@ async function outputDirectory(cwd: string, explicit?: string, configured?: stri
   return dir;
 }
 
-type ImageCatalog = ImageRegistry | { error: unknown; message: string; errorCategory: string };
-export async function main(
-  params: GenerateImageParams | { command: string },
-  stop: AbortSignal,
-  native?: ImageCatalog | (() => Promise<ImageCatalog | undefined>),
-) {
+export async function main(params: GenerateImageParams | { command: string }, stop: AbortSignal) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
     const cwd = process.cwd();
@@ -116,30 +110,14 @@ export async function main(
       return;
     }
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
-    let registry: ImageRegistry | undefined;
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
       if ('providerKey' in route && route.providerKey && route.remoteId) {
         models = await imageRegistry(signal);
         signal.throwIfAborted();
-        registry = models?.registry;
-        // Use the CLI's resolver first, including its configured catch-all.
-        const local = resolveModel(settings.defaultModel, settings, registry);
-        if (
-          native &&
-          ('error' in local ||
-            ('provider' in local && local.provider.builtIn && !local.provider.apiKey))
-        ) {
-          const catalog = typeof native === 'function' ? await native() : native;
-          signal.throwIfAborted();
-          if (catalog && 'error' in catalog) {
-            console.log(JSON.stringify({ data: catalog }));
-            return;
-          }
-          registry = catalog;
-        }
       }
     }
+    const registry = models?.registry;
     if ('command' in params) {
       const message = describeImageSettings(settings, registry);
       console.log(JSON.stringify({ data: { message } }));

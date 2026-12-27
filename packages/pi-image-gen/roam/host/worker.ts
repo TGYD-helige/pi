@@ -2,7 +2,6 @@ import {
   agentTool,
   arr,
   bool,
-  contribute,
   defineFacet,
   int,
   obj,
@@ -17,17 +16,11 @@ import {
   switchedTools,
   switchesTools,
 } from '@earendil-works/pi-roam/v1/worker/harness';
-import { type TypedModelAccess, TypedModels } from '@earendil-works/pi-roam/v1/worker/providers';
 import { machineRunner, mediaFailureReply } from './machine.ts';
 import { image_generate } from './media-tools.ts';
-import { names, studio, Tools } from './plugin.ts';
+import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
-  let catalog: () => TypedModelAccess | undefined = () => undefined;
-  contribute(host, studio.id('models'), (part) => {
-    const current = part.registry(TypedModels);
-    catalog = () => current.value;
-  });
   switchedTools(self, Tools, [
     defineTool({
       name: agentTool(Tools.name, 'image_gen'),
@@ -37,15 +30,7 @@ export default defineFacet((host, self) => {
       structuredOutputSchema: obj({}, { open: true }),
       replay: 'safe',
       execute: async (args, api, ctx) => {
-        const value = await run(
-          api.env,
-          { command: args.args ?? 'list' },
-          ctx,
-          300000,
-          args.args === 'reload'
-            ? undefined
-            : { operation: 'list', models: api.models, typed: catalog() },
-        );
+        const value = await run(api.env, { command: args.args ?? 'list' }, ctx, 300000);
         return value.error ? mediaFailureReply(value) : answered(value);
       },
     }),
@@ -83,11 +68,7 @@ export default defineFacet((host, self) => {
       ]),
       replay: 'unsafe',
       execute: async (args, api, ctx) => {
-        const value = await run(api.env, args, ctx, 300000, {
-          operation: 'generate',
-          models: api.models,
-          typed: catalog(),
-        });
+        const value = await run(api.env, args, ctx, 300000);
         return value.error ? mediaFailureReply(value) : answered(value);
       },
     }),

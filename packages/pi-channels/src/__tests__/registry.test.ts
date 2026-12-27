@@ -18,6 +18,22 @@ function deferred<T>() {
 }
 
 describe('ChannelRegistry', () => {
+  it('guards shutdown before calling a runtime stop handler', async () => {
+    const registry = new ChannelRegistry();
+    const start = vi.fn(async () => {});
+    let installed: boolean | undefined;
+    registry.register('old', {
+      direction: 'outgoing',
+      stop: async () => {
+        installed = await registry.register('new', { direction: 'incoming', start });
+      },
+    });
+    await registry.stopAll();
+    expect(installed).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+    expect(registry.hasListeners()).toBe(false);
+  });
+
   it('cancels an opening connection when stopping the listener', async () => {
     const registry = new ChannelRegistry();
     const connected = deferred<void>();
@@ -169,6 +185,44 @@ describe('ChannelRegistry', () => {
       expect((await reply).ok).toBe(false);
       blocked.resolve();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a slow reply ordered without occupying another conversation’s slot', async () => {
+    vi.useFakeTimers();
+    const registry = new ChannelRegistry();
+    const pending = deferred<void>();
+    const history: string[] = [];
+    registry.register('feishu', {
+      direction: 'bidirectional',
+      async send(message) {
+        if (message.text === 'first') await pending.promise;
+      },
+    });
+    const bridge = new ChannelBridge(
+      { persistSessions: false, maxConcurrent: 1 },
+      '.',
+      registry,
+      async ({ prompt }) => {
+        history.push(prompt);
+        return { ok: true, response: prompt, commit: () => history.push(`saved ${prompt}`) };
+      },
+    );
+    try {
+      bridge.start();
+      const message = { adapter: 'feishu', sender: 'one', text: 'first' };
+      await bridge.handleMessage(message);
+      await bridge.handleMessage({ ...message, text: 'second' });
+      await bridge.handleMessage({ ...message, sender: 'two', text: 'other' });
+      await vi.advanceTimersByTimeAsync(30001);
+      expect(history).toEqual(['first', 'other', 'saved other']);
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(history.slice(3)).toEqual(['saved first', 'second', 'saved second']);
+    } finally {
+      pending.resolve();
+      bridge.stop();
       vi.useRealTimers();
     }
   });
@@ -326,6 +380,31 @@ describe('ChannelRegistry', () => {
     vi.unstubAllGlobals();
     safeFetchMock.mockReset();
     safeFetchMock.mockImplementation((input, init) => globalThis.fetch(input, init));
+  });
+
+  it('revokes the former webhook destination when an alias moves to another adapter', async () => {
+    const registry = new ChannelRegistry();
+    const recipient = 'https://example.test/old';
+    safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
+    await registry.loadConfig(
+      {
+        adapters: { original: { type: 'webhook', secret: 'fixture' } },
+        routes: { ops: { adapter: 'original', recipient } },
+      },
+      '.',
+    );
+    const send = () => registry.send({ adapter: 'original', recipient, text: 'hello' });
+    expect((await send()).ok).toBe(true);
+    await registry.ensureAdapter(
+      'replacement',
+      {
+        adapters: { replacement: { type: 'webhook' } },
+        routes: { ops: { adapter: 'replacement', recipient: 'https://example.test/new' } },
+      },
+      '.',
+    );
+    expect((await send()).ok).toBe(false);
+    expect(safeFetchMock).toHaveBeenCalledOnce();
   });
 
   it('does not forward webhook credentials to a recipient outside configured routes', async () => {
