@@ -123,14 +123,6 @@ Evaluator failures keep the goal active and make the unavailable evaluation visi
 
 ## Pi Roam
 
-On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-goal`, then run `pi-roam apply`. To install without Pi CLI, run:
-
-```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-goal
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-goal"
-pi-roam apply
-```
-
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_goal__tools__goal` with `args` for a condition or `clear`. The evaluator uses the Roam task’s model catalog and can continue the run at answer time. Use `args` to supply the condition in place of the CLI startup flag. Deriving a goal from the active conversation uses Roam’s built-in approval when confirmation is configured. The worker keeps up to 6 MiB of recent request history. CLI tree navigation is unavailable. The goal lives for the worker process.

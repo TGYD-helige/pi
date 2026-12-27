@@ -108,10 +108,10 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 ## Pi CLI and Pi Roam
 
-For the CLI, install an extension with `pi install` as described below. For Roam 1.12, choose a package release that declares `chord.plugins`. Install it on the Roam server and register its directory. This example uses `pi-attachments`.
+For Pi CLI, run `pi install npm:@amaster.ai/pi-attachments`. For Roam 1.12, choose a version or npm tag whose package declares `chord.plugins`. On the Roam server, set `PI_PLUGIN_VERSION` to that version or tag, then install and register the package directory.
 
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-attachments
+npm install --prefix "$HOME/.pi/roam-packages" "@amaster.ai/pi-attachments@${PI_PLUGIN_VERSION:?Set a compatible version or tag}"
 pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-attachments"
 pi-roam apply
 ```
