@@ -308,21 +308,16 @@ export class ChannelRegistry {
   }
 
   // Inbound replies already identify a concrete connection, never an outbound alias.
-  async sendReply(
-    message: ChannelMessage,
-  ): Promise<SendResult & { pending?: Promise<SendResult> }> {
+  async sendReply(message: ChannelMessage, turn?: AbortSignal): Promise<SendResult> {
     const controller = new AbortController();
-    const delivery = this.deliver(message, controller.signal);
+    const signal = turn ? AbortSignal.any([turn, controller.signal]) : controller.signal;
     try {
-      return await waitForAdapter(delivery, 30000);
+      // Model replies have a second confirmation window after releasing their slot.
+      return await waitForAdapter(this.deliver(message, signal), turn ? 60_000 : 30_000);
     } catch {
       controller.abort();
-      console.error('[pi-channels] Could not confirm reply delivery.');
-      return {
-        ok: false,
-        error: 'Reply delivery unconfirmed.',
-        pending: delivery.catch(() => ({ ok: false })),
-      };
+      if (!turn?.aborted) console.error('[pi-channels] Could not confirm reply delivery.');
+      return { ok: false, error: 'Reply delivery unconfirmed.' };
     }
   }
 

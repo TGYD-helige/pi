@@ -147,7 +147,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() => {
-      expect(registry.sendReply).toHaveBeenCalledWith({
+      expect(registry.sendReply.mock.lastCall?.at(0)).toEqual({
         adapter: 'feishu',
         recipient: 'oc_chat',
         text: 'pong',
@@ -310,7 +310,7 @@ describe('ChatBridge', () => {
     });
 
     await vi.waitFor(() =>
-      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply.mock.lastCall?.at(0)).toMatchObject({ text: 'pong' }),
     );
     expect(existsSync(attachmentDir)).toBe(false);
   });
@@ -347,7 +347,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() =>
-      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply.mock.lastCall?.at(0)).toMatchObject({ text: 'pong' }),
     );
     expect(existsSync(attachmentDir)).toBe(false);
   });
@@ -526,11 +526,9 @@ describe('ChatBridge', () => {
       await vi.waitFor(() => expect(registry.sendReply).toHaveBeenCalled());
 
       expect(mockSpawn).not.toHaveBeenCalled();
-      expect(registry.sendReply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          text: expect.stringContaining('must be outside the workspace'),
-        }),
-      );
+      expect(registry.sendReply.mock.lastCall?.at(0)).toMatchObject({
+        text: expect.stringContaining('must be outside the workspace'),
+      });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -575,7 +573,7 @@ describe('ChatBridge', () => {
       expect.objectContaining({ cwd: '/workspace' }),
     );
     await vi.waitFor(() => {
-      expect(registry.sendReply).toHaveBeenCalledWith({
+      expect(registry.sendReply.mock.lastCall?.at(0)).toEqual({
         adapter: 'feishu',
         recipient: 'oc_chat',
         text: 'pong',
@@ -751,7 +749,7 @@ describe('ChatBridge', () => {
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: 'ping' });
 
     await vi.waitFor(() =>
-      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply.mock.lastCall?.at(0)).toMatchObject({ text: 'pong' }),
     );
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:18146/internal/channel-sessions/turn',
@@ -791,7 +789,7 @@ describe('ChatBridge', () => {
       },
     });
     await vi.waitFor(() => {
-      expect(registry.sendReply).toHaveBeenNthCalledWith(2, {
+      expect(registry.sendReply.mock.calls[1]?.at(0)).toEqual({
         adapter: 'wecom',
         recipient: 'wr_group:user_1',
         text: 'done',
@@ -837,7 +835,7 @@ describe('ChatBridge', () => {
       },
     });
     await vi.waitFor(() => {
-      expect(registry.sendReply).toHaveBeenNthCalledWith(2, {
+      expect(registry.sendReply.mock.calls[1]?.at(0)).toEqual({
         adapter: 'dingtalk',
         recipient: 'cid_group',
         text: 'done',
@@ -903,7 +901,7 @@ describe('ChatBridge', () => {
 
     await bridge.handleMessage({ adapter: 'feishu', sender: 'oc_chat', text: 'ping' });
     await vi.waitFor(() =>
-      expect(registry.sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'pong' })),
+      expect(registry.sendReply.mock.lastCall?.at(0)).toMatchObject({ text: 'pong' }),
     );
     const sessionFile = sessionFileArg(mockSpawn.mock.calls[0]);
     const sessionDir = join(cwd, '.pi', 'channel-sessions');
@@ -916,6 +914,26 @@ describe('ChatBridge', () => {
     expect(registry.sendReply).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'Session reset.' }),
     );
+  });
+
+  it('still delivers the CLI abort result after cancelling the model', async () => {
+    mockSpawn.mockReturnValue(createPendingChild());
+    const sendReply = vi.fn(async () => ({ ok: true }));
+    const bridge = new ChatBridge({}, createTemporaryDirectory('pi-channels-abort-'), {
+      getRegistration: mockRegistrationLookup(),
+      sendReply,
+    } as never);
+    bridge.start();
+    const message = { adapter: 'feishu', sender: 'chat', text: 'ping' };
+    await bridge.handleMessage(message);
+    await bridge.handleMessage({ ...message, text: '/abort' });
+    await vi.waitFor(() =>
+      expect(sendReply).toHaveBeenCalledWith(
+        expect.objectContaining({ text: '(aborted)' }),
+        expect.objectContaining({ aborted: false }),
+      ),
+    );
+    bridge.stop();
   });
 
   it('waits for the aborted child to exit before deleting the session file', async () => {

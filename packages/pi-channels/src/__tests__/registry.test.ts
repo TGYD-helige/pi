@@ -189,7 +189,7 @@ describe('ChannelRegistry', () => {
     }
   });
 
-  it('keeps a slow reply ordered without occupying another conversation’s slot', async () => {
+  it.each([31_000, 61_000])('keeps chat order for a reply confirmed at %i ms', async (elapsed) => {
     vi.useFakeTimers();
     const registry = new ChannelRegistry();
     const pending = deferred<void>();
@@ -215,11 +215,15 @@ describe('ChannelRegistry', () => {
       await bridge.handleMessage(message);
       await bridge.handleMessage({ ...message, text: 'second' });
       await bridge.handleMessage({ ...message, sender: 'two', text: 'other' });
-      await vi.advanceTimersByTimeAsync(30001);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(history).toEqual(['first', 'other', 'saved other']);
+      await vi.advanceTimersByTimeAsync(elapsed - 30_000);
+      if (elapsed > 60_000) expect(history.slice(3)).toEqual(['second', 'saved second']);
       pending.resolve();
       await vi.advanceTimersByTimeAsync(0);
-      expect(history.slice(3)).toEqual(['saved first', 'second', 'saved second']);
+      expect(history.slice(3)).toEqual(
+        elapsed < 60_000 ? ['saved first', 'second', 'saved second'] : ['second', 'saved second'],
+      );
     } finally {
       pending.resolve();
       bridge.stop();

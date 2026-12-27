@@ -328,7 +328,7 @@ export class ChannelBridge {
     };
     try {
       if (!queued.current()) return await cleanupBridgeAttachments(queued.message.attachments);
-      // Reset and reload must also wait for a reply already being delivered.
+      // Wait until this turn can no longer write to the conversation.
       const reply = this.reply(senderKey, session, queued, releaseSlot);
       session.runDone = reply.catch(() => undefined);
       await reply;
@@ -379,6 +379,9 @@ export class ChannelBridge {
       await cleanupBridgeAttachments(queued.message.attachments);
     }
 
+    // The CLI child has finished writing its session. Only a deferred history
+    // commit (Roam) needs to keep reset or reload waiting for delivery.
+    if (!result.commit) session.runDone = undefined;
     const reply = result.ok
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
@@ -393,16 +396,24 @@ export class ChannelBridge {
       provider: bridgeProvider,
     });
     if (!queued.current() || this.sessions.get(senderKey) !== session) return;
-    const delivery = await this.registry.sendReply({
-      adapter: queued.message.adapter,
-      recipient: queued.message.sender,
-      text: reply,
-      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
-    });
-    // A slow transport must only hold this sender. Keep runDone pending for reset and reload.
-    if (delivery.pending) releaseSlot();
-    const delivered = delivery.pending ? await delivery.pending : delivery;
-    if (delivered.ok) result.commit?.();
+    // /abort stops the prompt, but its acknowledgement still needs a live signal.
+    if (ac.signal.aborted) session.abortController = new AbortController();
+    // A slow reply keeps its place in this chat without blocking other chats.
+    const timer = setTimeout(releaseSlot, 30_000);
+    try {
+      const delivered = await this.registry.sendReply(
+        {
+          adapter: queued.message.adapter,
+          recipient: queued.message.sender,
+          text: reply,
+          ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
+        },
+        session.abortController.signal,
+      );
+      if (delivered.ok) result.commit?.();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private drainWaiting(): void {

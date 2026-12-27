@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -25,6 +26,8 @@ type Message = Parameters<typeof completeModelRequest>[2]['messages'][number];
 // Each channel conversation has its own history. Never inject inbound channel messages into
 // the owner's interactive conversation or grant them its workspace tools.
 export function registerFeature(host: WorkHost) {
+  // Listeners installed by /channel reload outlive that tool call's model access.
+  const inSession = AsyncLocalStorage.snapshot();
   register(
     host,
     class extends ChannelBridge {
@@ -182,7 +185,8 @@ export function registerFeature(host: WorkHost) {
             return { ok: false, response: failures[stage] };
           }
         };
-        super(config, cwd, registry, invoke, (key) => {
+        const prompt: ChannelPrompt = (options) => inSession(invoke, options);
+        super(config, cwd, registry, prompt, (key) => {
           if (persistent)
             this.store().prepare('DELETE FROM histories WHERE sender=?').run(scope(key));
           histories.delete(key);

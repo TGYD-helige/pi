@@ -107,6 +107,8 @@ Messages sharing the same persisted conversation also share a queue. In Feishu, 
 
 `/new` waits for the aborted child process to exit before deleting the file, because Pi rewrites the whole session file when it saves. New prompts wait until all overlapping resets finish. Bridge turns mirrored to the local pi-agent API by `bridge.persistSessions` are not removed by `/new`.
 
+If a model reply is still awaiting confirmation after 30 seconds, other chats can proceed. The original chat waits up to 60 seconds total to keep replies in order. `/new` and `/channel reload` request cancellation immediately. Feishu closes the pending HTTP request. The service may already have received the message, so the bridge does not retry it automatically.
+
 ### Feishu modes
 
 WebSocket is the default and recommended mode because it does not require a public callback URL:
@@ -236,7 +238,7 @@ The CLI events `channel:send` and `channel:ensure-listening` accept a scoped con
 
 [Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
-Use `pi_channels__tools__channel` for channel status and `pi_channels__tools__notify` to send notifications. Adapter connections run on the selected machine. Replies go directly to the receiving adapter even if an outbound alias uses its name. After 30 seconds without confirmation the bridge requests cancellation and frees capacity for other conversations. The next reply in the same conversation waits for the original send to finish. A late success still counts as delivered.
+Use `pi_channels__tools__channel` for channel status and `pi_channels__tools__notify` to send notifications. Adapter connections run on the selected machine. Replies go directly to the receiving adapter even if an outbound alias uses its name. Roam uses the same [reply deadlines](#bridge-commands) as the CLI. A successful reply confirmed within that window enters history.
 
 Roam contacts a session API only when configured through `bridge.apiBase`, `PI_AGENT_API_BASE` or `DESKTOP_API_BASE`. Only Pi CLI also uses the local `DESKTOP_PORT` or `PORT` fallback. The session API records model completion independently. Roam adds a model response to channel history only after the adapter reports successful delivery. If a database write fails, Roam logs a warning and keeps the delivered turn in memory for the next message (up to 64 conversations). The next successful write saves the recent history. Unsaved turns do not survive restart or reload. With `bridge.enabled`, inbound messages use the configured Roam model or the selected conversation model, including after a restart without an owner prompt. By default, the latest 12 text messages per channel conversation persist in `roam/pi-channels/sessions.sqlite` under the machine’s Pi home. The key includes the workspace, Roam session, adapter and channel conversation ID. Members of a Feishu group share one history by chat ID. Sending `/new` clears that history for the whole group. With `bridge.persistSessions: false`, context stays in memory for up to 64 conversations and is cleared on restart. In this mode `/new` leaves previously saved conversations unchanged. The shared queue, session API, `/status`, `/abort` and `/new` remain available. Inbound senders have no access to owner tools. CLI subprocess options (`piBin`, `env`, `extensions`) and CLI session files do not apply.
 
