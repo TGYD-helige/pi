@@ -87,8 +87,8 @@ function sessionFileArg(call: unknown[] | undefined): string {
   return index >= 0 ? (args?.[index + 1] ?? '') : '';
 }
 
-function mockAdapterLookup() {
-  return vi.fn().mockReturnValue({ sendTyping: vi.fn(async () => {}) });
+function mockRegistrationLookup() {
+  return vi.fn().mockReturnValue({ adapter: { sendTyping: vi.fn(async () => {}) } });
 }
 
 describe('ChatBridge', () => {
@@ -120,7 +120,7 @@ describe('ChatBridge', () => {
   test('runs pi prompt and sends reply with original metadata', async () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -159,7 +159,7 @@ describe('ChatBridge', () => {
   it('passes image attachments to the Pi CLI as @file arguments', async () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -191,7 +191,7 @@ describe('ChatBridge', () => {
   it('loads only the whitelisted extensions in the bridge child session', async () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -244,7 +244,7 @@ describe('ChatBridge', () => {
     vi.stubEnv('PI_CODING_AGENT_DIR', configDir);
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -296,7 +296,7 @@ describe('ChatBridge', () => {
     const { directory: attachmentDir, path: imagePath } = createTemporaryImage();
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -319,7 +319,7 @@ describe('ChatBridge', () => {
     const { directory: attachmentDir, path: imagePath } = createTemporaryImage();
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -356,7 +356,7 @@ describe('ChatBridge', () => {
     const pendingChild = createPendingChild();
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -387,7 +387,7 @@ describe('ChatBridge', () => {
     const pendingChild = createPendingChild();
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -420,7 +420,7 @@ describe('ChatBridge', () => {
       writeFileSync(localBin, '#!/bin/sh\n');
       mockSpawn.mockReturnValue(createChild('pong'));
       const registry = {
-        getAdapter: mockAdapterLookup(),
+        getRegistration: mockRegistrationLookup(),
         sendReply: vi.fn(() => Promise.resolve({ ok: true })),
       };
       const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
@@ -516,7 +516,7 @@ describe('ChatBridge', () => {
       writeFileSync(localBin, '#!/bin/sh\n');
       mockSpawn.mockReturnValue(createChild('pong'));
       const registry = {
-        getAdapter: mockAdapterLookup(),
+        getRegistration: mockRegistrationLookup(),
         sendReply: vi.fn(() => Promise.resolve({ ok: true })),
       };
       const bridge = new ChatBridge({ enabled: true, piBin: localBin }, cwd, registry as never);
@@ -542,7 +542,7 @@ describe('ChatBridge', () => {
     vi.stubEnv('ANTHROPIC_MODEL', 'kimi-k2.5');
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -586,7 +586,7 @@ describe('ChatBridge', () => {
   test('uses the same pi session file for multiple messages from the same channel session', async () => {
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -628,7 +628,7 @@ describe('ChatBridge', () => {
     vi.stubGlobal('fetch', fetchMock);
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -703,23 +703,28 @@ describe('ChatBridge', () => {
     });
   });
 
-  it('does not publish a completed turn for an undelivered reply', async () => {
+  it.each([
+    'rejected',
+    'replaced',
+  ])('preserves CLI completion reporting when delivery is %s', async (mode) => {
     vi.stubEnv('DESKTOP_PORT', '18146');
     vi.stubEnv('PI_AGENT_WORKSPACE', '/workspace');
     const fetchMock = vi.fn(async (_url: unknown, _init: RequestInit) => new Response('{}'));
     vi.stubGlobal('fetch', fetchMock);
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(async () => ({ ok: false })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
     bridge.start();
     await bridge.handleMessage({ adapter: 'feishu', sender: 'chat', text: 'ping' });
+    if (mode === 'replaced') registry.getRegistration.mockReturnValue(undefined);
     await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
-    expect(registry.sendReply).toHaveBeenCalledOnce();
+    expect(registry.sendReply).toHaveBeenCalledTimes(mode === 'replaced' ? 0 : 1);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).phase)).toEqual([
       'started',
+      'completed',
     ]);
   });
 
@@ -737,7 +742,7 @@ describe('ChatBridge', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -757,7 +762,7 @@ describe('ChatBridge', () => {
   test('acks WeCom messages before running the prompt and finishes with the final reply', async () => {
     mockSpawn.mockReturnValue(createChild('done'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -802,7 +807,7 @@ describe('ChatBridge', () => {
   test('acks DingTalk messages before running the prompt and finishes with the final reply', async () => {
     mockSpawn.mockReturnValue(createChild('done'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -848,7 +853,7 @@ describe('ChatBridge', () => {
 
   test('handles built-in /status without spawning pi', async () => {
     const registry = {
-      getAdapter: vi.fn(),
+      getRegistration: vi.fn(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
@@ -871,7 +876,7 @@ describe('ChatBridge', () => {
   it('handles /new before any prompt without creating session storage', async () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-empty-');
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
@@ -890,7 +895,7 @@ describe('ChatBridge', () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-');
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
@@ -918,7 +923,7 @@ describe('ChatBridge', () => {
     const pendingChild = createPendingChild();
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
@@ -944,7 +949,7 @@ describe('ChatBridge', () => {
     const pendingChild = createPendingChild();
     mockSpawn.mockReturnValue(pendingChild);
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true, maxConcurrent: 1 }, cwd, registry as never);
@@ -971,7 +976,7 @@ describe('ChatBridge', () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-scope-');
     mockSpawn.mockReturnValue(createChild('pong'));
     const registry = {
-      getAdapter: mockAdapterLookup(),
+      getRegistration: mockRegistrationLookup(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge({ enabled: true }, cwd, registry as never);
@@ -997,7 +1002,7 @@ describe('ChatBridge', () => {
     const child = createPendingChild();
     mockSpawn.mockReturnValue(child);
     const registry = {
-      getAdapter: vi.fn(),
+      getRegistration: vi.fn(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -1033,7 +1038,7 @@ describe('ChatBridge', () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-overlap-');
     mockSpawn.mockImplementation(() => createChild('pong'));
     const registry = {
-      getAdapter: vi.fn(),
+      getRegistration: vi.fn(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const bridge = new ChatBridge(
@@ -1086,7 +1091,7 @@ describe('ChatBridge', () => {
   it('does not expose filesystem error messages when /new fails', async () => {
     const cwd = createTemporaryDirectory('pi-channels-bridge-reset-error-');
     const registry = {
-      getAdapter: vi.fn(),
+      getRegistration: vi.fn(),
       sendReply: vi.fn(() => Promise.resolve({ ok: true })),
     };
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -123,18 +123,20 @@ export async function main(
         models = await imageRegistry(signal);
         signal.throwIfAborted();
         registry = models?.registry;
-        // Preserve the Work account when it already owns this selector.
-        if (native && !registry?.findOfType('image', route.providerKey, route.remoteId)) {
-          const fallback = resolveModel(settings.defaultModel, settings);
-          if (!('provider' in fallback && fallback.provider.builtIn && fallback.provider.apiKey)) {
-            const catalog = typeof native === 'function' ? await native() : native;
-            signal.throwIfAborted();
-            if (catalog && 'error' in catalog) {
-              console.log(JSON.stringify({ data: catalog }));
-              return;
-            }
-            if (catalog) registry = catalog;
+        // Use the CLI's resolver first, including its configured catch-all.
+        const local = resolveModel(settings.defaultModel, settings, registry);
+        if (
+          native &&
+          ('error' in local ||
+            ('provider' in local && local.provider.builtIn && !local.provider.apiKey))
+        ) {
+          const catalog = typeof native === 'function' ? await native() : native;
+          signal.throwIfAborted();
+          if (catalog && 'error' in catalog) {
+            console.log(JSON.stringify({ data: catalog }));
+            return;
           }
+          registry = catalog;
         }
       }
     }

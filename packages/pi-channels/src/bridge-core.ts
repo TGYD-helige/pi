@@ -134,9 +134,9 @@ export class ChannelBridge {
     const senderKey = channelSessionKey(message);
     // A channel name can be reused while a command or model request is in flight.
     const sessions = this.sessions;
-    const adapter = this.registry.getAdapter(message.adapter);
+    const registration = this.registry.getRegistration(message.adapter);
     const current = () =>
-      this.sessions === sessions && this.registry.getAdapter(message.adapter) === adapter;
+      this.sessions === sessions && this.registry.getRegistration(message.adapter) === registration;
     const builtInReply = await this.handleBuiltInCommand(message, text);
     if (!current()) {
       await cleanupBridgeAttachments(message.attachments);
@@ -312,8 +312,11 @@ export class ChannelBridge {
     session.processing = true;
     this.activeCount++;
     try {
-      if (queued.current()) await this.reply(senderKey, session, queued);
-      else await cleanupBridgeAttachments(queued.message.attachments);
+      if (!queued.current()) return await cleanupBridgeAttachments(queued.message.attachments);
+      // Reset and reload must also wait for a reply already being delivered.
+      const reply = this.reply(senderKey, session, queued);
+      session.runDone = reply.catch(() => undefined);
+      await reply;
     } catch {
       console.error('[pi-channels] channel reply failed');
     } finally {
@@ -334,7 +337,7 @@ export class ChannelBridge {
   ): Promise<void> {
     const ac = new AbortController();
     session.abortController = ac;
-    const adapter = this.registry.getAdapter(queued.message.adapter);
+    const adapter = this.registry.getRegistration(queued.message.adapter)?.adapter;
     adapter?.sendTyping?.(queued.message.sender).catch(() => undefined);
 
     const bridgeModel = this.config.model ?? (this.reset ? null : resolveDefaultBridgeModel());
@@ -342,7 +345,7 @@ export class ChannelBridge {
     const sessionId = channelSessionId(queued.message);
     let result: BridgeRunResult;
     try {
-      const run = this.runPrompt({
+      result = await this.runPrompt({
         cwd: this.cwd,
         prompt: queued.message.text,
         ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
@@ -358,27 +361,14 @@ export class ChannelBridge {
         env: this.config.env,
         extensions: this.config.extensions,
       });
-      session.runDone = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      result = await run;
     } finally {
       await cleanupBridgeAttachments(queued.message.attachments);
     }
 
-    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
     const reply = result.ok
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
-    const delivered = await this.registry.sendReply({
-      adapter: queued.message.adapter,
-      recipient: queued.message.sender,
-      text: reply,
-      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
-    });
-    if (!delivered.ok || !queued.current() || this.sessions.get(senderKey) !== session) return;
-    result.commit?.();
+    // The session API records model completion independently of transport delivery.
     await persistChannelTurn({
       apiBase: this.config.apiBase,
       enabled: this.config.persistSessions,
@@ -388,6 +378,14 @@ export class ChannelBridge {
       model: bridgeModel,
       provider: bridgeProvider,
     });
+    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
+    const delivered = await this.registry.sendReply({
+      adapter: queued.message.adapter,
+      recipient: queued.message.sender,
+      text: reply,
+      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
+    });
+    if (delivered.ok) result.commit?.();
   }
 
   private drainWaiting(): void {

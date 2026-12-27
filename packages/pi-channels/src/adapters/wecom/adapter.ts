@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { ValidationError } from '@amaster.ai/pi-shared';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import {
   type TextMessage,
   WSAuthFailureError,
@@ -156,10 +161,27 @@ function normalizeWeComError(error: Error): Error {
   return error;
 }
 
+// WeCom replaces an existing socket when the same bot connects again.
+// A per-bot SQLite lock is released by the OS even if the process is killed.
+function claimWeCom(botId: string) {
+  const dir = join(resolveHome(), 'roam', 'pi-channels');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = createHash('sha256').update(botId).digest('hex');
+  const db = new DatabaseSync(join(dir, `wecom-${key}.sqlite`));
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    return () => db.close();
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode === 5)
+      throw Error('Another Pi session owns this WeCom bot. Close it and reload the channel.');
+    throw error;
+  }
+}
+
 export function createWeComAdapter(
   config: AdapterConfig,
   context: {
-    claimWeCom?: (botId: string) => () => void;
     log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
   } = {},
 ): ChannelAdapter {
@@ -223,7 +245,7 @@ export function createWeComAdapter(
     if (client.isConnected && authenticated) return;
     if (connectPromise) return connectPromise;
 
-    release ??= context.claimWeCom?.(cfg.botId);
+    release ??= claimWeCom(cfg.botId);
     connectPromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();
@@ -252,18 +274,19 @@ export function createWeComAdapter(
     try {
       await connectPromise;
     } catch (error) {
-      if (release) disconnect();
+      disconnect();
       throw error;
     }
   }
 
   function disconnect() {
+    if (!release) return;
     authenticated = false;
     connectPromise = null;
     try {
       client.disconnect();
     } finally {
-      release?.();
+      release();
       release = undefined;
     }
   }

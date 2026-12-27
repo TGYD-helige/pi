@@ -523,16 +523,22 @@ test('Roam session programs preserve the image as the first video frame', async 
   assert.match(listed.data.message, /routes to: Pi registry studio/);
   settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
   await writeFile(settingsFile, JSON.stringify(settings));
+  const routed = await run(image, { prompt: 'sea' }, false, {}, [{ ...duplicate[0], id: 'vendor/missing' }]);
+  assert.equal(routed.data.provider, 'fallback (custom)');
+  assert.deepEqual(await readFile(routed.data.images[0].path), photo);
+  delete settings['pi-image-gen'].customProviders;
+  await writeFile(settingsFile, JSON.stringify(settings));
   const native = await run(image, { command: 'list' }, false, {}, () => [{ ...duplicate[0], id: 'vendor/missing' }]);
   assert.match(native.data.message, /Pi registry studio \[native-only\]/);
   const unavailable = await run(image, { prompt: 'sea' }, false, {}, catalogFailure);
   assert.deepEqual(unavailable.data, catalogFailure);
-  assert.equal(imageRequests, beforeRegistry);
+  assert.equal(imageRequests, beforeRegistry + 1);
+  settings['pi-image-gen'].customProviders = { fallback: gateway };
   settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
   await writeFile(settingsFile, JSON.stringify(settings));
   const managed = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(managed.data.provider, 'studio');
-  assert.equal(imageRequests, beforeRegistry, 'unexpected OpenAI fallback request');
+  assert.equal(imageRequests, beforeRegistry + 1, 'unexpected OpenAI fallback request');
   const customInstall = join(dataHome, 'install');
   await mkdir(dataHome, { recursive: true });
   await rename(join(agent, 'install'), customInstall);
@@ -540,7 +546,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     PI_MANAGED_INSTALL_ROOT: 'separate-data/install',
   });
   assert.match(relativeRoot.data.error?.message ?? '', /absolute.*PI_MANAGED_INSTALL_ROOT/);
-  assert.equal(imageRequests, beforeRegistry);
+  assert.equal(imageRequests, beforeRegistry + 1);
   const relocated = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(relocated.data.provider, 'studio');
   await mkdir(join(agent, 'install'));
@@ -553,7 +559,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
   }, catalogFailure);
   assert.equal(reload.data.message, 'pi-image-gen settings reloaded.');
-  assert.equal(imageRequests, beforeRegistry);
+  assert.equal(imageRequests, beforeRegistry + 1);
   const registry = await run(image, {
     prompt: 'sea',
     filename: 'registry',

@@ -47,15 +47,19 @@ export function registerFeature(host: WorkHost) {
       }
       override stop() {
         super.stop();
+        this.closeStore();
+      }
+      private closeStore() {
         this.database?.close();
         this.database = undefined;
       }
       constructor(config: BridgeConfig | undefined, cwd: string, registry: ChannelRegistry) {
         const histories = new Map<string, Message[]>();
         const persistent = config?.persistSessions !== false;
+        const sessionId = host.sessionId;
         const scope = (key: string) =>
           createHash('sha256')
-            .update(JSON.stringify([cwd, host.sessionId, key]))
+            .update(JSON.stringify([cwd, sessionId, key]))
             .digest('hex');
         const invoke: ChannelPrompt = async (options) => {
           let stage: keyof typeof failures = 'model';
@@ -79,18 +83,16 @@ export function registerFeature(host: WorkHost) {
             if (!model) throw Error('No matching Roam model');
             stage = 'history';
             const key = options.senderKey;
-            const saved = persistent
-              ? this.store()
-                  .prepare(
-                    'SELECT messages FROM histories WHERE sender=? AND length(cast(messages as blob))<=2097152',
-                  )
-                  .get(scope(key))
-              : undefined;
-            const history: Message[] = persistent
-              ? saved
-                ? JSON.parse(String(saved.messages))
-                : []
-              : (histories.get(key) ?? []);
+            let history = histories.get(key);
+            if (persistent && !history) {
+              const saved = this.store()
+                .prepare(
+                  'SELECT messages FROM histories WHERE sender=? AND length(cast(messages as blob))<=2097152',
+                )
+                .get(scope(key));
+              if (saved) history = JSON.parse(String(saved.messages));
+            }
+            history ??= [];
             if (!Array.isArray(history)) throw Error('Invalid channel history');
             stage = 'attachment';
             const text = formatBridgePrompt(options.prompt).slice(0, 32000);
@@ -154,15 +156,23 @@ export function registerFeature(host: WorkHost) {
             const body = persistent ? JSON.stringify(next) : undefined;
             if (body && Buffer.byteLength(body) > 2097152) throw Error('Channel history too large');
             const commit = () => {
+              histories.delete(key);
               if (body) {
-                this.store()
-                  .prepare('INSERT OR REPLACE INTO histories VALUES(?,?)')
-                  .run(scope(key), body);
-              } else {
-                histories.delete(key);
-                if (histories.size >= 64) histories.delete(histories.keys().next().value!);
-                histories.set(key, next);
+                try {
+                  this.store()
+                    .prepare('INSERT OR REPLACE INTO histories VALUES(?,?)')
+                    .run(scope(key), body);
+                  return;
+                } catch {
+                  console.error(
+                    '[pi-channels] Delivered reply could not be saved. Keeping history in memory.',
+                  );
+                } finally {
+                  if (!this.isActive()) this.closeStore();
+                }
               }
+              if (histories.size >= 64) histories.delete(histories.keys().next().value!);
+              histories.set(key, next);
             };
             return { ok: true, response, commit };
           } catch {
@@ -175,7 +185,7 @@ export function registerFeature(host: WorkHost) {
         super(config, cwd, registry, invoke, (key) => {
           if (persistent)
             this.store().prepare('DELETE FROM histories WHERE sender=?').run(scope(key));
-          else histories.delete(key);
+          histories.delete(key);
         });
       }
     },

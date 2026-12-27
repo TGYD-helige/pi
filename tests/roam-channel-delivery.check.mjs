@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,7 +29,7 @@ Object.assign(process.env, {
 });
 const socketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 await once(socketServer, 'listening');
-let server, harness, ctx;
+let server, harness, ctx, db;
 try {
   for (const dir of [agent, work, plugin]) mkdirSync(dir, { recursive: true });
   execFileSync('tar', ['-xzf', process.argv[3], '-C', plugin, '--strip-components=1']);
@@ -105,10 +106,13 @@ try {
   const ready = once(socketServer, 'ready', { signal });
   await harness.restart(ctx);
   const [socket] = await ready;
-  for (const phase of ['rejected', 'accepted', 'readback']) {
+  db = new DatabaseSync(join(agent, 'roam', 'pi-channels', 'sessions.sqlite'));
+  for (const phase of ['rejected', 'accepted', 'locked', 'readback', 'saved']) {
+
     let history;
     harness.respond([
       (input) => {
+        if (phase === 'locked') db.exec('BEGIN IMMEDIATE');
         history = JSON.stringify(input.messages);
         return fauxAssistantMessage([fauxText(phase + ' reply')]);
       },
@@ -129,12 +133,21 @@ try {
       }),
     );
     assert.deepEqual(await reply, [phase + ' reply']);
+    if (phase === 'saved') {
+      const row = db.prepare('SELECT messages FROM histories').get();
+      assert.match(row.messages, /locked reply/);
+    }
     assert.doesNotMatch(history, /rejected reply/);
-    if (phase === 'readback') assert.match(history, /accepted reply/);
+    if (phase === 'locked') assert.match(history, /accepted reply/);
+    if (phase === 'readback') {
+      db.exec('ROLLBACK');
+      assert.match(history, /locked reply/);
+    }
   }
   console.log('Verified direct WeCom replies and delivered history with the packed Roam plugin');
 } finally {
   try {
+    db?.close();
     await harness?.close(ctx);
   } finally {
     await server?.close(ctx);

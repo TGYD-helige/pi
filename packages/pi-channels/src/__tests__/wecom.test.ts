@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createWeComAdapter } from '../adapters/wecom.js';
 
@@ -91,12 +94,24 @@ vi.mock('@wecom/aibot-node-sdk', async (importOriginal) => ({
 }));
 
 describe('WeCom adapter', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     mock.clients.length = 0;
+    const dir = await mkdtemp(join(tmpdir(), 'pi-channels-wecom-'));
+    vi.stubEnv('PI_AGENT_HOME', dir);
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    });
   });
 
+  function openAdapter(...args: Parameters<typeof createWeComAdapter>) {
+    const adapter = createWeComAdapter(...args);
+    onTestFinished(() => adapter.stop?.());
+    return adapter;
+  }
+
   test('sends markdown messages through the WeCom bot WebSocket client', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -128,7 +143,7 @@ describe('WeCom adapter', () => {
   });
 
   test('starts a long connection listener and emits incoming text messages', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -174,7 +189,7 @@ describe('WeCom adapter', () => {
   });
 
   test('replies to incoming messages through the callback frame', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -203,7 +218,7 @@ describe('WeCom adapter', () => {
   });
 
   test('can keep a WeCom stream open for processing acknowledgements', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -233,7 +248,7 @@ describe('WeCom adapter', () => {
 
   test('reports when another WeCom long connection kicks this one offline', async () => {
     const log = vi.fn();
-    const adapter = createWeComAdapter(
+    const adapter = openAdapter(
       {
         type: 'wecom',
         botId: 'bot_x',
@@ -261,7 +276,7 @@ describe('WeCom adapter', () => {
   });
 
   test('honors allowed chat and sender filters', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -316,7 +331,7 @@ describe('WeCom adapter', () => {
   });
 
   test('can be configured as outgoing-only', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'secret',
@@ -329,7 +344,7 @@ describe('WeCom adapter', () => {
   });
 
   test('explains invalid bot credentials with the intelligent bot setup hint', async () => {
-    const adapter = createWeComAdapter({
+    const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'wrong',
@@ -345,9 +360,6 @@ describe('WeCom adapter', () => {
 });
 
 async function wecomSessions() {
-  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
-  const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
   const { registerFeature } = await import('../roam.js');
   const dir = await mkdtemp(join(tmpdir(), 'pi-channels-wecom-'));
   vi.stubEnv('PI_AGENT_HOME', dir);

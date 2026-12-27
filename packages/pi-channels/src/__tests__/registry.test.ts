@@ -18,6 +18,34 @@ function deferred<T>() {
 }
 
 describe('ChannelRegistry', () => {
+  it('cancels an opening connection when stopping the listener', async () => {
+    const registry = new ChannelRegistry();
+    const connected = deferred<void>();
+    registry.register('bot', {
+      direction: 'incoming',
+      start: () => connected.promise,
+      stop: async () => connected.resolve(),
+    });
+    await registry.stopAll();
+    expect(registry.hasListeners()).toBe(false);
+  }, 1000);
+
+  it('keeps the webhook policy with the winning adapter during replacement', async () => {
+    const registry = new ChannelRegistry();
+    const gate = deferred<void>();
+    registry.register('hook', { direction: 'outgoing', stop: () => gate.promise });
+    const first = registry.loadAdapter('hook', { type: 'webhook', secret: 'fixture' }, '.');
+    const second = registry.loadAdapter('hook', { type: 'webhook' }, '.');
+    gate.resolve();
+    await Promise.all([first, second]);
+    const result = await registry.send({
+      adapter: 'hook',
+      recipient: 'https://example.test',
+      text: 'hi',
+    });
+    expect(result.error).toContain('configured route');
+  });
+
   it('bounds shutdown while reserving the name until a late start is cleaned up', async () => {
     vi.useFakeTimers();
     try {
@@ -33,7 +61,7 @@ describe('ChannelRegistry', () => {
       expect(start).not.toHaveBeenCalled();
       ready.resolve();
       expect(await next).toBe(true);
-      expect(stop).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(2);
       expect(start).toHaveBeenCalledOnce();
       await registry.stopAll();
     } finally {
@@ -75,11 +103,12 @@ describe('ChannelRegistry', () => {
     ready.resolve();
     await closing;
     expect(connected).toBe(false);
+    stop.mockClear();
     stop.mockRejectedValueOnce(Error('busy'));
     registry.register('bot', { direction: 'incoming', stop });
     await expect(registry.stopAll()).rejects.toThrow('busy');
     await registry.stopAll();
-    expect(stop).toHaveBeenCalledTimes(3);
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   it('keeps sender work serialized across a bridge restart', async () => {
@@ -124,6 +153,56 @@ describe('ChannelRegistry', () => {
     await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
     await registry.send({ adapter: 'bot', recipient: 'chat', text: 'outbound' });
     expect(other).toHaveBeenCalledOnce();
+    bridge.stop();
+  });
+
+  it('bounds delivery even when an adapter ignores cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new ChannelRegistry();
+      const blocked = deferred<void>();
+      const send = vi.fn((_message: unknown, _signal?: AbortSignal) => blocked.promise);
+      registry.register('bot', { direction: 'outgoing', send });
+      const reply = registry.sendReply({ adapter: 'bot', recipient: 'chat', text: 'hi' });
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(send.mock.calls[0]?.[1]?.aborted).toBe(true);
+      expect((await reply).ok).toBe(false);
+      blocked.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('finishes recording a delivered reply before the next session reads history', async () => {
+    const registry = new ChannelRegistry();
+    const sending = deferred<void>();
+    const delivered = deferred<void>();
+    registry.register('bot', {
+      direction: 'bidirectional',
+      send: () => {
+        sending.resolve();
+        return delivered.promise;
+      },
+    });
+    const history: string[] = [];
+    const bridge = new ChannelBridge(
+      { persistSessions: false },
+      '.',
+      registry,
+      async ({ prompt }) => {
+        history.push(prompt);
+        return { ok: true, response: 'reply', commit: () => history.push('saved') };
+      },
+    );
+    const message = { adapter: 'bot', sender: 'chat', text: 'first' };
+    bridge.start();
+    await bridge.handleMessage(message);
+    await sending.promise;
+    bridge.stop();
+    bridge.start();
+    await bridge.handleMessage({ ...message, text: 'second' });
+    delivered.resolve();
+    await vi.waitFor(() => expect(history).toEqual(['first', 'saved', 'second', 'saved']));
     bridge.stop();
   });
 
@@ -186,7 +265,11 @@ describe('ChannelRegistry', () => {
     expect(registry.list()).toEqual([]);
   });
 
-  it.each(['replace', 'restart'])('discards late channel replies after %s', async (mode) => {
+  it.each([
+    'replace',
+    'restart',
+    'reuse',
+  ])('discards late channel replies after %s', async (mode) => {
     const registry = new ChannelRegistry();
     const send = vi.fn(async () => {});
     const old = { direction: 'bidirectional' as const, send };
@@ -214,7 +297,8 @@ describe('ChannelRegistry', () => {
       bridge.stop();
       bridge.start();
     } else {
-      await registry.register('bot', { ...old });
+      registry.unregister('bot');
+      await registry.register('bot', mode === 'reuse' ? old : { ...old });
     }
     finish({ ok: true, response: 'private reply' });
     await new Promise((resolve) => setImmediate(resolve));

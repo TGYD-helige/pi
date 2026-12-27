@@ -128,12 +128,18 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
 
   const register = (adapter) =>
     new Promise((callback) => owner.emit('channel:register', { name: 'race', adapter, callback }));
+  const connecting = Promise.withResolvers();
+  await register({
+    direction: 'incoming',
+    start: () => connecting.promise,
+    stop: async () => connecting.resolve(),
+  });
   const release = Promise.withResolvers();
   const closing = Promise.withResolvers();
-  await register({ direction: 'incoming', stop: () => {
+  assert.equal(await register({ direction: 'incoming', stop: () => {
     closing.resolve();
     return release.promise;
-  } });
+  } }), true, 'pending connection prevented replacement');
   const replacement = Promise.withResolvers();
   let started = false;
   owner.emit('channel:remove', { name: 'race', callback(removed) {

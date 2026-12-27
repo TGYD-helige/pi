@@ -634,7 +634,7 @@ export function registerFeature(
     cwd: string | undefined,
   ): Promise<{ ok: boolean; error?: string }> {
     if (!config) {
-      const existing = registry.getAdapter(adapter);
+      const existing = registry.getRegistration(adapter);
       if (!existing) return { ok: false, error: `No adapter "${adapter}"` };
       await registry.startListening(adapter);
       return { ok: true };
