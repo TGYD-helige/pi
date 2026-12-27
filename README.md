@@ -106,6 +106,68 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 `@amaster.ai/pi-storage` includes a Prisma schema at `packages/storage/prisma/schema.prisma`. The root `build` and `typecheck` scripts generate the Prisma client before compiling project references.
 
+## Pi CLI and Pi Roam
+
+Each package declares a CLI entry in `pi.extensions` and a native Roam plugin in `chord.plugins`. Install either host independently. For Roam 1.12, install a dual-host release on the Roam server and register that package directory.
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-memory
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-memory"
+pi-roam apply
+```
+
+If you already installed the same package with `pi install` on that machine, use its directory from `pi list` in the second command and skip the npm install. Roam does not load the CLI extension or require the CLI SDK.
+
+The worker registers tools and hooks with Roam. For example, `memory_read` becomes `pi_memory__tools__memory_read`. Command-only actions take an `args` string. The plugin switch controls the group. Model calls use the catalog granted to the Roam task. Roam starts no CLI session. Tools that operate external programs, including browser and computer control, still need their drivers.
+
+Select a working folder on a local or remote machine (including SSH) and grant Work. For the 15 shared extensions, Roam uses `MachineProcesses` to run the bundled feature with `node` (Node.js 24+ on the machine’s PATH). The machine needs a writable home directory. It needs neither Pi CLI nor another plugin installation. Settings, environment variables, files, network requests and external programs belong to that machine. Project settings remain untrusted. Optional drivers and embedded Mem0 dependencies go in `~/.pi/roam-packages/node_modules` on that machine. See the package READMEs for setup.
+
+Each enabled shared extension keeps up to 16 conversation processes. At capacity it reclaims the least recently used idle process. Active runs, pending approvals and retained background work keep their slots. Scheduler and Channels check the remaining conversation locations in the background, closing idle probes and waiting for capacity when all 16 slots are pinned. A task in a waiting location may start late. Registered tools alone do not keep a worker alive. If a background process exits unexpectedly, the worker retries startup after 500 ms, doubling the delay up to 30 seconds. It never replays the interrupted request. The worker releases it on shutdown, loss of access or a location change. Image and video run on the selected machine per request. Use trusted machines because plugin inputs, including conversation content for relevant hooks, are processed there.
+
+### Extension development
+
+Extensions using the shared Work runtime have three entry files under `src/`.
+
+| File | Responsibility |
+| --- | --- |
+| `index.ts` | Register the Pi CLI extension through `cliFeatureHost`. |
+| `feature.ts` | Share tools, commands and lifecycle handlers through `FeatureHost` and `FeatureContext`. |
+| `roam.ts` | Export `profile` and `registerFeature`. Re-export the shared registration unless the plugin needs a `WorkHost` adapter. |
+
+For example, the attachments plugin uses the following Roam entry.
+
+```ts
+import type { RoamProfile } from '@amaster.ai/pi-shared';
+
+export { registerFeature } from './feature.js';
+
+export const profile = { images: true } satisfies RoamProfile;
+```
+
+The build reads the profile statically without running the entry. Use literal booleans, strings and string arrays. Set `models` to the name of the one tool needing the model catalog or to `true` for lifecycle access. Include model producers in the telemetry profile. A contract test checks coverage. Keep each command parser and authorization mapping in its owning package’s `src/command-policy.ts`. List the package in the [security profile](packages/pi-security/src/roam.ts) and in its own profile if it tracks writes. The build copies only explicitly listed policies, without loading sibling extensions. The build bundles the Roam registration and its dependencies into `dist/roam`. The worker uses Roam's `thingHarness`, `agentTool`, `GenerationTask` and `ToolTask` APIs. In `packages/shared/roam/extension`, `pool.ts` owns process lifetime, `machine.ts` handles transport, `hooks.ts` maps lifecycle events and `session.ts` dispatches them on Work. Listeners run in registration order. Input and system prompt changes flow to later listeners. A policy denial stops dispatch. Keep host-specific startup, flags and CLI-only dependencies outside the common feature.
+
+### Verify packed plugins
+
+After `pnpm build`, pack every extension into one directory. Use Node 26.15.1 and the Roam 1.12.0 npm package and set `PI_ROAM_ROOT` to the installed `@earendil-works/pi-roam` directory.
+
+```sh
+runtime="$(mktemp -d)"
+npm install --prefix "$runtime" --no-save @earendil-works/pi-roam@1.12.0
+export PI_ROAM_ROOT="$runtime/node_modules/@earendil-works/pi-roam"
+packs="$(mktemp -d)"
+for pkg in packages/pi-*; do pnpm --dir "$pkg" pack --pack-destination "$packs" || exit 1; done
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$packs"
+# POSIX remote fixture with a separate pi-env daemon, home and working folder
+node tests/roam-extensions.check.mjs "$PI_ROAM_ROOT" "$packs" --remote
+node tests/roam-approval.check.mjs "$PI_ROAM_ROOT" "$packs"
+# With FFmpeg and FFprobe on PATH
+node --test tests/roam-media.check.mjs
+```
+
+The approval suite uses a server-owned worker, a signed-in test owner and a local Mem0 service. It checks file writes, repeated grants, permission revocation while a request is open and actual deletion requests. Approvals use Roam’s standard forms. A pending tool confirmation expires after five minutes. If the worker is replaced during a tool confirmation, start the tool again.
+
+The integration check runs the CLI and Roam entries in a temporary home. It removes CLI peers before loading the worker and links only application dependencies such as browser and computer drivers. It drives a Pi CLI agent in RPC mode and a Roam server and worker with scripted models. It checks CLI tool completion events and compares results with Roam for the same inputs, including browser and computer tool activation, tracker queries, channel routing, memory, web, scheduling and media calls. It also checks office initialization and skill discovery, attachment bytes, goal evaluation and OTLP export. The suite fails if a package lacks a paired behavior check. It compares command output, generates an image with a fixture provider, restarts the worker to check memory state and verifies that a policy edit blocks both removal entry points. It verifies that both Mem0 input listeners run by checking recall and reading back captured messages from the fixture service on each host. It also stops a scheduler process with a pending job and checks delivery after recovery. The local test corrupts a temporary memory database and checks recovery after restoring it. The remote fixture uses another pi-env process on the test machine. It does not exercise SSH authentication or live providers.
+
 ## Consuming Packages
 
 Install only the packages your application needs:

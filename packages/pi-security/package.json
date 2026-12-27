@@ -27,10 +27,13 @@
     "preview.png",
     "README.md"
   ],
+  "chord": {
+    "plugins": ["dist/roam"]
+  },
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-security/preview.png",
     "extensions": [
-      "./dist/extension.js"
+      "./dist/index.js"
     ]
   },
   "publishConfig": {
@@ -44,7 +47,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "prepack": "node ../shared/roam/extension/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"
@@ -52,8 +56,11 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=0.79.1"
   },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": { "optional": true }
+  },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "vitest": "^4.1.12"
   }
 }

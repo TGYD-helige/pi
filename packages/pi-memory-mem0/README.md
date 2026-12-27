@@ -175,7 +175,7 @@ Use `oss.customInstructions` to refine Mem0's fact extraction, for example to ke
 
 These instructions affect only Mem0's extraction model, not pi's system prompt. Recalled memories remain untrusted model input, so only configure extraction instructions from a trusted source.
 
-Embedded initialization starts in the background so session startup does not wait for SDK warmup. Memory operations share the same readiness promise and report initialization failures; cancelling one waiting operation does not cancel initialization for other callers. Automatic recalls whose readiness wait expires do not start a late SDK search after initialization completes.
+Embedded initialization starts in the background so session startup does not wait for SDK warmup. Concurrent memory operations share initialization. Cancelling a waiter leaves other callers running. After a failure, the next operation can retry initialization after one second. Repeated failures double the delay up to 30 seconds. The plugin never replays the caller’s write. Failed configuration reads are retried with fresh provider settings. A failed SDK warmup reuses the existing client and its database handles. Restart the session to change an already constructed client’s credentials. Automatic recalls whose readiness wait expires do not start a late SDK search after initialization completes.
 
 Existing settings with `mode: "open-source"` continue to load as `embedded`, but `open-source` is not part of the supported configuration interface. New settings should use `embedded`.
 
@@ -440,8 +440,24 @@ Structured output is limited to 12 KiB and top-level lists to 100 complete recor
 
 Automatic recall still waits for matching memories before the model starts, with the existing 3-second wait budget. Timeout, replacement, caller cancellation, and session shutdown cancel the wait and abort searches on Platform and self-hosted backends. The embedded SDK cannot stop an underlying search, so automatic recall permits only one in-flight embedded search per extension instance, including across session transitions and skips new recalls until it settles; late results are not injected into another prompt. Skipped searches do not consume the session recall allowance or write its session marker. In embedded mode, timed-out, cancelled, or failed recalls also leave the session allowance available for a later prompt; a completed search consumes it even when no memories match.
 
+On Roam, each capture configuration has a separate outbox in the conversation. Switching back restores its pending turns. An existing unpartitioned snapshot remains readable for its original scope until a newer snapshot replaces it. Previously overwritten turns cannot be recovered from the outbox.
+
 Automatic capture uses a bounded outbox persisted as redacted custom Pi session entries before sending. It keeps up to 16 turns of at most 64,000 combined characters, sends one write at a time, and warns when a new capture exceeds either limit; the original conversation remains in session history. Background writes default to a 120-second budget, configurable through `requestTimeoutMs`, and are cancelled at session shutdown. A slow uncancellable embedded extraction continues holding its single-flight slot after that budget; a confirmed late success drains the next queued turn instead of pausing capture. Embedded writes cannot be stopped, so their raw operations remain single-flight across session transitions without blocking shutdown. Unconfirmed writes remain in the originating session and replay when that session is resumed with the same backend configuration and identity, using their original observation dates on Platform and embedded backends. Self-hosted OSS lacks an observation-date API: new same-UTC-day turns use its normal current-date API, while restored or cross-day turns are visibly archived for manual recovery rather than sent with a false date. Archive entries reference the original durable outbox entry and turn indices, freeing the active queue for live capture without duplicating its payload. Direct dated writes remain unsupported. An ambiguous failure pauses capture until resume; replay is at least once and can duplicate a write that the server accepted before cancellation. Starting a different session does not replay another session’s outbox.
 
 ### Failure diagnostics
 
 Failed recall produces a bounded “Memory recall unavailable” context notice, distinct from a successful search with no matches. Failed embedded warmup remains eligible for a later recall. Self-hosted transport failures retain safe error categories; invalid JSON is reported separately.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Pass `status`, `search <query>`, `profile`, `add <text>`, `delete <id>` or `dedup` in the `args` of `pi_memory_mem0__tools__mem0`. Use `dedup --apply` for an admin approval in Roam. Only the reviewed batch can be deleted. If the worker restarts while waiting, request a fresh preview and approval. Recall and automatic capture use the selected machine’s configuration. Session recall markers and pending capture records persist across worker restarts in `roam/pi-memory-mem0/sessions.sqlite` under the Pi home. For self-hosted capture, the `deferred` table holds the redacted turns for manual recovery because the active snapshot is replaced after archiving. CLI branch navigation is unavailable.
+
+When `toolEnabled` is false, the Roam command tool accepts only `status`. Automatic capture and recall follow their own settings.
+
+For embedded OSS mode, install `mem0ai` on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1`.
+
+With `useRegistryKeys` enabled (the default), embedded Mem0 reads provider settings from the selected Work machine’s Pi config directory. Set `providers.<name>.baseUrl`, `api` and `apiKey` in `models.json`. A stored `api_key` entry in `auth.json` takes precedence. Use `$NAME` or `${NAME}` to reference a Work environment variable. Explicit keys in the Mem0 settings take precedence over both files. Restart the worker after changing credentials.
+
+Roam does not forward server credentials to Work. CLI-only dynamic providers, OAuth sessions and shell-command key sources are unavailable to embedded Mem0. Configure an equivalent provider on Work or use the self-hosted backend.

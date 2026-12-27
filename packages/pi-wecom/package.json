@@ -46,7 +46,7 @@
   "scripts": {
     "fetch-skills": "node scripts/fetch-skills.mjs",
     "prebuild": "node scripts/fetch-skills.mjs",
-    "prepack": "node scripts/fetch-skills.mjs",
+    "prepack": "node scripts/fetch-skills.mjs && node ../shared/roam/extension/build.mjs",
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run src"
@@ -64,11 +64,16 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "typebox": "1.3.27",
     "vitest": "^4.1.12"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"
+  },
+  "chord": {
+    "plugins": [
+      "dist/roam"
+    ]
   }
 }

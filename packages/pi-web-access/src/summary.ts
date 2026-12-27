@@ -1,7 +1,7 @@
+import type { FeatureContext } from '@amaster.ai/pi-shared';
 import { modelResponseError, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import { completeModelRequest } from '@amaster.ai/pi-shared/models';
 import type { TextContent as AiTextContent } from '@earendil-works/pi-ai';
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { SummaryModelConfig } from './types.js';
 
 const SYSTEM_PROMPT = `You are a content extraction assistant. You receive web page content (in markdown) and a user prompt describing what information to extract or summarize. Respond concisely with only the relevant information requested. Do not add commentary or explanations beyond what was asked.`;
@@ -12,7 +12,7 @@ export async function summarizeContent(
   content: string,
   prompt: string,
   config: SummaryModelConfig,
-  ctx: ExtensionContext,
+  ctx: FeatureContext,
   signal?: AbortSignal,
 ): Promise<string> {
   const model = ctx.modelRegistry.find(config.provider, config.model);

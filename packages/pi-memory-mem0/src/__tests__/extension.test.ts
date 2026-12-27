@@ -86,6 +86,14 @@ function createMockPi(initialActiveTools: string[] = []) {
   };
 }
 
+async function emitInput(
+  handlers: ReturnType<typeof createMockPi>['handlers'],
+  event: { text: string },
+  ctx: unknown,
+) {
+  for (const handler of handlers.input!) await handler(event, ctx);
+}
+
 function createMockCtx({
   sessionId = 'session-1',
   entries = [],
@@ -129,7 +137,7 @@ describe('mem0Extension registration', () => {
     mem0Extension(pi as never);
 
     expect(handlers.session_start).toHaveLength(1);
-    expect(handlers.input).toHaveLength(1);
+    expect(handlers.input).toBeDefined();
     expect(handlers.turn_end).toHaveLength(1);
     expect(handlers.before_agent_start).toHaveLength(1);
     expect(handlers.session_shutdown).toHaveLength(1);
@@ -189,7 +197,7 @@ describe('memoryMode gating', () => {
       mem0Extension(pi as never);
       const ctx = createMockCtx();
       await handlers.session_start![0]!({}, ctx);
-      await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+      await emitInput(handlers, { text: 'I prefer tea' }, ctx);
       await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
       await vi.waitFor(() => expect(log).toHaveBeenCalled());
       await handlers.session_shutdown![0]!({}, ctx);
@@ -210,7 +218,7 @@ describe('memoryMode gating', () => {
 
     expect(tools).toHaveLength(0);
 
-    await handlers.input![0]!({ text: 'I prefer dark mode' }, ctx);
+    await emitInput(handlers, { text: 'I prefer dark mode' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
 
@@ -226,7 +234,7 @@ describe('memoryMode gating', () => {
 
     expect(tools.map((t) => t.name)).toEqual(['mem0_memory']);
 
-    await handlers.input![0]!({ text: 'I prefer dark mode' }, ctx);
+    await emitInput(handlers, { text: 'I prefer dark mode' }, ctx);
     const recall = await handlers.before_agent_start![0]!({}, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
@@ -245,7 +253,7 @@ describe('memoryMode gating', () => {
 
     expect(tools.map((t) => t.name)).toEqual(['mem0_memory']);
 
-    await handlers.input![0]!({ text: 'what pets do I like' }, ctx);
+    await emitInput(handlers, { text: 'what pets do I like' }, ctx);
     expect(await handlers.before_agent_start![0]!({ messageType: 'custom' }, ctx)).toBeUndefined();
     const recall = (await handlers.before_agent_start![0]!({}, ctx)) as
       | { message?: { content: string } }
@@ -273,7 +281,7 @@ describe('memoryMode gating', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'I prefer dark mode' }, ctx);
+    await emitInput(handlers, { text: 'I prefer dark mode' }, ctx);
     const recall = await handlers.before_agent_start![0]!({}, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
@@ -315,7 +323,7 @@ describe('memoryMode gating', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'I prefer dark mode' }, ctx);
+    await emitInput(handlers, { text: 'I prefer dark mode' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
@@ -492,7 +500,7 @@ describe('memoryMode gating', () => {
     expect(ctx.ui.setStatus).toHaveBeenLastCalledWith('mem0', 'mem0: platform/passive');
 
     // Capture still works — against B's provider, never A's.
-    await handlers.input![0]!({ text: 'hello' }, ctx);
+    await emitInput(handlers, { text: 'hello' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'hi' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
     expect(providerB.add).toHaveBeenCalledTimes(1);
@@ -878,7 +886,7 @@ describe('passive recall', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'what pets do I like' }, ctx);
+    await emitInput(handlers, { text: 'what pets do I like' }, ctx);
     const result = (await handlers.before_agent_start![0]!({}, ctx)) as
       | { message?: { customType: string; content: string }; systemPrompt?: string }
       | undefined;
@@ -904,7 +912,7 @@ describe('passive recall', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'preferences' }, ctx);
+    await emitInput(handlers, { text: 'preferences' }, ctx);
     const result = (await handlers.before_agent_start![0]!({}, ctx)) as
       | { message?: { content: string } }
       | undefined;
@@ -964,7 +972,7 @@ describe('mem0Extension recallFrequency', () => {
       mem0Extension(pi as never);
       const ctx = createMockCtx();
       await handlers.session_start![0]!({}, ctx);
-      await handlers.input![0]!({ text: 'first' }, ctx);
+      await emitInput(handlers, { text: 'first' }, ctx);
       const recall = handlers.before_agent_start![0]!({}, ctx);
       await vi.advanceTimersByTimeAsync(3000);
       await recall;
@@ -978,13 +986,13 @@ describe('mem0Extension recallFrequency', () => {
       const nextCtx = createMockCtx({ sessionId: 'next' });
       await handlers.session_start![0]!({}, nextCtx);
       pi.appendEntry.mockClear();
-      await handlers.input![0]!({ text: 'second' }, nextCtx);
+      await emitInput(handlers, { text: 'second' }, nextCtx);
       expect(pi.appendEntry.mock.calls.length).toBe(0);
       expect(oldProvider.search).toHaveBeenCalledOnce();
       expect(newProvider.search).not.toHaveBeenCalled();
       finish([]);
       await Promise.resolve();
-      await handlers.input![0]!({ text: 'third' }, nextCtx);
+      await emitInput(handlers, { text: 'third' }, nextCtx);
       await handlers.before_agent_start![0]!({}, ctx);
       expect(newProvider.search).toHaveBeenCalledOnce();
       if (recallFrequency === 'session')
@@ -1023,7 +1031,7 @@ describe('mem0Extension recallFrequency', () => {
     let ctx = createMockCtx();
     try {
       await handlers.session_start![0]!({}, ctx);
-      await handlers.input![0]!({ text: 'first' }, ctx);
+      await emitInput(handlers, { text: 'first' }, ctx);
       const first = handlers.before_agent_start![0]!({}, ctx);
       await vi.advanceTimersByTimeAsync(3000);
       expect(await first).toMatchObject({
@@ -1037,7 +1045,7 @@ describe('mem0Extension recallFrequency', () => {
         ctx = createMockCtx();
         await handlers.session_start![0]!({}, ctx);
       }
-      await handlers.input![0]!({ text: 'second' }, ctx);
+      await emitInput(handlers, { text: 'second' }, ctx);
       const recalled = await handlers.before_agent_start![0]!({}, ctx);
       if (matches)
         expect(recalled).toMatchObject({
@@ -1045,9 +1053,9 @@ describe('mem0Extension recallFrequency', () => {
         });
       else expect(recalled).toBeUndefined();
       expect(pi.appendEntry).toHaveBeenCalledExactlyOnceWith('mem0-session-recall', 'session-1');
-      await handlers.input![0]!({ text: 'third' }, ctx);
+      await emitInput(handlers, { text: 'third' }, ctx);
       await handlers.before_agent_start![0]!({}, ctx);
-      await handlers.input![0]!({ text: 'fourth' }, ctx);
+      await emitInput(handlers, { text: 'fourth' }, ctx);
       await handlers.before_agent_start![0]!({}, ctx);
       expect(search).toHaveBeenCalledTimes(2);
       expect(pi.appendEntry).toHaveBeenCalledOnce();
@@ -1065,9 +1073,9 @@ describe('mem0Extension recallFrequency', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'pets' }, ctx);
+    await emitInput(handlers, { text: 'pets' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'food' }, ctx);
+    await emitInput(handlers, { text: 'food' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
 
     expect(provider.search).toHaveBeenCalledTimes(2);
@@ -1080,9 +1088,9 @@ describe('mem0Extension recallFrequency', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'pets' }, ctx);
+    await emitInput(handlers, { text: 'pets' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'food' }, ctx);
+    await emitInput(handlers, { text: 'food' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
 
     expect(provider.search).toHaveBeenCalledTimes(1);
@@ -1095,9 +1103,9 @@ describe('mem0Extension recallFrequency', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: '   ' }, ctx);
+    await emitInput(handlers, { text: '   ' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'pets' }, ctx);
+    await emitInput(handlers, { text: 'pets' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
 
     expect(provider.search).toHaveBeenCalledTimes(1);
@@ -1111,14 +1119,14 @@ describe('mem0Extension recallFrequency', () => {
     const ctx = createMockCtx({ sessionId: 'session-1' });
 
     await handlers.session_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'pets' }, ctx);
+    await emitInput(handlers, { text: 'pets' }, ctx);
     await handlers.before_agent_start![0]!({}, ctx);
     const [customType, data] = pi.appendEntry.mock.calls[0]!;
     await handlers.session_shutdown![0]!({}, ctx);
 
     const otherCtx = createMockCtx({ sessionId: 'session-2' });
     await handlers.session_start![0]!({}, otherCtx);
-    await handlers.input![0]!({ text: 'food' }, otherCtx);
+    await emitInput(handlers, { text: 'food' }, otherCtx);
     await handlers.before_agent_start![0]!({}, otherCtx);
     await handlers.session_shutdown![0]!({}, otherCtx);
 
@@ -1127,7 +1135,7 @@ describe('mem0Extension recallFrequency', () => {
       entries: [{ type: 'custom', customType, data }],
     });
     await handlers.session_start![0]!({}, resumedCtx);
-    await handlers.input![0]!({ text: 'projects' }, resumedCtx);
+    await emitInput(handlers, { text: 'projects' }, resumedCtx);
     await handlers.before_agent_start![0]!({}, resumedCtx);
 
     expect(provider.search).toHaveBeenCalledTimes(2);
@@ -1140,7 +1148,7 @@ describe('mem0Extension recallFrequency', () => {
     const firstCtx = createMockCtx({ sessionId: 'session-1' });
 
     await handlers.session_start![0]!({}, firstCtx);
-    await handlers.input![0]!({ text: 'pets' }, firstCtx);
+    await emitInput(handlers, { text: 'pets' }, firstCtx);
     await handlers.before_agent_start![0]!({}, firstCtx);
     const [customType, data] = pi.appendEntry.mock.calls[0]!;
     await handlers.session_shutdown![0]!({}, firstCtx);
@@ -1150,7 +1158,7 @@ describe('mem0Extension recallFrequency', () => {
       entries: [{ type: 'custom', customType, data }],
     });
     await handlers.session_start![0]!({}, forkCtx);
-    await handlers.input![0]!({ text: 'food' }, forkCtx);
+    await emitInput(handlers, { text: 'food' }, forkCtx);
     await handlers.before_agent_start![0]!({}, forkCtx);
 
     expect(provider.search).toHaveBeenCalledTimes(2);
@@ -1189,7 +1197,7 @@ describe('passive capture', () => {
     mem0Extension(pi as never);
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+    await emitInput(handlers, { text: 'I prefer tea' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     const saved = pi.appendEntry.mock.calls
       .filter(([type]) => type === 'mem0-pending-capture')
@@ -1257,7 +1265,7 @@ describe('passive capture', () => {
     };
     mem0Extension(pi as never);
     await handlers.session_start![0]!({}, ctx);
-    await handlers.input![0]!({ text: 'I prefer tea' }, ctx);
+    await emitInput(handlers, { text: 'I prefer tea' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
     await new Promise((resolve) => setImmediate(resolve));
@@ -1266,7 +1274,7 @@ describe('passive capture', () => {
     const archived = entries.find((entry) => entry.customType === 'mem0-deferred-capture')!.data;
     expect(archived).toEqual(expect.objectContaining({ sourceEntryId: 'entry-0', indices: [0] }));
     expect(JSON.stringify(archived)).not.toContain('I prefer tea');
-    await handlers.input![0]!({ text: 'I now prefer coffee' }, ctx);
+    await emitInput(handlers, { text: 'I now prefer coffee' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'assistant', content: 'Noted.' } }, ctx);
     await new Promise((resolve) => setImmediate(resolve));
     expect(first.add).toHaveBeenCalledTimes(1);
@@ -1287,7 +1295,7 @@ describe('passive capture', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'use api_key=super-secret-value for the API' }, ctx);
+    await emitInput(handlers, { text: 'use api_key=super-secret-value for the API' }, ctx);
     await handlers.turn_end![0]!(
       {
         message: {
@@ -1326,7 +1334,7 @@ describe('passive capture', () => {
     const ctx = createMockCtx();
     await handlers.session_start![0]!({}, ctx);
 
-    await handlers.input![0]!({ text: 'hello' }, ctx);
+    await emitInput(handlers, { text: 'hello' }, ctx);
     await handlers.turn_end![0]!({ message: { role: 'user', content: 'hello' } }, ctx);
     await handlers.session_shutdown![0]!({}, ctx);
 

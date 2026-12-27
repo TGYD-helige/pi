@@ -1,5 +1,5 @@
 import { loadPiSettings, type PiSettingsOptions } from '@amaster.ai/pi-shared/settings';
-import type { RuntimeTelemetryOptions } from './index.js';
+import type { RuntimeTelemetryOptions } from './api.js';
 import { DEFAULT_PREVIEW_BYTES, MAX_ATTRIBUTE_VALUE_BYTES } from './otel/types.js';
 import { parseBoolean, parsePositiveInteger, trim } from './parse.js';
 

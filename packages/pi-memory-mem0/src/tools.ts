@@ -5,6 +5,7 @@ import {
   boundStructuredContent,
   describeToolError,
 } from '@amaster.ai/pi-shared';
+
 /**
  * Active memory tool — the LLM-callable interface over the Mem0 provider.
  *
@@ -15,17 +16,12 @@ import {
  * and memory text returned to the model is wrapped as untrusted data.
  */
 
+import type { FeatureContext, FeatureTool, FeatureToolResult } from '@amaster.ai/pi-shared';
 import { StringEnum } from '@earendil-works/pi-ai';
-import type {
-  AgentToolResult,
-  AgentToolUpdateCallback,
-  ExtensionContext,
-  ToolDefinition,
-} from '@earendil-works/pi-coding-agent';
 import { truncateHead, truncateLine } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { formatRecalledMemory, redactMemoryText } from './privacy.js';
-import { getAddResult, type Mem0Provider, waitWithCancellation } from './provider.js';
+import { addUserMemory, type Mem0Provider, waitWithCancellation } from './provider.js';
 import type { MemoryItem } from './types.js';
 
 /** Tool results land in model context — keep the block small. */
@@ -88,7 +84,7 @@ const mem0OutputSchema = Type.Union([
   }),
 ]);
 
-function textResult(text: string, value: object = { message: text }): AgentToolResult<unknown> {
+function textResult(text: string, value: object = { message: text }): FeatureToolResult {
   const data = boundStructuredContent(value);
   if (typeof data.error === 'string') return errorResult(data.error, 'mem0_output_limit', true);
   return {
@@ -103,7 +99,7 @@ function textResult(text: string, value: object = { message: text }): AgentToolR
   };
 }
 
-function errorResult(text: string, errorCode: string, truncated = false): AgentToolResult<unknown> {
+function errorResult(text: string, errorCode: string, truncated = false): FeatureToolResult {
   const result = agentToolErrorResult({ code: errorCode, message: text });
   return {
     ...result,
@@ -118,11 +114,7 @@ function formatEntry(entry: MemoryItem): string {
   return `- ${entry.id}${date ? ` (${date})` : ''}: ${formatRecalledMemory(text)}`;
 }
 
-function formatBlock(
-  title: string,
-  entries: MemoryItem[],
-  extra: object = {},
-): AgentToolResult<unknown> {
+function formatBlock(title: string, entries: MemoryItem[], extra: object = {}): FeatureToolResult {
   const memories = entries
     .filter((e) => e.memory?.trim())
     .map((e) => ({
@@ -144,7 +136,7 @@ function formatBlock(
   );
 }
 
-export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): ToolDefinition {
+export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
   const topK = opts.topK ?? 5;
 
   return {
@@ -181,9 +173,9 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): ToolDefinitio
       _toolCallId: string,
       params: Record<string, unknown>,
       signal: AbortSignal | undefined,
-      _onUpdate: AgentToolUpdateCallback | undefined,
-      _ctx: ExtensionContext,
-    ): Promise<AgentToolResult<unknown>> {
+      _onUpdate: Parameters<FeatureTool['execute']>[3],
+      _ctx: FeatureContext,
+    ): Promise<FeatureToolResult> {
       const action = String(params.action ?? '');
       const signalOpts = signal ? { signal } : {};
 
@@ -216,11 +208,11 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): ToolDefinitio
                 'content is required for the add action.',
                 'mem0_content_required',
               );
-            const result = await provider.add([{ role: 'user', content }], {
+            const result = await addUserMemory(provider, content, {
               ...scope,
               ...signalOpts,
             });
-            const { message, memories: created, isError, writeStatus } = getAddResult(result);
+            const { message, memories: created, isError, writeStatus } = result;
             if (message)
               return isError
                 ? errorResult(message, 'mem0_write_rejected')

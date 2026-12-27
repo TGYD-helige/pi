@@ -29,7 +29,6 @@ import {
   type SpanExporter,
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
-import { resolvePayloadLimits, stringList } from '../config.js';
 import type {
   RuntimeEventExporter,
   RuntimeLlmStreamEvent,
@@ -39,7 +38,8 @@ import type {
   UpstreamAttributeValue,
   UpstreamSpanAttributes,
   UpstreamTelemetrySpan,
-} from '../index.js';
+} from '../api.js';
+import { resolvePayloadLimits, stringList } from '../config.js';
 import {
   chatInputLifecycleOutput,
   chatInputObservationName,

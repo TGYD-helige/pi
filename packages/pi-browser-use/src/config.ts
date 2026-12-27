@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createCloudBrowserAdapter } from './adapter.js';
 import type { BrowserSessionConfig } from './session-backend.js';
 
-/** Vision model used by the optional analyze_screenshot tool. */
+/** @deprecated Retained for existing configuration types. */
 export interface VisionModelConfig {
   provider: string;
   model: string;
@@ -36,6 +36,7 @@ export interface BrowserUseConfig {
   experimentalMemory?: boolean;
   experimentalPageIdRouting?: boolean;
 
+  /** @deprecated Ignored. Screenshots are returned directly to the calling model. */
   visionModel?: VisionModelConfig;
 
   usageStatistics?: boolean;
@@ -263,7 +264,12 @@ export function resolveConfig(config?: BrowserUseConfig): BrowserUseConfig {
       }
       break;
     default:
-      if (!resolved.userDataDir && !resolved.browserUrl && !resolved.wsEndpoint) {
+      if (
+        !resolved.isolated &&
+        !resolved.userDataDir &&
+        !resolved.browserUrl &&
+        !resolved.wsEndpoint
+      ) {
         resolved.userDataDir = DEFAULT_PROFILE_DIR;
       }
       break;

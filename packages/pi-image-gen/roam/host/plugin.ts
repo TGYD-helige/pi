@@ -11,5 +11,5 @@ export const Editor = studio.remote('editor', {
   state: {},
   methods: { open: method(obj({}), str()) },
 });
-export const names = [mediaTools.image_generate.name] as const;
+export const names = [mediaTools.image_generate.name, 'image_gen'] as const;
 export const Tools = studio.thing('tools', toolSwitches(names, 'Image Studio'));

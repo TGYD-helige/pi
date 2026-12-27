@@ -1,6 +1,6 @@
+import type { RuntimeEventExporter, TelemetryEnvironment } from '../api.js';
 import { configurationWarnings, runtimeTelemetryOptions, type TelemetryConfig } from '../config.js';
 import { NoopRuntimeEventExporter } from '../exporters.js';
-import type { RuntimeEventExporter, TelemetryEnvironment } from '../index.js';
 import { OtelRuntimeEventExporter } from '../otel/exporters.js';
 import {
   DEFAULT_FLUSH_AT,

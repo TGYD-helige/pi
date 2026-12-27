@@ -120,3 +120,9 @@ Transcript limits include role labels and separators. An oversized newest messag
 ### Failure diagnostics
 
 Evaluator failures keep the goal active and make the unavailable evaluation visible; they do not trigger continuation or mark the goal complete. The nullable completion API is preserved, with an optional `onError` callback carrying safe diagnostics on `completeOnce`, `EvaluateOptions`, and `DeriveOptions`.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_goal__tools__goal` with `args` for a condition or `clear`. The evaluator uses the Roam task’s model catalog and can continue the run at answer time. Use `args` to supply the condition in place of the CLI startup flag. Deriving a goal from the active conversation uses Roam’s built-in approval when confirmation is configured. The worker keeps up to 6 MiB of recent request history. CLI tree navigation is unavailable. The goal lives for the worker process.

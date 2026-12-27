@@ -342,3 +342,49 @@ describe('WeCom adapter', () => {
     ).rejects.toThrow('企业微信智能机器人认证失败');
   });
 });
+
+test('two Work conversations cannot displace the same WeCom connection', async () => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { registerFeature } = await import('../roam.js');
+  const dir = await mkdtemp(join(tmpdir(), 'pi-channels-wecom-'));
+  vi.stubEnv('PI_AGENT_HOME', dir);
+  vi.stubEnv('PI_CODING_AGENT_DIR', dir);
+  vi.stubEnv('PI_CHANNELS_DISABLE_SESSION_AUTOSTART', '');
+  mock.clients.length = 0;
+  const ctx = { cwd: dir, ui: { notify: vi.fn(), setStatus: vi.fn() } };
+  const boot = async (sessionId: string) => {
+    const hooks = new Map<string, (event: object, ctx: unknown) => Promise<void>>();
+    registerFeature({
+      sessionId,
+      listen: hooks.set.bind(hooks),
+      tool: vi.fn(),
+      command: vi.fn(),
+      events: { on: vi.fn() },
+    } as never);
+    await hooks.get('session_start')!({}, ctx);
+    return () => hooks.get('session_shutdown')!({}, ctx);
+  };
+  const stops: Array<() => Promise<void>> = [];
+  try {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        'pi-channels': {
+          bridge: { enabled: true },
+          adapters: { wx: { type: 'wecom', botId: 'fixture', secret: 'fixture' } },
+        },
+      }),
+    );
+    stops.push(await boot('first'), await boot('second'));
+    expect(mock.clients.map((c) => c.connectCount)).toEqual([1, 0]);
+    await stops.shift()!();
+    stops.push(await boot('third'));
+    expect(mock.clients[2]?.connectCount).toBe(1);
+  } finally {
+    for (const stop of stops) await stop();
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
