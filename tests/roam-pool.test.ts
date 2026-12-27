@@ -33,7 +33,20 @@ vi.mock('./agent-error.ts', () => import('../packages/shared/src/agent-error.ts'
 vi.mock('./identity.ts', () => ({ id: 'scheduler', profile: state.profile }));
 vi.mock('../packages/shared/roam/extension/plugin.ts', () => ({ extension: { id: String } }));
 vi.mock('../packages/shared/roam/extension/machine.ts', () => ({
-  createSession: (_starter: unknown, _env: unknown, key: string) => ({
+  createSession: (
+    _starter: unknown,
+    _env: unknown,
+    key: string,
+    _submit: unknown,
+    _observe: unknown,
+    _publish: unknown,
+    disconnected: () => void,
+  ) => ({
+    disconnect() {
+      this.closed = true;
+      disconnected();
+    },
+    async checkRetention() {},
     get retained() {
       return state.pinned.has(key);
     },
@@ -171,6 +184,54 @@ describe('background Work recovery', () => {
       await vi.waitFor(() => expect(state.opened).toHaveLength(19));
       expect(state.opened.slice(-2)).toEqual(['test:17', 'test:1']);
       expect(state.busy).toBe(0);
+    });
+  });
+
+  it('reserves a recovering background slot until its replacement starts', async () => {
+    await withPool(async (pool) => {
+      const open = (key: string) => pool.current(key as never, {} as never);
+      for (let i = 1; i < 16; i++) {
+        state.pinned.add('test:' + i);
+        await open(String(i));
+      }
+      const old = (await open('0'))!;
+      const retiring = Promise.withResolvers<void>();
+      const drained = Promise.withResolvers<void>();
+      old.feature.close = async () => {
+        retiring.resolve();
+        await drained.promise;
+      };
+      try {
+        (old.feature as unknown as { disconnect(): void }).disconnect();
+        await retiring.promise;
+        state.pinned.add('test:16');
+        await expect(open('16')).rejects.toThrow(/extension_busy/);
+      } finally {
+        drained.resolve();
+      }
+      await vi.waitFor(() =>
+        expect(state.opened.filter((key) => key === 'test:0')).toHaveLength(2),
+      );
+    });
+  });
+
+  it('keeps the lifetime retry when the foreground caller cancels during shutdown', async () => {
+    await withPool(async (pool) => {
+      const session = (await pool.current('0' as never, {} as never))!;
+      const retiring = Promise.withResolvers<void>();
+      const drained = Promise.withResolvers<void>();
+      session.feature.close = async () => {
+        retiring.resolve();
+        await drained.promise;
+      };
+      (session.feature as unknown as { disconnect(): void }).disconnect();
+      const controller = new AbortController();
+      const waiting = pool.current('0' as never, { abortSignal: controller.signal } as never);
+      await retiring.promise;
+      controller.abort();
+      drained.resolve();
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => expect(state.opened).toEqual(['test:0', 'test:0']), { timeout: 2000 });
     });
   });
 

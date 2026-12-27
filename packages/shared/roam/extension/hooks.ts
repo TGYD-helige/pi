@@ -239,11 +239,11 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
       },
       async onRunEnd(end, api, ctx) {
         const session = pool.lookup(api.conversationId);
-        if (session) {
-          session.running = false;
-          delete session.run;
-        }
-        if (!session || session.yielded || !completion.some(session.feature.has)) return;
+        // Recovery starts a fresh process without replaying the interrupted run.
+        if (!session?.running) return;
+        session.running = false;
+        delete session.run;
+        if (session.yielded || !completion.some(session.feature.has)) return;
         const outcome =
           end.kind === 'answered' && !end.cut
             ? 'completed'
@@ -254,21 +254,25 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
       },
       async afterResponse(message, api, ctx) {
         const known = pool.lookup(api.conversationId);
-        if (!known || !['turn_end', 'message_end', ...completion].some(known.feature.has)) return;
+        if (!known?.running || !['turn_end', 'message_end', ...completion].some(known.feature.has))
+          return;
         const session = await current(api.conversationId, ctx);
-        await session?.feature.response(message, ctx);
+        if (session === known) await session.feature.response(message, ctx);
       },
       async afterTools(_assistant, _results, api, ctx) {
-        if (pool.lookup(api.conversationId)?.feature.has('turn_end')) {
+        const known = pool.lookup(api.conversationId);
+        if (known?.running && known.feature.has('turn_end')) {
           const session = await current(api.conversationId, ctx);
-          await session?.feature.afterTools(ctx);
+          if (session === known) await session.feature.afterTools(ctx);
         }
         return undefined;
       },
       async onYield(answer, api, ctx) {
         if (!profile.continuation) return;
+        const known = pool.lookup(api.conversationId);
+        if (!known?.running) return;
         const session = await current(api.conversationId, ctx);
-        if (!session) return;
+        if (session !== known) return;
         const run = session.run ?? [];
         delete session.run;
         session.yielded = true;

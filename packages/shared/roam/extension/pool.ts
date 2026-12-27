@@ -46,6 +46,7 @@ const usage = (producer: string) =>
 type Session = {
   key: string;
   yielded?: boolean;
+  released?: boolean;
   running: boolean;
   probe: boolean;
   retry?: ReturnType<typeof setTimeout>;
@@ -125,10 +126,10 @@ export function createPool(
   let places: Readonly<Record<string, Location>> = {};
   let starter: MachineProcessStarter | undefined;
   const closing = new Map<string, Promise<void>>();
-  function release(session: Session) {
-    const pending = closing.get(session.key);
-    if (pending) return pending;
-    clearTimeout(session.retry);
+  function release(session: Session, replacing = false) {
+    if (!replacing) clearTimeout(session.retry);
+    if (session.released) return closing.get(session.key) ?? Promise.resolve();
+    session.released = true;
     session.detach?.();
     if (session.skillsOnly && session.feature.closed) return Promise.resolve();
     const done = session.feature
@@ -210,7 +211,7 @@ export function createPool(
     }
     if (
       previous &&
-      (!previous.feature.closed || previous.skillsOnly) &&
+      ((!previous.released && !previous.feature.closed) || previous.skillsOnly) &&
       previous.location.machine === location.machine &&
       previous.location.folder === location.folder
     ) {
@@ -225,14 +226,14 @@ export function createPool(
       return sessions.get(key) === previous ? previous : undefined;
     }
     // A shutdown listener can still write to this conversation's snapshot.
-    const retiring = previous ? release(previous) : closing.get(key);
+    // Keep the retry owner in the pool across shutdown and the next access check.
+    const retiring = previous && !previous.released ? release(previous, true) : closing.get(key);
     if (retiring) {
-      if (previous) sessions.delete(key);
       await awaitWithContext(retiring, ctx);
       if (source !== open || !enabled()) return;
       return get(key, location, ctx, failures, mode);
     }
-    if (sessions.size >= capacity) {
+    if (!previous && sessions.size >= capacity) {
       // Timers and approvals can settle between calls. Recheck stale pins
       // only on pressure, never on the ordinary prompt path.
       if (idleKey(sessions) === undefined) {
@@ -349,6 +350,7 @@ export function createPool(
       ),
       tools: [],
     };
+    clearTimeout(previous?.retry);
     sessions.set(key, session);
     session.ready = session.feature
       .start(lifetime)

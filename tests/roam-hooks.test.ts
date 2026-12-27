@@ -44,7 +44,10 @@ describe('Roam generation hooks', () => {
   }
   it('finishes ordinary listeners without observation or continuation', async () => {
     const end = vi.fn();
-    const session = { feature: { has: (name: string) => name === 'agent_settled', end } };
+    const session = {
+      running: true,
+      feature: { has: (name: string) => name === 'agent_settled', end },
+    };
     profile.observe = '';
     try {
       const hooks = createHooks({ lookup: () => session } as never) as unknown as Array<
@@ -58,9 +61,18 @@ describe('Roam generation hooks', () => {
       profile.observe = 'telemetry';
     }
   });
+  it('does not deliver a lost generation to its replacement session', async () => {
+    const end = vi.fn();
+    const replacement = { running: false, feature: { has: () => true, end } };
+    const hooks = createHooks({ lookup: () => replacement } as never) as unknown as Array<
+      Record<string, Function>
+    >;
+    await hooks.find((h) => h.onRunEnd)!.onRunEnd({ kind: 'answered' }, { conversationId: 1 }, {});
+    expect(end).not.toHaveBeenCalled();
+  });
   it('does not repeat completion on run end after a yield', async () => {
     const end = vi.fn();
-    const session = { feature: { has: () => true, end } };
+    const session = { running: true, feature: { has: () => true, end } };
     profile.continuation = true;
     try {
       const hooks = createHooks({
