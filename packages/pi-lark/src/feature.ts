@@ -8,12 +8,9 @@ export function registerFeature(host: FeatureHost, bundledSkills: string): void 
   let skillsDir: string | undefined;
 
   host.listen('session_start', async (_event: unknown, ctx: FeatureContext) => {
+    skillsDir = undefined;
     const config = loadLarkConfig(ctx.cwd, isProjectTrusted(ctx));
     if (!config?.appId || !config?.appSecret) return;
-
-    if (existsSync(bundledSkills)) {
-      skillsDir = bundledSkills;
-    }
 
     const signal = ctx.signal;
     try {
@@ -25,7 +22,7 @@ export function registerFeature(host: FeatureHost, bundledSkills: string): void 
       });
       const discovered = await getLarkCliSkillsDir(file, signal);
       signal?.throwIfAborted();
-      skillsDir = discovered ?? skillsDir;
+      skillsDir = discovered ?? (existsSync(bundledSkills) ? bundledSkills : undefined);
       ctx.ui.setStatus?.('pi-lark', 'lark-cli: ready');
     } catch (err) {
       if (signal?.aborted) return;

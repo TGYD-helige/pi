@@ -1,4 +1,5 @@
 // node tests/roam-feishu.check.mjs <Roam SDK directory> <pi-channels.tgz>
+// node tests/roam-feishu.check.mjs <Roam SDK directory> <pi-lark.tgz> --lark
 // Exercise stuck sends, reset, reload and the real 30-second concurrency limit.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -17,7 +18,56 @@ import { withPackedPlugin } from './roam-local.mjs';
 using temp = mkdtempDisposableSync(join(tmpdir(), 'pi-channels-feishu-#'));
 Object.assign(process.env, { TMPDIR: temp.path, TMP: temp.path, TEMP: temp.path });
 
-await withPackedPlugin('pi-channels', async (runtime) => {
+if (process.argv.includes('--lark')) {
+  writeFileSync(join(temp.path, 'lark-cli'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  await withPackedPlugin('pi-lark', async ({ agent, harness, ctx, api, plugin, work }) => {
+    const { fauxAssistantMessage, fauxText } = await api('src/api/v1/worker');
+    const file = join(temp.path, 'config.json');
+    const conflict = JSON.stringify({ currentApp: 'old', apps: [{ appId: 'old', name: 'requested' }] });
+    writeFileSync(join(agent, 'settings.json'), JSON.stringify({
+      'pi-lark': { appId: 'requested', appSecret: 'fixture' },
+    }));
+    symlinkSync(join(process.cwd(), 'packages/pi-lark/node_modules'), join(plugin, 'node_modules'), 'dir');
+    const { default: lark } = await import(pathToFileURL(join(plugin, 'dist/index.js')).href);
+    const { createAgentSession, DefaultResourceLoader, SessionManager } = await import(
+      '../packages/pi-lark/node_modules/@earendil-works/pi-coding-agent/dist/index.js'
+    );
+    async function cliSkills() {
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: work, agentDir: agent, noExtensions: true, extensionFactories: [lark],
+      });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({
+        cwd: work, agentDir: agent, resourceLoader, sessionManager: SessionManager.inMemory(work),
+      });
+      try {
+        await session.bindExtensions({});
+        return resourceLoader.getSkills().skills.some(skill => skill.name === 'lark-im');
+      } finally {
+        session.dispose();
+      }
+    }
+    async function roamSkills() {
+      await harness.restart(ctx);
+      let prompt;
+      harness.respond([(input) => {
+        prompt = JSON.stringify(input.messages);
+        return fauxAssistantMessage([fauxText('done')]);
+      }]);
+      assert.equal((await harness.ask('List available skills', ctx)).status, 'done');
+      return prompt.includes('lark-im');
+    }
+    for (const discover of [cliSkills, roamSkills]) {
+      writeFileSync(file, conflict);
+      assert.equal(await discover(), false, 'skills exposed despite a conflicting profile');
+      assert.equal(await readFile(file, 'utf8'), conflict);
+      writeFileSync(file, '{}');
+      assert.equal(await discover(), true);
+      assert.equal(JSON.parse(await readFile(file, 'utf8')).currentApp, 'requested');
+    }
+    console.log('Verified Lark skills follow successful app selection');
+  }, { PATH: temp.path + ':' + process.env.PATH, LARKSUITE_CLI_CONFIG_DIR: temp.path });
+} else await withPackedPlugin('pi-channels', async (runtime) => {
   const { api, agent, work, plugin, harness, ctx, provider, model } = runtime;
   const { fauxAssistantMessage, fauxText, fauxToolCall } = await api('src/api/v1/worker');
   const signal = AbortSignal.timeout(75000);

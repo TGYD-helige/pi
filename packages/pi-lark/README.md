@@ -32,7 +32,7 @@ Project settings are loaded only after project trust is accepted. For environmen
 | `appSecret` | Yes | App Secret |
 | `domain` | No | `"feishu"` (default) or `"lark"` (international) |
 
-Both hosts select and update the matching app in the machine’s lark-cli config and preserve existing users, other apps and unrelated fields. An unreadable or malformed file is left untouched. Repair the file before restarting the session.
+Both hosts select and update the matching app in the machine’s lark-cli config and preserve existing users, other apps and unrelated fields. If app selection fails, the extension withholds its skills and leaves the existing configuration untouched. Repair the file before restarting the session.
 
 ### Shared profiles and rollback
 
