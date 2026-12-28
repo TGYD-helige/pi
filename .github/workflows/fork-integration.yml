@@ -63,16 +63,27 @@ jobs:
   report:
     needs: [approve, cli, roam]
     if: always() && github.ref == 'refs/heads/master' && needs.approve.result == 'success'
+    concurrency:
+      group: integration-status-${{ needs.approve.outputs.sha }}
+      queue: max
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       statuses: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
           SHA: ${{ needs.approve.outputs.sha }}
           CLI: ${{ needs.cli.result }}
           Roam: ${{ needs.roam.result }}
         run: |
+          # Dispatch runs use master's SHA. Match the reviewed revision in the run name.
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-integration.yml/runs?event=workflow_dispatch&branch=master&per_page=100" |
+            jq -ner --arg title "Review fork PR #$PR at $SHA" '
+              [inputs.workflow_runs[] | select(.display_title == $title)] |
+              max_by(.run_number) | select(.) | "\(.id):\(.run_attempt)"')
+          [[ "$latest" == "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" ]] || exit 0
           for host in CLI Roam; do
             state=failure
             if [[ "${!host}" == success ]]; then state=success; fi

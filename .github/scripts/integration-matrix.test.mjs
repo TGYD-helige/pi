@@ -81,9 +81,29 @@ test('fork status writes stay in the approved master job and use each suite resu
   assert.doesNotMatch(runners, /statuses: write/);
   assert.match(report, /github.ref == 'refs\/heads\/master' && needs.approve.result == 'success'/);
   assert.ok(report.includes('SHA: ${{ needs.approve.outputs.sha }}'));
-  const output = execFileSync('bash', ['-ec', 'gh() { echo "$*"; }\n' + report.split('        run: |\n')[1]], {
-    encoding: 'utf8', env: { SHA: 'reviewed', GITHUB_REPOSITORY: 'org/pi', CLI: 'success', Roam: 'skipped' },
+  assert.match(report, /group: integration-status-.*needs.approve.outputs.sha.*\s+queue: max/);
+  const dispatch = { id: 84, run_number: 4, run_attempt: 2, display_title: 'Review fork PR #42 at reviewed' };
+  const publish = (latest) => execFileSync('bash', ['-ec', `
+    gh() {
+      case "$*" in
+        *workflow_dispatch*) echo "$RUNS" ;;
+        *statuses/*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+  ` + report.split('        run: |\n')[1]], {
+    encoding: 'utf8', env: {
+      PATH: process.env.PATH, SHA: 'reviewed', PR: '42', GITHUB_REPOSITORY: 'org/pi',
+      GITHUB_RUN_ID: '84', GITHUB_RUN_ATTEMPT: '2', CLI: 'success', Roam: 'skipped',
+      RUNS: [
+        { workflow_runs: [{ ...dispatch, id: 88, run_number: 8, display_title: 'Review fork PR #43 at another' }] },
+        { workflow_runs: [latest] },
+      ].map((page) => JSON.stringify(page)).join('\n'),
+    },
   });
+  assert.equal(publish({ ...dispatch, run_attempt: 3 }), '');
+  assert.equal(publish({ ...dispatch, id: 85, run_number: 5 }), '');
+  const output = publish(dispatch);
   assert.match(output, /statuses\/reviewed .*context=CLI integration gate .*state=success/);
   assert.match(output, /statuses\/reviewed .*context=Roam integration gate .*state=failure/);
 });
@@ -101,12 +121,13 @@ test('only a completed same-repo run for the current PR head can report its own 
   t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
   assert.match(workflow, /workflow_run:/);
+  assert.match(workflow, /group: integration-status-.*workflow_run.head_sha.*\s+queue: max/);
   assert.doesNotMatch(workflow, /actions\/checkout|workflow_call|download-artifact/);
   const script = workflow.split('        run: |\n')[1];
   const sha = 'a'.repeat(40);
   const repo = { full_name: 'owner/pi' };
   const run = {
-    id: 84, event: 'pull_request', head_repository: repo, head_sha: sha, conclusion: 'success',
+    id: 84, run_number: 4, run_attempt: 2, event: 'pull_request', head_repository: repo, head_sha: sha, conclusion: 'success',
     pull_requests: [{ number: 42, head: { sha }, base: { ref: 'master' } }],
     path: '.github/workflows/integration.yml',
   };
@@ -117,7 +138,8 @@ test('only a completed same-repo run for the current PR head can report its own 
       gh() {
         case "$*" in
           *pulls/42) echo "$PR" ;;
-          *runs/84/jobs*) echo "$JOBS" ;;
+          *event=pull_request*) echo "$RUNS" ;;
+          *runs/84/attempts/2/jobs*) echo "$JOBS" ;;
           *statuses/*) echo "$*" ;;
           *) exit 2 ;;
         esac
@@ -127,6 +149,7 @@ test('only a completed same-repo run for the current PR head can report its own 
       env: {
         PATH: process.env.PATH, GITHUB_EVENT_PATH: root + '/event', GITHUB_REPOSITORY: repo.full_name,
         GITHUB_SERVER_URL: 'https://github.com', PR: JSON.stringify(current),
+        RUNS: JSON.stringify({ workflow_runs: [run, { ...run, id: 83, run_number: 3, run_attempt: 9 }] }),
         JOBS: JSON.stringify([{ jobs: [
           { name: 'Approve secret-backed Integration', conclusion: 'success' },
           { name: 'Pi runtime smoke (Stage B)', conclusion: 'success' },
@@ -134,8 +157,14 @@ test('only a completed same-repo run for the current PR head can report its own 
         SHA: 'wrong', CONTEXT: 'wrong', STATE: 'success',
       },
     });
+    if (changes.run_attempt) assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
+  // An old completion can arrive after either a successful or a failed rerun.
+  for (const conclusion of ['success', 'failure']) {
+    assert.equal(report({ run_attempt: 1, conclusion }), '');
+    assert.equal(report({ id: 83, run_number: 3, run_attempt: 9, conclusion }), '');
+  }
   assert.match(report(), new RegExp('statuses/' + sha + ' .*context=CLI integration gate .*state=success'));
   assert.match(report({ path: '.github/workflows/roam-integration.yml' }), /context=Roam integration gate/);
   assert.match(report({ conclusion: 'failure' }), /state=failure/);

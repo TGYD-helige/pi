@@ -16,6 +16,9 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.pull_requests[0].number != null
+    concurrency:
+      group: integration-status-${{ github.event.workflow_run.head_sha }}
+      queue: max
     runs-on: ubuntu-latest
     steps:
       - name: Report the completed run on its own PR head
@@ -24,11 +27,11 @@ jobs:
         shell: bash
         run: |
           # Only GitHub metadata from the triggering run and the current PR is trusted.
-          IFS=$'\t' read -r path id sha result pr base < <(
+          IFS=$'\t' read -r path id attempt sha result pr base < <(
             jq -r --arg repo "$GITHUB_REPOSITORY" '
               .workflow_run | select(.event == "pull_request" and .head_repository.full_name == $repo)
               | .pull_requests[0] as $pr | select($pr.head.sha == .head_sha)
-              | [.path, .id, .head_sha, .conclusion, $pr.number, $pr.base.ref] | @tsv
+              | [.path, .id, .run_attempt, .head_sha, .conclusion, $pr.number, $pr.base.ref] | @tsv
             ' "$GITHUB_EVENT_PATH"
           )
           case "$path" in
@@ -43,13 +46,19 @@ jobs:
           ' <<< "$current" >/dev/null || exit 0
 
           state=failure
-          if [[ "$result" == success ]] && gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" |
+          if [[ "$result" == success ]] && gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs" |
             jq -e '
               [.[].jobs[] | select(.conclusion == "success") | .name] as $passed |
               (["gate", "Approve secret-backed Integration", "Pi runtime smoke (Stage B)"] - $passed) == []
             ' >/dev/null; then
             state=success
           fi
+          # A delayed reporter must not replace a newer run or rerun on the same head.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${path##*/}/runs?event=pull_request&head_sha=$sha&per_page=100" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" '
+              .workflow_runs | map(select(.head_repository.full_name == $repo)) |
+              max_by(.run_number) | select(.) | "\(.id):\(.run_attempt)"')
+          [[ "$latest" == "$id:$attempt" ]] || exit 0
           gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$sha" \
             -f context="$host integration gate" -f state="$state" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
