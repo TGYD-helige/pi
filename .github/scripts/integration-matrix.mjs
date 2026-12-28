@@ -229,16 +229,16 @@ export function selectIntegrationMatrix(changedFiles, { forceAll = false, browse
     // A package with its own dedicated entry runs it alongside any aliased
     // companion job (pi-memory-mem0 runs both pi-memory and its own).
     if (testedExtensions.has(packageName)) selected.add(packageName);
-    if (file === 'tests/roam-live.check.mjs') {
-      selected.add('pi-web-access');
-      selected.add('pi-image-gen');
-    }
     if (file.startsWith('tests/computer-use-') || file.startsWith('.github/scripts/computer-use-') || file.startsWith('.github/scripts/fixtures/computer-use-')) selected.add('pi-computer-use');
     if (file.startsWith('.github/scripts/telemetry-')) selected.add('pi-telemetry');
     if (file === '.github/scripts/pi-memory-snapshot-e2e.mjs') selected.add('pi-memory');
     if (file.startsWith('.github/scripts/browser-session-') || file === '.github/scripts/browserless-session-e2e.mjs' || file.startsWith('tests/browser-session-') || file.startsWith('tests/fixtures/browser-session-')) selected.add('pi-browser-use');
   }
-  return matrix.filter((entry) => selected.has(entry.extension));
+  const gateway = changedFiles.includes('tests/roam-live.check.mjs') || changedFiles.includes('tests/roam-local.mjs');
+  return matrix.filter((entry) =>
+    selected.has(entry.extension) ||
+    (gateway && (entry.extension === 'pi-image-gen' || entry.provider === 'dashscope')),
+  );
 }
 
 export function changedFiles(base, head, eventName) {

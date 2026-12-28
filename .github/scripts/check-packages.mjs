@@ -53,6 +53,8 @@ export function checkManifest(root, id, pkg) {
   if (pkg.pi.image) file(pkg.pi.image.split('/').at(-1));
   for (const path of pkg.pi.skills ?? [])
     assert(globSync(join(path, '**/SKILL.md'), { cwd: root }).length, id + ': missing skills');
+  if (id === 'pi-dingtalk')
+    assert(globSync('skills/dingtalk-*/SKILL.md', { cwd: root }).length, 'Missing DingTalk skills');
   if (id === 'pi-lark') {
     for (const skill of ['lark-im', 'lark-shared']) file(join('skills', skill, 'SKILL.md'));
   }

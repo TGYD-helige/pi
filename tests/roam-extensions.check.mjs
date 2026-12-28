@@ -95,8 +95,28 @@ export async function checkExtension(id, runtime, callTool, checkCli) {
     }
     case 'pi-goal': {
       settings({ model: { provider, model } });
-      const result = await call('goal', { args: 'clear' });
-      assert.match(JSON.stringify(result), /No goal was set/i);
+      const { fauxToolCall } = await api('src/api/v1/worker');
+      const steps = [];
+      const reply = (text) => (input) => {
+        steps.push(input.messages.at(-1));
+        return fauxAssistantMessage([fauxText(text)]);
+      };
+      const code = 'return await tools.pi_goal__tools__goal({args:"Report READY"})';
+      harness.respond([
+        fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
+        reply('Working'),
+        reply('{"ok":false,"reason":"READY missing"}'),
+        reply('READY'),
+        reply('{"ok":true,"reason":"Reported READY"}'),
+        reply('Unexpected extra turn'),
+      ]);
+      assert.equal((await harness.ask('Start goal', ctx)).status, 'done');
+      assert.equal(steps.length, 4);
+      assert.equal(steps[0].role, 'toolResult');
+      assert.equal(steps[0].isError, false);
+      assert.match(steps[1].content[0].text, /Working/);
+      assert.match(steps[2].content, /not yet met: "Report READY". READY missing/);
+      assert.match(steps[3].content[0].text, /\[assistant\] READY/);
       break;
     }
     case 'pi-teamwork': {

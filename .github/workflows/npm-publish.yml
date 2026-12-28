@@ -396,21 +396,21 @@ jobs:
         run: pnpm run pr-check
 
       - name: Verify packed packages and bundled skills
-        run: pnpm test:packages
+        run: pnpm test:packages "$RUNNER_TEMP/packs"
 
       - name: Publish to npm
         if: steps.versioning.outputs.skip_publish != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_VERSION: ${{ steps.versioning.outputs.release_version }}
+          RELEASE_CHANNEL: ${{ inputs.npm_tag }}
+          PACKAGES: ${{ steps.versioning.outputs.publish_filters }}
         run: |
-          publish_cmd=(pnpm publish -r --access public --no-git-checks)
-          for package_name in ${{ steps.versioning.outputs.publish_filters }}; do
-            publish_cmd+=(--filter "$package_name")
+          for package_name in $PACKAGES; do
+            name="${package_name#@}"
+            archive="$RUNNER_TEMP/packs/${name/\//-}-$RELEASE_VERSION.tgz"
+            npm publish "$archive" --access public --tag "$RELEASE_CHANNEL"
           done
-          if [ "${{ inputs.npm_tag }}" = "beta" ]; then
-            publish_cmd+=(--tag beta)
-          fi
-          "${publish_cmd[@]}"
 
       - name: Tag release
         env:

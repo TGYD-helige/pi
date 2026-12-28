@@ -432,10 +432,10 @@ jobs:
     env:
       PI_INTEGRATION_BASE_URL: ${{ secrets.PI_INTEGRATION_BASE_URL }}
       PI_INTEGRATION_API_KEY: ${{ secrets.PI_INTEGRATION_API_KEY }}
-      PI_INTEGRATION_MULTICA_TOKEN: ${{ secrets.PI_INTEGRATION_MULTICA_TOKEN }}
-      FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
-      UNSPLASH_TOKEN: ${{ secrets.UNSPLASH_TOKEN }}
-      BROWSERLESS_TOKEN: ${{ secrets.BROWSERLESS_TOKEN }}
+      PI_INTEGRATION_MULTICA_TOKEN: ${{ matrix.extension == 'pi-teamwork' && secrets.PI_INTEGRATION_MULTICA_TOKEN || '' }}
+      FIRECRAWL_API_KEY: ${{ matrix.provider == 'firecrawl' && secrets.FIRECRAWL_API_KEY || '' }}
+      UNSPLASH_TOKEN: ${{ matrix.provider == 'unsplash' && secrets.UNSPLASH_TOKEN || '' }}
+      BROWSERLESS_TOKEN: ${{ matrix.extension == 'pi-browser-use' && secrets.BROWSERLESS_TOKEN || '' }}
       # Backend credentials remain step-scoped to commands that start pi or query it.
       PI_OFFLINE: '0'
 
