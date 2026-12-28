@@ -705,7 +705,10 @@ export interface ResolvedProviderInfo {
 }
 
 /** Full provider resolver — returns key, baseUrl, and api type from the model registry. */
-export type ProviderResolver = (provider: string) => Promise<ResolvedProviderInfo | undefined>;
+export type ProviderResolver = (
+  provider: string,
+  role: 'llm' | 'embedder',
+) => Promise<ResolvedProviderInfo | undefined>;
 
 /**
  * Maps a pi model registry `api` field to a mem0-compatible provider name.
@@ -807,7 +810,7 @@ class OSSProvider implements Mem0Provider {
     // Resolve provider info (apiKey + baseUrl + api) from pi model registry
     if (this.resolveProvider) {
       if (!embedderCfg.apiKey && !embedderCfg.api_key) {
-        const info = await this.resolveProvider(embedderProvider);
+        const info = await this.resolveProvider(embedderProvider, 'embedder');
         if (info) {
           if (info.apiKey) embedderCfg.apiKey = info.apiKey;
           if (info.baseUrl) embedderCfg.baseURL = info.baseUrl;
@@ -815,7 +818,7 @@ class OSSProvider implements Mem0Provider {
         }
       }
       if (!llmCfg.apiKey && !llmCfg.api_key) {
-        const info = await this.resolveProvider(llmProvider);
+        const info = await this.resolveProvider(llmProvider, 'llm');
         if (info) {
           if (info.apiKey) llmCfg.apiKey = info.apiKey;
           if (info.baseUrl) llmCfg.baseURL = info.baseUrl;

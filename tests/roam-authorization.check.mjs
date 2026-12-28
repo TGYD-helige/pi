@@ -168,7 +168,11 @@ async function checkEmbedded() {
     join(sdkDir, 'oss.mjs'),
     `
     export class Memory {
-      constructor({llm}) { this.url = llm.config.baseURL || process.env.DEEPSEEK_API_BASE; }
+      constructor({llm, embedder}) {
+        this.url = llm.config.baseURL || process.env.DEEPSEEK_API_BASE;
+        if (llm.config.model === 'role-test' && !embedder.config.baseURL.endsWith('/registry'))
+          throw Error('Embedder lost its registry URL');
+      }
       llm = { generateResponse() {} };
       async getAll() { return []; }
       async add(messages) { await fetch(this.url + '/' + messages[0].content); }
@@ -259,6 +263,24 @@ async function checkEmbedded() {
   await capture('explicit', 'fixed', 'original');
   process.env.DEEPSEEK_API_BASE = base + 'b';
   await capture('explicit', 'fixed', null);
+  const deepseek = { apiKey: 'fixture', api: 'openai-completions', baseUrl: base + 'registry' };
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { deepseek } }));
+  config.oss.embedder = { provider: 'deepseek' };
+  config.oss.llm.config = { model: 'role-test', apiKey: 'explicit' };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  for (const [target, text] of [['a', 'original'], ['b', 'second'], ['a', null]]) {
+    process.env.DEEPSEEK_API_BASE = base + target;
+    await capture('mixed', target, text);
+  }
+  config.oss.llm.config = { model: 'role-test', baseURL: base + 'fixed' };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  await capture('configured', 'fixed', 'explicit-url');
+  config.oss.llm.config.baseURL = 'http://localhost:1/v1';
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  await assert.rejects(
+    withMem0Worker('conflict', () => assert.fail('cross-origin registry key accepted')),
+    /explicit Mem0 key/,
+  );
   delete process.env.DEEPSEEK_API_BASE;
   rmSync(join(agent, 'models.json'));
   rmSync(sdkDir, { recursive: true });

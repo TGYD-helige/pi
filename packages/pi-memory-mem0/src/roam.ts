@@ -112,10 +112,10 @@ function claimDeletion(targets: Iterable<string>, survivors: readonly string[] =
 
 async function resolveProviders(oss: Mem0ExtensionConfig['oss'], signal?: AbortSignal) {
   const names = embeddedProviderNames(oss);
-  const providers = new Map<string, ResolvedProviderInfo>();
+  const providers = new Map<'llm' | 'embedder', ResolvedProviderInfo>();
   for (const role of ['embedder', 'llm'] as const) {
     const settings = oss?.[role]?.config;
-    if (!settings?.apiKey && !settings?.api_key) providers.set(names[role], {});
+    if (!settings?.apiKey && !settings?.api_key) providers.set(role, {});
   }
   if (!providers.size) return providers;
   const [models, auth] = await Promise.all([
@@ -123,12 +123,22 @@ async function resolveProviders(oss: Mem0ExtensionConfig['oss'], signal?: AbortS
     config('auth.json', signal),
   ]);
   signal?.throwIfAborted();
-  for (const [name, result] of providers) {
+  for (const [role, result] of providers) {
+    const name = names[role];
     const provider = fields(fields(models.providers)[name]);
     const stored = fields(auth[name]);
     const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
     if (key) result.apiKey = key;
-    if (typeof provider.baseUrl === 'string') result.baseUrl = provider.baseUrl;
+    const explicit = oss?.[role]?.config?.baseURL;
+    const registered = typeof provider.baseUrl === 'string' ? provider.baseUrl : undefined;
+    if (typeof explicit === 'string' && explicit) {
+      if (key && registered && new URL(explicit).origin !== new URL(registered).origin)
+        throw new ValidationError(
+          'Set an explicit Mem0 key for a different provider origin.',
+          'configuration_error',
+        );
+      result.baseUrl = explicit;
+    } else if (registered) result.baseUrl = registered;
     const first = Array.isArray(provider.models) ? fields(provider.models[0]) : {};
     const api = first.api ?? provider.api;
     if (typeof api === 'string') result.api = api;

@@ -79,7 +79,7 @@ export function registerFeature(
   workProviders?: (
     oss: Mem0ExtensionConfig['oss'],
     signal?: AbortSignal,
-  ) => Promise<Map<string, ResolvedProviderInfo>>,
+  ) => Promise<Map<'llm' | 'embedder', ResolvedProviderInfo>>,
   claimDeletion?: Mem0Provider['claimDeletion'],
 ): void {
   let provider: Mem0Provider | undefined;
@@ -189,7 +189,7 @@ export function registerFeature(
         ]);
       }
       // Bind the outbox and SDK retries to the same Work registry snapshot.
-      let registryProviders: Map<string, ResolvedProviderInfo> | undefined;
+      let registryProviders: Map<'llm' | 'embedder', ResolvedProviderInfo> | undefined;
       if (workProviders && mode === 'embedded' && config.useRegistryKeys !== false) {
         readingRegistry = true;
         registryProviders = await workProviders(config.oss, ctx.signal);
@@ -198,8 +198,8 @@ export function registerFeature(
       if (epoch !== sessionEpoch) return;
       const newProvider = await createMem0Provider({
         config,
-        resolveProvider: async (providerName: string) => {
-          if (registryProviders) return registryProviders.get(providerName);
+        resolveProvider: async (providerName, role) => {
+          if (registryProviders) return registryProviders.get(role);
           const registry = ctx.modelRegistry;
           if (!registry.getApiKeyForProvider) return undefined;
           const model = registry.getAll?.().find((m) => m.provider === providerName);
@@ -222,15 +222,23 @@ export function registerFeature(
       const sessionId = ctx.sessionManager.getSessionId();
       activeAutoCapture = config.autoCapture ?? memoryMode !== 'active';
       const autoRecall = config.autoRecall ?? memoryMode !== 'active';
+      const names = embeddedProviderNames(config.oss);
       const destinations = registryProviders?.size
-        ? [...registryProviders].map(([name, info]) => [name, info.baseUrl, info.api])
+        ? [...registryProviders].map(([role, info]) => [names[role], info.baseUrl, info.api])
         : [];
+      // Preserve the old queue key when both roles still use one registry destination.
+      if (
+        destinations.length === 2 &&
+        names.llm === names.embedder &&
+        registryProviders?.get('llm')?.baseUrl === registryProviders?.get('embedder')?.baseUrl
+      )
+        destinations.pop();
       // Include the SDK fallback only when neither registry nor explicit config sets the URL.
       if (
         workProviders &&
         mode === 'embedded' &&
-        embeddedProviderNames(config.oss).llm === 'deepseek' &&
-        !registryProviders?.get('deepseek')?.baseUrl &&
+        names.llm === 'deepseek' &&
+        !registryProviders?.get('llm')?.baseUrl &&
         !config.oss?.llm?.config?.baseURL
       ) {
         destinations.push([
