@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { ValidationError } from '@amaster.ai/pi-shared';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import {
@@ -12,6 +11,7 @@ import {
   WSReconnectExhaustedError,
   type WsFrame,
 } from '@wecom/aibot-node-sdk';
+import lockfile from 'proper-lockfile';
 import type {
   AdapterConfig,
   ChannelAdapter,
@@ -162,18 +162,14 @@ function normalizeWeComError(error: Error): Error {
 }
 
 // WeCom replaces an existing socket when the same bot connects again.
-// A per-bot SQLite lock is released by the OS even if the process is killed.
-function claimWeCom(botId: string) {
+function claimWeCom(botId: string, onCompromised: () => void) {
   const dir = join(resolveHome(), 'roam', 'pi-channels');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const key = createHash('sha256').update(botId).digest('hex');
-  const db = new DatabaseSync(join(dir, `wecom-${key}.sqlite`));
   try {
-    db.exec('BEGIN EXCLUSIVE');
-    return () => db.close();
+    return lockfile.lockSync(join(dir, `wecom-${key}`), { realpath: false, onCompromised });
   } catch (error) {
-    db.close();
-    if ((error as { errcode?: number }).errcode === 5)
+    if ((error as NodeJS.ErrnoException).code === 'ELOCKED')
       throw Error('Another Pi session owns this WeCom bot. Close it and reload the channel.');
     throw error;
   }
@@ -245,7 +241,12 @@ export function createWeComAdapter(
     if (client.isConnected && authenticated) return;
     if (connectPromise) return connectPromise;
 
-    release ??= claimWeCom(cfg.botId);
+    release ??= claimWeCom(cfg.botId, () => {
+      release = undefined;
+      authenticated = false;
+      client.disconnect();
+      context.log?.('wecom-reservation-lost', {}, 'WARN');
+    });
     connectPromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();

@@ -2,11 +2,12 @@ import {
   awaitWithContext,
   BACKGROUND_CONTEXT,
   type Context,
+  type JsonValue,
   withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
-import type { ExecutionEnv, JsonObject, Message, Models } from '@earendil-works/pi-roam/v1/worker';
+import type { ExecutionEnv, JsonObject, Models } from '@earendil-works/pi-roam/v1/worker';
 import type { MachineProcessStarter } from '@earendil-works/pi-roam/v1/worker/environments';
-import { fitsTrace, historyWindow, textTail } from './history.ts';
+import { fitsTrace, textTail } from './history.ts';
 import { id, frameLimit as limit, profile } from './identity.ts';
 import { modelParameters } from './model-parameters.ts';
 import { bootstrap, source } from './program.ts';
@@ -32,6 +33,7 @@ type ModelRequest = {
   NonNullable<Parameters<Models['streamSimple']>[2]>,
   'temperature' | 'maxTokens' | 'reasoning'
 >;
+type DocumentRequest = { key: string; value?: JsonValue };
 type Frame = {
   ready?: boolean;
   warning?: number;
@@ -44,6 +46,7 @@ type Frame = {
   error?: string;
   cancel?: number;
 } & (
+  | { callback: number; action: 'document'; data: DocumentRequest }
   | { callback: number; action: 'submit'; data: string }
   | { callback: number; action: 'loadModels' }
   | { callback: number; action: 'model'; owner?: string; data: ModelRequest }
@@ -74,6 +77,7 @@ export function createSession(
   disconnected: () => void,
   activity: () => void,
   loadModels?: (signal: AbortSignal) => Promise<void>,
+  document?: (data: DocumentRequest, signal: AbortSignal) => Promise<unknown>,
 ) {
   let child: Awaited<ReturnType<MachineProcessStarter['start']>> | undefined;
   let closed = false;
@@ -133,6 +137,10 @@ export function createSession(
       if (frame.action === 'submit') {
         await submit(frame.data, controller.signal);
         send({ callback });
+      } else if (frame.action === 'document') {
+        if (!document) throw Error('Document access unavailable');
+        const value = await document(frame.data, controller.signal);
+        if (!controller.signal.aborted) send({ callback, value });
       } else if (frame.action === 'loadModels' && loadModels) {
         await loadModels(controller.signal);
         send({ callback });
@@ -385,7 +393,7 @@ export function createSession(
     emit(...[type, data, ctx]: Parameters<Session['emit']>) {
       return request('emit', [type, data], ctx);
     },
-    input(...[text, images, history, ctx]: Parameters<Session['input']>) {
+    input(...[text, images, history, ctx, sources]: Parameters<Session['input']>) {
       // Match the telemetry inline-media budget. Keep metadata for omitted
       // images without copying the attachment payload into a second frame.
       if (profile.observe && !capturePayloads) return request('input', ['', undefined, []], ctx);
@@ -397,15 +405,7 @@ export function createSession(
           return image;
         });
       }
-      return request(
-        'input',
-        [
-          textTail(text, 4 * 1024 * 1024),
-          images,
-          profile.history ? historyWindow(history, profile.history) : [],
-        ],
-        ctx,
-      );
+      return request('input', [textTail(text, 4 * 1024 * 1024), images, history, sources], ctx);
     },
     resume(
       call: string,
@@ -424,11 +424,22 @@ export function createSession(
       return request('afterTools', [], ctx);
     },
     response(...[message, ctx]: Parameters<Session['response']>) {
-      if (profile.observe && (!capturePayloads || !fitsTrace(message.content))) {
-        message = {
-          ...message,
+      if (profile.observe && (!capturePayloads || !fitsTrace(message))) {
+        if (message.role !== 'assistant') return Promise.resolve();
+        // Provider errors, diagnostics and deferred handles can contain private data.
+        const metadata = {
+          role: message.role,
+          timestamp: message.timestamp,
+          model: message.model,
+          provider: message.provider,
+          api: message.api,
+          responseId: message.responseId,
+          responseModel: message.responseModel,
+          usage: message.usage,
+          stopReason: message.stopReason,
           content: capturePayloads ? [{ type: 'text', text: '[truncated]' }] : [],
-        } as Message;
+        };
+        return request('response', [metadata], ctx);
       }
       return request('response', [message], ctx);
     },

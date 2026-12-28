@@ -52,7 +52,9 @@ export default defineFacet((host, self) => {
           const session = await current(api.conversationId, ctx);
           const definition = session?.tools.find((t) => t.name === name);
           if (!session || !definition) throw Error('[tool_unavailable] Tool is not enabled here.');
-          const checkpoint = api.checkpoint as { request: RequestId; token: string } | undefined;
+          const checkpoint = api.checkpoint as
+            | { request: RequestId; token: string; policyChecks?: string[] }
+            | undefined;
           const signal = checkpoint
             ? await api.readSignal(RequestSettled, checkpoint.request, ctx)
             : undefined;
@@ -62,11 +64,41 @@ export default defineFacet((host, self) => {
               signals: [RequestSettled.key(checkpoint.request)],
               checkpoint,
             };
+          const decline = (token: string) =>
+            session.feature
+              .resume(
+                api.callId,
+                token,
+                false,
+                withAbortSignal(AbortSignal.timeout(1500), BACKGROUND_CONTEXT),
+                name,
+                api.models,
+              )
+              .catch(() => {});
+          const allow = signal?.kind === 'value' && approved(signal.value);
+          if (allow && checkpoint?.policyChecks) {
+            // Run the live ToolTask hooks on every target before releasing the retained batch.
+            try {
+              for (const [i, args] of checkpoint.policyChecks.entries()) {
+                const check = await api.executeTool(agentTool(Tools.name, name), { args }, ctx, {
+                  key: 'policy-' + i,
+                  progress: false,
+                });
+                if (check.isError)
+                  throw Error(
+                    '[tool_call_blocked] Batch authorization failed. No changes were made.',
+                  );
+              }
+            } catch (error) {
+              await decline(checkpoint.token);
+              throw error;
+            }
+          }
           const result = checkpoint
             ? await session.feature.resume(
                 api.callId,
                 checkpoint.token,
-                signal?.kind === 'value' && approved(signal.value),
+                allow,
                 ctx,
                 name,
                 api.models,
@@ -90,20 +122,15 @@ export default defineFacet((host, self) => {
               return {
                 kind: 'sleep' as const,
                 signals: [RequestSettled.key(request)],
-                checkpoint: { request, token: result.token },
+                checkpoint: {
+                  request,
+                  token: result.token,
+                  ...(result.policyChecks ? { policyChecks: result.policyChecks } : {}),
+                },
               };
             } catch (error) {
               // No checkpoint will resume this prompt. Release its sequential slot now.
-              await session.feature
-                .resume(
-                  api.callId,
-                  result.token,
-                  false,
-                  withAbortSignal(AbortSignal.timeout(1500), BACKGROUND_CONTEXT),
-                  name,
-                  api.models,
-                )
-                .catch(() => {});
+              await decline(result.token);
               throw error;
             }
           }

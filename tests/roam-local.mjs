@@ -16,7 +16,6 @@ import {
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -103,7 +102,7 @@ async function withPackedPlugin(name, check, env = {}) {
     async (c) => (await harness.host.registry(SessionSettings, c)).value.model,
     ctx,
   );
-  await check({ api, agent, work, plugin, harness, ctx, provider, model });
+  await check({ api, agent, work, machine, plugin, harness, ctx, provider, model });
 }
 
 async function callTool({ api, harness, ctx }, namespace, name, args) {
@@ -307,6 +306,24 @@ async function checkCli(name, toolName, plugin, agent, verify) {
   }
 }
 
+async function readChannel({ api, harness, ctx, machine, work }, sender) {
+  const { defineDocFamily, ROOT_CONVERSATION_ID } = await api('src/api/v1/worker');
+  const { plugin } = await api('src/api/v1/index');
+  const docs = defineDocFamily({
+    kind: plugin('pi-channels').id('work-state'),
+    family: true,
+    version: 1,
+    scope: 'conversation',
+    history: 'latest',
+    fork: 'initial',
+    initial: () => ({ value: null }),
+    checkpointWhen: () => true,
+  });
+  const key = createHash('sha256').update(JSON.stringify([machine, work, sender])).digest('hex');
+  const { durable } = await harness.harness(ctx);
+  return (await durable.snapshot(docs, ROOT_CONVERSATION_ID, key, ctx))?.value;
+}
+
 async function checkWeCom() {
   const require = createRequire(new URL('../packages/pi-channels/package.json', import.meta.url));
   const { WebSocketServer } = createRequire(require.resolve('@wecom/aibot-node-sdk'))('ws');
@@ -324,7 +341,8 @@ async function checkWeCom() {
   try {
     await withPackedPlugin(
       'pi-channels',
-      async ({ api, agent, harness, ctx, provider, model }) => {
+      async (runtime) => {
+        const { api, agent, harness, ctx, provider, model } = runtime;
         const { fauxAssistantMessage, fauxText } = await api('src/api/v1/worker');
         writeFileSync(
           join(agent, 'settings.json'),
@@ -362,13 +380,16 @@ async function checkWeCom() {
         });
         const ready = once(socketServer, 'ready', { signal });
         await harness.restart(ctx);
-        const [socket] = await ready;
-        using db = new DatabaseSync(join(agent, 'roam', 'pi-channels', 'sessions.sqlite'));
-        for (const phase of ['rejected', 'accepted', 'locked', 'readback', 'saved']) {
+        let [socket] = await ready;
+        for (const phase of ['rejected', 'accepted', 'readback', 'restarted']) {
+          if (phase === 'restarted') {
+            const connected = once(socketServer, 'ready', { signal });
+            await harness.restart(ctx);
+            [socket] = await connected;
+          }
           let history;
           harness.respond([
             (input) => {
-              if (phase === 'locked') db.exec('BEGIN IMMEDIATE');
               history = JSON.stringify(input.messages);
               return fauxAssistantMessage([fauxText(phase + ' reply')]);
             },
@@ -389,24 +410,36 @@ async function checkWeCom() {
             }),
           );
           assert.deepEqual(await reply, [phase + ' reply']);
-          if (phase === 'saved') {
-            const row = db.prepare('SELECT messages FROM histories').get();
-            assert.match(row.messages, /locked reply/);
-          }
           assert.doesNotMatch(history, /rejected reply/);
-          if (phase === 'locked') assert.match(history, /accepted reply/);
-          if (phase === 'readback') {
-            db.exec('ROLLBACK');
-            assert.match(history, /locked reply/);
+          if (phase === 'rejected') continue;
+          if (phase === 'readback') assert.match(history, /accepted reply/);
+          if (phase === 'restarted') assert.match(history, /readback reply/);
+          // The adapter receives its confirmation after the gateway observes the reply.
+          for (;;) {
+            const saved = await readChannel(runtime, 'bot:sender');
+            if (saved?.messages.at(-1)?.content[0]?.text === phase + ' reply') {
+              assert.doesNotMatch(JSON.stringify(saved), /rejected reply/);
+              break;
+            }
+            await delay(20, undefined, { signal });
           }
         }
+        let ownerPrompt;
+        harness.respond([(input) => {
+          ownerPrompt = JSON.stringify(input.messages);
+          return fauxAssistantMessage([fauxText('ok')]);
+        }]);
+        assert.equal((await harness.ask('owner turn', ctx)).status, 'done');
+        assert.match(ownerPrompt, /owner turn/);
+        assert.doesNotMatch(ownerPrompt, /accepted message|restarted reply/);
+        assert.ok(!existsSync(join(agent, 'roam', 'pi-channels', 'history')));
         assert.deepEqual(
           unexpected,
           [],
           'Generic port variables must not receive channel transcripts',
         );
         console.log(
-          'Verified direct WeCom replies, local history and session API isolation with the packed Roam plugin',
+          'Verified WeCom delivery, Durable recovery across Worker restart and owner chat isolation',
         );
       },
       { PORT: port, DESKTOP_PORT: port },
@@ -804,9 +837,7 @@ async function checkFeishu() {
         const blocked = await exchange('blocked-reset');
         await exchange('reset', '/new');
         await expectCancelled(blocked);
-        using db = new DatabaseSync(join(agent, 'roam', 'pi-channels', 'sessions.sqlite'));
-        const saved = () => db.prepare('SELECT messages FROM histories').all();
-        assert.deepEqual(saved(), []);
+        assert.equal(await readChannel(runtime, 'feishu:recovery'), undefined);
         const prompts = [];
         const capture = (input) => {
           prompts.push(JSON.stringify(input.messages));
@@ -863,7 +894,7 @@ async function checkFeishu() {
         assert.match(nextUrl, /\/next\/reply/);
         finish();
         assert.match(history[2], /slow reply/);
-        assert.ok(saved().some(({ messages }) => messages.includes('slow reply')));
+        assert.match(JSON.stringify(await readChannel(runtime, 'feishu:one')), /slow reply/);
         assert.deepEqual(harness.errors, []);
         console.log('Verified late Feishu delivery, per-chat ordering and saved Roam history');
       } finally {

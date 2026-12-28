@@ -1,7 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
@@ -652,10 +651,17 @@ describe('piChannelsExtension', () => {
         content: [{ type: 'text', text: 'model reply' }],
       }),
     }));
+    const documents = new Map<string, object>();
+    const document = vi.fn(async ({ key, value }: { key: string; value?: object | null }) => {
+      if (value === undefined) return documents.get(key);
+      if (value === null) documents.delete(key);
+      else documents.set(key, value);
+    });
     const boot = async (persist = true) => {
       start(persist);
       registerFeature({
         sessionId: 'test',
+        document,
         listen: mockPi.on,
         events: mockPi.events,
         tool: mockPi.registerTool,
@@ -681,7 +687,16 @@ describe('piChannelsExtension', () => {
       const expected = send.mock.calls.length + 1;
       const attachments = image ? [{ type: 'image', path: image }] : undefined;
       receive({ adapter: 'custom', sender, text, attachments });
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(expected));
+      // Delivery precedes the history commit. Wait for both before restarting the host.
+      await vi.waitFor(async () => {
+        expect(send).toHaveBeenCalledTimes(expected);
+        const ctx = mockCtx(false);
+        await commands.get('channel')!.handler('bridge status', ctx);
+        expect(ctx.ui.notify).toHaveBeenCalledWith(
+          expect.stringContaining('Active prompts: 0'),
+          'info',
+        );
+      });
       return send.mock.calls[expected - 1]![0].text;
     };
     onTestFinished(async () => {
@@ -689,11 +704,11 @@ describe('piChannelsExtension', () => {
       vi.unstubAllEnvs();
       await rm(home, { recursive: true, force: true });
     });
-    return { home, boot, ask, streamSimple };
+    return { home, boot, ask, streamSimple, document };
   }
 
   test('Roam isolates incoming conversations and clears the shared history on /new', async () => {
-    const { boot, ask, streamSimple } = await roamBridge();
+    const { document, boot, ask, streamSimple } = await roamBridge();
     await boot();
     expect(await ask('room:alice', 'first question')).toBe('model reply');
     await handlers.get('session_shutdown')?.({}, mockCtx(false));
@@ -701,8 +716,10 @@ describe('piChannelsExtension', () => {
     await ask('bob', 'second question');
     expect(JSON.stringify(streamSimple.mock.calls[1])).not.toContain('first question');
     await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    document.mockClear();
     await boot(false);
     await ask('room:bob', '/new');
+    expect(document).not.toHaveBeenCalled();
     await handlers.get('session_shutdown')?.({}, mockCtx(false));
     await boot();
     await ask('room:bob', 'follow up');
@@ -715,8 +732,22 @@ describe('piChannelsExtension', () => {
     expect(JSON.stringify(streamSimple.mock.calls[3])).not.toContain('first question');
   });
 
+  test('Roam keeps a delivered turn in memory until the next Durable write succeeds', async () => {
+    const { document, boot, ask, streamSimple } = await roamBridge();
+    await boot();
+    document.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('write failed'));
+    expect(await ask('room', 'first')).toBe('model reply');
+    await ask('room', 'second');
+    expect(JSON.stringify(streamSimple.mock.calls[1])).toContain('first');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room', 'third');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('second');
+  });
+
   test('Roam distinguishes attachment, model and history failures without exposing private data', async () => {
-    const { home, boot, ask, streamSimple } = await roamBridge();
+    const { document, home, boot, ask, streamSimple } = await roamBridge();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     onTestFinished(() => log.mockRestore());
     await boot();
@@ -727,12 +758,7 @@ describe('piChannelsExtension', () => {
     });
     expect(await ask('room', 'secret')).toMatch(/model/i);
     expect(await ask('room', 'hello')).toBe('model reply');
-    const db = new DatabaseSync(join(home, 'roam', 'pi-channels', 'sessions.sqlite'));
-    try {
-      db.exec("UPDATE histories SET messages='secret invalid history'");
-    } finally {
-      db.close();
-    }
+    document.mockRejectedValueOnce(Error('secret invalid history'));
     expect(await ask('room', 'secret')).toMatch(/history/i);
     expect(streamSimple).toHaveBeenCalledTimes(2);
     for (const stage of ['attachment', 'model', 'history']) {

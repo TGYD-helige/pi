@@ -1,24 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { completeModelRequest } from '@amaster.ai/pi-shared/models';
-import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import { ChannelBridge, type ChannelPrompt, formatBridgePrompt } from './bridge.js';
 import { registerFeature as register } from './feature.js';
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig } from './types.js';
 
-export const profile = { models: true, selectModel: true, background: true } satisfies RoamProfile;
+export const profile = {
+  models: true,
+  selectModel: true,
+  background: true,
+  documents: true,
+} satisfies RoamProfile;
 
 const failures = {
   model: 'Channel model request failed. Check the Roam model configuration.',
   attachment: 'Cannot read the channel attachment. Check the image and its size, then resend it.',
-  history:
-    'Cannot access channel history. Check the Work machine’s session database and disk space.',
+  history: 'Cannot access channel history. Check the Roam session and retry.',
 };
 
 type Message = Parameters<typeof completeModelRequest>[2]['messages'][number];
@@ -31,39 +30,14 @@ export function registerFeature(host: WorkHost) {
   register(
     host,
     class extends ChannelBridge {
-      private database: DatabaseSync | undefined;
-      private store() {
-        if (this.database) return this.database;
-        const dir = join(resolveHome(), 'roam', 'pi-channels');
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const db = new DatabaseSync(join(dir, 'sessions.sqlite'));
-        try {
-          db.exec(
-            'PRAGMA busy_timeout=1000;CREATE TABLE IF NOT EXISTS histories(sender TEXT PRIMARY KEY, messages TEXT NOT NULL)',
-          );
-          this.database = db;
-          return db;
-        } catch (error) {
-          db.close();
-          throw error;
-        }
-      }
-      override stop() {
-        super.stop();
-        this.closeStore();
-      }
-      private closeStore() {
-        this.database?.close();
-        this.database = undefined;
-      }
       constructor(config: BridgeConfig | undefined, cwd: string, registry: ChannelRegistry) {
         const histories = new Map<string, Message[]>();
         const persistent = config?.persistSessions !== false;
-        const sessionId = host.sessionId;
-        const scope = (key: string) =>
-          createHash('sha256')
-            .update(JSON.stringify([cwd, sessionId, key]))
-            .digest('hex');
+        const document =
+          host.document ??
+          (() => {
+            throw Error(failures.history);
+          });
         const invoke: ChannelPrompt = async (options) => {
           let stage: keyof typeof failures = 'model';
           let deadline: AbortSignal | undefined;
@@ -88,15 +62,13 @@ export function registerFeature(host: WorkHost) {
             const key = options.senderKey;
             let history = histories.get(key);
             if (persistent && !history) {
-              const saved = this.store()
-                .prepare(
-                  'SELECT messages FROM histories WHERE sender=? AND length(cast(messages as blob))<=2097152',
-                )
-                .get(scope(key));
-              if (saved) history = JSON.parse(String(saved.messages));
+              const saved = await document({ key }, signal);
+              if (saved) {
+                if (!Array.isArray(saved.messages)) throw Error('Invalid channel history');
+                history = saved.messages;
+              }
             }
             history ??= [];
-            if (!Array.isArray(history)) throw Error('Invalid channel history');
             stage = 'attachment';
             const text = formatBridgePrompt(options.prompt).slice(0, 32000);
             const turn: Message = {
@@ -156,22 +128,18 @@ export function registerFeature(host: WorkHost) {
                 timestamp: reply.timestamp,
               },
             ];
-            const body = persistent ? JSON.stringify(next) : undefined;
-            if (body && Buffer.byteLength(body) > 2097152) throw Error('Channel history too large');
-            const commit = () => {
+            if (persistent && Buffer.byteLength(JSON.stringify(next)) > 2097152)
+              throw Error('Channel history too large');
+            const commit = async () => {
               histories.delete(key);
-              if (body) {
+              if (persistent) {
                 try {
-                  this.store()
-                    .prepare('INSERT OR REPLACE INTO histories VALUES(?,?)')
-                    .run(scope(key), body);
+                  await document({ key, value: { messages: next } }, AbortSignal.timeout(15000));
                   return;
                 } catch {
                   console.error(
                     '[pi-channels] Delivered reply could not be saved. Keeping history in memory.',
                   );
-                } finally {
-                  if (!this.isActive()) this.closeStore();
                 }
               }
               if (histories.size >= 64) histories.delete(histories.keys().next().value!);
@@ -186,9 +154,8 @@ export function registerFeature(host: WorkHost) {
           }
         };
         const prompt: ChannelPrompt = (options) => inSession(invoke, options);
-        super(config, cwd, registry, prompt, (key) => {
-          if (persistent)
-            this.store().prepare('DELETE FROM histories WHERE sender=?').run(scope(key));
+        super(config, cwd, registry, prompt, async (key) => {
+          if (persistent) await document({ key, value: null }, AbortSignal.timeout(15000));
           histories.delete(key);
         });
       }

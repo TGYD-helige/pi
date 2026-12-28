@@ -81,6 +81,8 @@ export interface FeatureContext {
     getBranch(): Entry[];
     getLeafId(): string | null | undefined;
   };
+  /** Plugin authors of inputs placed in this run, as reported by the host. */
+  inputPlugins?: readonly string[];
   requestApproval?(
     prompt: string,
     signature: string,
@@ -89,7 +91,15 @@ export interface FeatureContext {
   ui: {
     notify(text: string, level?: 'info' | 'warning' | 'error'): void;
     setStatus(key: string, text: string | undefined): void;
-    confirm?(title: string, message: string, options?: { signal?: AbortSignal }): Promise<boolean>;
+    confirm?(
+      title: string,
+      message: string,
+      options?: {
+        signal?: AbortSignal;
+        /** Inert command arguments to check via Roam tool hooks before allowing any writes. */
+        policyChecks?: string[];
+      },
+    ): Promise<boolean>;
     select?(title: string, options: string[]): Promise<string | undefined>;
   };
 }
@@ -209,6 +219,7 @@ export interface RoamProfile {
   history?: 'text' | 'turns' | 'all';
   continuation?: boolean;
   compaction?: boolean;
+  documents?: boolean;
   persist?: boolean;
   trackWrites?: string[];
   sessionFiles?: boolean;
@@ -217,11 +228,25 @@ export interface RoamProfile {
   observe?: string;
 }
 
+/** Authors from the durable run and user messages, keyed by message timestamp. */
+export interface InputSources {
+  plugins: string[];
+  history: [number, string][];
+}
+
 /** Extra services for Work-specific feature entries. */
 export interface WorkHost extends FeatureHost {
+  trackInputPlugins?: boolean;
+  /** Omit value to read a conversation document, pass null to retire it. */
+  document?(
+    request: { key: string; value?: Record<string, unknown> | null },
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined>;
   sessionId: string;
   modelContext(
     signal: AbortSignal,
   ): Promise<{ model: FeatureModel | undefined; registry: FeatureContext['modelRegistry'] }>;
-  onHistory(callback: (messages: unknown[], model: FeatureModel) => void): void;
+  onHistory(
+    callback: (messages: unknown[], model: FeatureModel, sources?: InputSources) => void,
+  ): void;
 }

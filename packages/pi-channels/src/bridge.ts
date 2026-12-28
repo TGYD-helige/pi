@@ -25,7 +25,7 @@ type BridgeRunResult = {
   ok: boolean;
   response: string;
   error?: string;
-  commit?: () => void;
+  commit?: () => Promise<void>;
 };
 
 type QueuedMessage = {
@@ -76,7 +76,7 @@ export class ChannelBridge {
     cwd: string,
     registry: ChannelRegistry,
     private readonly runPrompt: ChannelPrompt,
-    private readonly reset?: (key: string) => void,
+    private readonly reset?: (key: string) => Promise<void>,
   ) {
     this.config = { ...DEFAULTS, ...(config ?? {}) };
     this.cwd = cwd;
@@ -274,7 +274,7 @@ export class ChannelBridge {
       }
       const sessionId = channelSessionId(message);
       if (this.reset) {
-        this.reset(senderKey);
+        await this.reset(senderKey);
         return;
       }
       if (!sessionId) return;
@@ -421,7 +421,7 @@ export class ChannelBridge {
         session.abortController.signal,
         60_000,
       );
-      if (delivered.ok) result.commit?.();
+      if (delivered.ok && result.commit) await result.commit();
     } finally {
       clearTimeout(timer);
     }

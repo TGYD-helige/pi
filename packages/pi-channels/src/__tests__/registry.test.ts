@@ -289,7 +289,13 @@ describe('ChannelRegistry', () => {
       registry,
       async ({ prompt }) => {
         history.push(prompt);
-        return { ok: true, response: prompt, commit: () => history.push(`saved ${prompt}`) };
+        return {
+          ok: true,
+          response: prompt,
+          commit: async () => {
+            history.push(`saved ${prompt}`);
+          },
+        };
       },
     );
     try {
@@ -318,6 +324,8 @@ describe('ChannelRegistry', () => {
     const registry = new ChannelRegistry();
     const sending = deferred<void>();
     const delivered = deferred<void>();
+    const writing = deferred<void>();
+    const saved = deferred<void>();
     registry.register('bot', {
       direction: 'bidirectional',
       send: () => {
@@ -332,7 +340,15 @@ describe('ChannelRegistry', () => {
       registry,
       async ({ prompt }) => {
         history.push(prompt);
-        return { ok: true, response: 'reply', commit: () => history.push('saved') };
+        return {
+          ok: true,
+          response: 'reply',
+          commit: async () => {
+            writing.resolve();
+            await saved.promise;
+            history.push('saved');
+          },
+        };
       },
     );
     const message = { adapter: 'bot', sender: 'chat', text: 'first' };
@@ -343,6 +359,10 @@ describe('ChannelRegistry', () => {
     bridge.start();
     await bridge.handleMessage({ ...message, text: 'second' });
     delivered.resolve();
+    await writing.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(history).toEqual(['first']);
+    saved.resolve();
     await vi.waitFor(() => expect(history).toEqual(['first', 'saved', 'second', 'saved']));
     bridge.stop();
   });
