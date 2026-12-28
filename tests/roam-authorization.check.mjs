@@ -170,12 +170,18 @@ async function checkEmbedded() {
     export class Memory {
       constructor({llm, embedder}) {
         this.url = llm.config.baseURL || process.env.DEEPSEEK_API_BASE;
+        if (embedder.config.model === 'embedding-test')
+          this.embeddingUrl = embedder.config.baseURL || embedder.config.url || process.env.OPENAI_BASE_URL;
         if (llm.config.model === 'role-test' && !embedder.config.baseURL.endsWith('/registry'))
           throw Error('Embedder lost its registry URL');
       }
       llm = { generateResponse() {} };
       async getAll() { return []; }
-      async add(messages) { await fetch(this.url + '/' + messages[0].content); }
+      async add(messages) {
+        const text = messages[0].content;
+        if (this.embeddingUrl) await fetch(this.embeddingUrl + '/embeddings/' + text);
+        await fetch(this.url + '/' + text);
+      }
       async get(id) {
         if (id === 'slow') await fetch(this.url + '/read');
         return { id, user_id: 'fixture' };
@@ -194,7 +200,7 @@ async function checkEmbedded() {
   writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
   const incoming = () => once(mem0, 'embedded', { signal: AbortSignal.timeout(5000) });
   const base = 'http://127.0.0.1:' + mem0.address().port + '/embedded/';
-  async function capture(key, target, text) {
+  async function capture(key, target, text, embeddingTarget) {
     const request = incoming();
     await withMem0Worker(key, async (send, read) => {
       if (text) {
@@ -202,8 +208,15 @@ async function checkEmbedded() {
         assert.equal((await read()).id, 2);
         send({ id: 3, action: 'response', args: [{ role: 'assistant', content: 'answer' }] });
       }
-      const [url] = await request;
-      assert.equal(url, '/embedded/' + target + '/' + (text ?? 'original'));
+      const content = text ?? 'original';
+      let [url, response] = await request;
+      if (embeddingTarget) {
+        assert.equal(url, '/embedded/' + embeddingTarget + '/embeddings/' + content);
+        const extraction = incoming();
+        response.end();
+        [url] = await extraction;
+      }
+      assert.equal(url, '/embedded/' + target + '/' + content);
     });
   }
   for (const [target, embedder, text] of [
@@ -281,13 +294,13 @@ async function checkEmbedded() {
     withMem0Worker('conflict', () => assert.fail('cross-origin registry key accepted')),
     /explicit Mem0 key/,
   );
-  config.oss.embedder = { provider: 'openai' };
+  config.oss.embedder = { provider: 'openai', config: { model: 'embedding-test' } };
   config.oss.llm.config = { apiKey: 'explicit', baseURL: base + 'fixed' };
   writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
   writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { openai: { apiKey: 'fixture' } } }));
   for (const [target, text] of [['a', 'original'], ['b', 'second'], ['a', null]]) {
     process.env.OPENAI_BASE_URL = base + target;
-    await capture('openai', 'fixed', text);
+    await capture('openai', 'fixed', text, target);
   }
   delete process.env.OPENAI_BASE_URL;
   rmSync(join(agent, 'models.json'));
