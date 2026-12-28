@@ -27,7 +27,7 @@ jobs:
           CONTEXT: ${{ inputs.context }}
           STATE: ${{ inputs.passed && 'success' || 'failure' }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
             -f context="$CONTEXT" -f state="$STATE" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           test "$STATE" = success

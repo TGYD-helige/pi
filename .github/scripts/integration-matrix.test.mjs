@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { test } from 'vitest';
@@ -70,6 +70,28 @@ test('reviewed fork dispatch accepts only the exact open PR revision', async (t)
   assert.throws(() => run({ ...pr, state: 'closed' }));
   assert.throws(() => run({ ...pr, head: { ...pr.head, sha: 'c'.repeat(40) } }));
   assert.throws(() => run({ ...pr, head: { ...pr.head, repo: { full_name: 'org/pi' } } }));
+});
+
+test('integration gates report success and failure on the tested SHA without a checkout', async () => {
+  const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(workflow, /actions\/checkout/);
+  const script = workflow.split('        run: |\n')[1];
+  for (const host of ['CLI', 'Roam']) {
+    const file = host === 'CLI' ? 'integration.yml' : 'roam-integration.yml';
+    const source = await readFile(new URL('../workflows/' + file, import.meta.url), 'utf8');
+    const context = host + ' integration gate';
+    assert.ok(source.includes('context: ' + context));
+    assert.ok(source.includes('sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}'));
+    for (const state of ['success', 'failure']) {
+      const result = spawnSync('bash', ['-ec', 'gh() { echo "$*"; }\n' + script], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, SHA: 'reviewed', GITHUB_REPOSITORY: 'owner/pi', CONTEXT: context, STATE: state },
+      });
+      assert.equal(result.status, state === 'success' ? 0 : 1);
+      assert.ok(result.stdout.includes('repos/owner/pi/statuses/reviewed'));
+      assert.ok(result.stdout.includes('context=' + context + ' -f state=' + state));
+    }
+  }
 });
 
 test('runs the real Cua Driver MCP lifecycle on macOS and Windows', async () => {
