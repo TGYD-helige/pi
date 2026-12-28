@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,6 +49,7 @@ writeFileSync(
 writeFileSync(
   join(root, 'src/roam.ts'),
   `
+import { watchFile, unwatchFile } from 'node:fs';
 export const profile = { documents: true };
 export function registerFeature(host) {
   const initial = host.document({key: 'first'}, AbortSignal.timeout(5000));
@@ -55,6 +57,13 @@ export function registerFeature(host) {
     name: 'state', description: 'Read, save or retire a document',
     parameters: { type: 'object', properties: { key: {type:'string'}, action: {type:'string'} }, required:['key','action'] },
     async execute(call, {key, action}, signal) {
+      if (action === 'listen') {
+        watchFile('trigger', { interval: 25 }, (stat) => {
+          if (!stat.size) return;
+          unwatchFile('trigger');
+          void host.document({key, value: {text: key}}, AbortSignal.timeout(5000));
+        });
+      }
       if (action === 'save') await host.document({key, value: {text: key}}, signal);
       if (action === 'clear') await host.document({key, value: null}, signal);
       const value = action === 'initial' ? await initial : await host.document({key}, signal);
@@ -125,5 +134,24 @@ await check('first', 'clear', 'empty');
 await harness.restart(ctx);
 await check('first', 'initial', 'empty');
 await check('second', 'read', 'second');
+
+// Simulate a background delivery. Restart while its Durable transaction is in progress.
+await check('pending', 'listen', 'empty');
+const { durable } = await harness.harness(ctx);
+const commit = durable.commit.bind(durable);
+const entered = Promise.withResolvers();
+durable.commit = (change, context, options) => commit(async (tx) => {
+  const value = await change(tx);
+  entered.resolve();
+  await delay(300, undefined, { signal: context.abortSignal });
+  return value;
+}, context, options);
+writeFileSync(join(folder, 'trigger'), 'go');
+await Promise.race([
+  entered.promise,
+  delay(5000, null, { ref: false }).then(() => assert.fail('No commit')),
+]);
+await harness.restart(ctx);
+await check('pending', 'read', 'pending');
 assert.deepEqual(harness.errors, []);
 console.log('Verified Work document recovery and isolated retirement through a packed Roam plugin');
