@@ -125,7 +125,11 @@ async function withMem0Worker(key, run) {
   try {
     assert.ok(JSON.parse((await frames.next()).value).ready);
     send({ id: 1, action: 'start', args: [], key, source });
-    const ready = JSON.parse((await frames.next()).value);
+    let ready;
+    do {
+      ready = JSON.parse((await frames.next()).value);
+    } while (ready.warning);
+    if (ready.error) throw Error(ready.error);
     assert.ok(ready.tools.some((tool) => tool.name === 'mem0_memory'));
     await run(send, async () => JSON.parse((await frames.next()).value));
   } finally {
@@ -160,7 +164,7 @@ async function checkEmbedded() {
     join(sdkDir, 'oss.mjs'),
     `
     export class Memory {
-      constructor({llm}) { this.url = llm.config.baseURL; }
+      constructor({llm}) { this.url = llm.config.baseURL || process.env.DEEPSEEK_API_BASE; }
       llm = { generateResponse() {} };
       async getAll() { return []; }
       async add(messages) { await fetch(this.url + '/' + messages[0].content); }
@@ -182,6 +186,18 @@ async function checkEmbedded() {
   writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
   const incoming = () => once(mem0, 'embedded', { signal: AbortSignal.timeout(5000) });
   const base = 'http://127.0.0.1:' + mem0.address().port + '/embedded/';
+  async function capture(key, target, text) {
+    const request = incoming();
+    await withMem0Worker(key, async (send, read) => {
+      if (text) {
+        send({ id: 2, action: 'input', args: [text, [], []] });
+        assert.equal((await read()).id, 2);
+        send({ id: 3, action: 'response', args: [{ role: 'assistant', content: 'answer' }] });
+      }
+      const [url] = await request;
+      assert.equal(url, '/embedded/' + target + '/' + (text ?? 'original'));
+    });
+  }
   for (const [target, embedder, text] of [
     ['a', 'first', 'original'],
     ['b', 'first', 'other'],
@@ -193,17 +209,15 @@ async function checkEmbedded() {
       openai: { baseUrl: base + embedder },
     };
     writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers }));
-    const request = incoming();
-    await withMem0Worker('same-session', async (send, read) => {
-      if (text) {
-        send({ id: 2, action: 'input', args: [text, [], []] });
-        assert.equal((await read()).id, 2);
-        send({ id: 3, action: 'response', args: [{ role: 'assistant', content: 'answer' }] });
-      }
-      const [url] = await request;
-      assert.equal(url, '/embedded/' + target + '/' + (text ?? 'original'));
-    });
+    await capture('same-session', target, text);
   }
+  // The same conversation may retry a failed start after the Work file is repaired.
+  writeFileSync(join(agent, 'models.json'), '{');
+  await assert.rejects(
+    withMem0Worker('scope-read', () => assert.fail('invalid config accepted')),
+    /Cannot read Work provider configuration/,
+  );
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { local: { baseUrl: base + 'a' } } }));
   await withMem0Worker('scope-read', async (send, read) => {
     const remove = (id, memory_id) =>
       send({
@@ -228,6 +242,20 @@ async function checkEmbedded() {
     assert.equal(Boolean(result.value.isError), false);
     assert.equal(result.value.content[0].text, 'Deleted memory next.');
   });
+  // A pending turn may resume only at its original DeepSeek destination.
+  config.oss.llm.provider = 'deepseek';
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { deepseek: { apiKey: 'fixture' } } }));
+  for (const [target, text] of [['a', 'original'], ['b', 'second'], ['a', null]]) {
+    process.env.DEEPSEEK_API_BASE = base + target;
+    await capture('deepseek', target, text);
+  }
+  config.oss.llm.config = { baseURL: base + 'fixed' };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  await capture('explicit', 'fixed', 'original');
+  process.env.DEEPSEEK_API_BASE = base + 'b';
+  await capture('explicit', 'fixed', null);
+  delete process.env.DEEPSEEK_API_BASE;
   rmSync(join(agent, 'models.json'));
   rmSync(sdkDir, { recursive: true });
   console.log('Verified embedded capture destinations and cancelled scope reads');

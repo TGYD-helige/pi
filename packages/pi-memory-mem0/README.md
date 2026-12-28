@@ -476,6 +476,8 @@ For both Platform and embedded OSS modes, install `mem0ai` on the selected machi
 
 For embedded Qdrant, install its optional client in the same directory on the Work machine, including when Work runs remotely. Use `npm install --prefix "$HOME/.pi/roam-packages" mem0ai@3.3.1 "@qdrant/js-client-rest@~1.18.0"`. The SDK uses `client.search()`, which was removed in 1.19.
 
-With `useRegistryKeys` enabled (the default), embedded Mem0 reads provider settings from the selected Work machine’s Pi config directory. Set `providers.<name>.baseUrl`, `api` and `apiKey` in `models.json`. A stored `api_key` entry in `auth.json` takes precedence. Use `$NAME` or `${NAME}` to reference a Work environment variable. Explicit keys in the Mem0 settings take precedence over both files. Restart the worker after changing credentials.
+With `useRegistryKeys` enabled (the default), embedded Mem0 reads provider settings from the selected Work machine’s Pi config directory. Set `providers.<name>.baseUrl`, `api` and `apiKey` in `models.json`. A stored `api_key` entry in `auth.json` takes precedence. Use `$NAME` or `${NAME}` to reference a Work environment variable. Explicit keys in the Mem0 settings take precedence over both files. If a registry read fails, repair the file and retry in the same conversation. Restart the worker after changing credentials on an initialized client.
+
+For embedded DeepSeek, pending turns are isolated by the effective endpoint, including the `DEEPSEEK_API_BASE` fallback. Switching back to the original endpoint resumes its pending turns. Older snapshots without a verifiable fallback endpoint are not automatically replayed.
 
 Roam does not forward server credentials to Work. CLI-only dynamic providers, OAuth sessions and shell-command key sources are unavailable to embedded Mem0. Configure an equivalent provider on Work or use the self-hosted backend.

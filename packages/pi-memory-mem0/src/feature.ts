@@ -40,6 +40,7 @@ import {
   addUserMemory,
   createMem0Provider,
   deleteMemory,
+  embeddedProviderNames,
   type Mem0Provider,
   normalizeMem0Mode,
   normalizeMemoryMode,
@@ -126,6 +127,7 @@ export function registerFeature(
     lastUserText = '';
     host.setActiveTools(host.getActiveTools().filter((name) => name !== MEMORY_TOOL_NAME));
     const config = loadConfig(ctx.cwd, isProjectTrusted(ctx));
+    let readingRegistry = false;
     try {
       const mode = normalizeMem0Mode(config.mode);
       const memoryMode = normalizeMemoryMode(config.memoryMode);
@@ -187,10 +189,12 @@ export function registerFeature(
         ]);
       }
       // Bind the outbox and SDK retries to the same Work registry snapshot.
-      const registryProviders =
-        workProviders && mode === 'embedded' && config.useRegistryKeys !== false
-          ? await workProviders(config.oss, ctx.signal)
-          : undefined;
+      let registryProviders: Map<string, ResolvedProviderInfo> | undefined;
+      if (workProviders && mode === 'embedded' && config.useRegistryKeys !== false) {
+        readingRegistry = true;
+        registryProviders = await workProviders(config.oss, ctx.signal);
+        readingRegistry = false;
+      }
       if (epoch !== sessionEpoch) return;
       const newProvider = await createMem0Provider({
         config,
@@ -221,6 +225,19 @@ export function registerFeature(
       const destinations = registryProviders?.size
         ? [...registryProviders].map(([name, info]) => [name, info.baseUrl, info.api])
         : [];
+      // Include the SDK fallback only when neither registry nor explicit config sets the URL.
+      if (
+        workProviders &&
+        mode === 'embedded' &&
+        embeddedProviderNames(config.oss).llm === 'deepseek' &&
+        !registryProviders?.get('deepseek')?.baseUrl &&
+        !config.oss?.llm?.config?.baseURL
+      ) {
+        destinations.push([
+          'deepseek',
+          process.env.DEEPSEEK_API_BASE || 'https://api.deepseek.com',
+        ]);
+      }
       const scopeKey = activeAutoCapture
         ? createHash('sha256')
             .update(JSON.stringify([config, userId, agentId, ...destinations]))
@@ -287,6 +304,8 @@ export function registerFeature(
       }
     } catch (err) {
       if (epoch !== sessionEpoch) return;
+      // Work discards failed starts, so the next request can read a repaired registry.
+      if (readingRegistry) throw err;
       provider = undefined;
       prefetch = undefined;
       activeToolEnabled = false;
