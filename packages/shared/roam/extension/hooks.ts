@@ -157,7 +157,10 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             await known.feature.emit('session_compact_failed', {}, ctx);
           }
         }
+        const trackHistory = known.feature.has('history');
+        const trackSources = trackHistory || known.feature.has('input_plugins');
         const needsInput =
+          trackSources ||
           known.feature.has('input') ||
           known.feature.has('before_agent_start') ||
           completion.some(known.feature.has);
@@ -182,11 +185,9 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
               ? undefined
               : last.content.filter((c) => c.type === 'image');
           const history = profile.history ? historyWindow(messages.slice(), profile.history) : [];
-          const trackHistory = session.feature.has('history');
-          const sources =
-            trackHistory || session.feature.has('input_plugins')
-              ? await inputSources(pool, api.conversationId, ctx, trackHistory ? history : [])
-              : undefined;
+          const sources = trackSources
+            ? await inputSources(pool, api.conversationId, ctx, trackHistory ? history : [])
+            : undefined;
           const reply = await session.feature.input(text, images, history, ctx, sources);
           session.inputTime = last.timestamp;
           session.instructions = reply.prompt?.slice(0, 64000);

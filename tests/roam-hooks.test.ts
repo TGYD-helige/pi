@@ -56,9 +56,9 @@ describe('Roam generation hooks', () => {
       tool: hooks.find((h) => h.beforeTool)!,
     };
   }
-  it('sends authors only for user messages retained in the Work history window', async () => {
+  it.each(['history', 'input_plugins'])('delivers authors when only %s is registered', async (listener) => {
     const input = vi.fn(async () => ({}));
-    const feature = { input, useModels() {}, has: (name: string) => ['input', 'history'].includes(name) };
+    const feature = { input, useModels() {}, has: (name: string) => name === listener };
     const user = (timestamp: number) => ({ role: 'user', timestamp, content: 'hello' });
     const view = {
       entries: ['old', 'current'].map(plugin => ({ author: { kind: 'plugin', plugin } })),
@@ -70,13 +70,14 @@ describe('Roam generation hooks', () => {
         doc: () => ({ run: { inputs: [], first: 2 } }),
         entry: () => view.entries[1],
       }),
-      conversation: () => ({ context: () => view }),
+      conversation: vi.fn(() => ({ context: () => view })),
     };
     const hooks = createHooks({ current: () => ({ feature }), open: { durable } } as never) as unknown as Array<Record<string, Function>>;
     await hooks.find(h => h.beforeRequest)!.beforeRequest({ messages: [user(2)] }, { conversationId: 1 }, {});
     expect(input).toHaveBeenCalledWith('hello', undefined, [user(2)], {}, {
-      plugins: ['current'], history: [[2, 'current']],
+      plugins: ['current'], history: listener === 'history' ? [[2, 'current']] : [],
     });
+    expect(durable.conversation).toHaveBeenCalledTimes(listener === 'history' ? 1 : 0);
   });
 
   it('finishes ordinary listeners without observation or continuation', async () => {
