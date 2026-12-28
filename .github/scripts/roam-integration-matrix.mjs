@@ -1,7 +1,7 @@
 import { authorizationPlugins } from '../../tests/fixtures/roam-authorization.mjs';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { changedFiles, selectIntegrationMatrix } from './integration-matrix.mjs';
+import { changedFiles, fullMatrix, selectIntegrationMatrix } from './integration-matrix.mjs';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
 
 const matrix = extensionPackageNames.map((extension) => ({ extension }));
@@ -11,7 +11,7 @@ const owners = {
   'tests/roam-telemetry.check.mjs': ['pi-telemetry'],
   'tests/roam-authorization.check.mjs': Object.keys(authorizationPlugins),
   'tests/roam-documents.check.mjs': ['pi-channels'],
-  'tests/roam-live.check.mjs': ['pi-image-gen', 'pi-web-access'],
+  'tests/roam-live.check.mjs': [...new Set(fullMatrix.map((row) => row.extension))],
   'tests/roam-extensions.check.mjs': [
     'pi-browser-use',
     'pi-computer-use',
@@ -54,8 +54,18 @@ export function selectRoam(files, requested = '') {
   return extensionPackageNames.filter((id) => selected.has(id));
 }
 
+export function roamJobs(selected) {
+  return selected.flatMap((extension) => {
+    const tasks = fullMatrix.filter((row) => row.extension === extension && row.scenario !== 'session');
+    if (!tasks.length) return [{ extension, local: true, live: false }];
+    return tasks.map((row, i) => ({ ...row, local: i === 0, live: true }));
+  });
+}
+
 export function packagesToPack(selected) {
   const packages = new Set(selected);
+  // Stage B always loads the packed telemetry plugin.
+  packages.add('pi-telemetry');
   for (const id of selected) {
     for (const dependency of authorizationPlugins[id] ?? []) packages.add(dependency);
     if (id === 'pi-image-gen') packages.add('pi-video-gen');
@@ -76,6 +86,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all ? [] : changedFiles(base, head, event),
     ROAM_PACKAGE || (all ? 'all' : ''),
   );
+  const jobs = roamJobs(selected);
   console.log('Roam E2E:', selected.join(', ') || 'no affected plugins');
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(
@@ -83,7 +94,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       [
         'packages=' + JSON.stringify(selected),
         'pack=' + packagesToPack(selected).join(' '),
-        'live=' + JSON.stringify(selected.filter((id) => ['pi-image-gen', 'pi-web-access'].includes(id))),
+        'jobs=' + JSON.stringify(jobs),
+        'live=' + JSON.stringify(jobs.some((row) => row.live)),
         '',
       ].join('\n'),
     );

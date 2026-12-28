@@ -110,9 +110,9 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 The Package step in CI reuses the Build job’s output and runs `pnpm test:packages` to check published paths and bundled skills and import CLI entries from the archives. The publish workflow checks only the packages still due for release and publishes those archives in dependency order.
 
-**Roam Integration** selects changed plugins and related authorization cases, packs them once and runs one local Work job per selected plugin. Shared runtime and build changes run all plugins. Documentation-only changes outside skills skip Roam. In **Actions → Roam Integration → Run workflow**, choose a plugin such as `pi-goal` or use `all`.
+**Roam Integration** selects changed plugins and related authorization cases. Stage A packs and loads them together with `pi-telemetry`. Stage B asks the integration model for `READY`. Stage C runs one job per selected plugin, provider or platform scenario. Shared runtime and build changes select all plugins. Documentation-only changes outside skills skip the plugin matrix. In **Actions → Roam Integration → Run workflow**, choose a plugin such as `pi-goal` or use `all`.
 
-Local scenarios use scripted model responses. Image generation and DashScope search also check the Roam tool catalog and use the integration gateway for tool selection and the final response.
+CLI and Roam share the [scenario matrix](.github/scripts/integration-matrix.mjs), user prompts and expected results. Browser session lifecycle stays on CLI. Roam uses scripted responses for offline Work checks. Live scenarios use the gateway for model turns, check tool execution and results, and export to the same Phoenix project as CLI. Video composition uses a local timeline without a model. Roam uses its own session and trace IDs, so CLI subagent trace hierarchy assertions are specific to CLI.
 
 ### Integration gates
 

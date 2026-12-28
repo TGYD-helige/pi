@@ -13,7 +13,10 @@ function archive(name) {
 }
 function run(...args) {
   console.log('Running', ...args);
-  execFileSync(process.execPath, args, { stdio: 'inherit', timeout: 180_000 });
+  execFileSync(process.execPath, args, {
+    stdio: 'inherit',
+    timeout: process.argv[5] === '--live' ? 540_000 : 180_000,
+  });
 }
 function local(scenario) {
   run('tests/roam-local.mjs', sdk, archive(id), scenario);
@@ -31,6 +34,10 @@ function restore(name, dir = name) {
   ]);
 }
 restore('pi-shared', 'shared');
+if (process.argv[5] === '--live') {
+  run('tests/roam-local.mjs', sdk, archive(id), 'live', id, process.argv[6], archive('pi-telemetry'));
+  process.exit(0);
+}
 switch (id) {
   case 'pi-memory':
   case 'pi-security':

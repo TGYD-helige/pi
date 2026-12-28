@@ -229,6 +229,7 @@ export function selectIntegrationMatrix(changedFiles, { forceAll = false, browse
     // A package with its own dedicated entry runs it alongside any aliased
     // companion job (pi-memory-mem0 runs both pi-memory and its own).
     if (testedExtensions.has(packageName)) selected.add(packageName);
+    if (file === '.github/scripts/install-multica.sh') selected.add('pi-teamwork');
     if (file.startsWith('tests/computer-use-') || file.startsWith('.github/scripts/computer-use-') || file.startsWith('.github/scripts/fixtures/computer-use-')) selected.add('pi-computer-use');
     if (file.startsWith('.github/scripts/telemetry-')) selected.add('pi-telemetry');
     if (file === '.github/scripts/pi-memory-snapshot-e2e.mjs') selected.add('pi-memory');
