@@ -2,7 +2,7 @@ import type { FeatureContext, FeatureTool } from '@amaster.ai/pi-shared';
 import { agentToolErrorResult, type FeatureHost, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { Type } from 'typebox';
-import type { ChannelBridge } from './bridge-core.js';
+import { type ChannelBridge, cleanupBridgeAttachments } from './bridge-core.js';
 import { loadChannelConfig, updateLocalChannelConfig } from './config.js';
 import { ChannelRegistry } from './registry.js';
 import type { ChannelAdapter, ChannelConfig, ChannelMessage, IncomingMessage } from './types.js';
@@ -113,6 +113,7 @@ export function registerFeature(
     const turn = bridge?.isActive() ? channelIncomingTurn(message) : undefined;
     if (turn) host.events.emit('channel:turn', turn);
     if (bridge?.isActive()) await bridge.handleMessage(message);
+    else await cleanupBridgeAttachments(message.attachments);
   });
 
   async function applyChannelConfig(

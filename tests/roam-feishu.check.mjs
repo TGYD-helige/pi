@@ -136,7 +136,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       if (!response.destroyed) await once(response, 'close', { signal: AbortSignal.timeout(3000) });
       assert.equal(response.writableEnded, false);
     }
-    async function reloadDuringDownload(id, stuck, reload) {
+    async function checkImageCleanup(id, stuck, reload) {
       const images = () =>
         readdirSync(temp.path).filter((name) => name.startsWith('pi-channels-feishu-image-'));
       const pending = once(gateway, 'download', { signal: AbortSignal.timeout(5000) });
@@ -144,14 +144,14 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       const [download] = await pending;
       const started = AbortSignal.timeout(5000);
       while (!images().length) await delay(20, undefined, { signal: started });
-      const reloaded = reload();
+      const reloaded = reload?.();
       // Cancellation tells us the old bridge has stopped. Finish its image only now.
-      await expectCancelled(stuck);
+      if (stuck) await expectCancelled(stuck);
       download.end();
       await Promise.all([incoming, reloaded]);
       const cleaned = AbortSignal.timeout(3000);
       while (images().length && !cleaned.aborted) await delay(20);
-      assert.deepEqual(images(), [], 'retired listener left a downloaded image behind');
+      assert.deepEqual(images(), [], id + ' left a downloaded image behind');
     }
 
     // Run the packed CLI extension and its actual Pi child against a local model.
@@ -198,7 +198,11 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       await expectCancelled(stuck);
       assert.deepEqual(files(), []);
       const restarting = await exchange('blocked-cli-reload');
-      await reloadDuringDownload('cli-image', restarting, () => session.prompt('/channel reload'));
+      await checkImageCleanup('cli-image', restarting, () => session.prompt('/channel reload'));
+      await session.prompt('/channel bridge off');
+      await checkImageCleanup('cli-off');
+      assert.equal(cliPrompts.length, 2);
+      await session.prompt('/channel bridge on');
       assert.match(await exchange('cli-resumed'), /CLI reply 3/);
       assert.doesNotMatch(JSON.stringify(cliPrompts[1]), /CLI reply 1/);
       assert.match(JSON.stringify(cliPrompts[2]), /CLI reply 2/);
@@ -231,18 +235,22 @@ await withPackedPlugin('pi-channels', async (runtime) => {
     await exchange('fresh');
     assert.doesNotMatch(prompts[0], /previous reply|unconfirmed reply/);
     const reloading = await exchange('blocked-reload');
-    const code = 'return await tools.pi_channels__tools__channel({args:"reload"})';
-    harness.respond([
-      fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
-      answer('done'),
-    ]);
-    await reloadDuringDownload('roam-image', reloading, async () => {
-      assert.equal((await harness.ask('reload channels', ctx)).status, 'done');
-    });
-    const result = harness.results().at(-1);
-    assert.equal(result.tool, 'codemode');
-    assert.equal(result.isError, false, result.text);
-    assert.match(result.text, /config reloaded/);
+    async function channel(args, expected) {
+      const code = `return await tools.pi_channels__tools__channel({args:${JSON.stringify(args)}})`;
+      harness.respond([
+        fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
+        answer('done'),
+      ]);
+      assert.equal((await harness.ask('channel ' + args, ctx)).status, 'done');
+      const result = harness.results().at(-1);
+      assert.equal(result.tool, 'codemode');
+      assert.equal(result.isError, false, result.text);
+      assert.match(result.text, expected);
+    }
+    await checkImageCleanup('roam-image', reloading, () => channel('reload', /config reloaded/));
+    await channel('bridge off', /bridge stopped/);
+    await checkImageCleanup('roam-off');
+    await channel('bridge on', /bridge started/);
     harness.respond([capture]);
     await exchange('resumed');
     assert.match(prompts[1], /after reset/);
