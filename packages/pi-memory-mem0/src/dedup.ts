@@ -7,7 +7,14 @@
  * All modes use the provider interface. In embedded mode the configured
  * vector store is the source of truth and its IDs remain stable across restarts.
  */
-import { createMem0Provider, type Mem0Provider, type ProviderResolver } from './provider.js';
+import { ValidationError } from '@amaster.ai/pi-shared';
+import {
+  createMem0Provider,
+  deletionError,
+  deletionRefused,
+  type Mem0Provider,
+  type ProviderResolver,
+} from './provider.js';
 import type { Mem0ExtensionConfig, MemoryItem } from './types.js';
 
 export interface DedupOptions {
@@ -17,7 +24,7 @@ export interface DedupOptions {
   resolveProvider?: ProviderResolver;
   signal?: AbortSignal;
   dryRun?: boolean;
-  approve?: (preview: DedupResult) => boolean | Promise<boolean>;
+  approve?: (preview: DedupResult, duplicateIds: readonly string[]) => boolean | Promise<boolean>;
 }
 
 export interface DedupResult {
@@ -39,7 +46,9 @@ export async function dedupMemories(opts: DedupOptions): Promise<DedupResult> {
 
 export async function dedupProviderMemories(
   provider: Mem0Provider,
-  opts: Pick<DedupOptions, 'userId' | 'agentId' | 'signal' | 'dryRun' | 'approve'>,
+  opts: Pick<DedupOptions, 'userId' | 'agentId' | 'signal' | 'dryRun' | 'approve'> & {
+    revalidate?: boolean;
+  },
 ): Promise<DedupResult> {
   const { userId, agentId, signal, dryRun = false, approve } = opts;
   const scope = {
@@ -53,8 +62,78 @@ export async function dedupProviderMemories(
   signal?.throwIfAborted();
   const groups = await provider.getDedupGroups(scope);
   signal?.throwIfAborted();
+  const plan = deletionPlan(groups, signal);
+  const total = groups.reduce((count, group) => count + group.length, 0);
+  const result = {
+    total,
+    duplicatesFound: plan.size,
+    duplicatesRemoved: 0,
+    deleteFailures: 0,
+  };
+  if (dryRun) return result;
+  if (approve) {
+    const approved = await approve({ ...result }, [...plan.keys()]);
+    signal?.throwIfAborted();
+    if (!approved) return result;
+  }
+  if (!plan.size) return result;
+
+  const release = provider.claimDeletion?.(
+    plan.keys(),
+    Array.from(plan.values(), (entry) => entry.keep),
+  );
+  const unconfirmed: string[] = [];
+  try {
+    if (approve && opts.revalidate) {
+      const current = deletionPlan(await provider.getDedupGroups(scope), signal);
+      signal?.throwIfAborted();
+      for (const [id, original] of plan) {
+        const match = current.get(id);
+        if (match?.keep !== original.keep || match.text !== original.text) {
+          throw new ValidationError(
+            'Mem0 dedup records changed during approval. No deletions were started. Preview duplicates again.',
+          );
+        }
+      }
+    }
+
+    let firstFailure: unknown;
+    for (const id of plan.keys()) {
+      signal?.throwIfAborted();
+      try {
+        await (signal ? provider.delete(id, { signal }) : provider.delete(id));
+      } catch (error) {
+        firstFailure ??= error;
+        if (release && !deletionRefused(error)) unconfirmed.push(id);
+        signal?.throwIfAborted();
+        result.deleteFailures++;
+        continue;
+      }
+      signal?.throwIfAborted();
+      result.duplicatesRemoved++;
+    }
+
+    if (release && result.deleteFailures) {
+      const outcome = unconfirmed.length
+        ? `The outcome is unknown for ${unconfirmed.length}. Inspect stored memories before retrying.`
+        : 'The server refused the remaining deletions.';
+      throw deletionError(
+        'Mem0 dedup',
+        firstFailure,
+        `Removed ${result.duplicatesRemoved} of ${plan.size}. ${outcome}`,
+      );
+    }
+    return result;
+  } finally {
+    release?.(unconfirmed);
+  }
+}
+
+type Duplicate = { keep: string; text: string };
+
+function deletionPlan(scopes: MemoryItem[][], signal?: AbortSignal) {
   const memoryIds = new Set<string>();
-  for (const item of groups.flat()) {
+  for (const item of scopes.flat()) {
     signal?.throwIfAborted();
     const { id } = item;
     if (!id || /\s/.test(id) || memoryIds.has(id)) {
@@ -65,48 +144,17 @@ export async function dedupProviderMemories(
       throw new Error('Mem0 dedup received empty memory content.');
     }
   }
-  const total = groups.reduce((count, group) => count + group.length, 0);
-
-  const duplicateIds = new Set(groups.flatMap((group) => findDuplicateIds(group, signal)));
-  const preview = {
-    total,
-    duplicatesFound: duplicateIds.size,
-    duplicatesRemoved: 0,
-    deleteFailures: 0,
-  };
-  if (dryRun) return preview;
-  if (approve) {
-    const approved = await approve(preview);
-    signal?.throwIfAborted();
-    if (!approved) return preview;
-  }
-
-  let removed = 0;
-  let failures = 0;
-  for (const id of duplicateIds) {
-    signal?.throwIfAborted();
-    try {
-      await (signal ? provider.delete(id, { signal }) : provider.delete(id));
-      signal?.throwIfAborted();
-      removed++;
-    } catch {
-      signal?.throwIfAborted();
-      failures++;
-    }
-  }
-
-  return {
-    total,
-    duplicatesFound: duplicateIds.size,
-    duplicatesRemoved: removed,
-    deleteFailures: failures,
-  };
+  const plan = new Map<string, Duplicate>();
+  for (const scope of scopes) findDuplicates(scope, plan, signal);
+  return plan;
 }
 
-/**
- * Shared: find IDs of duplicate entries to remove (keeps the newest).
- */
-function findDuplicateIds(allMemories: MemoryItem[], signal?: AbortSignal): string[] {
+// Resolve each entity scope separately and retain the approved survivor.
+function findDuplicates(
+  allMemories: MemoryItem[],
+  plan: Map<string, Duplicate>,
+  signal?: AbortSignal,
+) {
   const groups = new Map<string, MemoryItem[]>();
 
   for (const item of allMemories) {
@@ -117,8 +165,7 @@ function findDuplicateIds(allMemories: MemoryItem[], signal?: AbortSignal): stri
     else groups.set(normalized, [item]);
   }
 
-  const duplicateIds: string[] = [];
-  for (const group of groups.values()) {
+  for (const [text, group] of groups) {
     if (group.length < 2) continue;
     const [first, ...rest] = group;
     if (!first) continue;
@@ -137,10 +184,8 @@ function findDuplicateIds(allMemories: MemoryItem[], signal?: AbortSignal): stri
         newestTime = time;
       }
     }
-    duplicateIds.push(...group.filter((item) => item !== newest).map((item) => item.id));
+    for (const item of group) if (item !== newest) plan.set(item.id, { keep: newest.id, text });
   }
-
-  return duplicateIds;
 }
 
 function memoryTime(item: MemoryItem): number {

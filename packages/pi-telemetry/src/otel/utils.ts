@@ -1,10 +1,10 @@
 import type { RuntimeLlmGenerationEvent, RuntimeToolEvent } from '@amaster.ai/pi-shared';
-import { credentialMaskValues } from '../config.js';
 import type {
   RuntimeLlmStreamEvent,
   RuntimeTelemetryEvent,
   RuntimeTelemetryOptions,
-} from '../index.js';
+} from '../api.js';
+import { credentialMaskValues } from '../config.js';
 import { captureProviderHeaders, isInlineImage } from '../observations.js';
 import { DEFAULT_PREVIEW_BYTES, MAX_ATTRIBUTE_VALUE_BYTES } from './types.js';
 

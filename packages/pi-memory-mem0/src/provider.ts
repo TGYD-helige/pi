@@ -1,4 +1,10 @@
-import { readErrorBodyText, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
+import {
+  classifyError,
+  readErrorBodyText,
+  readResponseBytes,
+  SafeToolError,
+  ValidationError,
+} from '@amaster.ai/pi-shared';
 /**
  * Mem0 provider abstraction for Platform, embedded, and self-hosted REST modes.
  *
@@ -35,6 +41,10 @@ type Mem0AddOptions = Mem0ScopeOptions & {
   timeoutMs?: number;
 };
 type Mem0SearchOptions = Mem0ScopeOptions & { topK?: number };
+type ClaimDeletion = (
+  targets: Iterable<string>,
+  survivors?: readonly string[],
+) => (unconfirmed?: readonly string[]) => void;
 const DEDUP_PAGE_SIZE = 200;
 const MAX_DEDUP_ITEMS_PER_SCOPE = 10_000;
 const MAX_DEDUP_PAGES = MAX_DEDUP_ITEMS_PER_SCOPE / DEDUP_PAGE_SIZE;
@@ -69,7 +79,82 @@ export interface Mem0Provider {
   /** Enumerate maintenance groups that may be deduplicated independently. */
   getDedupGroups?(opts: Mem0ScopeOptions): Promise<MemoryItem[][]>;
 
+  hasScopedMemory?(id: string, opts: Mem0ScopeOptions): Promise<boolean>;
+
+  /** Keep a batch from relying on an in-flight or unconfirmed deletion. */
+  claimDeletion?: ClaimDeletion;
   delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void>;
+}
+
+// Embedded and self-hosted Mem0 require all configured filters. Only trust
+// record-level ownership fields, never user-supplied metadata.
+function matchesScope(record: unknown, id: string, scope: Mem0ScopeOptions): boolean {
+  const item = record as Record<string, unknown> | null;
+  return (
+    item?.id === id &&
+    item.user_id === scope.userId &&
+    (!scope.agentId || item.agent_id === scope.agentId)
+  );
+}
+
+// REST exposes the HTTP status directly. The Platform SDK uses HTTP_<status>.
+export function deletionRefused(error: unknown): boolean {
+  const failure = error as { status?: number; errorCode?: string } | undefined;
+  const status = failure?.status ?? Number(String(failure?.errorCode).replace(/^HTTP_/, ''));
+  return status >= 400 && status < 500 && status !== 408;
+}
+
+// A provider wrapper alone cannot say whether a DELETE was dispatched.
+export function deletionError(operation: string, error: unknown, outcome: string) {
+  if (error instanceof ValidationError)
+    return new ValidationError(`${error.message} ${outcome}`, error.errorCategory);
+  return new SafeToolError(
+    operation,
+    error instanceof SafeToolError ? error.cause : error,
+    outcome,
+  );
+}
+
+// Both Roam entry points are model-callable. Check the individual record
+// without requiring an exhaustive dedup scan.
+export async function deleteMemory(
+  provider: Mem0Provider,
+  id: string,
+  signal: AbortSignal | undefined,
+  scope?: Mem0ScopeOptions,
+) {
+  const release = provider.claimDeletion?.([id]);
+  let started = false;
+  let unconfirmed: string[] | undefined;
+  try {
+    if (scope) {
+      signal?.throwIfAborted();
+      const allowed =
+        id !== '.' &&
+        id !== '..' &&
+        (await provider.hasScopedMemory?.(id, { ...scope, ...(signal && { signal }) }));
+      signal?.throwIfAborted();
+      if (!allowed) {
+        throw new ValidationError('Cannot verify this ID in the configured memory scope.');
+      }
+    }
+    started = true;
+    await provider.delete(id, signal ? { signal } : {});
+  } catch (error) {
+    if (!scope) throw error;
+    if (started && !deletionRefused(error)) unconfirmed = [id];
+    if (signal?.aborted) throw error;
+    if (!started) throw deletionError('Mem0 scope check', error, 'Deletion did not start.');
+    throw deletionError(
+      'Mem0 deletion',
+      error,
+      unconfirmed
+        ? 'The outcome is unknown. Inspect stored memories before retrying.'
+        : 'The server refused the deletion.',
+    );
+  } finally {
+    release?.(unconfirmed);
+  }
 }
 
 export function normalizeMem0Mode(mode: unknown): Mem0Mode {
@@ -144,6 +229,19 @@ function normalizeResults(raw: unknown): MemoryItem[] {
     );
   }
   return [];
+}
+
+export async function addUserMemory(provider: Mem0Provider, content: string, opts: Mem0AddOptions) {
+  try {
+    return getAddResult(await provider.add([{ role: 'user', content }], opts));
+  } catch (error) {
+    if (opts.signal?.aborted || classifyError(error).errorCategory !== 'timeout') throw error;
+    throw new SafeToolError(
+      'Mem0 add',
+      error instanceof SafeToolError ? error.cause : error,
+      'The write outcome is unknown. Inspect stored memories before retrying a write.',
+    );
+  }
 }
 
 /** Preserve queued/unknown outcomes while accepting legacy synchronous result shapes. */
@@ -242,6 +340,7 @@ interface PlatformClient {
     opts: Record<string, unknown>,
   ): Promise<unknown>;
   search(query: string, opts: Record<string, unknown>): Promise<unknown>;
+  get(id: string): Promise<{ id: string; userId?: string; agentId?: string | null } | null>;
   getAll(opts: Record<string, unknown>): Promise<unknown>;
   delete(memoryId: string): Promise<unknown>;
 }
@@ -341,6 +440,19 @@ class PlatformProvider implements Mem0Provider {
       opts.signal,
     );
     return normalizeResults(results);
+  }
+
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    await waitWithCancellation(this.ensureClient(), opts.signal);
+    const item = await waitWithCancellation(
+      this.runWithSignal(opts.signal, () => this.client!.get(id)),
+      opts.signal,
+    );
+    // Platform lists the union of the user and agent entities.
+    return (
+      item?.id === id &&
+      (item.userId === opts.userId || (!!opts.agentId && item.agentId === opts.agentId))
+    );
   }
 
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {
@@ -479,6 +591,9 @@ class SelfHostedProvider implements Mem0Provider {
       );
     }
     try {
+      if (init.method === 'GET' && path.startsWith('/memories/')) {
+        return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, 1024 * 1024)));
+      }
       return await response.json();
     } catch (error) {
       if (callerSignal?.aborted) throw cancellationReason(callerSignal);
@@ -543,6 +658,15 @@ class SelfHostedProvider implements Mem0Provider {
     return normalizeResults(result);
   }
 
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    const item = await this.request(
+      `/memories/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+      opts.signal,
+    );
+    return matchesScope(item, id, opts);
+  }
+
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {
     const params = new URLSearchParams({ user_id: opts.userId });
     if (opts.agentId) params.set('agent_id', opts.agentId);
@@ -581,7 +705,10 @@ export interface ResolvedProviderInfo {
 }
 
 /** Full provider resolver — returns key, baseUrl, and api type from the model registry. */
-export type ProviderResolver = (provider: string) => Promise<ResolvedProviderInfo | undefined>;
+export type ProviderResolver = (
+  provider: string,
+  role: 'llm' | 'embedder',
+) => Promise<ResolvedProviderInfo | undefined>;
 
 /**
  * Maps a pi model registry `api` field to a mem0-compatible provider name.
@@ -597,9 +724,26 @@ export function mapApiToMem0Provider(api: string | undefined, fallback: string):
   return fallback;
 }
 
+export function embeddedProviderNames(oss: Mem0ExtensionConfig['oss']) {
+  return {
+    embedder: oss?.embedder?.provider || 'openai',
+    llm: oss?.llm?.provider || (oss?.llm ? 'openai' : 'deepseek'),
+  };
+}
+
 class OSSProvider implements Mem0Provider {
+  declare claimDeletion?: ClaimDeletion;
+  private readonly scopeReads = new Set<string>();
   private memory: unknown;
-  readonly ready: Promise<void>;
+  private initializing: Promise<void>;
+  private retryAt = Infinity;
+  private retryDelay = 1000;
+
+  // Only a new caller can trigger a retry. Never replay a user operation.
+  get ready(): Promise<void> {
+    if (Date.now() >= this.retryAt) this.initializing = this.initialize();
+    return this.initializing;
+  }
   /**
    * mem0's Memory instance shares one LLM object across all add() calls. To
    * honor observedAt we temporarily wrap `llm.generateResponse` (see add), and
@@ -619,24 +763,41 @@ class OSSProvider implements Mem0Provider {
     private readonly resolveKey?: KeyResolver,
     private readonly resolveProvider?: ProviderResolver,
   ) {
-    this.ready = this._init();
-    void this.ready.catch(() => {
+    this.initializing = this.initialize();
+  }
+
+  private initialize() {
+    this.retryAt = Infinity;
+    const attempt = this.warmup();
+    void attempt.catch(() => {
+      this.retryAt = Date.now() + this.retryDelay;
+      this.retryDelay = Math.min(30000, this.retryDelay * 2);
       console.error('[pi-memory-mem0] embedded initialization failed');
     });
+    return attempt;
+  }
+
+  private async warmup() {
+    // Reuse the SDK's own initialization retry and its existing database handles.
+    if (!this.memory) this.memory = await this._init();
+    const memory = this.memory as {
+      getAll(opts: { filters: { user_id: string } }): Promise<unknown>;
+    };
+    await memory.getAll({ filters: { user_id: '__warmup__' } });
   }
 
   private async _buildConfig(): Promise<Record<string, unknown>> {
     const config: Record<string, unknown> = {};
 
-    const defaultEmbedder = { provider: 'openai', config: { model: 'text-embedding-3-small' } };
+    const names = embeddedProviderNames(this.ossConfig);
     const llm = this.ossConfig?.llm;
-    let embedderProvider = this.ossConfig?.embedder?.provider || defaultEmbedder.provider;
+    let embedderProvider = names.embedder;
     const embedderCfg: Record<string, unknown> = {
-      ...defaultEmbedder.config,
+      model: 'text-embedding-3-small',
       ...(this.ossConfig?.embedder?.config ?? {}),
     };
 
-    let llmProvider = llm?.provider || (llm ? 'openai' : 'deepseek');
+    let llmProvider = names.llm;
     const llmCfg: Record<string, unknown> = {
       ...(llmProvider === 'deepseek'
         ? { model: 'deepseek-flash', extraBody: { thinking: { type: 'disabled' } } }
@@ -649,7 +810,7 @@ class OSSProvider implements Mem0Provider {
     // Resolve provider info (apiKey + baseUrl + api) from pi model registry
     if (this.resolveProvider) {
       if (!embedderCfg.apiKey && !embedderCfg.api_key) {
-        const info = await this.resolveProvider(embedderProvider);
+        const info = await this.resolveProvider(embedderProvider, 'embedder');
         if (info) {
           if (info.apiKey) embedderCfg.apiKey = info.apiKey;
           if (info.baseUrl) embedderCfg.baseURL = info.baseUrl;
@@ -657,7 +818,7 @@ class OSSProvider implements Mem0Provider {
         }
       }
       if (!llmCfg.apiKey && !llmCfg.api_key) {
-        const info = await this.resolveProvider(llmProvider);
+        const info = await this.resolveProvider(llmProvider, 'llm');
         if (info) {
           if (info.apiKey) llmCfg.apiKey = info.apiKey;
           if (info.baseUrl) llmCfg.baseURL = info.baseUrl;
@@ -734,7 +895,7 @@ class OSSProvider implements Mem0Provider {
     return config;
   }
 
-  private async _init(): Promise<void> {
+  private async _init(): Promise<unknown> {
     const mod = await import('mem0ai/oss');
     // biome-ignore lint/suspicious/noExplicitAny: mem0ai/oss lacks type definitions
     const Memory = (mod as any).Memory ?? (mod as any).default;
@@ -795,9 +956,7 @@ class OSSProvider implements Mem0Provider {
         create({ ...extraBody, ...body }, ...options);
     }
 
-    this.memory = mem;
-
-    await mem.getAll({ filters: { user_id: '__warmup__' } });
+    return mem;
   }
 
   async add(
@@ -895,6 +1054,23 @@ class OSSProvider implements Mem0Provider {
     return normalizeResults(results);
   }
 
+  async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
+    await waitWithCancellation(this.ready, opts.signal);
+    const memory = this.memory as { get(id: string): Promise<unknown> };
+    opts.signal?.throwIfAborted();
+    // A cancelled SDK read may still finish. Never reuse it to authorize a later delete.
+    if (this.scopeReads.has(id))
+      throw new ValidationError('A scope check for this ID is still running.');
+    const lookup = memory.get(id);
+    this.scopeReads.add(id);
+    const item = await waitWithCancellation(
+      lookup.finally(() => this.scopeReads.delete(id)),
+      opts.signal,
+    );
+    opts.signal?.throwIfAborted();
+    return matchesScope(item, id, opts);
+  }
+
   async getDedupGroups(opts: Mem0ScopeOptions): Promise<MemoryItem[][]> {
     await waitWithCancellation(this.ready, opts.signal);
     const results = await waitWithCancellation(
@@ -916,9 +1092,13 @@ class OSSProvider implements Mem0Provider {
   }
 
   async delete(memoryId: string, opts?: { signal?: AbortSignal }): Promise<void> {
-    await waitWithCancellation(this.ready, opts?.signal);
-    // biome-ignore lint/suspicious/noExplicitAny: mem0ai/oss lacks type definitions
-    await waitWithCancellation((this.memory as any).delete(memoryId), opts?.signal);
+    const signal = opts?.signal;
+    await waitWithCancellation(this.ready, signal);
+    signal?.throwIfAborted();
+    // Work cancels the caller's wait independently. Keep the guard until the SDK settles.
+    const memory = this.memory as { delete(id: string): Promise<unknown> };
+    await waitWithCancellation(memory.delete(memoryId), this.claimDeletion ? undefined : signal);
+    signal?.throwIfAborted();
   }
 }
 

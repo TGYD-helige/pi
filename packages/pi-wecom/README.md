@@ -56,3 +56,17 @@ Project settings are loaded only after project trust is accepted. For environmen
 - Repository: https://github.com/WecomTeam/wecom-cli
 - Install: `npm install -g @wecom/cli`
 - Docs: https://github.com/WecomTeam/wecom-cli#readme
+
+## Pi Roam
+
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-wecom`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-wecom
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-wecom"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+The session initializes wecom-cli with machine settings and includes discovered skill names, descriptions and paths in the request. Complete interactive sign-in on that machine. There is no native Roam skill picker.

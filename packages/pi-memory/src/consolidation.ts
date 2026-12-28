@@ -37,6 +37,7 @@ export interface ConsolidationModelRegistry extends ModelRequestRegistry {
 }
 
 export interface ConsolidationOptions {
+  beforeToolCall?: Agent['beforeToolCall'];
   guidanceFile?: string | undefined;
   memoryDir: string;
   turns: DreamTurn[];
@@ -130,6 +131,7 @@ export async function runConsolidation(opts: ConsolidationOptions): Promise<bool
 
   const modelErrors = createModelErrorCapture();
   const agent = new Agent({
+    ...(opts.beforeToolCall ? { beforeToolCall: opts.beforeToolCall } : {}),
     initialState: {
       systemPrompt: await withGuidanceFile(CONSOLIDATION_SYSTEM_PROMPT, opts.guidanceFile, signal),
       model: model as never,

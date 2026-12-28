@@ -203,6 +203,165 @@ describe('consolidation', () => {
       }
     });
 
+    it.each([
+      'unset',
+      'allow',
+      'deny',
+      'ask',
+      'revoked',
+      'scheduled',
+      'scheduled unanswered',
+      'scheduled already consolidated',
+      'scheduled extraction',
+    ])('controls Roam background memory writes with %s authorization', async (decision) => {
+      const { registerFeature } = await import('../roam.js');
+      const provider = registerFauxProvider({ provider: 'pi-memory-authorization' });
+      const model = provider.getModel();
+      const scheduled = decision.startsWith('scheduled');
+      const previous = decision === 'scheduled already consolidated';
+      const allowed = decision === 'allow' || previous;
+      const config = (enabled: boolean | undefined) =>
+        JSON.stringify({
+          'pi-memory': {
+            dataDir: memoryDir,
+            dreaming: { enabled, minTurnsSinceLastRun: 1, minHoursSinceLastRun: 0 },
+            ...(decision === 'scheduled extraction' && {
+              extractionModel: { provider: model.provider, model: model.id },
+              extractionInterval: 2,
+            }),
+          },
+          'pi-security': {
+            profile: 'fixture',
+            security: {
+              profiles: {
+                fixture: {
+                  extends: 'default',
+                  rules: [
+                    {
+                      id: 'write',
+                      ...(scheduled && {
+                        triggers: ['cron'],
+                        senderTrusts: ['service'],
+                      }),
+                      priority: 999,
+                      tools: ['memory_add'],
+                      decision: {
+                        kind: scheduled
+                          ? 'deny'
+                          : decision === 'revoked' || decision === 'unset'
+                            ? 'allow'
+                            : decision,
+                        reason: 'test rule',
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      const settings = path.join(memoryDir, 'settings.json');
+      vi.stubEnv('PI_AGENT_HOME', memoryDir);
+      vi.stubEnv('PI_CODING_AGENT_DIR', memoryDir);
+      const handlers = new Map();
+      let history:
+        | ((messages: unknown[], model: unknown, sources: unknown) => Promise<void>)
+        | undefined;
+      registerFeature({
+        listen: handlers.set.bind(handlers),
+        sessionId: 'room',
+        onHistory: (fn: typeof history) => {
+          history = fn;
+        },
+        command: vi.fn(),
+        tool: vi.fn(),
+        appendEntry: vi.fn(),
+      } as never);
+      const ctx = {
+        cwd: memoryDir,
+        model,
+        modelRegistry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+        },
+        sessionManager: { getSessionId: () => 'room', getEntries: () => [], getBranch: () => [] },
+        ui: { setStatus: vi.fn(), notify: vi.fn() },
+      };
+      const results: unknown[] = [];
+      provider.setResponses([
+        () =>
+          fauxAssistantMessage(
+            fauxToolCall('memory_add', { target: 'memory', content: 'Project uses Node 24.' }),
+            { stopReason: 'toolUse' },
+          ),
+        (context) => {
+          results.push(context.messages.at(-1));
+          return fauxAssistantMessage('Done.');
+        },
+      ]);
+      try {
+        await writeFile(settings, config(decision === 'unset' ? undefined : true));
+        await handlers.get('session_start')({}, ctx);
+        if (decision === 'unset') {
+          expect(history).toBeUndefined();
+          return;
+        }
+        if (decision === 'revoked') await writeFile(settings, config(false));
+        if (decision === 'scheduled extraction') {
+          const turn = handlers.get('turn_end');
+          await turn(
+            { message: { role: 'assistant', content: 'Remember Node 24.' }, toolResults: [] },
+            ctx,
+          );
+          await turn(
+            {
+              message: { role: 'assistant', content: [{ type: 'toolCall' }] },
+              toolResults: [{ toolName: 'scheduler_list', isError: false }],
+            },
+            { ...ctx, inputPlugins: ['pi-task-scheduler'] },
+          );
+          await vi.waitFor(() => expect(results).toHaveLength(1));
+        } else {
+          if (previous) {
+            const { writeDreamingState } = await import('../dreaming-state.js');
+            await writeDreamingState(
+              { lastConsolidatedAt: new Date(2).toISOString(), lastSessionCount: 1 },
+              path.join(memoryDir, 'roam', 'pi-memory', 'room'),
+            );
+          }
+          await history!(
+            [
+              ...(previous
+                ? [
+                    { role: 'user', content: 'Scheduled check.', timestamp: 1 },
+                    { role: 'assistant', content: 'Done.', timestamp: 2 },
+                  ]
+                : []),
+              { role: 'user', content: 'Remember Node 24.', timestamp: previous ? 3 : 1 },
+              ...(decision === 'scheduled unanswered'
+                ? [{ role: 'user', content: 'Please continue.', timestamp: 2 }]
+                : []),
+              { role: 'assistant', content: 'Okay.', timestamp: 4 },
+            ],
+            model,
+            { plugins: [], history: scheduled ? [[1, 'pi-task-scheduler']] : [] },
+          );
+        }
+        expect(results).toMatchObject([
+          { role: 'toolResult', toolName: 'memory_add', isError: !allowed },
+        ]);
+        const saved = await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8').catch((error) => {
+          if (error.code === 'ENOENT') return '';
+          throw error;
+        });
+        expect(saved.includes('Project uses Node 24.')).toBe(allowed);
+      } finally {
+        await handlers.get('session_shutdown')?.({}, ctx);
+        provider.unregister();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('executes memory tools and preserves their results through the real Agent loop', async () => {
       const provider = registerFauxProvider({ provider: 'pi-memory-test' });
       const model = provider.getModel();

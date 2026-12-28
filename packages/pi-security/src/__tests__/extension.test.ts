@@ -51,6 +51,22 @@ describe('pi security extension', () => {
     expect(select).toHaveBeenCalledOnce();
   });
 
+  it('does not share an owner grant with a scheduled run', async () => {
+    const { handlers } = registerExtension();
+    const select = vi
+      .fn()
+      .mockResolvedValueOnce('Allow similar for this session')
+      .mockResolvedValueOnce('Deny');
+    const ctx = createContext({ select });
+    const call = handlers.tool_call?.[0];
+    await expect(call?.(writeEvent('user', 'approval.txt'), ctx)).resolves.toBeUndefined();
+    const scheduled = { ...ctx, inputPlugins: ['pi-task-scheduler'] };
+    await expect(call?.(writeEvent('cron', 'approval.txt'), scheduled)).resolves.toMatchObject({
+      block: true,
+    });
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
   it('does not reuse a session grant when security-relevant arguments change', async () => {
     const { handlers } = registerExtension();
     const select = vi

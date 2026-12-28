@@ -8,6 +8,8 @@ The package owns schedule parsing, task lifecycle state, process-local timers, r
 
 The default Pi extension runner delivers scheduled prompts as follow-ups: an idle agent starts immediately, while a busy agent queues the prompt for later processing in the same session.
 
+Pi loads `dist/index.js` from the package manifest. The package root and `@amaster.ai/pi-task-scheduler/extension` imports remain available.
+
 ## Storage
 
 The package ships with a built-in file-based storage (default, zero external dependencies):
@@ -152,3 +154,17 @@ for (const task of result.tasks.filter(t => t.enabled && t.name === "Daily check
 ```
 
 Structured output is limited to 12 KiB and top-level lists to 100 complete records. `truncated: true` indicates omitted records; `total` retains the original count where available. Oversized records with an `id` retain that complete ID and small scalar metadata, omit large fields, and carry `truncated: true` both on the record and envelope; callers must check that flag before reusing content for an update. Oversized results without a record ID return a typed output-limit error instead of clipped paths or content. A write may already have completed when that happens: inspect saved state before retrying. Readable text and renderer details are independently bounded.
+
+## Pi Roam
+
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-task-scheduler`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-task-scheduler
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-task-scheduler"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_task_scheduler__tools__scheduler_list` and the other scheduler tools. Pass `list`, `get <id>`, `enable <id>`, `disable <id>`, `run <id>` or `delete <id>` in the `cron` tool’s `args`. Scheduled prompts are submitted back to their Roam conversation. Tasks persist by session and conversation on that machine. Delivery requires a running worker with Work access. Stopping Roam suspends scheduling until the session reopens.

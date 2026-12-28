@@ -1,4 +1,4 @@
-import type { RuntimeEventExporter, RuntimeTelemetryEvent } from './index.js';
+import type { RuntimeEventExporter, RuntimeTelemetryEvent } from './api.js';
 
 export class NoopRuntimeEventExporter implements RuntimeEventExporter {
   constructor(private readonly configurationError?: string) {}

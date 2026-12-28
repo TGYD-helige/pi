@@ -129,3 +129,17 @@ Multica initialization runs in the background with one 10-second budget across C
 ### Failure diagnostics
 
 Configuration and login failures stop initialization and remain visible to waiting tools with a safe error category. A failed daemon start is accepted only after a status check confirms that the daemon is running. A version-probe timeout is not treated as evidence that the CLI needs installation.
+
+## Pi Roam
+
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-teamwork`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-teamwork
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-teamwork"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_teamwork__tools__teamwork_status` to check the backend. Tracker tools and guidance depend on the working machine’s configuration and Multica installation. CLI status widgets are unavailable.

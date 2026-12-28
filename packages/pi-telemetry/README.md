@@ -8,6 +8,8 @@ Uses the official Langfuse JS v5 and OpenTelemetry SDKs. Langfuse export runs th
 
 ## Entry Points
 
+Pi loads `dist/index.js` from the package manifest and supplies the host runtime. Library consumers can continue importing the package root without installing Pi.
+
 - `@amaster.ai/pi-telemetry`: stable contracts, `NoopRuntimeEventExporter`, and `CompositeRuntimeEventExporter`.
 - `@amaster.ai/pi-telemetry/config`: `TelemetryConfig` type, `resolveConfig`, and `loadConfigFromFile`.
 - `@amaster.ai/pi-telemetry/langfuse`: Langfuse JS v5 exporter using `@langfuse/tracing` and `@langfuse/otel`.
@@ -188,7 +190,7 @@ const phoenixOnly = createPhoenixExporter(config);
 
 ## Privacy
 
-Runtime events omit user prompts, assistant responses, tool arguments, tool outputs, and model inputs/outputs by default. Error messages are exported by default. For Pi tool errors with an upstream cause, the extension exports only the first line with the error code and summary. Set `includePayloads: true` to include payloads and full tool errors, which may contain sensitive text echoed by an upstream service. For finer control, construct an exporter directly and pass `redactEvent`.
+Runtime events omit user prompts, assistant responses, tool arguments, tool outputs, and model inputs/outputs by default. Roam reports failed tools by name and status only unless payload capture is enabled. Pi CLI exports error messages by default. For Pi CLI tool errors with an upstream cause, the extension exports only the first line with the error code and summary. Set `includePayloads: true` to include payloads and full tool errors, which may contain sensitive text echoed by an upstream service. For finer control, construct an exporter directly and pass `redactEvent`.
 
 
 ## Observation details
@@ -260,3 +262,19 @@ const stream = streamModelRequest(registry, model, context, { ...options, teleme
 ```
 
 Field redaction applies to captured payload fields and explicitly supplied custom metadata, not runtime routing IDs. It also masks valid JSON embedded in strings. Invalid JSON and ordinary prose receive credential masking only; field-name redaction is not general PII detection. Oversized JSON requiring field redaction is replaced with an omission marker. Conversation display retains the newest messages within 500 KB / 100 messages before generic attribute truncation; omitted history is explicitly marked. Complete protocol input may itself be truncated at the existing attribute limit.
+
+## Pi Roam
+
+On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-telemetry`, then run `pi-roam apply`. To install without Pi CLI, run:
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-telemetry
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-telemetry"
+pi-roam apply
+```
+
+Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Grant Work only to a machine you trust. With `includePayloads: false` (the default), Roam sends timing, model and tool identifiers, model parameters, usage and outcome metadata to Work. It omits conversation text, compaction summaries, tool inputs and results, and provider error text. Failed generations retain their status with a generic error. With payload capture enabled, Work can receive the original content and diagnostics before exporter masking or redaction, including inline media before the exporter's media filter.
+
+Use `pi_telemetry__tools__telemetry` with `args` set to `status` or `flush`. The worker observes input, model changes, provider requests, terminal responses, tool execution, compaction and run completion. Compaction results are observed on the next request. The worker observes the first committed partial response per attempt and records auxiliary model usage from other shared workers in the same conversation and location. Roam exposes committed progress, so this timestamp may lag the first provider token. The generation hooks do not expose raw provider frames or HTTP response headers. Run completion and retries use Roam’s lifecycle. CLI event bus callbacks do not cross machines.

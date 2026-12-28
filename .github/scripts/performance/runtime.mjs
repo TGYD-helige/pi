@@ -159,10 +159,26 @@ if (mode === '--self-test') {
   const root = candidate ?? process.cwd();
   const packages = await discoverExtensions(root);
   for (const name of packages) {
+    const manifest = JSON.parse(readFileSync(path.join(root, 'packages', name, 'package.json'), 'utf8'));
+    assert.deepEqual(manifest.pi.extensions, ['./dist/index.js'], name + ' must use ./dist/index.js');
     execFileSync(process.execPath, [script, '--import', path.resolve(root, 'packages', name)], {
       stdio: ['ignore', 'ignore', 'inherit'],
       timeout: 30_000,
     });
+  }
+  // Library consumers may install the policy engine without the optional CLI peer.
+  if (packages.includes('pi-security')) {
+    execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import assert from 'node:assert/strict';
+      import { registerHooks } from 'node:module';
+      registerHooks({ resolve(name, context, next) {
+        if (name === '@earendil-works/pi-coding-agent') throw Error('Pi unavailable');
+        return next(name, context);
+      } });
+      const { default: extension, SecurityPolicyEngine } = await import('@amaster.ai/pi-security');
+      assert.equal(typeof extension, 'function');
+      assert.equal(typeof SecurityPolicyEngine, 'function');
+    `], { cwd: path.join(root, 'packages/pi-security'), timeout: 30_000 });
   }
   console.log(`Checked built extension entries for ${packages.length} packages.`);
 } else if (mode === '--import') {
