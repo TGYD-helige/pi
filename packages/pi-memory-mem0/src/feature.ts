@@ -42,6 +42,7 @@ import {
   deleteMemory,
   embeddedProviderNames,
   type Mem0Provider,
+  mapApiToMem0Provider,
   normalizeMem0Mode,
   normalizeMemoryMode,
   type ResolvedProviderInfo,
@@ -233,18 +234,22 @@ export function registerFeature(
         registryProviders?.get('llm')?.baseUrl === registryProviders?.get('embedder')?.baseUrl
       )
         destinations.pop();
-      // Include the SDK fallback only when neither registry nor explicit config sets the URL.
-      if (
-        workProviders &&
-        mode === 'embedded' &&
-        names.llm === 'deepseek' &&
-        !registryProviders?.get('llm')?.baseUrl &&
-        !config.oss?.llm?.config?.baseURL
-      ) {
-        destinations.push([
-          'deepseek',
-          process.env.DEEPSEEK_API_BASE || 'https://api.deepseek.com',
-        ]);
+      // SDK environment defaults are part of the destination for pending Work captures.
+      if (workProviders && mode === 'embedded') {
+        for (const role of ['embedder', 'llm'] as const) {
+          const info = registryProviders?.get(role);
+          const settings = config.oss?.[role]?.config;
+          if (info?.baseUrl || settings?.baseURL || (role === 'embedder' && settings?.url))
+            continue;
+          if (role === 'llm' && names.llm === 'deepseek') {
+            destinations.push([
+              'deepseek',
+              process.env.DEEPSEEK_API_BASE || 'https://api.deepseek.com',
+            ]);
+          } else if (mapApiToMem0Provider(info?.api, names[role]) === 'openai') {
+            destinations.push([role, process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1']);
+          }
+        }
       }
       const scopeKey = activeAutoCapture
         ? createHash('sha256')

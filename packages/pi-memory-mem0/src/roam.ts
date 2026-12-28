@@ -129,10 +129,11 @@ async function resolveProviders(oss: Mem0ExtensionConfig['oss'], signal?: AbortS
     const stored = fields(auth[name]);
     const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
     if (key) result.apiKey = key;
-    const explicit = oss?.[role]?.config?.baseURL;
+    const settings = oss?.[role]?.config;
+    const explicit = settings?.baseURL || (role === 'embedder' && settings?.url);
     const registered = typeof provider.baseUrl === 'string' ? provider.baseUrl : undefined;
     if (typeof explicit === 'string' && explicit) {
-      if (key && registered && new URL(explicit).origin !== new URL(registered).origin)
+      if (key && (!registered || new URL(explicit).origin !== new URL(registered).origin))
         throw new ValidationError(
           'Set an explicit Mem0 key for a different provider origin.',
           'configuration_error',

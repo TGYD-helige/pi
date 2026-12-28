@@ -258,7 +258,7 @@ async function checkEmbedded() {
     process.env.DEEPSEEK_API_BASE = base + target;
     await capture('deepseek', target, text);
   }
-  config.oss.llm.config = { baseURL: base + 'fixed' };
+  config.oss.llm.config = { apiKey: 'explicit', baseURL: base + 'fixed' };
   writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
   await capture('explicit', 'fixed', 'original');
   process.env.DEEPSEEK_API_BASE = base + 'b';
@@ -281,8 +281,25 @@ async function checkEmbedded() {
     withMem0Worker('conflict', () => assert.fail('cross-origin registry key accepted')),
     /explicit Mem0 key/,
   );
-  delete process.env.DEEPSEEK_API_BASE;
+  config.oss.embedder = { provider: 'openai' };
+  config.oss.llm.config = { apiKey: 'explicit', baseURL: base + 'fixed' };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { openai: { apiKey: 'fixture' } } }));
+  for (const [target, text] of [['a', 'original'], ['b', 'second'], ['a', null]]) {
+    process.env.OPENAI_BASE_URL = base + target;
+    await capture('openai', 'fixed', text);
+  }
+  delete process.env.OPENAI_BASE_URL;
   rmSync(join(agent, 'models.json'));
+  config.oss.embedder.config = { baseURL: 'http://localhost:1/v1' };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  writeFileSync(join(agent, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'fixture' } }));
+  await assert.rejects(
+    withMem0Worker('missing-origin', () => assert.fail('unverified origin accepted')),
+    /explicit Mem0 key/,
+  );
+  rmSync(join(agent, 'auth.json'));
+  delete process.env.DEEPSEEK_API_BASE;
   rmSync(sdkDir, { recursive: true });
   console.log('Verified embedded capture destinations and cancelled scope reads');
 }
