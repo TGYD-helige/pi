@@ -53,11 +53,12 @@ async function inputSources(
   pool: Pool,
   conversationId: ConversationId,
   ctx: Context,
-  includeHistory: boolean,
+  messages: ReturnType<typeof historyWindow>,
 ) {
   const plugins = await runPlugins(pool, conversationId, ctx);
   const history: [number, string][] = [];
-  if (includeHistory) {
+  const times = new Set(messages.filter((m) => m.role === 'user').map((m) => m.timestamp));
+  if (times.size) {
     const conversation = await pool.open?.durable.conversation(conversationId, ctx);
     const view = await conversation?.context(ctx);
     if (!view) throw Error('Missing conversation');
@@ -65,7 +66,8 @@ async function inputSources(
       const author = inputAuthor(entry);
       if (author?.kind !== 'plugin') continue;
       for (const message of view.contributions[index] ?? []) {
-        if (message.role === 'user') history.push([message.timestamp, author.plugin]);
+        if (message.role === 'user' && times.has(message.timestamp))
+          history.push([message.timestamp, author.plugin]);
       }
     }
   }
@@ -179,12 +181,13 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             typeof last.content === 'string' || (!profile.images && !profile.observe)
               ? undefined
               : last.content.filter((c) => c.type === 'image');
-          session.feature.useModels(api.models);
+          const history = profile.history ? historyWindow(messages.slice(), profile.history) : [];
+          const trackHistory = session.feature.has('history');
           const sources =
-            session.feature.has('history') || session.feature.has('input_plugins')
-              ? await inputSources(pool, api.conversationId, ctx, session.feature.has('history'))
+            trackHistory || session.feature.has('input_plugins')
+              ? await inputSources(pool, api.conversationId, ctx, trackHistory ? history : [])
               : undefined;
-          const reply = await session.feature.input(text, images, [...messages], ctx, sources);
+          const reply = await session.feature.input(text, images, history, ctx, sources);
           session.inputTime = last.timestamp;
           session.instructions = reply.prompt?.slice(0, 64000);
           // Recalled data has user-level authority, even when supplied by an extension.

@@ -64,19 +64,19 @@ export async function dedupProviderMemories(
   signal?.throwIfAborted();
   const plan = deletionPlan(groups, signal);
   const total = groups.reduce((count, group) => count + group.length, 0);
-  const preview = {
+  const result = {
     total,
     duplicatesFound: plan.size,
     duplicatesRemoved: 0,
     deleteFailures: 0,
   };
-  if (dryRun) return preview;
+  if (dryRun) return result;
   if (approve) {
-    const approved = await approve(preview, [...plan.keys()]);
+    const approved = await approve({ ...result }, [...plan.keys()]);
     signal?.throwIfAborted();
-    if (!approved) return preview;
+    if (!approved) return result;
   }
-  if (!plan.size) return preview;
+  if (!plan.size) return result;
 
   const release = provider.claimDeletion?.(
     plan.keys(),
@@ -97,8 +97,6 @@ export async function dedupProviderMemories(
       }
     }
 
-    let removed = 0;
-    let failures = 0;
     let firstFailure: unknown;
     for (const id of plan.keys()) {
       signal?.throwIfAborted();
@@ -108,29 +106,24 @@ export async function dedupProviderMemories(
         firstFailure ??= error;
         if (release && !deletionRefused(error)) unconfirmed.push(id);
         signal?.throwIfAborted();
-        failures++;
+        result.deleteFailures++;
         continue;
       }
       signal?.throwIfAborted();
-      removed++;
+      result.duplicatesRemoved++;
     }
 
-    if (release && failures) {
+    if (release && result.deleteFailures) {
       const outcome = unconfirmed.length
         ? `The outcome is unknown for ${unconfirmed.length}. Inspect stored memories before retrying.`
         : 'The server refused the remaining deletions.';
       throw deletionError(
         'Mem0 dedup',
         firstFailure,
-        `Removed ${removed} of ${plan.size}. ${outcome}`,
+        `Removed ${result.duplicatesRemoved} of ${plan.size}. ${outcome}`,
       );
     }
-    return {
-      total,
-      duplicatesFound: plan.size,
-      duplicatesRemoved: removed,
-      deleteFailures: failures,
-    };
+    return result;
   } finally {
     release?.(unconfirmed);
   }

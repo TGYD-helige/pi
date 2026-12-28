@@ -8,7 +8,7 @@ vi.mock('@earendil-works/pi-roam/v1', () => ({
 }));
 vi.mock('./program.ts', () => ({ bootstrap: '', source: '' }));
 vi.mock('./model-parameters.ts', () => import('../packages/shared/src/model-parameters.ts'));
-vi.mock('@earendil-works/pi-roam/v1/harness', () => ({ inputAuthor: vi.fn() }));
+vi.mock('@earendil-works/pi-roam/v1/harness', () => ({ inputAuthor: (entry: { author: unknown }) => entry.author }));
 vi.mock('@earendil-works/pi-roam/v1/worker', () => ({
   hook: (type: string, hooks: object) => ({ type, ...hooks }),
   GenerationTask: 'generate',
@@ -18,7 +18,7 @@ vi.mock('@earendil-works/pi-roam/v1/worker', () => ({
   CompactionEntry: { kind: 'compact' },
   ResetEntry: { kind: 'reset' },
 }));
-const profile = vi.hoisted(() => ({ compaction: true, observe: 'telemetry', continuation: false }));
+const profile = vi.hoisted(() => ({ history: 'turns', compaction: true, observe: 'telemetry', continuation: false }));
 // Generated modules have no source path. Vitest matches their literal import IDs.
 vi.mock('./identity.ts', () => ({
   id: 'test',
@@ -56,6 +56,29 @@ describe('Roam generation hooks', () => {
       tool: hooks.find((h) => h.beforeTool)!,
     };
   }
+  it('sends authors only for user messages retained in the Work history window', async () => {
+    const input = vi.fn(async () => ({}));
+    const feature = { input, useModels() {}, has: (name: string) => ['input', 'history'].includes(name) };
+    const user = (timestamp: number) => ({ role: 'user', timestamp, content: 'hello' });
+    const view = {
+      entries: ['old', 'current'].map(plugin => ({ author: { kind: 'plugin', plugin } })),
+      contributions: [[user(1)], [user(2)]],
+    };
+    const durable = {
+      commit: (read: Function) => read({
+        latestHeadMarker: () => undefined,
+        doc: () => ({ run: { inputs: [], first: 2 } }),
+        entry: () => view.entries[1],
+      }),
+      conversation: () => ({ context: () => view }),
+    };
+    const hooks = createHooks({ current: () => ({ feature }), open: { durable } } as never) as unknown as Array<Record<string, Function>>;
+    await hooks.find(h => h.beforeRequest)!.beforeRequest({ messages: [user(2)] }, { conversationId: 1 }, {});
+    expect(input).toHaveBeenCalledWith('hello', undefined, [user(2)], {}, {
+      plugins: ['current'], history: [[2, 'current']],
+    });
+  });
+
   it('finishes ordinary listeners without observation or continuation', async () => {
     const end = vi.fn();
     const session = {

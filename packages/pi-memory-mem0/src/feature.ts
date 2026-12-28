@@ -493,11 +493,11 @@ export function registerFeature(
             ctx.ui.notify('Usage: /mem0 dedup [--apply]', host.commandFailureLevel);
             break;
           }
+          const options = { ...scope, ...(ctx.signal ? { signal: ctx.signal } : {}) };
           if (rest !== '--apply') {
             const preview = await dedupProviderMemories(provider, {
-              ...scope,
+              ...options,
               dryRun: true,
-              ...(ctx.signal ? { signal: ctx.signal } : {}),
             });
             if (preview.duplicatesFound === 0) {
               ctx.ui.notify(
@@ -521,15 +521,12 @@ export function registerFeature(
             );
             break;
           }
-          let preview: Awaited<ReturnType<typeof dedupProviderMemories>> | undefined;
           let approved = false;
           const result = await dedupProviderMemories(provider, {
-            ...scope,
+            ...options,
             dryRun: false,
             ...(host.commandsAsTools && { revalidate: true }),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
             approve: async (candidate, ids) => {
-              preview = candidate;
               if (candidate.duplicatesFound === 0) return false;
               const noun = candidate.duplicatesFound === 1 ? 'duplicate' : 'duplicates';
               approved =
@@ -543,7 +540,7 @@ export function registerFeature(
               return approved;
             },
           });
-          if (preview?.duplicatesFound === 0) {
+          if (result.duplicatesFound === 0) {
             ctx.ui.notify('Mem0 dedup complete: no exact duplicates found.', 'info');
             break;
           }

@@ -33,34 +33,33 @@ function statePath(memoryDir?: string): string {
   return memoryDir ? join(memoryDir, 'dreaming-state.json') : join(resolveHome(), STATE_FILE);
 }
 
+function validProgress(value: RoamProgress | DreamingState, allowEmpty = false) {
+  return (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    ((allowEmpty && value.lastConsolidatedAt === null) ||
+      (typeof value.lastConsolidatedAt === 'string' &&
+        Number.isFinite(Date.parse(value.lastConsolidatedAt)))) &&
+    Number.isInteger(value.lastSessionCount) &&
+    value.lastSessionCount >= 0
+  );
+}
+
 export async function readDreamingState(memoryDir?: string): Promise<DreamingState> {
   try {
     const raw = await readFile(statePath(memoryDir), 'utf-8');
     const state = JSON.parse(raw) as DreamingState | null;
     if (
       !state ||
-      typeof state !== 'object' ||
-      Array.isArray(state) ||
-      !(
-        state.lastConsolidatedAt === null ||
-        (typeof state.lastConsolidatedAt === 'string' &&
-          Number.isFinite(Date.parse(state.lastConsolidatedAt)))
-      ) ||
-      !Number.isInteger(state.lastSessionCount) ||
-      state.lastSessionCount < 0 ||
+      !validProgress(state, true) ||
       (state.pendingRoam !== undefined &&
         (!state.pendingRoam ||
           typeof state.pendingRoam !== 'object' ||
           Array.isArray(state.pendingRoam) ||
           Object.keys(state.pendingRoam).length > MAX_PENDING_ROAM ||
           Object.entries(state.pendingRoam).some(
-            ([key, value]) =>
-              !/^[a-f0-9]{64}$/.test(key) ||
-              !value ||
-              typeof value.lastConsolidatedAt !== 'string' ||
-              !Number.isFinite(Date.parse(value.lastConsolidatedAt)) ||
-              !Number.isInteger(value.lastSessionCount) ||
-              value.lastSessionCount < 0,
+            ([key, value]) => !/^[a-f0-9]{64}$/.test(key) || !validProgress(value),
           ))) ||
       (state.scanCursor !== undefined &&
         (!state.scanCursor ||

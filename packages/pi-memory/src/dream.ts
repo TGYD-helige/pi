@@ -16,6 +16,7 @@ import {
   runConsolidation,
 } from './consolidation.js';
 import {
+  type DreamingState,
   type DreamScanCursor,
   MAX_PENDING_ROAM,
   readDreamingState,
@@ -101,10 +102,12 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     const interval = (config.minHoursSinceLastRun ?? DEFAULT_MIN_HOURS) * 60 * 60 * 1000;
     const due = (at: string | null, until: number) => !at || until - Date.parse(at) >= interval;
     // A plugin-triggered run must not consume unrelated CLI history.
-    const scanFiles =
+    const scan =
+      state &&
       !options.inputPlugins?.length &&
-      !!state &&
-      (!!state.scanCursor || due(state.lastConsolidatedAt, now));
+      (state.scanCursor || due(state.lastConsolidatedAt, now))
+        ? state
+        : undefined;
     const historyCapturedAt = options.historyCapturedAt ?? now;
     const fresh =
       recent && due(recent.lastConsolidatedAt, historyCapturedAt)
@@ -115,41 +118,34 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
     const minTurns =
       config.minTurnsSinceLastRun ?? config.minSessionsSinceLastRun ?? DEFAULT_MIN_TURNS;
 
-    if (!scanFiles && (!fresh?.length || fresh.length < minTurns)) return false;
-    const inputs = await readDreamInputs(
-      options,
-      state?.lastConsolidatedAt ?? null,
-      model,
-      discovery,
-      scanFiles,
-      state?.scanCursor,
-    );
+    if (!scan && (!fresh?.length || fresh.length < minTurns)) return false;
+    const inputs = await readDreamInputs(options, model, discovery, scan);
     if (!inputs || options.signal?.aborted) return false;
-    const { credentials } = inputs;
-    const paging = scanFiles && (state?.scanCursor || inputs.hasMore);
+    const { credentials, hasMore, cursor } = inputs;
+    const paging = !!scan?.scanCursor || hasMore;
     const authors = fresh?.length ? (options.historyPlugins?.(fresh) ?? []) : [];
-    // Never mix plugin-authored history with CLI work. A full receipt table
-    // also requires separate commits. Prefer a due CLI batch, then live history.
+    // Prefer CLI when a batch must stay separate for policy or checkpoint capacity.
     const separate =
-      authors.length > 0 || Object.keys(state?.pendingRoam ?? {}).length >= MAX_PENDING_ROAM;
-    const saveFiles =
-      scanFiles && (paging || !options.stateDir || inputs.turnCount >= (separate ? minTurns : 1));
-    const live = !inputs.hasMore && (!saveFiles || !separate) ? fresh : undefined;
-    const turns = saveFiles ? inputs.turns : [];
+      authors.length > 0 || Object.keys(scan?.pendingRoam ?? {}).length >= MAX_PENDING_ROAM;
+    const files =
+      paging || !options.stateDir || inputs.turnCount >= (separate ? minTurns : 1)
+        ? scan
+        : undefined;
+    const live = hasMore || (files && separate) ? undefined : fresh;
+    const turns = files ? inputs.turns : [];
     if (live) turns.push(...live);
-    const turnCount = (saveFiles ? inputs.turnCount : 0) + (live?.length ?? 0);
-    const { scanCursor: _previousCursor, ...previous } = state ?? {};
-    const progress = {
-      lastConsolidatedAt: null,
-      ...previous,
-      lastSessionCount: turnCount,
-      ...(inputs.hasMore && inputs.cursor
-        ? { scanCursor: inputs.cursor }
-        : { lastConsolidatedAt: new Date(now).toISOString() }),
-    };
-    if (turns.length === 0 && paging) {
-      await writeDreamingState(progress, options.memoryDir);
-      return false;
+    const turnCount = (files ? inputs.turnCount : 0) + (live?.length ?? 0);
+    if (files) {
+      files.lastSessionCount = turnCount;
+      if (hasMore && cursor) files.scanCursor = cursor;
+      else {
+        delete files.scanCursor;
+        files.lastConsolidatedAt = new Date(now).toISOString();
+      }
+      if (!turns.length && paging) {
+        await writeDreamingState(files, options.memoryDir);
+        return false;
+      }
     }
     // Finish a paged scan even when its final batch has fewer than the normal gate.
     if (turnCount < (paging ? 1 : minTurns)) return false;
@@ -183,10 +179,10 @@ export async function runDream(options: RunDreamOptions): Promise<boolean> {
           lastConsolidatedAt: new Date(historyCapturedAt).toISOString(),
           lastSessionCount: live.length,
         },
-        saveFiles ? progress : undefined,
+        files,
       );
-    } else if (saveFiles) {
-      await writeDreamingState(progress, options.memoryDir);
+    } else if (files) {
+      await writeDreamingState(files, options.memoryDir);
     }
     return true;
   } finally {
@@ -267,13 +263,15 @@ function isBranchEntry(value: unknown): value is SessionEntry {
 const INVALID_HISTORY =
   'Memory session history is malformed or its header exceeds the scan limit. Repair the session file before retrying; the checkpoint was not advanced.';
 
+function emptyScan() {
+  return { turns: [] as DreamTurn[], turnCount: 0, hasMore: false, cursor: undefined };
+}
+
 async function readDreamInputs(
   options: RunDreamOptions,
-  lastConsolidatedAt: string | null,
   model: unknown,
   discovery: { active?: Promise<unknown> },
-  scanFiles: boolean,
-  cursor?: DreamScanCursor,
+  scan?: DreamingState,
 ) {
   const signal = AbortSignal.any([
     AbortSignal.timeout(5_000),
@@ -283,14 +281,14 @@ async function readDreamInputs(
   const operation = (async () => {
     const credentials = await options.modelRegistry.getApiKeyAndHeaders(model);
     if (!credentials.ok || signal.aborted) return undefined;
-    const history = !scanFiles
-      ? { turns: [] as DreamTurn[], turnCount: 0, hasMore: false, cursor: undefined }
+    const history = !scan
+      ? emptyScan()
       : await scanPiSessionTurns(
           options.sessionDir,
-          lastConsolidatedAt,
+          scan.lastConsolidatedAt,
           options.includeGlobalSessions ?? false,
           signal,
-          cursor,
+          scan.scanCursor,
         ).catch((error) => {
           throw new SafeToolError(
             'Read memory session history',
@@ -301,14 +299,10 @@ async function readDreamInputs(
     return signal.aborted ? undefined : { ...history, credentials };
   })();
   discovery.active = operation;
-  void operation.then(
-    () => {
-      delete discovery.active;
-    },
-    () => {
-      delete discovery.active;
-    },
-  );
+  const done = () => {
+    delete discovery.active;
+  };
+  void operation.then(done, done);
   let onAbort = () => {};
   const cancelled = new Promise<undefined>((resolve) => {
     onAbort = () => resolve(undefined);
@@ -341,7 +335,7 @@ async function scanPiSessionTurns(
   if (includeGlobalSessions) {
     const root = join(resolveConfigDir(), 'sessions');
     for await (const entry of directoryEntries(root)) {
-      if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (signal?.aborted) return emptyScan();
       if (entry.isDirectory() || entry.isSymbolicLink()) dirs.add(join(root, entry.name));
     }
   }
@@ -351,14 +345,14 @@ async function scanPiSessionTurns(
   for (const dir of dirs) {
     for await (const entry of directoryEntries(dir)) {
       const name = entry.name;
-      if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (signal?.aborted) return emptyScan();
       if (!name.endsWith('.jsonl')) continue;
       const path = join(dir, name);
       const metadata = await stat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
         return undefined;
       });
-      if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (signal?.aborted) return emptyScan();
       if (!metadata?.isFile() || (since !== undefined && metadata.mtimeMs <= since)) continue;
       const file = { path, modified: metadata.mtimeMs };
       if (cursor && compare(file, cursor) <= 0) continue;
@@ -372,22 +366,22 @@ async function scanPiSessionTurns(
   const turns: DreamTurn[] = [];
   let turnCount = 0;
   for (const file of files) {
-    if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+    if (signal?.aborted) return emptyScan();
     const handle = await open(file.path, 'r').catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
     });
     if (!handle) continue;
     try {
-      if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (signal?.aborted) return emptyScan();
       const metadata = await handle.stat();
-      if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+      if (signal?.aborted) return emptyScan();
       let window = Math.min(metadata.size, MAX_SESSION_BYTES);
       for (;;) {
         const start = Math.max(0, metadata.size - window);
         const buffer = Buffer.alloc(Math.min(metadata.size, window));
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-        if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+        if (signal?.aborted) return emptyScan();
         let content = buffer.subarray(0, bytesRead).toString('utf8');
         if (start > 0) {
           const header = Buffer.alloc(64 * 1024);
@@ -398,7 +392,7 @@ async function scanPiSessionTurns(
           const firstCompleteLine = content.indexOf('\n');
           content = `${headerText.slice(0, headerEnd)}\n${firstCompleteLine >= 0 ? content.slice(firstCompleteLine + 1) : ''}`;
         }
-        if (signal?.aborted) return { turns: [], turnCount: 0, hasMore: false, cursor: undefined };
+        if (signal?.aborted) return emptyScan();
         const entries = parseSessionEntries(content);
         const header = entries[0];
         if (

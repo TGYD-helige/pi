@@ -6,7 +6,7 @@ import {
 } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv, JsonObject, Models } from '@earendil-works/pi-roam/v1/worker';
 import type { MachineProcessStarter } from '@earendil-works/pi-roam/v1/worker/environments';
-import { fitsTrace, historyWindow, textTail } from './history.ts';
+import { fitsTrace, textTail } from './history.ts';
 import { id, frameLimit as limit, profile } from './identity.ts';
 import { modelParameters } from './model-parameters.ts';
 import { bootstrap, source } from './program.ts';
@@ -397,16 +397,7 @@ export function createSession(
           return image;
         });
       }
-      return request(
-        'input',
-        [
-          textTail(text, 4 * 1024 * 1024),
-          images,
-          profile.history ? historyWindow(history, profile.history) : [],
-          sources,
-        ],
-        ctx,
-      );
+      return request('input', [textTail(text, 4 * 1024 * 1024), images, history, sources], ctx);
     },
     resume(
       call: string,
