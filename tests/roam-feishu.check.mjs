@@ -165,9 +165,10 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       modules,
       'junction',
     );
-    const { createAgentSession, DefaultResourceLoader, SessionManager } = await import(
-      pathToFileURL(join(modules, '@earendil-works/pi-coding-agent/dist/index.js')).href
-    );
+    const { createAgentSession, DefaultResourceLoader, ProjectTrustStore, SessionManager } =
+      await import(
+        pathToFileURL(join(modules, '@earendil-works/pi-coding-agent/dist/index.js')).href
+      );
     const fixture = {
       api: 'openai-completions',
       baseUrl: feishu.domain + '/v1',
@@ -176,7 +177,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
     };
     writeFileSync(join(cliDir, 'models.json'), JSON.stringify({ providers: { fixture } }));
     configure(cliDir, 'fixture', 'local');
-    let received;
+    let events, received;
     const resourceLoader = new DefaultResourceLoader({
       cwd: work,
       agentDir: cliDir,
@@ -185,11 +186,16 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       additionalExtensionPaths: [join(plugin, 'dist/index.js')],
       extensionFactories: [
         (pi) => {
-          pi.events.on('channel:receive', (message) => {
+          events = pi.events;
+          events.on('channel:receive', (message) => {
+            gateway.emit('received', message.metadata?.messageId);
             if (message.metadata?.messageId !== 'cli-off') return;
-            received = delay(100)
-              .then(() => readFile(message.attachments[0].path, 'utf8'))
-              .catch((error) => error.code);
+            received = Promise.all(
+              [100, 4000].map(async (ms) => {
+                await delay(ms);
+                return readFile(message.attachments[0].path, 'utf8');
+              }),
+            ).catch((error) => error.code);
           });
         },
       ],
@@ -213,7 +219,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       await checkImageCleanup('cli-image', restarting, () => session.prompt('/channel reload'));
       await session.prompt('/channel bridge off');
       await checkImageCleanup('cli-off');
-      assert.equal(await received, 'partial image');
+      assert.deepEqual(await received, ['partial image', 'partial image']);
       assert.equal(cliPrompts.length, 2);
       await session.prompt('/channel bridge on');
       assert.match(await exchange('cli-resumed'), /CLI reply 3/);
@@ -222,6 +228,41 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       console.log(
         'Verified CLI /new, reload, image cleanup and persisted history during stuck sends',
       );
+
+      await session.prompt('/channel bridge off');
+      const other = join(work, '..', 'other');
+      const settings = (dir) => join(dir, '.pi', 'settings.json');
+      const routes = { chat: { adapter: 'feishu', recipient: '', capture: true } };
+      const blank = JSON.stringify({ 'pi-channels': { routes } });
+      for (const dir of [work, other]) {
+        mkdirSync(join(dir, '.pi'), { recursive: true });
+        writeFileSync(settings(dir), blank);
+      }
+      const trust = new ProjectTrustStore(cliDir);
+      trust.set(other, false);
+      const result = await new Promise((callback) =>
+        events.emit('channel:ensure-listening', {
+          adapter: 'feishu',
+          config: { adapters: { feishu }, routes },
+          cwd: other,
+          callback,
+        }),
+      );
+      assert.equal(result.ok, true, result.error);
+      async function incoming(id) {
+        const delivered = once(gateway, 'received', { signal: AbortSignal.timeout(5000) });
+        await send(id, id);
+        assert.deepEqual(await delivered, [id]);
+      }
+      await incoming('untrusted-chat');
+      assert.equal(await readFile(settings(work), 'utf8'), blank);
+      assert.equal(await readFile(settings(other), 'utf8'), blank);
+      trust.set(other, true);
+      await incoming('trusted-chat');
+      assert.equal(await readFile(settings(work), 'utf8'), blank);
+      const saved = JSON.parse(await readFile(settings(other), 'utf8'));
+      assert.equal(saved['pi-channels'].routes.chat.recipient, 'trusted-chat');
+      console.log('Verified scoped CLI route capture and workspace trust');
     } finally {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
       session.dispose();

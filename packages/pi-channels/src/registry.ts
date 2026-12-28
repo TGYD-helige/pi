@@ -50,6 +50,7 @@ type Registration = {
   fingerprint?: string;
   requiresRoute?: boolean;
   listening?: boolean;
+  listenerCwd?: string;
   starting?: Promise<string | undefined>;
   stopping?: Promise<void>;
 };

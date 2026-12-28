@@ -224,6 +224,8 @@ cid_xxx
 
 The CLI events `channel:send` and `channel:ensure-listening` accept a scoped configuration. Only the selected adapter and its routes are updated. A request that loses a concurrent connection replacement reports failure. Use `/channel reload` to apply the complete session configuration.
 
+When `channel:ensure-listening` specifies another workspace in `cwd`, automatic recipient capture requires saved Pi trust for that workspace and an existing `.pi/settings.json` there. Otherwise capture is skipped. The listener never uses the owning session's trust to write another project's settings.
+
 ## Commands
 
 ```text

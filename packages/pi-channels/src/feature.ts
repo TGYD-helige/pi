@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { FeatureContext, FeatureTool } from '@amaster.ai/pi-shared';
 import { agentToolErrorResult, type FeatureHost, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
@@ -55,7 +56,7 @@ export function registerFeature(
     cwd: string,
     registry: ChannelRegistry,
   ) => ChannelBridge,
-  receiveImageLifetimeMs = 0,
+  cli?: { receiveImageLifetimeMs: number; canCaptureScopedRoute(cwd: string): boolean },
 ): void {
   const registry = new ChannelRegistry();
   const registerTool = (tool: FeatureTool) =>
@@ -108,20 +109,29 @@ export function registerFeature(
   registry.setLogger(log);
 
   registry.setOnIncoming(async (message) => {
+    const cwd = registry.getRegistration(message.adapter)?.listenerCwd ?? sessionCwd();
     host.events.emit('channel:receive', message);
     const captured = notifyCaptureWaiters(message);
-    autoFillEmptyRouteRecipient(sessionCwd(), isProjectTrusted(currentCtx), message, log);
+    autoFillEmptyRouteRecipient(
+      cwd,
+      () => {
+        if (resolve(cwd) === resolve(sessionCwd())) return isProjectTrusted(currentCtx);
+        return cli?.canCaptureScopedRoute(cwd) ? true : undefined;
+      },
+      message,
+      log,
+    );
     if (captured) return;
     const turn = bridge?.isActive() ? channelIncomingTurn(message) : undefined;
     if (turn) host.events.emit('channel:turn', turn);
     if (bridge?.isActive()) return bridge.handleMessage(message);
     const { attachments } = message;
     if (!attachments?.length) return;
-    if (!receiveImageLifetimeMs) return cleanupBridgeAttachments(attachments);
+    if (!cli) return cleanupBridgeAttachments(attachments);
     const timer = setTimeout(() => {
       pendingImages.delete(timer);
       void cleanupBridgeAttachments(attachments);
-    }, receiveImageLifetimeMs);
+    }, cli.receiveImageLifetimeMs);
     pendingImages.set(timer, attachments);
   });
 
@@ -612,9 +622,11 @@ export function registerFeature(
     config: ChannelConfig | undefined,
     cwd: string | undefined,
   ): Promise<{ ok: boolean; error?: string }> {
-    const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
+    const listenerCwd = resolve(cwd?.trim() || sessionCwd());
+    const binding = await registry.ensureAdapter(adapter, config, listenerCwd);
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
+    binding.entry.listenerCwd = listenerCwd;
     const error = await registry.startListening(adapter);
     if (binding.entry !== registry.getRegistration(adapter)) return connectionFailed(adapter);
     if (error) return { ok: false, error };
@@ -720,7 +732,7 @@ function channelIncomingTurn(message: IncomingMessage):
 
 function autoFillEmptyRouteRecipient(
   cwd: string,
-  projectTrusted: boolean,
+  getTrust: () => boolean | undefined,
   message: { adapter: string; sender: string; metadata?: Record<string, unknown> },
   log: (event: string, data?: Record<string, unknown>, level?: string) => void,
 ): void {
@@ -729,6 +741,8 @@ function autoFillEmptyRouteRecipient(
   const displayName = displayNameFromIncoming(message);
 
   try {
+    const projectTrusted = getTrust();
+    if (projectTrusted === undefined) return;
     let filledRoute: string | undefined;
     const updated = updateLocalChannelConfig(
       cwd,
