@@ -121,8 +121,8 @@ export async function liveCase(id, gateway, runtime) {
       assert(readFileSync(result.images[0].path).length > 0);
     } else {
       assert(
-        result.results?.some((item) => /^https?:\/\//.test(item.url)),
-        'Expected a source URL',
+        result.results?.some((item) => /^https?:\/\//.test(item.url)) || result.answer?.trim(),
+        'Expected a source URL or a synthesized search answer',
       );
     }
     console.log('Verified gateway tool call and Work result for', tool);

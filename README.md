@@ -112,7 +112,13 @@ The Package step in CI reuses the Build job’s output and runs `pnpm test:packa
 
 **Roam Integration** selects changed plugins and related authorization cases, then runs them in one job with local Work. Shared runtime and build changes run all plugins. Documentation-only changes outside skills skip Roam. In **Actions → Roam Integration → Run workflow**, choose a plugin such as `pi-goal` or use `all`.
 
-Local scenarios use scripted model responses. Image generation and DashScope search also check the Roam tool catalog and use the integration gateway for tool selection and the final response. Fork PRs require approval through the `fork-integration` environment before the job checks out the PR code and runs the cases.
+Local scenarios use scripted model responses. Image generation and DashScope search also check the Roam tool catalog and use the integration gateway for tool selection and the final response.
+
+### Integration gates
+
+Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses stay missing until a reviewed run reports on that exact head commit.
+
+For a fork, review the full revision, including build scripts, actions and dependencies. From **Actions → Reviewed fork integration → Run workflow**, select `master` and enter the PR number and full head SHA. The `fork-integration` reviewer must trust that revision with the integration credentials. After approval, the workflow checks that the PR is open and the head still matches, then runs both suites at the pinned SHA. A new commit needs a new review. Manual single-package runs do not satisfy the PR gates.
 
 To reproduce one local case, build with the workspace toolchain, then use Node 26.15.1 for Roam.
 

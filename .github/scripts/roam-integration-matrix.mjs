@@ -73,7 +73,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } = process.env;
   const all = !base || !head || /^0+$/.test(base);
   const selected = selectRoam(
-    all ? [] : changedFiles(base, head, event === 'pull_request_target' ? 'pull_request' : event),
+    all ? [] : changedFiles(base, head, event),
     ROAM_PACKAGE || (all ? 'all' : ''),
   );
   console.log('Roam E2E:', selected.join(', ') || 'no affected plugins');

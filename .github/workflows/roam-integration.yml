@@ -3,7 +3,15 @@ name: Roam Integration
 on:
   push:
     branches: [master, main]
-  pull_request_target:
+  workflow_call:
+    inputs:
+      reviewed_sha:
+        required: true
+        type: string
+      base_sha:
+        required: true
+        type: string
+  pull_request:
     branches: [master, main]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -17,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: Roam-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.reviewed_sha || github.ref }}-${{ inputs.package || 'all' }}
   cancel-in-progress: true
 
 jobs:
@@ -31,18 +39,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           package-manager-cache: false
       - id: select
         env:
-          INTEGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          INTEGRATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          INTEGRATION_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          INTEGRATION_HEAD_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
           ROAM_PACKAGE: ${{ inputs.package }}
         run: node .github/scripts/roam-integration-matrix.mjs
 
@@ -50,17 +57,13 @@ jobs:
     name: Roam E2E
     needs: detect
     if: needs.detect.outputs.packages != '[]'
-    environment:
-      name: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-integration' || 'integration' }}
-      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: ./.github/actions/setup-pi-build
         with:
           install-video-tools: ${{ contains(needs.detect.outputs.pack, 'pi-video-gen') && 'true' || 'false' }}
@@ -94,7 +97,9 @@ jobs:
           done < <(jq -r '.[]' <<< "$PACKAGES")
           exit "$failed"
       - name: Verify tool discovery and execution with the integration model
-        if: needs.detect.outputs.live != '' && vars.PI_INTEGRATION_SKIP_STAGE_C != 'true'
+        if: >-
+          needs.detect.outputs.live != '' && vars.PI_INTEGRATION_SKIP_STAGE_C != 'true' &&
+          (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
         timeout-minutes: 10
         env:
           LIVE: ${{ needs.detect.outputs.live }}
@@ -105,3 +110,19 @@ jobs:
           for id in $LIVE; do
             node tests/roam-local.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs/amaster.ai-$id-"*.tgz live "$id"
           done
+
+  gate:
+    needs: [detect, e2e]
+    if: >-
+      always() && (inputs.reviewed_sha != '' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/integration-result.yml
+    with:
+      context: Roam integration gate
+      sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+      passed: >-
+        ${{ needs.detect.result == 'success' &&
+          (needs.detect.outputs.packages == '[]' || needs.e2e.result == 'success') &&
+          (needs.detect.outputs.live == '' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}

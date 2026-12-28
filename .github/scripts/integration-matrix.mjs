@@ -238,7 +238,7 @@ export function selectIntegrationMatrix(changedFiles, { forceAll = false, browse
 }
 
 export function changedFiles(base, head, eventName) {
-  const separator = eventName === 'pull_request' ? '...' : '..';
+  const separator = eventName === 'push' ? '..' : '...';
   return execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', `${base}${separator}${head}`], {
     encoding: 'utf8',
   })
@@ -250,18 +250,9 @@ function run() {
   const eventName = process.env.GITHUB_EVENT_NAME || '';
   const base = process.env.INTEGRATION_BASE_SHA || '';
   const head = process.env.INTEGRATION_HEAD_SHA || '';
-  const forceAll = eventName === 'workflow_dispatch' || !base || !head || /^0+$/.test(base);
+  const forceAll = !base || !head || /^0+$/.test(base);
   const files = forceAll ? [] : changedFiles(base, head, eventName);
-  let include = selectIntegrationMatrix(files, { forceAll, browserSessionOnly: process.env.BROWSER_SESSION_ONLY === 'true' });
-  // pull_request_target executes the base workflow against the head matrix.
-  if (eventName === 'pull_request_target') {
-    const workflow = execFileSync('git', ['show', `${process.env.GITHUB_WORKFLOW_SHA}:.github/workflows/integration.yml`], { encoding: 'utf8' });
-    if (!workflow.includes('node .github/scripts/browser-session-model-e2e.mjs')) include = include.filter(entry => entry.extension !== 'pi-browser-use' || entry.scenario !== 'session');
-    // A text-only success cannot prove that the tool delivered an image.
-    if (!workflow.includes('if $tool == "browser_take_screenshot" then')) {
-      include = include.filter(entry => entry.assert_tool !== 'browser_take_screenshot');
-    }
-  }
+  const include = selectIntegrationMatrix(files, { forceAll, browserSessionOnly: process.env.BROWSER_SESSION_ONLY === 'true' });
   const output = [`matrix=${JSON.stringify({ include })}`, `has_extensions=${include.length > 0}`].join('\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);
   else process.stdout.write(`${output}\n`);

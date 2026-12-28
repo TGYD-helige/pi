@@ -3,7 +3,15 @@ name: Integration
 on:
   push:
     branches: [master, main]
-  pull_request_target:
+  workflow_call:
+    inputs:
+      reviewed_sha:
+        required: true
+        type: string
+      base_sha:
+        required: true
+        type: string
+  pull_request:
     branches: [master, main]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -14,7 +22,7 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: CLI-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.reviewed_sha || github.ref }}-${{ inputs.browser_session_only || 'all' }}
   cancel-in-progress: true
 
 permissions:
@@ -23,8 +31,7 @@ permissions:
 env:
   PI_INTEGRATION_MODEL: ${{ vars.PI_INTEGRATION_MODEL || secrets.PI_INTEGRATION_MODEL || 'deepseek-v4-flash' }}
   PHOENIX_PROJECT_NAME: ${{ vars.PHOENIX_PROJECT_NAME || 'github-pi' }}
-  INTEGRATION_CHECKOUT_REPOSITORY: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name || github.repository }}
-  INTEGRATION_CHECKOUT_REF: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.sha }}
+  INTEGRATION_CHECKOUT_REF: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   detect-extension-matrix:
@@ -36,16 +43,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           fetch-depth: 0
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - name: Select changed extension scenarios
         id: select
         env:
-          INTEGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          INTEGRATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          INTEGRATION_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          INTEGRATION_HEAD_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
           BROWSER_SESSION_ONLY: ${{ inputs.browser_session_only }}
         run: node .github/scripts/integration-matrix.mjs
 
@@ -64,10 +69,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - name: Setup pi build environment
         uses: ./.github/actions/setup-pi-build
         with:
@@ -126,10 +129,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -203,10 +204,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: ./.github/actions/setup-pi-build
         with:
           build: 'false'
@@ -226,9 +225,7 @@ jobs:
   integration-approval:
     name: Approve secret-backed Integration
     needs: pi-runtime
-    environment:
-      name: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-integration' || 'integration' }}
-      deployment: false
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     steps:
       - run: echo "Secret-backed Integration approved"
@@ -250,10 +247,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - name: Setup browser test build environment
         uses: ./.github/actions/setup-pi-build
         with:
@@ -289,10 +284,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - name: Setup pi build environment
         uses: ./.github/actions/setup-pi-build
         with:
@@ -407,11 +400,7 @@ jobs:
   # allowlist and assert the tool result; pi-video-gen uses RPC commands
   # instead so local composition never needs a model call.
   #
-  # PR runs use pull_request_target so Integration executes exactly once.
-  # Same-repository PRs use the unprotected `integration` environment; fork
-  # PRs check out the exact fork SHA and pass one approval gate on the protected
-  # `fork-integration` environment before any secret-backed job starts.
-  # ──────────────────────────────────────────────────────────────────────
+  # Fork PRs run the offline jobs only. Reviewed revisions enter via workflow_call.
   extension-tool-matrix:
     name: Extension E2E (${{ matrix.extension }}${{ matrix.provider && format('-{0}', matrix.provider) || '' }}${{ matrix.scenario && format('-{0}', matrix.scenario) || '' }})
     concurrency:
@@ -448,10 +437,8 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.INTEGRATION_CHECKOUT_REPOSITORY }}
           ref: ${{ env.INTEGRATION_CHECKOUT_REF }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - name: Setup pi build environment
         uses: ./.github/actions/setup-pi-build
         with:
@@ -556,7 +543,6 @@ jobs:
           fi
 
 
-          # Keep the existing matrix key for base-branch pull_request_target workflows.
           # Route this case to Ark's replacement for the retired Seedream 5.0 Lite.
           # The catch-all gateway forwards the full versioned model id.
           if [ "${{ matrix.provider }}" = "seedream-lite" ]; then
@@ -1441,3 +1427,22 @@ jobs:
         run: |
           echo "::error::PI_INTEGRATION_* secrets are required for Stage C ${{ matrix.extension }}."
           exit 1
+
+  gate:
+    needs: [detect-extension-matrix, pi-runtime, computer-use-platform-e2e, computer-use-browser-refusal-e2e, integration-approval, pi-runtime-smoke, extension-tool-matrix, browserless-session-e2e]
+    if: >-
+      always() && (inputs.reviewed_sha != '' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/integration-result.yml
+    with:
+      context: CLI integration gate
+      sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+      passed: >-
+        ${{ needs.detect-extension-matrix.result == 'success' &&
+          needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
+          (needs.detect-extension-matrix.outputs.has_extensions == 'false' || needs.extension-tool-matrix.result == 'success') &&
+          (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-browser-use') || needs.browserless-session-e2e.result == 'success') &&
+          (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-computer-use') ||
+           (needs.computer-use-platform-e2e.result == 'success' && needs.computer-use-browser-refusal-e2e.result == 'success')) }}

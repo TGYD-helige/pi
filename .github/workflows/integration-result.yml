@@ -1,0 +1,33 @@
+name: Integration result
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+      passed:
+        type: boolean
+        required: true
+
+permissions:
+  statuses: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report the result on the tested PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          CONTEXT: ${{ inputs.context }}
+          STATE: ${{ inputs.passed && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f context="$CONTEXT" -f state="$STATE" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          test "$STATE" = success

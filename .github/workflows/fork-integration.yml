@@ -1,0 +1,67 @@
+name: Reviewed fork integration
+run-name: 'Review fork PR #${{ inputs.pr }} at ${{ inputs.sha }}'
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Fork PR number
+        type: number
+        required: true
+      sha:
+        description: Full reviewed head SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    if: github.ref == 'refs/heads/master'
+    name: Approve secret-backed fork integration
+    environment:
+      name: fork-integration
+      deployment: false
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      base: ${{ steps.verify.outputs.base }}
+    steps:
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -er --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
+              select(.state == "open" and .base.ref == "master" and
+                     .head.repo.full_name != null and .head.sha == $sha and
+                     (.head.repo.full_name != $repo or .user.login == "dependabot[bot]")) |
+              "sha=\(.head.sha)\nbase=\(.base.sha)"' >> "$GITHUB_OUTPUT"
+
+  cli:
+    needs: approve
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/integration.yml
+    with:
+      reviewed_sha: ${{ needs.approve.outputs.sha }}
+      base_sha: ${{ needs.approve.outputs.base }}
+    secrets: inherit
+
+  roam:
+    needs: approve
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/roam-integration.yml
+    with:
+      reviewed_sha: ${{ needs.approve.outputs.sha }}
+      base_sha: ${{ needs.approve.outputs.base }}
+    secrets: inherit

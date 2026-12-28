@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'vitest';
 import { fullMatrix, selectIntegrationMatrix } from './integration-matrix.mjs';
 
@@ -28,24 +26,50 @@ const expectedVideoGenScenarios = [
   ['pi-video-gen', 'windows'],
 ];
 
-test('requires environment approval for secret-backed fork integration', async () => {
+test('PR runners use read-only checkouts and reserve live credentials for trusted runs', async () => {
   const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
+  const roam = await readFile(new URL('../workflows/roam-integration.yml', import.meta.url), 'utf8');
+  const fork = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
 
-  assert.match(workflow, /pull_request_target:\s+branches: \[master, main\]/);
-  assert.doesNotMatch(workflow, /\n  pull_request:\n/);
-  assert.doesNotMatch(workflow, /github\.event_name != 'pull_request_target' \|\|/);
-  assert.equal(workflow.match(/name: \$\{\{ github\.event_name == 'pull_request_target' && github\.event\.pull_request\.head\.repo\.full_name != github\.repository && 'fork-integration' \|\| 'integration' \}\}/g)?.length, 1);
-  assert.equal(workflow.match(/deployment: false/g)?.length, 1);
+  for (const file of [workflow, roam]) {
+    assert.match(file, /pull_request:\s+branches: \[master, main\]/);
+    assert.doesNotMatch(file, /pull_request_target|allow-unsafe-pr-checkout/);
+    assert.match(file, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+    assert.match(file, /inputs\.reviewed_sha/);
+    assert.match(file, /persist-credentials: false/);
+    assert.match(file, /always\(\)/);
+  }
+  assert.match(fork, /environment:\s+name: fork-integration/);
+  assert.match(fork, /github\.ref == 'refs\/heads\/master'/);
+  assert.match(fork, /\.head\.sha == \$sha/);
+  assert.doesNotMatch(fork, /actions\/checkout/);
   assert.match(workflow, /integration-approval:\s+name: Approve secret-backed Integration/);
   assert.match(workflow, /pi-runtime-smoke:[\s\S]*?needs: integration-approval/);
   assert.match(workflow, /extension-tool-matrix:[\s\S]*?needs: \[detect-extension-matrix, integration-approval\]/);
-  assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g)?.length, 7);
   assert.equal(workflow.match(/persist-credentials: false/g)?.length, 7);
   assert.equal(workflow.match(/ref: \$\{\{ env\.INTEGRATION_CHECKOUT_REF \}\}/g)?.length, 7);
   assert.match(workflow, /browserless-session-e2e:[\s\S]*?needs: \[detect-extension-matrix, integration-approval, extension-tool-matrix\]/);
   assert.doesNotMatch(workflow, /integration-approved/);
   assert.match(workflow, /PI_INTEGRATION_BASE_URL and PI_INTEGRATION_API_KEY are required for Stage B/);
   assert.match(workflow, /PI_INTEGRATION_\* secrets are required for Stage C/);
+});
+
+test('reviewed fork dispatch accepts only the exact open PR revision', async (t) => {
+  const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
+  const script = workflow.split('        run: |\n')[1].split('\n\n')[0];
+  const root = await mkdtemp(tmpdir() + '/pi-fork-review-');
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const sha = 'a'.repeat(40);
+  const pr = { state: 'open', head: { repo: { full_name: 'fork/pi' }, sha }, base: { ref: 'master', sha: 'b'.repeat(40) } };
+  const run = (data) => execFileSync('bash', ['-c', 'set -eo pipefail\ngh() { cat; }\n' + script], {
+    env: { PATH: process.env.PATH, SHA: sha, GITHUB_REPOSITORY: 'org/pi', PR: '42', GITHUB_OUTPUT: root + '/result' },
+    input: JSON.stringify(data), stdio: 'pipe',
+  });
+  run(pr);
+  assert.equal(await readFile(root + '/result', 'utf8'), 'sha=' + sha + '\nbase=' + pr.base.sha + '\n');
+  assert.throws(() => run({ ...pr, state: 'closed' }));
+  assert.throws(() => run({ ...pr, head: { ...pr.head, sha: 'c'.repeat(40) } }));
+  assert.throws(() => run({ ...pr, head: { ...pr.head, repo: { full_name: 'org/pi' } } }));
 });
 
 test('runs the real Cua Driver MCP lifecycle on macOS and Windows', async () => {
@@ -394,35 +418,6 @@ test('selects the real Pi model session scenario for browser code and model test
   assert.equal(sessionOnly.length, 1);
   assert.equal(sessionOnly[0].extension, 'pi-browser-use');
   assert.equal(sessionOnly[0].scenario, 'session');
-});
-
-test('only selects browser scenarios the pull_request_target workflow can verify', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pi-integration-workflow-'));
-  const script = fileURLToPath(new URL('./integration-matrix.mjs', import.meta.url));
-  const git = (...args) => execFileSync('git', args, { cwd: root, env: { PATH: process.env.PATH }, encoding: 'utf8', stdio: 'pipe' });
-  try {
-    git('init', '-q');
-    await mkdir(join(root, '.github/workflows'), { recursive: true });
-    const current = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
-    for (const [workflow, session, screenshot] of [
-      ['old workflow', false, false],
-      ['node .github/scripts/browser-session-model-e2e.mjs', true, false],
-      [current, true, true],
-    ]) {
-      await writeFile(join(root, '.github/workflows/integration.yml'), workflow);
-      git('add', '.');
-      git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'workflow');
-      const result = execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', env: {
-        PATH: process.env.PATH, GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_WORKFLOW_SHA: git('rev-parse', 'HEAD').trim(),
-      }, stdio: ['ignore', 'pipe', 'pipe'] });
-      const { include } = JSON.parse(result.split('\n')[0].slice('matrix='.length));
-      assert.equal(include.some(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session'), session);
-      const shot = include.find(entry => entry.assert_tool === 'browser_take_screenshot');
-      assert.equal(!!shot, screenshot, 'a text-only assertion cannot verify screenshot delivery');
-      if (shot) assert.equal(shot.assert_tool_pattern, '^image/');
-      assert.ok(include.some(entry => entry.extension === 'pi-browser-use' && !entry.scenario));
-    }
-  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('runs each telemetry backend assertion after a completed prompt even if another assertion fails', async () => {
