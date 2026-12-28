@@ -78,17 +78,15 @@ export function registerFeature(
   let activeReload: Promise<ReturnType<ChannelRegistry['getErrors']>> | undefined;
   let connectedAt: string | undefined;
   let reloadError: string | undefined;
-  const reconnecting = new Map<string, ChannelAdapter>();
-  let reconnectAttempts = 0;
-  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  let reconnectResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const reconnecting = new Map<ChannelAdapter, NodeJS.Timeout>();
+  const retries = new WeakMap<ChannelAdapter, { attempts: number; connectedAt?: number }>();
   const captureWaiters = new Set<CaptureWaiter>();
   const pendingImages = new Map<NodeJS.Timeout, IncomingMessage['attachments']>();
 
   host.retainWhile?.(
     () =>
       !!activeReload ||
-      !!reconnectTimer ||
+      reconnecting.size > 0 ||
       registry.hasListeners() ||
       captureWaiters.size > 0 ||
       !!bridge?.stats().activePrompts,
@@ -195,7 +193,6 @@ export function registerFeature(
         const errors = registry.getErrors();
         reloadError = undefined;
         connectedAt = errors.length === 0 ? new Date().toISOString() : undefined;
-        if (errors.length === 0) scheduleReconnectAttemptReset();
         for (const error of errors) {
           ctx.ui.notify(`pi-channels: ${error.adapter}: ${error.error}`, 'warning');
         }
@@ -235,7 +232,8 @@ export function registerFeature(
     currentCtx = null;
     connectedAt = undefined;
     reloadError = undefined;
-    clearReconnectTimers();
+    for (const timer of reconnecting.values()) clearTimeout(timer);
+    reconnecting.clear();
     rejectCaptureWaiters('pi-channels session is shutting down.');
     bridge?.stop();
     bridge = null;
@@ -647,6 +645,7 @@ export function registerFeature(
     const error = await registry.startListening(adapter);
     if (binding.entry !== registry.getRegistration(adapter)) return connectionFailed(adapter);
     if (error) return { ok: false, error };
+    retries.delete(binding.entry.adapter);
     connectedAt ??= new Date().toISOString();
     return { ok: true };
   }
@@ -660,61 +659,47 @@ export function registerFeature(
   function scheduleReconnect(name: string, event: string, error: string): void {
     const entry = registry.getRegistration(name);
     if (!currentCtx || !entry?.listening) return;
-    if (reconnectTimer) {
-      reconnecting.set(name, entry.adapter);
-      return;
-    }
-    clearReconnectResetTimer();
-    const nextAttempt = reconnectAttempts + 1;
-    if (nextAttempt > RECONNECT_DELAYS_MS.length) {
-      log('channel_reconnect_exhausted', { event, error, attempts: reconnectAttempts }, 'WARN');
-      return;
-    }
-    reconnecting.set(name, entry.adapter);
-    reconnectAttempts = nextAttempt;
-    const delayMs = RECONNECT_DELAYS_MS[nextAttempt - 1] ?? RECONNECT_DELAYS_MS.at(-1)!;
-    log('channel_reconnect_scheduled', { event, error, attempt: nextAttempt, delayMs }, 'WARN');
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = undefined;
-      const pending = [...reconnecting];
-      reconnecting.clear();
-      for (const [name, adapter] of pending) {
-        if (registry.getRegistration(name)?.adapter !== adapter) continue;
-        void registry.startListening(name).then((failure) => {
-          if (registry.getRegistration(name)?.adapter !== adapter) return;
-          if (failure)
-            log(
-              'channel_reconnect_failed',
-              { adapter: name, attempt: nextAttempt, error: failure },
-              'ERROR',
-            );
-          else if (!registry.getErrors().length) {
-            connectedAt = new Date().toISOString();
-            scheduleReconnectAttemptReset();
-          }
-        });
+    const { adapter } = entry;
+    if (reconnecting.has(adapter)) return;
+    const retry = retries.get(adapter) ?? { attempts: 0 };
+    if (
+      retry.connectedAt !== undefined &&
+      Date.now() - retry.connectedAt >= RECONNECT_STABLE_RESET_MS
+    )
+      retry.attempts = 0;
+    delete retry.connectedAt;
+    retries.set(adapter, retry);
+
+    const schedule = () => {
+      const delayMs = RECONNECT_DELAYS_MS[retry.attempts];
+      if (delayMs === undefined) {
+        log('channel_reconnect_exhausted', { event, error, attempts: retry.attempts }, 'WARN');
+        return;
       }
-    }, delayMs);
-  }
-
-  function scheduleReconnectAttemptReset(): void {
-    clearReconnectResetTimer();
-    reconnectResetTimer = setTimeout(() => {
-      reconnectAttempts = 0;
-      reconnectResetTimer = undefined;
-    }, RECONNECT_STABLE_RESET_MS);
-  }
-
-  function clearReconnectTimers(): void {
-    reconnecting.clear();
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = undefined;
-    clearReconnectResetTimer();
-  }
-
-  function clearReconnectResetTimer(): void {
-    if (reconnectResetTimer) clearTimeout(reconnectResetTimer);
-    reconnectResetTimer = undefined;
+      const attempt = ++retry.attempts;
+      log('channel_reconnect_scheduled', { event, error, attempt, delayMs }, 'WARN');
+      const timer = setTimeout(async () => {
+        if (registry.getRegistration(name) !== entry) {
+          reconnecting.delete(adapter);
+          return;
+        }
+        // The registry wait may time out before authentication finishes. Join that
+        // attempt so a late result cannot start a second retry chain.
+        const result = await registry.startListening(name);
+        const failure = entry.starting ? await entry.starting : result;
+        reconnecting.delete(adapter);
+        if (!currentCtx || registry.getRegistration(name) !== entry) return;
+        if (failure) {
+          log('channel_reconnect_failed', { adapter: name, attempt, error: failure }, 'ERROR');
+          schedule();
+          return;
+        }
+        retry.connectedAt = Date.now();
+        if (!registry.getErrors().length) connectedAt = new Date().toISOString();
+      }, delayMs);
+      reconnecting.set(adapter, timer);
+    };
+    schedule();
   }
 }
 

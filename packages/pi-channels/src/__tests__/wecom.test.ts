@@ -486,6 +486,27 @@ describe('WeCom session ownership', () => {
     expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 0, 1]);
   });
 
+  test('a second listener gets its own retries after the first exhausts its budget', async () => {
+    const boot = await wecomSessions();
+    vi.useFakeTimers();
+    const { events } = await boot('CLI');
+    await new Promise((callback) =>
+      events.get('channel:ensure-listening')!({
+        adapter: 'other',
+        config: { adapters: { other: { type: 'wecom', botId: 'other', secret: 'fixture' } } },
+        callback,
+      }),
+    );
+    for (const delay of [1000, 3000, 10000]) {
+      mock.clients[0]!.emit('event.disconnected_event');
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    mock.clients[0]!.emit('event.disconnected_event');
+    mock.clients[1]!.emit('event.disconnected_event');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.clients.map((client) => client.connectCount)).toEqual([4, 2]);
+  });
+
   test('Work can take over when CLI exhausts its reconnect attempts', async () => {
     const boot = await wecomSessions();
     vi.useFakeTimers();

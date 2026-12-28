@@ -1,7 +1,17 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { ValidationError } from '@amaster.ai/pi-shared';
 import { loadPiSettings, resolveConfigDir } from '@amaster.ai/pi-shared/settings';
+import lockfile from 'proper-lockfile';
 import type { ChannelConfig } from './types.js';
 
 const SETTINGS_KEY = 'pi-channels';
@@ -15,21 +25,18 @@ function section(settings: Record<string, unknown>): ChannelConfig {
   return isRecord(value) ? (value as ChannelConfig) : {};
 }
 
-function readSettingsFile(path: string): Record<string, unknown> {
+function readSettingsFile(path: string) {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf-8'));
+    const source = readFileSync(path, 'utf8');
+    const parsed = JSON.parse(source);
     if (!isRecord(parsed)) throw new Error('Settings must be an object');
-    return parsed;
+    return { source, settings: parsed };
   } catch {
     throw new ValidationError(
       'settings.json is unreadable or malformed. Fix the existing file before updating channel configuration; it has not been replaced.',
       'configuration_error',
     );
   }
-}
-
-function writeSettingsFile(path: string, settings: Record<string, unknown>): void {
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
 function discoverLocalSettingsFiles(cwd: string, projectTrusted: boolean): string[] {
@@ -80,7 +87,7 @@ export function loadChannelConfig(cwd: string, projectTrusted = false): ChannelC
 
   const settingsFiles = discoverLocalSettingsFiles(cwd, projectTrusted);
   const local = settingsFiles.reduce(
-    (merged, path) => mergeChannelConfig(merged, section(readSettingsFile(path))),
+    (merged, path) => mergeChannelConfig(merged, section(readSettingsFile(path).settings)),
     {} as ChannelConfig,
   );
 
@@ -110,12 +117,38 @@ export function updateLocalChannelConfig(
     (existsSync(agentSettingsFile) ? agentSettingsFile : undefined);
   if (!settingsFile) return false;
 
-  const settings = readSettingsFile(settingsFile);
-  const current = section(settings);
+  const path = realpathSync(settingsFile);
+  const preview = readSettingsFile(path);
+  const current = section(preview.settings);
   const next = update(current);
-  settings[SETTINGS_KEY] = next;
-  writeSettingsFile(settingsFile, settings);
-  return true;
+  if (next === current) return false;
+
+  // Use Pi's settings lock only for captures that actually change a route.
+  const release = lockfile.lockSync(path, { realpath: false });
+  try {
+    const checkUnchanged = () => {
+      if (readFileSync(path, 'utf8') !== preview.source)
+        throw new ValidationError(
+          'Channel settings changed during capture. Retry with the latest settings.',
+        );
+    };
+    checkUnchanged();
+    const temp = `${path}.${randomUUID()}.tmp`;
+    try {
+      preview.settings[SETTINGS_KEY] = next;
+      writeFileSync(temp, `${JSON.stringify(preview.settings, null, 2)}\n`, {
+        flag: 'wx',
+        mode: statSync(path).mode & 0o600,
+      });
+      checkUnchanged();
+      renameSync(temp, path);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+    return true;
+  } finally {
+    release();
+  }
 }
 
 function applyEnvOverrides(config: ChannelConfig): void {

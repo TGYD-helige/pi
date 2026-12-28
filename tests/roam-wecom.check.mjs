@@ -1,7 +1,7 @@
 // After building pi-channels, run node --test tests/roam-wecom.check.mjs.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ const fromChannels = createRequire(
 const { WebSocketServer } = createRequire(fromChannels.resolve('@wecom/aibot-node-sdk'))('ws');
 
 test('a WeCom bot can move to another Pi session after replacement and terminal disconnect', {
-  timeout: 30000,
+  timeout: 45000,
 }, async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'pi-channels-handoff-'));
   for (const key of Object.keys(process.env)) {
@@ -37,6 +37,8 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
       const { cmd, headers, body } = JSON.parse(bytes);
       if (cmd === 'aibot_subscribe') {
         subscriptions.push(body.bot_id);
+        // Drop the first reauthentication response without emitting an SDK error.
+        if (body.bot_id === 'handoff' && subscriptions.filter(id => id === 'handoff').length === 2) return;
         server.emit('subscribed:' + body.bot_id);
       }
       if (body?.markdown) messages.push(body.markdown.content);
@@ -82,6 +84,29 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
     return eventBus;
   }
   const owner = await boot();
+  const file = join(home, 'settings.json');
+  async function capture(id) {
+    const received = new Promise((callback) =>
+      owner.emit('channel:capture', { adapter: 'wx', timeoutMs: 2000, callback }),
+    );
+    sockets[0].send(JSON.stringify({
+      cmd: 'aibot_msg_callback',
+      headers: { req_id: id },
+      body: {
+        msgid: id, aibotid: 'fixture', chattype: 'single', from: { userid: 'sender' },
+        msgtype: 'text', text: { content: id },
+      },
+    }));
+    assert.equal((await received).ok, true);
+    return readFile(file, 'utf8');
+  }
+  const settings = await readFile(file, 'utf8');
+  assert.equal(await capture('no-route'), settings);
+  const routes = { ops: { adapter: 'wx', recipient: '' } };
+  await writeFile(file, JSON.stringify({ 'pi-channels': { ...config, routes }, other: 1 }));
+  const saved = JSON.parse(await capture('fill-route'));
+  assert.equal(saved['pi-channels'].routes.ops.recipient, 'sender');
+  assert.equal(saved.other, 1);
   // Losing the lock disconnects an idle client. The CLI must acquire it again without a send.
   const locks = join(home, 'roam', 'pi-channels');
   const [lock] = await readdir(locks);
@@ -239,10 +264,10 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   assert.equal((await loser).ok, false);
   assert.equal((await winner).ok, true);
   assert.deepEqual(subscriptions, [...Array(4).fill('fixture'), 'handoff']);
-  const resumed = once(server, 'subscribed:handoff', { signal: AbortSignal.timeout(4500) });
+  const resumed = once(server, 'subscribed:handoff', { signal: AbortSignal.timeout(24000) });
   kick(sockets.at(-1));
   await resumed;
-  assert.deepEqual(subscriptions.slice(4), ['handoff', 'handoff']);
+  assert.deepEqual(subscriptions.slice(4), ['handoff', 'handoff', 'handoff']);
 
   let nested;
   owner.emit('channel:register', {
