@@ -349,23 +349,31 @@ async function checkWeCom() {
           JSON.stringify({
             'pi-channels': {
               adapters: {
-                bot: {
+                wecom: {
                   type: 'wecom',
                   botId: 'fixture',
                   secret: 'fixture',
                   wsUrl: 'ws://127.0.0.1:' + socketServer.address().port,
                 },
               },
-              routes: { bot: { adapter: 'unrelated', recipient: 'elsewhere' } },
+              routes: { wecom: { adapter: 'unrelated', recipient: 'elsewhere' } },
               bridge: { enabled: true, provider, model, persistSessions: true },
             },
           }),
         );
         const signal = AbortSignal.timeout(30000);
+        let held;
         socketServer.on('connection', (socket) => {
           socket.on('message', (raw) => {
             const { cmd, headers, body } = JSON.parse(raw);
             const reply = body?.stream?.finish && body.stream.content;
+            if (reply === 'restarted reply') {
+              held = () => socket.send(JSON.stringify({ headers, errcode: 0, errmsg: 'ok' }));
+              socketServer.emit('reply', reply);
+              return;
+            }
+            if (body?.stream?.finish === false && headers.req_id === 'queued')
+              socketServer.emit('ack', body.stream.content);
             const rejected = reply === 'rejected reply';
             socket.send(
               JSON.stringify({
@@ -381,20 +389,7 @@ async function checkWeCom() {
         const ready = once(socketServer, 'ready', { signal });
         await harness.restart(ctx);
         let [socket] = await ready;
-        for (const phase of ['rejected', 'accepted', 'readback', 'restarted']) {
-          if (phase === 'restarted') {
-            const connected = once(socketServer, 'ready', { signal });
-            await harness.restart(ctx);
-            [socket] = await connected;
-          }
-          let history;
-          harness.respond([
-            (input) => {
-              history = JSON.stringify(input.messages);
-              return fauxAssistantMessage([fauxText(phase + ' reply')]);
-            },
-          ]);
-          const reply = once(socketServer, 'reply', { signal });
+        function send(phase) {
           socket.send(
             JSON.stringify({
               cmd: 'aibot_msg_callback',
@@ -409,16 +404,43 @@ async function checkWeCom() {
               },
             }),
           );
+        }
+        for (const phase of ['rejected', 'accepted', 'readback', 'restarted']) {
+          if (phase === 'restarted') {
+            const connected = once(socketServer, 'ready', { signal });
+            await harness.restart(ctx);
+            [socket] = await connected;
+          }
+          let history;
+          harness.respond([
+            (input) => {
+              history = JSON.stringify(input.messages);
+              return fauxAssistantMessage([fauxText(phase + ' reply')]);
+            },
+          ]);
+          const reply = once(socketServer, 'reply', { signal });
+          send(phase);
           assert.deepEqual(await reply, [phase + ' reply']);
           assert.doesNotMatch(history, /rejected reply/);
           if (phase === 'rejected') continue;
           if (phase === 'readback') assert.match(history, /accepted reply/);
-          if (phase === 'restarted') assert.match(history, /readback reply/);
+          if (phase === 'restarted') {
+            assert.match(history, /readback reply/);
+            const ack = once(socketServer, 'ack', { signal: AbortSignal.timeout(3000) });
+            const next = once(socketServer, 'reply', { signal });
+            harness.respond([fauxAssistantMessage([fauxText('queued reply')])]);
+            send('queued');
+            assert.deepEqual(await ack, ['收到，正在处理...']);
+            held();
+            assert.deepEqual(await next, ['queued reply']);
+          }
           // The adapter receives its confirmation after the gateway observes the reply.
+          const lastReply = (phase === 'restarted' ? 'queued' : phase) + ' reply';
           for (;;) {
-            const saved = await readChannel(runtime, 'bot:sender');
-            if (saved?.messages.at(-1)?.content[0]?.text === phase + ' reply') {
+            const saved = await readChannel(runtime, 'wecom:sender');
+            if (saved?.messages.at(-1)?.content[0]?.text === lastReply) {
               assert.doesNotMatch(JSON.stringify(saved), /rejected reply/);
+              if (phase === 'restarted') assert.match(JSON.stringify(saved), /restarted reply/);
               break;
             }
             await delay(20, undefined, { signal });

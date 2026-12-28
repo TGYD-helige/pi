@@ -103,7 +103,7 @@ With `bridge.commands` enabled (the default), a chat can control its own convers
 - `/abort` — stop the prompt that is currently running for this chat.
 - `/new` — start a clean conversation: abort the running prompt, discard queued messages (their temporary attachments are cleaned up), and delete the persisted session file at `.pi/channel-sessions/<adapter>-<hash>.jsonl`, so the next message does not resume the old history.
 
-Processing acknowledgements and session start reports are sent when a message leaves the queue for processing. Replacing a connection discards its pending messages without forwarding them to the replacement.
+WeCom and DingTalk acknowledge accepted messages on enqueue. Session start reports are sent when processing begins. Replacing a connection discards its pending messages without forwarding them to the replacement.
 
 Messages sharing the same persisted conversation also share a queue. In Feishu, this includes the main chat and its threads: `/abort` and `/new` apply to that shared conversation, while replies still go to the original chat or thread.
 

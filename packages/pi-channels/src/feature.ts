@@ -94,7 +94,11 @@ export function registerFeature(
   );
 
   const log = (event: string, data?: Record<string, unknown>, level = 'INFO') => {
-    if (event === 'wecom-server-disconnected' || event === 'wecom-client-error') {
+    if (
+      event === 'wecom-server-disconnected' ||
+      event === 'wecom-client-error' ||
+      event === 'wecom-reservation-lost'
+    ) {
       const error = typeof data?.error === 'string' ? data.error : event;
       const adapter = typeof data?.adapter === 'string' ? data.adapter : undefined;
       if (adapter) registry.setState(adapter, 'error', error);

@@ -29,7 +29,7 @@ type BridgeRunResult = {
 };
 
 type QueuedMessage = {
-  needsAck: boolean;
+  ack?: { controller: AbortController; done: Promise<void> };
   current: () => boolean;
   message: IncomingMessage;
 };
@@ -100,7 +100,10 @@ export class ChannelBridge {
           if (this.resets.get(key) === done) this.resets.delete(key);
         });
       }
-      for (const queued of session.queue) void cleanupBridgeAttachments(queued.message.attachments);
+      for (const queued of session.queue) {
+        queued.ack?.controller.abort();
+        void cleanupBridgeAttachments(queued.message.attachments);
+      }
     }
     this.sessions = new Map();
     this.activeCount = 0;
@@ -161,7 +164,12 @@ export class ChannelBridge {
       );
     }
 
-    session.queue.push({ current, message, needsAck: shouldSendProcessingAck(message) });
+    const queued: QueuedMessage = { current, message };
+    session.queue.push(queued);
+    if (shouldSendProcessingAck(message)) {
+      const controller = new AbortController();
+      queued.ack = { controller, done: this.sendProcessingAck(message, controller.signal) };
+    }
     void this.processNext(senderKey);
   }
 
@@ -267,6 +275,7 @@ export class ChannelBridge {
       await previous?.catch(() => undefined);
       if (session) {
         for (const queued of session.queue) {
+          queued.ack?.controller.abort();
           await cleanupBridgeAttachments(queued.message.attachments);
         }
         session.queue.length = 0;
@@ -317,20 +326,21 @@ export class ChannelBridge {
     };
     try {
       if (!queued.current()) {
+        queued.ack?.controller.abort();
         console.error('[pi-channels] Dropped a queued message after its connection was replaced.');
         return await cleanupBridgeAttachments(queued.message.attachments);
       }
       const { message } = queued;
-      if (queued.needsAck) {
-        const ack = new AbortController();
+      if (queued.ack) {
+        const ack = queued.ack.controller;
         session.abortController = ack;
-        await this.sendProcessingAck(message, ack.signal);
+        await queued.ack.done;
         if (!queued.current() || this.sessions.get(senderKey) !== session)
           return await cleanupBridgeAttachments(message.attachments);
         if (ack.signal.aborted) return await this.replyWithoutPrompt(message, '(aborted)');
         // Another chat may have taken the model slot while the transport was busy.
         if (this.activeCount >= this.config.maxConcurrent) {
-          queued.needsAck = false;
+          delete queued.ack;
           session.queue.unshift(queued);
           return;
         }

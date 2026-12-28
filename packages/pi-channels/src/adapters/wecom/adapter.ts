@@ -204,6 +204,7 @@ export function createWeComAdapter(
 
   let authenticated = false;
   let release: (() => void) | undefined;
+  let cancelAuth: (() => void) | undefined;
   let connectPromise: Promise<void> | null = null;
   let state: 'idle' | 'started' | 'stopped' = 'idle';
 
@@ -243,8 +244,7 @@ export function createWeComAdapter(
 
     release ??= claimWeCom(cfg.botId, () => {
       release = undefined;
-      authenticated = false;
-      client.disconnect();
+      disconnect();
       context.log?.('wecom-reservation-lost', {}, 'WARN');
     });
     connectPromise = new Promise<void>((resolve, reject) => {
@@ -263,9 +263,14 @@ export function createWeComAdapter(
       };
       const cleanup = () => {
         clearTimeout(timer);
+        cancelAuth = undefined;
         client.off('authenticated', onAuthenticated);
         client.off('error', onError);
         connectPromise = null;
+      };
+      cancelAuth = () => {
+        cleanup();
+        reject(new Error('WeCom authentication stopped'));
       };
       client.on('authenticated', onAuthenticated);
       client.on('error', onError);
@@ -281,13 +286,12 @@ export function createWeComAdapter(
   }
 
   function disconnect() {
-    if (!release) return;
+    cancelAuth?.();
     authenticated = false;
-    connectPromise = null;
     try {
       client.disconnect();
     } finally {
-      release();
+      release?.();
       release = undefined;
     }
   }

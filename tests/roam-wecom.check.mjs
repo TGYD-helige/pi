@@ -1,7 +1,7 @@
 // After building pi-channels, run node --test tests/roam-wecom.check.mjs.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -81,6 +81,15 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
     return eventBus;
   }
   const owner = await boot();
+  // Losing the lock disconnects an idle client. The CLI must acquire it again without a send.
+  const locks = join(home, 'roam', 'pi-channels');
+  const [lock] = await readdir(locks);
+  const reconnect = once(server, 'connection', { signal: AbortSignal.timeout(12000) });
+  await rmdir(join(locks, lock));
+  const [replacementSocket] = await reconnect;
+  await once(replacementSocket, 'message', { signal: AbortSignal.timeout(3000) });
+  sockets.shift();
+  subscriptions.shift();
   assert.equal(sockets.length, 1);
   const standby = await boot();
   const listen = (adapter, config) =>
@@ -262,4 +271,27 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   assert.equal(await pending, false);
   assert.equal(nested, false);
   assert.deepEqual(calls, ['stop']);
+});
+
+
+test('stopping during WeCom authentication releases the pending start', { timeout: 5000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'pi-channels-auth-'));
+  Object.assign(process.env, { HOME: home, PI_AGENT_HOME: home, PI_CODING_AGENT_DIR: home });
+  const { createWeComAdapter } = await import('../packages/pi-channels/dist/adapters/wecom/adapter.js');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const adapter = createWeComAdapter({
+    type: 'wecom', botId: 'auth', secret: 'local', wsUrl: 'ws://127.0.0.1:' + server.address().port,
+  });
+  t.after(async () => {
+    await adapter.stop();
+    for (const client of server.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(home, { recursive: true, force: true });
+  });
+  const start = adapter.start(() => {});
+  const [socket] = await once(server, 'connection');
+  await once(socket, 'message');
+  await adapter.stop();
+  await assert.rejects(start, /stopped/i);
 });

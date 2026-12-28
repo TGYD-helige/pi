@@ -408,6 +408,10 @@ describe('ChatBridge', () => {
       attachments: [{ type: 'image', path }],
     });
     expect(bridge.stats().queued).toBe(1);
+    expect(registry.sendReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: '收到，正在处理...' }),
+      expect.any(AbortSignal),
+    );
     if (action === 'replace') {
       registry.getRegistration.mockReturnValue({ adapter: {} });
       child.emit('close', 0);
@@ -422,7 +426,7 @@ describe('ChatBridge', () => {
     });
     expect(phases).toEqual(['first:started', 'first:completed']);
     expect(mockSpawn).toHaveBeenCalledTimes(1);
-    expect(registry.sendReply).toHaveBeenCalledTimes(action === 'reset' ? 1 : 0);
+    expect(registry.sendReply).toHaveBeenCalledTimes(action === 'reset' ? 2 : 1);
   });
 
   it('cleans queued image attachments when the bridge stops', async () => {
