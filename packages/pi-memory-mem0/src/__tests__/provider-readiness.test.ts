@@ -117,13 +117,15 @@ describe('embedded Mem0 readiness', () => {
   it.each([
     'get',
     'delete',
-  ] as const)('holds the guard until an uncancellable embedded %s finishes', async (operation) => {
+  ] as const)('holds the deletion guard only for a dispatched delete during %s', async (operation) => {
     const controller = new AbortController();
     const pending = deferred();
     const release = vi.fn();
     sdk.warmup.mockResolvedValueOnce([]);
     if (operation === 'delete') sdk.get.mockResolvedValueOnce({ id: 'key', user_id: 'user' });
-    sdk[operation].mockReturnValueOnce(pending.promise);
+    sdk[operation].mockReturnValueOnce(
+      pending.promise.then(() => ({ id: 'key', user_id: 'user' })),
+    );
     const provider = await createMem0Provider(options);
     provider.claimDeletion = () => release;
     const done = deleteMemory(provider, 'key', controller.signal, { userId: 'user' }).catch(
@@ -133,7 +135,13 @@ describe('embedded Mem0 readiness', () => {
       await vi.waitFor(() => expect(sdk[operation]).toHaveBeenCalledWith('key'));
       controller.abort();
       await new Promise((resolve) => setImmediate(resolve));
-      expect(release).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(operation === 'get' ? 1 : 0);
+      if (operation === 'get') {
+        await expect(provider.hasScopedMemory?.('key', { userId: 'user' })).rejects.toThrow(
+          'still running',
+        );
+        expect(sdk.get).toHaveBeenCalledOnce();
+      }
     } finally {
       pending.resolve();
       await done;

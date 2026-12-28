@@ -75,7 +75,10 @@ function resolveUserId(configUserId?: string, scope: MemoryUserIdScope = 'projec
 
 export function registerFeature(
   host: FeatureHost,
-  workProvider?: (name: string, signal?: AbortSignal) => Promise<ResolvedProviderInfo>,
+  workProviders?: (
+    oss: Mem0ExtensionConfig['oss'],
+    signal?: AbortSignal,
+  ) => Promise<Map<string, ResolvedProviderInfo>>,
   claimDeletion?: Mem0Provider['claimDeletion'],
 ): void {
   let provider: Mem0Provider | undefined;
@@ -183,10 +186,16 @@ export function registerFeature(
           MEMORY_TOOL_NAME,
         ]);
       }
+      // Bind the outbox and SDK retries to the same Work registry snapshot.
+      const registryProviders =
+        workProviders && mode === 'embedded' && config.useRegistryKeys !== false
+          ? await workProviders(config.oss, ctx.signal)
+          : undefined;
+      if (epoch !== sessionEpoch) return;
       const newProvider = await createMem0Provider({
         config,
         resolveProvider: async (providerName: string) => {
-          if (workProvider) return workProvider(providerName, ctx.signal);
+          if (registryProviders) return registryProviders.get(providerName);
           const registry = ctx.modelRegistry;
           if (!registry.getApiKeyForProvider) return undefined;
           const model = registry.getAll?.().find((m) => m.provider === providerName);
@@ -209,9 +218,12 @@ export function registerFeature(
       const sessionId = ctx.sessionManager.getSessionId();
       activeAutoCapture = config.autoCapture ?? memoryMode !== 'active';
       const autoRecall = config.autoRecall ?? memoryMode !== 'active';
+      const destinations = registryProviders?.size
+        ? [...registryProviders].map(([name, info]) => [name, info.baseUrl, info.api])
+        : [];
       const scopeKey = activeAutoCapture
         ? createHash('sha256')
-            .update(JSON.stringify([config, userId, agentId]))
+            .update(JSON.stringify([config, userId, agentId, ...destinations]))
             .digest('hex')
         : undefined;
       if (scopeKey) host.selectSnapshot?.(CAPTURE_ENTRY, scopeKey);

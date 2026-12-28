@@ -721,8 +721,16 @@ export function mapApiToMem0Provider(api: string | undefined, fallback: string):
   return fallback;
 }
 
+export function embeddedProviderNames(oss: Mem0ExtensionConfig['oss']) {
+  return {
+    embedder: oss?.embedder?.provider || 'openai',
+    llm: oss?.llm?.provider || (oss?.llm ? 'openai' : 'deepseek'),
+  };
+}
+
 class OSSProvider implements Mem0Provider {
   declare claimDeletion?: ClaimDeletion;
+  private readonly scopeReads = new Set<string>();
   private memory: unknown;
   private initializing: Promise<void>;
   private retryAt = Infinity;
@@ -778,15 +786,15 @@ class OSSProvider implements Mem0Provider {
   private async _buildConfig(): Promise<Record<string, unknown>> {
     const config: Record<string, unknown> = {};
 
-    const defaultEmbedder = { provider: 'openai', config: { model: 'text-embedding-3-small' } };
+    const names = embeddedProviderNames(this.ossConfig);
     const llm = this.ossConfig?.llm;
-    let embedderProvider = this.ossConfig?.embedder?.provider || defaultEmbedder.provider;
+    let embedderProvider = names.embedder;
     const embedderCfg: Record<string, unknown> = {
-      ...defaultEmbedder.config,
+      model: 'text-embedding-3-small',
       ...(this.ossConfig?.embedder?.config ?? {}),
     };
 
-    let llmProvider = llm?.provider || (llm ? 'openai' : 'deepseek');
+    let llmProvider = names.llm;
     const llmCfg: Record<string, unknown> = {
       ...(llmProvider === 'deepseek'
         ? { model: 'deepseek-flash', extraBody: { thinking: { type: 'disabled' } } }
@@ -1046,9 +1054,15 @@ class OSSProvider implements Mem0Provider {
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
     await waitWithCancellation(this.ready, opts.signal);
     const memory = this.memory as { get(id: string): Promise<unknown> };
+    opts.signal?.throwIfAborted();
+    // A cancelled SDK read may still finish. Never reuse it to authorize a later delete.
+    if (this.scopeReads.has(id))
+      throw new ValidationError('A scope check for this ID is still running.');
+    const lookup = memory.get(id);
+    this.scopeReads.add(id);
     const item = await waitWithCancellation(
-      memory.get(id),
-      this.claimDeletion ? undefined : opts.signal,
+      lookup.finally(() => this.scopeReads.delete(id)),
+      opts.signal,
     );
     opts.signal?.throwIfAborted();
     return matchesScope(item, id, opts);

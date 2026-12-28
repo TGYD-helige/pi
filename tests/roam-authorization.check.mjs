@@ -52,6 +52,10 @@ const userId = 'fixture:project:' + createHash('sha256').update(folder).digest('
 let memories = ['first', 'second', 'latest'];
 const mem0 = createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
+  if (req.url.startsWith('/embedded/')) {
+    mem0.emit('embedded', req.url, res);
+    return;
+  }
   if (req.method === 'GET' && req.url.startsWith('/memories/')) {
     const id = req.url.slice('/memories/'.length);
     if (id === 'missing') {
@@ -106,8 +110,7 @@ const mem0 = createServer((req, res) => {
   );
 });
 
-// Stop just this packed Work process after the backend accepted its DELETE.
-async function interruptDelete() {
+async function withMem0Worker(key, run) {
   const { bootstrap, source } = await import(
     pathToFileURL(join(home, 'pi-memory-mem0/dist/roam/program.ts')).href
   );
@@ -121,9 +124,19 @@ async function interruptDelete() {
   const send = (frame) => child.stdin.write(JSON.stringify(frame) + '\n');
   try {
     assert.ok(JSON.parse((await frames.next()).value).ready);
-    send({ id: 1, action: 'start', args: [], key: 'interrupted', source });
+    send({ id: 1, action: 'start', args: [], key, source });
     const ready = JSON.parse((await frames.next()).value);
     assert.ok(ready.tools.some((tool) => tool.name === 'mem0_memory'));
+    await run(send, async () => JSON.parse((await frames.next()).value));
+  } finally {
+    child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+// Stop just this packed Work process after the backend accepted its DELETE.
+async function interruptDelete() {
+  await withMem0Worker('interrupted', async (send) => {
     const dispatched = once(mem0, 'dispatched', { signal: AbortSignal.timeout(10000) });
     send({
       id: 2,
@@ -131,10 +144,93 @@ async function interruptDelete() {
       args: ['mem0_memory', 'remove', { action: 'delete', memory_id: 'interrupted' }],
     });
     await dispatched;
-  } finally {
-    child.kill('SIGKILL');
-    await closed;
+  });
+}
+
+// The packed worker owns the queue, cancellation and SQLite lock. Only the SDK
+// boundary is controlled so reads and extraction can stay pending across calls.
+async function checkEmbedded() {
+  const sdkDir = join(home, '.pi', 'roam-packages/node_modules/mem0ai');
+  mkdirSync(sdkDir, { recursive: true });
+  writeFileSync(
+    join(sdkDir, 'package.json'),
+    JSON.stringify({ exports: { './oss': './oss.mjs' } }),
+  );
+  writeFileSync(
+    join(sdkDir, 'oss.mjs'),
+    `
+    export class Memory {
+      constructor({llm}) { this.url = llm.config.baseURL; }
+      llm = { generateResponse() {} };
+      async getAll() { return []; }
+      async add(messages) { await fetch(this.url + '/' + messages[0].content); }
+      async get(id) {
+        if (id === 'slow') await fetch(this.url + '/read');
+        return { id, user_id: 'fixture' };
+      }
+      async delete(id) { await fetch(this.url + '/delete-' + id); }
+    }
+  `,
+  );
+  const config = {
+    mode: 'embedded',
+    userId: 'fixture',
+    userIdScope: 'exact',
+    autoRecall: false,
+    oss: { disableHistory: true, llm: { provider: 'local' } },
+  };
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ 'pi-memory-mem0': config }));
+  const incoming = () => once(mem0, 'embedded', { signal: AbortSignal.timeout(5000) });
+  const base = 'http://127.0.0.1:' + mem0.address().port + '/embedded/';
+  for (const [target, embedder, text] of [
+    ['a', 'first', 'original'],
+    ['b', 'first', 'other'],
+    ['a', 'second', 'changed-embedder'],
+    ['a', 'first', null],
+  ]) {
+    const providers = {
+      local: { baseUrl: base + target, apiKey: text ? 'fixture' : 'rotated' },
+      openai: { baseUrl: base + embedder },
+    };
+    writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers }));
+    const request = incoming();
+    await withMem0Worker('same-session', async (send, read) => {
+      if (text) {
+        send({ id: 2, action: 'input', args: [text, [], []] });
+        assert.equal((await read()).id, 2);
+        send({ id: 3, action: 'response', args: [{ role: 'assistant', content: 'answer' }] });
+      }
+      const [url] = await request;
+      assert.equal(url, '/embedded/' + target + '/' + (text ?? 'original'));
+    });
   }
+  await withMem0Worker('scope-read', async (send, read) => {
+    const remove = (id, memory_id) =>
+      send({
+        id,
+        action: 'execute',
+        args: ['mem0_memory', String(id), { action: 'delete', memory_id }],
+      });
+    const lookup = incoming();
+    remove(2, 'slow');
+    const [url, held] = await lookup;
+    assert.equal(url, '/embedded/a/read');
+    send({ cancel: 2 });
+    assert.equal((await read()).id, 2);
+    const next = incoming();
+    remove(3, 'next');
+    const [deleted, response] = await next;
+    assert.equal(deleted, '/embedded/a/delete-next');
+    response.end();
+    held.end();
+    const result = await read();
+    assert.equal(result.id, 3);
+    assert.equal(Boolean(result.value.isError), false);
+    assert.equal(result.value.content[0].text, 'Deleted memory next.');
+  });
+  rmSync(join(agent, 'models.json'));
+  rmSync(sdkDir, { recursive: true });
+  console.log('Verified embedded capture destinations and cancelled scope reads');
 }
 
 function install(id) {
@@ -257,6 +353,10 @@ try {
   const plugins = packs
     ? ['pi-security', 'pi-memory-mem0', 'pi-memory', 'pi-task-scheduler'].map(install)
     : [await fixture()];
+  if (packs) {
+    await checkEmbedded();
+    policy();
+  }
   await api('src/api/v1/testing-register');
   const {
     BACKGROUND_CONTEXT,

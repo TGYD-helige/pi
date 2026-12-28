@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { type RoamProfile, ValidationError } from '@amaster.ai/pi-shared';
 import { readBoundedConfig, resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import { registerFeature as register } from './feature.js';
-import type { ResolvedProviderInfo } from './provider.js';
+import { embeddedProviderNames, type ResolvedProviderInfo } from './provider.js';
+import type { Mem0ExtensionConfig } from './types.js';
 
 export const profile = {
   approval: 'mem0',
@@ -109,24 +110,32 @@ function claimDeletion(targets: Iterable<string>, survivors: readonly string[] =
   }
 }
 
-async function resolveProvider(name: string, signal?: AbortSignal) {
+async function resolveProviders(oss: Mem0ExtensionConfig['oss'], signal?: AbortSignal) {
+  const names = embeddedProviderNames(oss);
+  const providers = new Map<string, ResolvedProviderInfo>();
+  for (const role of ['embedder', 'llm'] as const) {
+    const settings = oss?.[role]?.config;
+    if (!settings?.apiKey && !settings?.api_key) providers.set(names[role], {});
+  }
+  if (!providers.size) return providers;
   const [models, auth] = await Promise.all([
     config('models.json', signal),
     config('auth.json', signal),
   ]);
   signal?.throwIfAborted();
-  const provider = fields(fields(models.providers)[name]);
-  const stored = fields(auth[name]);
-  const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
-  const result: ResolvedProviderInfo = {};
-  if (key) result.apiKey = key;
-  if (typeof provider.baseUrl === 'string') result.baseUrl = provider.baseUrl;
-  const first = Array.isArray(provider.models) ? fields(provider.models[0]) : {};
-  const api = first.api ?? provider.api;
-  if (typeof api === 'string') result.api = api;
-  return result;
+  for (const [name, result] of providers) {
+    const provider = fields(fields(models.providers)[name]);
+    const stored = fields(auth[name]);
+    const key = credential(stored.type === 'api_key' ? stored.key : provider.apiKey);
+    if (key) result.apiKey = key;
+    if (typeof provider.baseUrl === 'string') result.baseUrl = provider.baseUrl;
+    const first = Array.isArray(provider.models) ? fields(provider.models[0]) : {};
+    const api = first.api ?? provider.api;
+    if (typeof api === 'string') result.api = api;
+  }
+  return providers;
 }
 
 export function registerFeature(host: Parameters<typeof register>[0]) {
-  register(host, resolveProvider, claimDeletion);
+  register(host, resolveProviders, claimDeletion);
 }
