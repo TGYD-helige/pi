@@ -386,20 +386,26 @@ test('Roam session programs preserve the image as the first video frame', async 
   hold = Promise.withResolvers();
   submitted = Promise.withResolvers();
   const manifest = join(dir, 'manifest.json');
+  function cliCommand(args) {
+    const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
+    return execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import register from ${JSON.stringify(entry.href)};
+      let command;
+      register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
+      await command.handler(${JSON.stringify(args)}, {
+        cwd: process.cwd(), ui: { notify: message => console.log(message) },
+      });
+    `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
+  }
+  // CLI diagnostics keep the complete argument. Only Roam limits the command response.
+  const longFlag = 'x'.repeat(17000);
+  assert.equal(cliCommand('generate --' + longFlag + ' x').trimEnd(), 'Unknown flag(s): --' + longFlag + '.');
   const first = run(video, render);
   try {
     await Promise.race([submitted.promise, first.then((r) => assert.fail(JSON.stringify(r)))]);
     // Recover through the actual CLI command while the Roam worker awaits a paid submit.
     const before = await readFile(manifest, 'utf8');
-    const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
-    const notification = execFileSync(process.execPath, ['--input-type=module', '-e', `
-      import register from ${JSON.stringify(entry.href)};
-      let command;
-      register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
-      await command.handler('recover campaign/parallel a adopt other-task', {
-        cwd: process.cwd(), ui: { notify: message => console.log(message) },
-      });
-    `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
+    const notification = cliCommand('recover campaign/parallel a adopt other-task');
     assert.match(notification, /already running/);
     assert.equal(await readFile(manifest, 'utf8'), before);
     const second = await run(video, render);
@@ -419,6 +425,8 @@ test('Roam session programs preserve the image as the first video frame', async 
   const recover = (args) => run(video, { action: 'video_gen', args: { args } });
   const status = await recover('recover campaign/parallel');
   assert.match(status.data.message, /a: cancelled/);
+  assert.equal(status.data.message, cliCommand('recover campaign/parallel').trimEnd());
+  assert.equal(await readFile(manifest, 'utf8'), stoppedJob);
   for (const args of [
     'recover campaign/parallel a reset',
     'recover campaign/parallel a adopt remote-task',

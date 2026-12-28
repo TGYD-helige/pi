@@ -207,6 +207,54 @@ describe('ChannelRegistry', () => {
     bridge.stop();
   });
 
+  it('does not reserve a model slot while waiting for a WeCom acknowledgement', async () => {
+    vi.useFakeTimers();
+    const registry = new ChannelRegistry();
+    const pending = deferred<void>();
+    const other = deferred<void>();
+    const prompts: string[] = [];
+    const ack = vi.fn(() => pending.promise);
+    registry.register('wecom', {
+      direction: 'bidirectional',
+      async send(message) {
+        if (message.metadata?.wecomReplyFinish === false) await ack();
+      },
+    });
+    const bridge = new ChannelBridge(
+      { persistSessions: false, maxConcurrent: 1 },
+      '.',
+      registry,
+      async ({ prompt }) => {
+        prompts.push(prompt);
+        if (prompt === 'other') await other.promise;
+        return { ok: true, response: prompt };
+      },
+    );
+    try {
+      bridge.start();
+      await bridge.handleMessage({
+        adapter: 'wecom',
+        sender: 'one',
+        text: 'first',
+        metadata: { wecomReplyFrame: { headers: { req_id: 'first' } } },
+      });
+      await bridge.handleMessage({ adapter: 'wecom', sender: 'two', text: 'other' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prompts).toEqual(['other']);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(prompts).toEqual(['other']);
+      other.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prompts).toEqual(['other', 'first']);
+      expect(ack).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve();
+      other.resolve();
+      bridge.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('bounds delivery even when an adapter ignores cancellation', async () => {
     vi.useFakeTimers();
     try {
@@ -471,7 +519,7 @@ describe('ChannelRegistry', () => {
     safeFetchMock.mockImplementation((input, init) => globalThis.fetch(input, init));
   });
 
-  it('revokes the former webhook destination when an alias moves to another adapter', async () => {
+  it('keeps webhook permissions per adapter when scoped routes share an alias', async () => {
     const registry = new ChannelRegistry();
     const recipient = 'https://example.test/old';
     safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
@@ -492,8 +540,23 @@ describe('ChannelRegistry', () => {
       },
       '.',
     );
+    expect((await send()).ok).toBe(true);
+    expect(
+      (
+        await registry.send({
+          adapter: 'original',
+          recipient: 'https://example.test/new',
+          text: 'hi',
+        })
+      ).ok,
+    ).toBe(false);
+    await registry.ensureAdapter(
+      'original',
+      { adapters: { original: { type: 'webhook', secret: 'fixture' } }, routes: {} },
+      '.',
+    );
     expect((await send()).ok).toBe(false);
-    expect(safeFetchMock).toHaveBeenCalledOnce();
+    expect(safeFetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('does not forward webhook credentials to a recipient outside configured routes', async () => {

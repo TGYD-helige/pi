@@ -622,7 +622,7 @@ export function registerFeature(
     );
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
-    return registry.deliver(target, undefined, binding.routes);
+    return registry.deliver(target, undefined, binding.recipients);
   }
 
   function connectionFailed(adapter: string) {

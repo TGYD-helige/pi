@@ -29,6 +29,7 @@ type BridgeRunResult = {
 };
 
 type QueuedMessage = {
+  needsAck: boolean;
   current: () => boolean;
   message: IncomingMessage;
 };
@@ -160,7 +161,7 @@ export class ChannelBridge {
       );
     }
 
-    session.queue.push({ current, message });
+    session.queue.push({ current, message, needsAck: shouldSendProcessingAck(message) });
     void this.processNext(senderKey);
   }
 
@@ -307,11 +308,10 @@ export class ChannelBridge {
 
     const sessions = this.sessions;
     session.processing = true;
-    this.activeCount++;
-    let released = false;
+    let holdingSlot = false;
     const releaseSlot = () => {
       if (sessions !== this.sessions) return;
-      released = true;
+      holdingSlot = false;
       this.activeCount--;
       this.drainWaiting();
     };
@@ -321,14 +321,22 @@ export class ChannelBridge {
         return await cleanupBridgeAttachments(queued.message.attachments);
       }
       const { message } = queued;
-      if (shouldSendProcessingAck(message)) {
+      if (queued.needsAck) {
         const ack = new AbortController();
         session.abortController = ack;
         await this.sendProcessingAck(message, ack.signal);
         if (!queued.current() || this.sessions.get(senderKey) !== session)
           return await cleanupBridgeAttachments(message.attachments);
         if (ack.signal.aborted) return await this.replyWithoutPrompt(message, '(aborted)');
+        // Another chat may have taken the model slot while the transport was busy.
+        if (this.activeCount >= this.config.maxConcurrent) {
+          queued.needsAck = false;
+          session.queue.unshift(queued);
+          return;
+        }
       }
+      this.activeCount++;
+      holdingSlot = true;
       // Wait until this turn can no longer write to the conversation.
       const reply = this.reply(senderKey, session, queued, releaseSlot);
       session.runDone = reply.catch(() => undefined);
@@ -338,7 +346,7 @@ export class ChannelBridge {
     } finally {
       session.abortController = undefined;
       session.processing = false;
-      if (!released) releaseSlot();
+      if (holdingSlot) releaseSlot();
       else if (sessions === this.sessions && session.queue.length > 0)
         void this.processNext(senderKey);
     }
@@ -353,12 +361,13 @@ export class ChannelBridge {
     const ac = new AbortController();
     session.abortController = ac;
     // Queued work can be discarded by replacement, reset or shutdown before it starts.
-    const started = persistChannelTurnStarted({
+    const turn = {
       apiBase: this.sessionApiBase,
       enabled: this.config.persistSessions,
       cwd: this.cwd,
       message: queued.message,
-    });
+    };
+    const started = persistChannelTurn(turn);
     const adapter = this.registry.getRegistration(queued.message.adapter)?.adapter;
     adapter?.sendTyping?.(queued.message.sender).catch(() => undefined);
 
@@ -395,15 +404,7 @@ export class ChannelBridge {
       : result.response || formatBridgeErrorReply(result.error);
     // The session API records model completion independently of transport delivery.
     await started;
-    await persistChannelTurn({
-      apiBase: this.sessionApiBase,
-      enabled: this.config.persistSessions,
-      cwd: this.cwd,
-      message: queued.message,
-      reply,
-      model: bridgeModel,
-      provider: bridgeProvider,
-    });
+    await persistChannelTurn(turn, { reply, model: bridgeModel, provider: bridgeProvider });
     if (!queued.current() || this.sessions.get(senderKey) !== session) return;
     // /abort stops the prompt, but its acknowledgement still needs a live signal.
     if (ac.signal.aborted) session.abortController = new AbortController();
@@ -418,6 +419,7 @@ export class ChannelBridge {
           ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
         },
         session.abortController.signal,
+        60_000,
       );
       if (delivered.ok) result.commit?.();
     } finally {
@@ -442,15 +444,10 @@ function shouldSendProcessingAck(message: IncomingMessage): boolean {
   return false;
 }
 
-async function persistChannelTurn(input: {
-  apiBase: string;
-  enabled: boolean;
-  cwd: string;
-  message: IncomingMessage;
-  reply: string;
-  model: string | null;
-  provider: string | null;
-}): Promise<void> {
+async function persistChannelTurn(
+  input: { apiBase: string; enabled: boolean; cwd: string; message: IncomingMessage },
+  result?: { reply: string; model: string | null; provider: string | null },
+): Promise<void> {
   if (!input.enabled) return;
   const { apiBase } = input;
   if (!apiBase) return;
@@ -458,18 +455,21 @@ async function persistChannelTurn(input: {
   if (!sessionId) return;
   const title = channelSessionTitle(input.message, sessionId);
   const body = {
-    phase: 'completed',
+    phase: result ? 'completed' : 'started',
     sessionId,
     conversationId: sessionId,
     title,
     adapter: input.message.adapter,
     recipient: sessionId,
     userMessage: input.message.text,
-    assistantMessage: input.reply,
+    assistantMessage: result?.reply,
     createdAt: channelMessageCreatedAt(input.message),
     workspaceDir: process.env.PI_AGENT_WORKSPACE || input.cwd,
-    model: modelPayload(input.provider, input.model),
+    model: result ? modelPayload(result.provider, result.model) : undefined,
   };
+  const diagnostic = result
+    ? '[pi-channels] channel_session_persist_failed'
+    : '[pi-channels] channel_session_start_failed';
   try {
     const response = await fetch(`${apiBase}/internal/channel-sessions/turn`, {
       method: 'POST',
@@ -481,60 +481,13 @@ async function persistChannelTurn(input: {
       signal: AbortSignal.timeout(CHANNEL_SESSION_PERSIST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      console.warn('[pi-channels] channel_session_persist_failed', {
+      console.warn(diagnostic, {
         status: response.status,
         sessionId,
       });
     }
   } catch (error) {
-    console.warn('[pi-channels] channel_session_persist_failed', {
-      sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-async function persistChannelTurnStarted(input: {
-  apiBase: string;
-  enabled: boolean;
-  cwd: string;
-  message: IncomingMessage;
-}): Promise<void> {
-  if (!input.enabled) return;
-  const { apiBase } = input;
-  if (!apiBase) return;
-  const sessionId = channelSessionId(input.message);
-  if (!sessionId) return;
-  const title = channelSessionTitle(input.message, sessionId);
-  const body = {
-    phase: 'started',
-    sessionId,
-    conversationId: sessionId,
-    title,
-    adapter: input.message.adapter,
-    recipient: sessionId,
-    userMessage: input.message.text,
-    createdAt: channelMessageCreatedAt(input.message),
-    workspaceDir: process.env.PI_AGENT_WORKSPACE || input.cwd,
-  };
-  try {
-    const response = await fetch(`${apiBase}/internal/channel-sessions/turn`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-pi-agent-internal': 'channel-bridge',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(CHANNEL_SESSION_PERSIST_TIMEOUT_MS),
-    });
-    if (!response.ok) {
-      console.warn('[pi-channels] channel_session_start_failed', {
-        status: response.status,
-        sessionId,
-      });
-    }
-  } catch (error) {
-    console.warn('[pi-channels] channel_session_start_failed', {
+    console.warn(diagnostic, {
       sessionId,
       error: error instanceof Error ? error.message : String(error),
     });

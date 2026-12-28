@@ -827,7 +827,9 @@ describe('ChatBridge', () => {
     await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
     expect(mockSpawn).not.toHaveBeenCalled();
     if (text === '/abort') {
-      expect(sendReply.mock.calls.at(-1)?.[0]).toMatchObject({ text: '(aborted)', metadata });
+      await vi.waitFor(() =>
+        expect(sendReply.mock.calls.at(-1)?.[0]).toMatchObject({ text: '(aborted)', metadata }),
+      );
     } else {
       expect(sendReply).toHaveBeenCalledTimes(2);
     }
@@ -1009,6 +1011,7 @@ describe('ChatBridge', () => {
       expect(sendReply).toHaveBeenCalledWith(
         expect.objectContaining({ text: '(aborted)' }),
         expect.objectContaining({ aborted: false }),
+        60_000,
       ),
     );
     bridge.stop();

@@ -48,7 +48,7 @@ async function waitForAdapter<T>(work: Promise<T>, timeoutMs = 10000): Promise<T
 type Registration = {
   adapter: ChannelAdapter;
   fingerprint?: string;
-  requiresRoute?: boolean;
+  recipients?: ReadonlySet<string>;
   listening?: boolean;
   readonly listenerCwd?: string;
   starting?: Promise<string | undefined>;
@@ -118,11 +118,18 @@ export class ChannelRegistry {
         }
         for (const [alias, route] of scoped) this.routes.set(alias, route);
       }
+      if (isCredentialedWebhook(config)) {
+        entry.recipients = new Set(
+          [...this.routes.values()]
+            .filter((route) => route.adapter === name && route.recipient)
+            .map((route) => route.recipient),
+        );
+      }
       if (!active.has(name)) {
         active.set(name, entry);
         this.setState(name, 'connected');
       }
-      return { entry, routes: scoped };
+      return { entry, recipients: entry.recipients };
     };
     const current = active.get(name);
     // A send can reuse credentials. A listener also owns its capture workspace.
@@ -154,7 +161,6 @@ export class ChannelRegistry {
         adapter,
         fingerprint,
         listenerCwd: cwd,
-        requiresRoute: isCredentialedWebhook(config),
       });
     } catch (error) {
       this.setState(name, 'error', errorMessage(error));
@@ -170,7 +176,7 @@ export class ChannelRegistry {
     if (!config) {
       const existing = this.active.get(name);
       if (!existing) throw Error(`No adapter "${name}"`);
-      return { entry: existing, routes: undefined };
+      return { entry: existing, recipients: undefined };
     }
     const adapterConfig = config.adapters?.[name];
     if (!adapterConfig) throw Error(`No adapter config "${name}"`);
@@ -320,12 +326,15 @@ export class ChannelRegistry {
   }
 
   // Inbound replies already identify a concrete connection, never an outbound alias.
-  async sendReply(message: ChannelMessage, turn?: AbortSignal): Promise<SendResult> {
+  async sendReply(
+    message: ChannelMessage,
+    turn?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<SendResult> {
     const controller = new AbortController();
     const signal = turn ? AbortSignal.any([turn, controller.signal]) : controller.signal;
     try {
-      // Model replies have a second confirmation window after releasing their slot.
-      return await waitForAdapter(this.deliver(message, signal), turn ? 60_000 : 30_000);
+      return await waitForAdapter(this.deliver(message, signal), timeoutMs);
     } catch {
       controller.abort();
       if (!turn?.aborted) console.error('[pi-channels] Could not confirm reply delivery.');
@@ -336,10 +345,12 @@ export class ChannelRegistry {
   async deliver(
     message: ChannelMessage,
     signal?: AbortSignal,
-    routes: Iterable<[string, ChannelRouteConfig]> = this.routes,
+    recipients?: ReadonlySet<string>,
   ): Promise<SendResult> {
-    const { adapter, requiresRoute } = this.active.get(message.adapter) ?? {};
-    if (requiresRoute && !hasDestination(routes, message)) {
+    const entry = this.active.get(message.adapter);
+    const adapter = entry?.adapter;
+    const allowed = recipients ?? entry?.recipients;
+    if (allowed && !allowed.has(message.recipient)) {
       const error = 'Credentialed webhook destinations must use a configured route.';
       this.log?.(
         'message_send_failed',
@@ -470,18 +481,6 @@ function isCredentialedWebhook(config: AdapterConfig): boolean {
         !Array.isArray(config.headers) &&
         Object.keys(config.headers).length > 0))
   );
-}
-
-function hasDestination(routes: Iterable<[string, ChannelRouteConfig]>, message: ChannelMessage) {
-  for (const [, route] of routes) {
-    if (
-      route.adapter === message.adapter &&
-      route.recipient &&
-      route.recipient === message.recipient
-    )
-      return true;
-  }
-  return false;
 }
 
 function recipientForDisplay(recipient: string): string {

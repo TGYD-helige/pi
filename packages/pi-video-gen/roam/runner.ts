@@ -65,19 +65,9 @@ export async function main(input: Input, stop: AbortSignal) {
             );
           if (action === 'recover' || action === 'doctor')
             await checkOutputDirectory(ctx.cwd, runtime.settings.outputDir);
-          let message = '';
-          let isError = false;
-          await videoCommand(runtime, () => {}, {}).handler(args, {
-            ...ctx,
-            signal: stop,
-            ui: {
-              notify(text, level) {
-                message = text.slice(0, 16384);
-                isError = level === 'error';
-              },
-            },
-          });
-          if (isError) throw new VideoGenError(message, 'command failed');
+          const result = await videoCommand(runtime).execute(args, { ...ctx, signal: stop });
+          const message = result.message.slice(0, 16384);
+          if (result.level === 'error') throw new VideoGenError(message, 'command failed');
           return {
             content: [{ type: 'text' as const, text: message }],
             details: { message },

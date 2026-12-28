@@ -1212,35 +1212,38 @@ export default function piVideoGenExtension(pi: ExtensionAPI): void {
     registerTools();
   });
 
-  pi.registerCommand('video-gen', videoCommand(runtime, registerTools, pi));
+  const command = videoCommand(runtime, { pi, registerTools });
+  pi.registerCommand('video-gen', {
+    description: command.description,
+    async handler(args, ctx) {
+      const result = await command.execute(args, ctx);
+      ctx.ui.notify(result.message, result.level);
+    },
+  });
 }
 
-type CommandContext = VideoContext & {
-  signal?: AbortSignal | undefined;
-  ui: Pick<ExtensionContext['ui'], 'notify'>;
-};
+type CommandContext = VideoContext & { signal?: AbortSignal | undefined };
 
 export function videoCommand(
   runtime: ReturnType<typeof createVideoRuntime>,
-  registerTools: () => void,
-  pi: Partial<Pick<ExtensionAPI, 'getActiveTools' | 'getAllTools'>>,
+  cli?: { pi: Pick<ExtensionAPI, 'getActiveTools' | 'getAllTools'>; registerTools: () => void },
 ) {
   const { runGenerate, runComposeTool, runRenderTool, reloadSettings, activeJobs } = runtime;
+  const reply = (message: string, level: 'info' | 'error') => ({ message, level });
   return {
     description:
       'pi-video-gen: /video-gen [generate --visuals ".." --action ".." [--style .. --scene .. --asset-images asset-...]|render <spec>|compose <spec>|recover <jobId-or-recoveryPath>|models|reload|doctor]',
-    handler: async (args: string | undefined, ctx: CommandContext) => {
+    async execute(args: string | undefined, ctx: CommandContext) {
       const tokens = (args ?? '').trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0];
 
       if (sub === 'generate') {
         const parsed = parseGenerateFlags((args ?? '').trim().slice('generate'.length));
         if ('error' in parsed || Object.keys(parsed.flags).length === 0) {
-          ctx.ui.notify(
+          return reply(
             `${'error' in parsed ? `${parsed.error} ` : ''}Usage: /video-gen generate --visuals "..." --action "..." [--style "..."] [--scene "..."] [--effects "..."] [--audio "..."] [--consistency "..."] [--negative "..."] [--first-frame <path> --first-frame-sha256 <digest>] [--last-frame <path>] [--asset-images <id,id>] [--asset-videos <id,id>] [--asset-audios <id,id>] [--duration <sec>] [--ratio <ratio>]`,
             'error',
           );
-          return;
         }
         const f = parsed.flags;
         const known = new Set([
@@ -1263,16 +1266,14 @@ export function videoCommand(
         ]);
         const unknown = Object.keys(f).filter((k) => !known.has(k));
         if (unknown.length > 0) {
-          ctx.ui.notify(`Unknown flag(s): ${unknown.map((k) => `--${k}`).join(', ')}.`, 'error');
-          return;
+          return reply(`Unknown flag(s): ${unknown.map((k) => `--${k}`).join(', ')}.`, 'error');
         }
         const durationSec = f.duration !== undefined ? Number(f.duration) : undefined;
         if (durationSec !== undefined && !Number.isInteger(durationSec)) {
-          ctx.ui.notify(
+          return reply(
             `--duration must be an integer number of seconds (got "${f.duration}").`,
             'error',
           );
-          return;
         }
         const referenceAssets: ReferenceAsset[] = [];
         for (const [flag, modality] of [
@@ -1285,8 +1286,7 @@ export function videoCommand(
             .map((id) => id.trim())
             .filter(Boolean);
           if (ids.length === 0) {
-            ctx.ui.notify(`--${flag} must contain at least one Asset ID.`, 'error');
-            return;
+            return reply(`--${flag} must contain at least one Asset ID.`, 'error');
           }
           referenceAssets.push(...ids.map((assetId) => ({ modality, assetId })));
         }
@@ -1312,40 +1312,34 @@ export function videoCommand(
           ctx,
           ctx.signal,
         );
-        ctx.ui.notify(result.content[0]!.text, result.isError ? 'error' : 'info');
-        return;
+        return reply(result.content[0]!.text, result.isError ? 'error' : 'info');
       }
 
       if (sub === 'reload') {
         reloadSettings(ctx);
-        registerTools();
-        ctx.ui.notify('pi-video-gen settings reloaded.', 'info');
-        return;
+        cli?.registerTools();
+        return reply('pi-video-gen settings reloaded.', 'info');
       }
 
       if (sub === 'compose') {
         const specPath = (args ?? '').trim().slice('compose'.length).trim();
         if (!specPath) {
-          ctx.ui.notify(
+          return reply(
             'Usage: /video-gen compose <jobDir/compose-input.json|timeline-input.json|hyperframes-input.json|remotion-input.json>',
             'error',
           );
-          return;
         }
         const result = await runComposeTool({ composeSpecPath: specPath }, ctx, ctx.signal);
-        ctx.ui.notify(result.content[0]!.text, result.isError ? 'error' : 'info');
-        return;
+        return reply(result.content[0]!.text, result.isError ? 'error' : 'info');
       }
 
       if (sub === 'render') {
         const specPath = tokens[1];
         if (!specPath) {
-          ctx.ui.notify('Usage: /video-gen render <jobDir/render-input.json>', 'error');
-          return;
+          return reply('Usage: /video-gen render <jobDir/render-input.json>', 'error');
         }
         const result = await runRenderTool({ renderSpecPath: specPath }, ctx, ctx.signal);
-        ctx.ui.notify(result.content[0]!.text, result.isError ? 'error' : 'info');
-        return;
+        return reply(result.content[0]!.text, result.isError ? 'error' : 'info');
       }
 
       if (sub === 'recover') {
@@ -1354,19 +1348,17 @@ export function videoCommand(
         //   adopt → the task exists remotely, track it and resume polling
         const jobId = tokens[1];
         if (!jobId) {
-          ctx.ui.notify(
+          return reply(
             'Usage: /video-gen recover <jobId> adopt <taskId> (single) or /video-gen recover <recoveryPath> [shotId reset|adopt <taskId>] (render)\nWithout arguments, lists ambiguous and cancelled shots of the job.',
             'error',
           );
-          return;
         }
         // A bare ID still selects a top-level job. Never search by basename.
         let parts: string[];
         try {
           parts = recoveryPathParts(jobId);
         } catch {
-          ctx.ui.notify(`Invalid job id "${jobId}".`, 'error');
-          return;
+          return reply(`Invalid job id "${jobId}".`, 'error');
         }
         const outputDir = resolveOutputDir(runtime.settings, ctx.cwd);
         const requestedJobDir = join(outputDir, ...parts);
@@ -1385,31 +1377,27 @@ export function videoCommand(
         ) {
           try {
             adoptSingleTask(outputDir, jobId, singleTaskId, activeJobs);
-            ctx.ui.notify(
+            return reply(
               `Job ${jobId} now tracks task ${singleTaskId}. Resume video_generate with jobId "${jobId}".`,
               'info',
             );
           } catch (error) {
-            ctx.ui.notify(errorMessageForUser(error), 'error');
+            return reply(errorMessageForUser(error), 'error');
           }
-          return;
         }
         let manifest: ReturnType<typeof loadRenderJob>;
         let jobDir: string;
         try {
           if (await pathIsMissing(requestedJobDir)) {
-            ctx.ui.notify(`No render job found with id "${jobId}".`, 'error');
-            return;
+            return reply(`No render job found with id "${jobId}".`, 'error');
           }
           jobDir = resolveJobDirInsideOutput(outputDir, requestedJobDir, jobId === '.');
           manifest = loadRenderJob(jobDir);
         } catch (error) {
-          ctx.ui.notify(errorMessageForUser(error), 'error');
-          return;
+          return reply(errorMessageForUser(error), 'error');
         }
         if (!manifest) {
-          ctx.ui.notify(`No render job found with id "${jobId}".`, 'error');
-          return;
+          return reply(`No render job found with id "${jobId}".`, 'error');
         }
 
         // tokens: recover <recoveryPath> [shotId] [reset|adopt <taskId>]
@@ -1419,8 +1407,7 @@ export function videoCommand(
             ([, st]) => st.state === 'ambiguous',
           );
           if (blocked.length === 0) {
-            ctx.ui.notify(`Job ${jobId} has no ambiguous or cancelled shots.`, 'info');
-            return;
+            return reply(`Job ${jobId} has no ambiguous or cancelled shots.`, 'info');
           }
           const lines = [`Job ${jobId}: ${blocked.length} shot(s) need a decision.`];
           for (const [shotId, shot] of blocked) {
@@ -1436,24 +1423,18 @@ export function videoCommand(
               `    /video-gen recover ${jobId} ${shotId} adopt <taskId>  (task exists → resume polling)`,
             );
           }
-          ctx.ui.notify(lines.join('\n'), 'info');
-          return;
+          return reply(lines.join('\n'), 'info');
         }
 
         // Form: /video-gen recover <recoveryPath> <shotId> reset|adopt <taskId>
         const action = tokens[3];
         if (!action) {
-          ctx.ui.notify(
-            `Usage: /video-gen recover ${jobId} <shotId> reset|adopt <taskId>`,
-            'error',
-          );
-          return;
+          return reply(`Usage: /video-gen recover ${jobId} <shotId> reset|adopt <taskId>`, 'error');
         }
         try {
           assertSafeId(shotId, 'shot');
         } catch {
-          ctx.ui.notify(`Invalid shot id "${shotId}".`, 'error');
-          return;
+          return reply(`Invalid shot id "${shotId}".`, 'error');
         }
         let release: (() => void) | undefined;
         try {
@@ -1461,40 +1442,34 @@ export function videoCommand(
           // Re-read under the lock: the job may have advanced since the list/read above.
           manifest = loadRenderJob(jobDir);
           if (!manifest) {
-            ctx.ui.notify(`No render job found with id "${jobId}".`, 'error');
-            return;
+            return reply(`No render job found with id "${jobId}".`, 'error');
           }
           const shot = manifest.shots[shotId];
           if (!shot) {
-            ctx.ui.notify(`No shot "${shotId}" in job ${jobId}.`, 'error');
-            return;
+            return reply(`No shot "${shotId}" in job ${jobId}.`, 'error');
           }
           if (shot.cancelled && action !== 'reset') {
-            ctx.ui.notify('A cancelled shot can only be reset for a new paid generation.', 'error');
-            return;
+            return reply('A cancelled shot can only be reset for a new paid generation.', 'error');
           }
           if (shot.state !== 'ambiguous') {
-            ctx.ui.notify(
+            return reply(
               `Shot "${shotId}" is not ambiguous (state: ${shot.state}). Nothing to resolve.`,
               'info',
             );
-            return;
           }
 
           if (action === 'reset') {
             manifest.shots[shotId] = { state: 'pending', attempt: shot.attempt ?? 1 };
             saveRenderJob(jobDir, manifest);
-            ctx.ui.notify(
+            return reply(
               `Shot "${shotId}" reset to pending. Rerun video_render with the same render-input.json to re-render it.`,
               'info',
             );
-            return;
           }
           if (action === 'adopt') {
             const taskId = tokens[4];
             if (!isTaskId(taskId)) {
-              ctx.ui.notify(`Usage: /video-gen recover ${jobId} ${shotId} adopt <taskId>`, 'error');
-              return;
+              return reply(`Usage: /video-gen recover ${jobId} ${shotId} adopt <taskId>`, 'error');
             }
             manifest.shots[shotId] = {
               state: 'submitted',
@@ -1507,33 +1482,29 @@ export function videoCommand(
               requestFingerprint: 'manual-adopt',
             };
             saveRenderJob(jobDir, manifest);
-            ctx.ui.notify(
+            return reply(
               `Shot "${shotId}" now tracks remote task ${taskId}. Rerun video_render with the same render-input.json to resume polling and download.`,
               'info',
             );
-            return;
           }
-          ctx.ui.notify(`Unknown recover action "${action}" — use reset or adopt.`, 'error');
+          return reply(`Unknown recover action "${action}" — use reset or adopt.`, 'error');
         } catch (error) {
-          ctx.ui.notify(errorMessageForUser(error), 'error');
+          return reply(errorMessageForUser(error), 'error');
         } finally {
           release?.();
         }
-        return;
       }
 
       if (sub === 'models') {
-        ctx.ui.notify(runtime.capabilities().content[0]!.text, 'info');
-        return;
+        return reply(runtime.capabilities().content[0]!.text, 'info');
       }
 
       if (sub === 'doctor') {
         const result = await runDoctor(ctx);
-        ctx.ui.notify(result.content[0]!.text, 'info');
-        return;
+        return reply(result.content[0]!.text, 'info');
       }
 
-      ctx.ui.notify(
+      return reply(
         'pi-video-gen commands:\n  /video-gen generate --visuals ".." --action ".." [--style ".." --scene ".."]  Generate one model clip\n  /video-gen render <spec>      Run a mixed-shot script with recovery\n  /video-gen compose <spec>     Concat, FFmpeg timeline, or HyperFrames/Remotion project\n  /video-gen recover <jobId> adopt <taskId>  Adopt a confirmed single task\n  /video-gen recover <recoveryPath>  List or resolve render shots (reset/adopt)\n  /video-gen models             List registered models\n  /video-gen reload             Reload settings\n  /video-gen doctor             Check environment (ffmpeg, CJK fonts, keys, image_generate, output dir)',
         'info',
       );
@@ -1609,7 +1580,8 @@ export function videoCommand(
 
     // 4. image_generate presence (image stages live in pi-image-gen)
     try {
-      if (!pi.getAllTools || !pi.getActiveTools) throw Error('Tool inventory unavailable');
+      const pi = cli?.pi;
+      if (!pi?.getAllTools || !pi.getActiveTools) throw Error('Tool inventory unavailable');
       const all = pi.getAllTools();
       const active = pi.getActiveTools();
       const registered = all.some((t) => t.name === 'image_generate');
