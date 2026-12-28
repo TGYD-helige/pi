@@ -19,6 +19,18 @@ function local(scenario) {
   run('tests/roam-local.mjs', sdk, archive(id), scenario);
 }
 
+// Restore CLI and media test imports from the exact archives validated by Build.
+function restore(name, dir = name) {
+  execFileSync('tar', [
+    '-xzf',
+    archive(name),
+    '-C',
+    join('packages', dir),
+    '--strip-components=1',
+    'package/dist',
+  ]);
+}
+restore('pi-shared', 'shared');
 switch (id) {
   case 'pi-memory':
   case 'pi-security':
@@ -30,6 +42,7 @@ switch (id) {
     run('tests/roam-telemetry.check.mjs', sdk, packs);
     break;
   case 'pi-channels':
+    restore(id);
     run('--test', 'tests/roam-wecom.check.mjs');
     run('tests/roam-documents.check.mjs', sdk);
     local('wecom');
@@ -38,6 +51,17 @@ switch (id) {
   case 'pi-image-gen':
   case 'pi-video-gen':
     if (id === 'pi-video-gen' || !process.argv.includes('--video-selected')) {
+      for (const media of ['pi-image-gen', 'pi-video-gen']) {
+        execFileSync('tar', [
+          '-xzf',
+          archive(media),
+          '-C',
+          join('packages', media),
+          '--strip-components=1',
+          'package/dist',
+          'package/roam/dist',
+        ]);
+      }
       run('--test', 'tests/roam-media.check.mjs');
     }
     local(id === 'pi-image-gen' ? 'image' : 'video');

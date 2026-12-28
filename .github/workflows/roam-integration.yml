@@ -30,11 +30,10 @@ concurrency:
 
 jobs:
   detect:
-    name: Select Roam cases
+    name: Select and pack Roam extensions
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.select.outputs.packages }}
-      pack: ${{ steps.select.outputs.pack }}
       live: ${{ steps.select.outputs.live }}
     steps:
       - uses: actions/checkout@v7
@@ -52,13 +51,37 @@ jobs:
           INTEGRATION_HEAD_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
           ROAM_PACKAGE: ${{ inputs.package }}
         run: node .github/scripts/roam-integration-matrix.mjs
+      - uses: ./.github/actions/setup-pi-build
+        if: steps.select.outputs.packages != '[]'
+      - name: Pack selected extensions
+        if: steps.select.outputs.packages != '[]'
+        env:
+          PACK: ${{ steps.select.outputs.pack }}
+        run: |
+          read -ra packages <<< "$PACK"
+          pnpm test:packages "$RUNNER_TEMP/packs" @amaster.ai/pi-shared "${packages[@]}"
+      - uses: actions/upload-artifact@v7
+        if: steps.select.outputs.packages != '[]'
+        with:
+          name: roam-packages
+          path: ${{ runner.temp }}/packs/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   e2e:
-    name: Roam E2E
+    name: Extension E2E (${{ matrix.extension }})
     needs: detect
     if: needs.detect.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        extension: ${{ fromJSON(needs.detect.outputs.packages) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    env:
+      EXTENSION: ${{ matrix.extension }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,15 +89,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-pi-build
         with:
-          install-video-tools: ${{ contains(needs.detect.outputs.pack, 'pi-video-gen') && 'true' || 'false' }}
-      - name: Pack selected extensions
-        env:
-          PACK: ${{ needs.detect.outputs.pack }}
-        run: |
-          read -ra packages <<< "$PACK"
-          pnpm test:packages "$RUNNER_TEMP/packs" "${packages[@]}"
+          build: 'false'
+          install-video-tools: ${{ (matrix.extension == 'pi-video-gen' || matrix.extension == 'pi-image-gen') && 'true' || 'false' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: roam-packages
+          path: ${{ runner.temp }}/packs
       - name: Install the verified native tool catalog
-        if: contains(fromJSON(needs.detect.outputs.packages), 'pi-computer-use')
+        if: matrix.extension == 'pi-computer-use'
         run: node packages/pi-computer-use/scripts/fetch-driver.mjs
       - uses: actions/setup-node@v7
         with:
@@ -84,32 +106,21 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund --ignore-scripts @earendil-works/pi-roam@1.12.0
           echo "PI_ROAM_ROOT=$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" >> "$GITHUB_ENV"
-      - name: Exercise selected plugins in local Work
+      - name: Exercise the packed plugin in local Work
         env:
-          PACKAGES: ${{ needs.detect.outputs.packages }}
           VIDEO_SELECTED: ${{ contains(fromJSON(needs.detect.outputs.packages), 'pi-video-gen') && '--video-selected' || '' }}
-        run: |
-          failed=0
-          while read -r id; do
-            echo "::group::$id"
-            node .github/scripts/roam-e2e.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" "$id" "$VIDEO_SELECTED" || failed=1
-            echo "::endgroup::"
-          done < <(jq -r '.[]' <<< "$PACKAGES")
-          exit "$failed"
+        run: node .github/scripts/roam-e2e.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" "$EXTENSION" "$VIDEO_SELECTED"
       - name: Verify tool discovery and execution with the integration model
         if: >-
-          needs.detect.outputs.live != '' && vars.PI_INTEGRATION_SKIP_STAGE_C != 'true' &&
+          contains(fromJSON(needs.detect.outputs.live), matrix.extension) && vars.PI_INTEGRATION_SKIP_STAGE_C != 'true' &&
           (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
         timeout-minutes: 10
         env:
-          LIVE: ${{ needs.detect.outputs.live }}
           PI_INTEGRATION_MODEL: ${{ vars.PI_INTEGRATION_MODEL || secrets.PI_INTEGRATION_MODEL || 'deepseek-v4-flash' }}
           PI_INTEGRATION_API_KEY: ${{ secrets.PI_INTEGRATION_API_KEY }}
           PI_INTEGRATION_BASE_URL: ${{ secrets.PI_INTEGRATION_BASE_URL }}
         run: |
-          for id in $LIVE; do
-            node tests/roam-local.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs/amaster.ai-$id-"*.tgz live "$id"
-          done
+          node tests/roam-local.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs/amaster.ai-$EXTENSION-"*.tgz live "$EXTENSION"
 
   gate:
     needs: [detect, e2e]
@@ -125,4 +136,4 @@ jobs:
       passed: >-
         ${{ needs.detect.result == 'success' &&
           (needs.detect.outputs.packages == '[]' || needs.e2e.result == 'success') &&
-          (needs.detect.outputs.live == '' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}
+          (needs.detect.outputs.live == '[]' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}

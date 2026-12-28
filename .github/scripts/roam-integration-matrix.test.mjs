@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { packagesToPack, selectRoam } from './roam-integration-matrix.mjs';
@@ -49,4 +50,14 @@ test('Roam owns its gateway tests and packs only the cases and their fixtures', 
     '@amaster.ai/pi-security',
     '@amaster.ai/pi-memory-mem0',
   ]);
+});
+
+test('only Roam Integration expands the selected plugins into separate checks', () => {
+  const read = (name) => readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+  const roam = read('roam-integration');
+  assert.match(roam, /name: Extension E2E \(\$\{\{ matrix\.extension \}\}\)/);
+  assert.match(roam, /extension: \$\{\{ fromJSON\(needs\.detect\.outputs\.packages\) \}\}/);
+  assert.match(roam, /fail-fast: false/);
+  assert.match(roam, /needs\.e2e\.result == 'success'/);
+  assert.doesNotMatch(read('ci'), /roam-integration\.yml|matrix\.extension/);
 });

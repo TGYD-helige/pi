@@ -83,7 +83,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       [
         'packages=' + JSON.stringify(selected),
         'pack=' + packagesToPack(selected).join(' '),
-        'live=' + selected.filter((id) => ['pi-image-gen', 'pi-web-access'].includes(id)).join(' '),
+        'live=' + JSON.stringify(selected.filter((id) => ['pi-image-gen', 'pi-web-access'].includes(id))),
         '',
       ].join('\n'),
     );
