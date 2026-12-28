@@ -38,7 +38,10 @@ export async function run(lines, key, start) {
     key,
     (text) => ask('submit', text, AbortSignal.timeout(30000)),
     resolveHome(),
-    registerFeature,
+    (host) => {
+      if (profile.documents) host.document = (request, signal) => ask('document', request, signal);
+      registerFeature(host);
+    },
     (execute) => withAgentToolErrors({ name: 'command', execute }, undefined, id),
     (warning) => send({ warning }),
     (signal) => ask('loadModels', null, signal),
@@ -111,13 +114,14 @@ export async function run(lines, key, start) {
           throw Error('[invalid_arguments] Arguments do not match this Work tool.');
         }
       }
+      case 'input':
+        return session.input(args[0], args[1], args[2], ctx, args[3]);
       case 'end':
         return session.end(ctx, ...args);
       case 'resume':
       case 'authorize':
       case 'afterTools':
       case 'selectModel':
-      case 'input':
       case 'provider':
       case 'response':
       case 'emit':

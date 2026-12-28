@@ -10,6 +10,37 @@ vi.mock('./agent-error.ts', () => import('../packages/shared/src/agent-error.ts'
 vi.mock('./policies.ts', () => ({ commandOperation: () => undefined }));
 
 describe('Work tool results', () => {
+  it('delivers later histories to the same listener when a conversation starts empty', async () => {
+    const listener = vi.fn();
+    const session = createSession(
+      '.',
+      'key',
+      async () => {},
+      '.',
+      (host) => host.onHistory(listener),
+      (execute) => execute,
+      () => {},
+    );
+    const ctx = {} as never;
+    const model = { provider: 'fixture', id: 'local' };
+    const history = [
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: [] },
+    ];
+    try {
+      await session.selectModel(model as never, ctx);
+      await session.input('first', undefined, [], ctx);
+      const sources = {plugins:['fixture'], history:[]};
+      await session.input('second', undefined, history as never, ctx,sources);
+      expect(listener.mock.calls).toEqual([
+        [[], model, undefined],
+        [history, model,sources],
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('preserves bounded causes for plain failures', () => {
     const result = failureResult('database is locked\n' + 'x'.repeat(6000)).structuredContent.error;
     expect(result.cause?.message).toMatch(/^database is locked /);

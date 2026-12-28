@@ -58,19 +58,30 @@ export function createApprovals() {
       base: FeatureContext,
       onSuccess?: () => void,
     ) {
-      const pending = Promise.withResolvers<{ prompt: string; token: string }>();
+      const pending = Promise.withResolvers<{
+        prompt: string;
+        token: string;
+        policyChecks?: string[];
+      }>();
 
       let allowed = true;
       const confirm = async (
         title: string,
         message: string,
-        options?: { signal?: AbortSignal },
+        options?: { signal?: AbortSignal; policyChecks?: string[] },
       ) => {
         allowed = false;
         if (waiting.size >= 16 || asked) return false;
         asked = true;
         const prompt = `${title}\n${message}`;
         if (prompt.length > 20000) return false;
+        const checks = options?.policyChecks;
+        if (
+          checks &&
+          (checks.length > 10000 ||
+            checks.reduce((bytes, check) => bytes + Buffer.byteLength(check), 0) > 1024 * 1024)
+        )
+          throw Error('[policy_check_limit] Batch too large to authorize. No changes were made.');
         const token = randomUUID();
         const decision = Promise.withResolvers<boolean>();
         const stop = AbortSignal.any([
@@ -98,7 +109,7 @@ export function createApprovals() {
             }
           },
         });
-        pending.resolve({ prompt, token });
+        pending.resolve({ prompt, token, ...(checks ? { policyChecks: checks } : {}) });
         try {
           allowed = await decision.promise;
           return allowed;

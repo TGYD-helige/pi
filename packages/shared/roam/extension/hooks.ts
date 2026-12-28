@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { JsonValue, RequestId } from '@earendil-works/pi-roam/v1';
+import type { Context, JsonValue, RequestId } from '@earendil-works/pi-roam/v1';
+import { inputAuthor } from '@earendil-works/pi-roam/v1/harness';
 import {
   CompactionEntry,
   CompactionTask,
+  type ConversationId,
   GenerationTask,
   hook,
   LiveDoc,
@@ -20,6 +22,58 @@ import { Approval, extension, Grant } from './plugin.ts';
 import { commandOperation } from './policies.ts';
 
 import type { Pool } from './pool.ts';
+
+async function runPlugins(pool: Pool, conversationId: ConversationId, ctx: Context) {
+  // A boundary can place multiple inputs together. A continuation also retains
+  // the failed run's first entry even when its submissions have settled.
+  const inputPlugins = await pool.open?.durable.commit(async (tx) => {
+    const { run } = await tx.doc(LiveDoc, conversationId);
+    if (!run || run.inputs.length > 128) throw Error('Cannot verify run inputs');
+    const entries = new Set(run.first ? [run.first] : []);
+    for (const id of run.inputs) {
+      const input = await tx.submission(id);
+      if (!input) throw Error('Missing run input');
+      if (input.type === 'input' && input.status === 'placed') entries.add(input.entry);
+    }
+    const plugins = new Set<string>();
+    for (const id of entries) {
+      const entry = await tx.entry(id);
+      if (!entry) throw Error('Missing run entry');
+      const author = inputAuthor(entry);
+      if (author?.kind === 'plugin') plugins.add(author.plugin);
+    }
+    return [...plugins];
+  }, ctx);
+  if (inputPlugins === undefined) throw Error('Missing run');
+
+  return inputPlugins;
+}
+
+async function inputSources(
+  pool: Pool,
+  conversationId: ConversationId,
+  ctx: Context,
+  messages: ReturnType<typeof historyWindow>,
+) {
+  const plugins = await runPlugins(pool, conversationId, ctx);
+  const history: [number, string][] = [];
+  const times = new Set(messages.filter((m) => m.role === 'user').map((m) => m.timestamp));
+  if (times.size) {
+    const conversation = await pool.open?.durable.conversation(conversationId, ctx);
+    const view = await conversation?.context(ctx);
+    if (!view) throw Error('Missing conversation');
+    for (const [index, entry] of view.entries.entries()) {
+      const author = inputAuthor(entry);
+      if (author?.kind !== 'plugin') continue;
+      for (const message of view.contributions[index] ?? []) {
+        if (message.role === 'user' && times.has(message.timestamp))
+          history.push([message.timestamp, author.plugin]);
+      }
+    }
+  }
+  return { plugins, history };
+}
+
 export function approved(value: { status: string; result?: JsonValue | undefined }) {
   const answer = value.result;
   return (
@@ -77,7 +131,9 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             (!known.lastChange || change.id > known.lastChange)
           ) {
             const compact = change.kind === CompactionEntry.kind;
-            const summary = change.model?.[0]?.content;
+            // An empty summary still records a completed compaction without sending its text.
+            const summary =
+              profile.observe && !known.feature.capturePayloads ? '' : change.model?.[0]?.content;
             await known.feature.emit(
               compact ? 'session_compact' : 'session_tree',
               compact
@@ -125,8 +181,13 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             typeof last.content === 'string' || (!profile.images && !profile.observe)
               ? undefined
               : last.content.filter((c) => c.type === 'image');
-          session.feature.useModels(api.models);
-          const reply = await session.feature.input(text, images, [...messages], ctx);
+          const history = profile.history ? historyWindow(messages.slice(), profile.history) : [];
+          const trackHistory = session.feature.has('history');
+          const sources =
+            trackHistory || session.feature.has('input_plugins')
+              ? await inputSources(pool, api.conversationId, ctx, trackHistory ? history : [])
+              : undefined;
+          const reply = await session.feature.input(text, images, history, ctx, sources);
           session.inputTime = last.timestamp;
           session.instructions = reply.prompt?.slice(0, 64000);
           // Recalled data has user-level authority, even when supplied by an extension.
@@ -199,13 +260,13 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                     attempt = generation.attempt;
                   }
                   if (seen || !generation.message?.content?.length) return;
-                  const first = generation.message.content.find(
+                  const hasContent = generation.message.content.some(
                     (block) =>
                       block.type === 'toolCall' ||
                       (block.type === 'text' && block.text) ||
                       (block.type === 'thinking' && block.thinking),
                   );
-                  if (!first) return;
+                  if (!hasContent) return;
                   seen = true;
                   // A committed partial has a timestamp, but is not a raw provider frame.
                   void session.feature
@@ -213,15 +274,6 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                       'message_update',
                       {
                         assistantMessageEvent: { type: 'roam_partial', attempt },
-                        message: {
-                          content: [
-                            first.type === 'text'
-                              ? { type: first.type, text: first.text.slice(0, 1) }
-                              : first.type === 'thinking'
-                                ? { type: first.type, thinking: first.thinking.slice(0, 1) }
-                                : { type: first.type, name: first.name.slice(0, 128) },
-                          ],
-                        },
                       },
                       pool.lifetime,
                     )
@@ -305,7 +357,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
             async afterTool(call, result, api, ctx) {
               const session = await current(api.conversationId, ctx);
               if (!session) return;
-              const include = session.feature.capturePayloads || result.isError;
+              const include = session.feature.capturePayloads;
               const content = !include
                 ? undefined
                 : fitsTrace(result.output)
@@ -336,6 +388,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   return {
                     block: '[tool_call_blocked] No authorized working folder for policy checks.',
                   };
+                const inputPlugins = await runPlugins(pool, api.conversationId, ctx);
                 const name =
                   call.name.startsWith('pi_') && call.name.includes('__tools__')
                     ? call.name.split('__tools__').at(-1)
@@ -369,7 +422,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   { prompt: string; digest: string; session: boolean }
                 >();
                 for (const check of checks) {
-                  const data = { toolCallId: call.id, ...check };
+                  const data = { toolCallId: call.id, inputPlugins, ...check };
                   const reply = await session.feature.authorize(data, null, ctx);
                   if (reply.challenge) prompts.set(check.toolName ?? call.name, reply.challenge);
                   else if (reply.block)
@@ -411,7 +464,7 @@ export function createHooks(pool: Pool): NonNullable<HarnessPart['hooks']> {
                   for (const check of checks) {
                     const challenge = prompts.get(check.toolName ?? call.name);
                     const reply = await session.feature.authorize(
-                      { toolCallId: call.id, ...check },
+                      { toolCallId: call.id, inputPlugins, ...check },
                       challenge ? { digest: challenge.digest, session: grant } : null,
                       ctx,
                     );
