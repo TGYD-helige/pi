@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
   awaitWithContext,
+  BACKGROUND_CONTEXT,
   type Context,
   contribute,
   type FacetHost,
@@ -291,8 +292,8 @@ export function createPool(
       );
       await source.durable.waitForTask(task, ctx);
     }
-    async function currentContext(signal: AbortSignal) {
-      const ctx = withAbortSignal(AbortSignal.any([signal, AbortSignal.timeout(14000)]), lifetime);
+    async function currentContext(signal: AbortSignal, deadline = AbortSignal.timeout(14000)) {
+      const ctx = withAbortSignal(AbortSignal.any([signal, deadline]), lifetime);
       if (
         !source ||
         !location ||
@@ -369,17 +370,20 @@ export function createPool(
           : undefined,
         documents && source
           ? async ({ key: name, value }, signal) => {
-              const ctx = await currentContext(signal);
+              const deadline = AbortSignal.timeout(14000);
+              const ctx = await currentContext(signal, deadline);
               const owner = conversationId(key as Parameters<typeof conversationId>[0]);
               const member = createHash('sha256')
                 .update(JSON.stringify([location.machine, location.folder, name]))
                 .digest('hex');
               if (value === undefined)
                 return (await source.durable.snapshot(documents, owner, member, ctx))?.value;
+              // A write already submitted to Durable must survive Work shutdown.
+              const write = value === null ? ctx : withAbortSignal(deadline, BACKGROUND_CONTEXT);
               await source.durable.commit(async (tx) => {
                 if (value === null) await tx.retireDoc(documents, owner, member);
                 else (await tx.doc(documents, owner, member, null)).value = value;
-              }, ctx);
+              }, write);
             }
           : undefined,
       ),
