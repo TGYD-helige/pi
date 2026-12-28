@@ -202,8 +202,11 @@ describe('Work approvals', () => {
       },
     };
     const signal = new AbortController().signal;
+    const writes: string[] = [];
     const issue = (call: string, args: string, extra = {}) =>
-      approvals.execute(tool, call, { args, ...extra }, signal, { ui: {} } as FeatureContext);
+      approvals.execute(tool, call, { args, ...extra }, signal, { ui: {} } as FeatureContext, () => {
+        writes.push(call);
+      });
     const batch = await issue('batch', 'apply');
     if (!('token' in batch)) throw Error('Expected approval');
     const other =
@@ -214,8 +217,10 @@ describe('Work approvals', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(order).toEqual(['check a', 'check b']);
     await checks;
+    expect(writes).toEqual([]);
     await approvals.resume('batch', batch.token, true, signal);
     await other;
+    expect(writes).toEqual(other ? ['batch', 'other'] : ['batch']);
     expect(order).toEqual(['check a', 'check b', 'write', ...(other ? ['other'] : [])]);
   });
 

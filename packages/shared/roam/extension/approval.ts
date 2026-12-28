@@ -5,7 +5,6 @@ import type { FeatureContext, FeatureTool, FeatureToolResult as Result } from '.
 export function createApprovals() {
   // Hold the slot through a confirmation, until the underlying action settles.
   let running = false;
-  let heldChecks: { tool: FeatureTool<JsonObject>; args: Set<string> } | undefined;
   const queue = new Set<() => void>();
   async function sequential(signal: AbortSignal, run: () => Promise<Result>) {
     signal.throwIfAborted();
@@ -39,7 +38,12 @@ export function createApprovals() {
   // confirmation. Never rerun a destructive command to reconstruct its preview.
   const waiting = new Map<
     string,
-    { call: string; finish: (allow: boolean, signal: AbortSignal) => Promise<Result> }
+    {
+      call: string;
+      tool: FeatureTool<JsonObject>;
+      checks?: Set<string>;
+      finish: (allow: boolean, signal: AbortSignal) => Promise<Result>;
+    }
   >();
   return {
     sequential,
@@ -65,12 +69,12 @@ export function createApprovals() {
         policyChecks?: string[];
       }>();
 
-      // Only the held tool's declared, inert checks may run while it awaits approval.
+      // Only exact, inert checks declared by a pending batch can skip the queue and write tracking.
+      const check = args.args;
       const checking =
-        heldChecks?.tool === tool &&
-        typeof args.args === 'string' &&
+        typeof check === 'string' &&
         Object.keys(args).length === 1 &&
-        heldChecks.args.has(args.args);
+        [...waiting.values()].some((entry) => entry.tool === tool && entry.checks?.has(check));
       const serial = tool.executionMode === 'sequential' && !checking;
       let allowed = true;
       const confirm = async (
@@ -105,6 +109,8 @@ export function createApprovals() {
         stop.addEventListener('abort', expire, { once: true });
         waiting.set(token, {
           call,
+          tool,
+          checks: checks?.length ? new Set(checks) : undefined,
           finish: async (allow, resumed) => {
             waiting.delete(token);
             const cancel = () => controller.abort();
@@ -117,13 +123,11 @@ export function createApprovals() {
             }
           },
         });
-        if (serial && checks?.length) heldChecks = { tool, args: new Set(checks) };
         pending.resolve({ prompt, token, ...(checks ? { policyChecks: checks } : {}) });
         try {
           allowed = await decision.promise;
           return allowed;
         } finally {
-          if (serial) heldChecks = undefined;
           stop.removeEventListener('abort', expire);
         }
       };
