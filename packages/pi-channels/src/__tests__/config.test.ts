@@ -36,6 +36,20 @@ describe('loadChannelConfig', () => {
     expect(readFileSync(file, 'utf8')).toBe(original);
   });
 
+  test('preserves an external edit made during route capture', () => {
+    const dir = join(base, 'agent');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'settings.json');
+    writeFileSync(file, '{}');
+    expect(() =>
+      updateLocalChannelConfig(base, () => {
+        writeFileSync(file, '{"other":true}');
+        return { routes: { ops: { adapter: 'wx', recipient: 'sender' } } };
+      }),
+    ).toThrow(/changed/i);
+    expect(readFileSync(file, 'utf8')).toBe('{"other":true}');
+  });
+
   test('loads project settings from an ancestor .pi directory', () => {
     const project = join(base, 'project');
     const workspace = join(project, 'workspace');

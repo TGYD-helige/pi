@@ -193,10 +193,10 @@ export const fullMatrix = [
   {
     extension: 'pi-browser-use',
     scenario: 'screenshot',
-    prompt: 'Use browser_list_pages first to get the current pageId. Pass that pageId to browser_evaluate_script with this function parameter exactly: () => { document.title = "Screenshot fixture"; document.documentElement.style.cssText = "height:100%;margin:0"; document.body.style.cssText = "height:100%;margin:0;display:grid;place-items:center;background:#1457d9;color:white;font-family:sans-serif"; const heading = document.createElement("h1"); heading.textContent = "VISUAL CHECK 7391"; heading.style.cssText = "font-size:64px;letter-spacing:.08em"; document.body.replaceChildren(heading); return document.title; }. Then pass the same pageId to browser_analyze_screenshot exactly once and ask it to report the exact large heading plus the dominant background color. Return its visual findings.',
-    assert_pattern: '(VISUAL CHECK 7391|blue|#1457d9)',
-    assert_tool: 'browser_analyze_screenshot',
-    assert_tool_pattern: '(VISUAL CHECK 7391[\\s\\S]*(blue|#1457d9)|(blue|#1457d9)[\\s\\S]*VISUAL CHECK 7391)',
+    prompt: 'Use browser_list_pages to get the current pageId, then call browser_take_screenshot exactly once with that pageId. On success reply SCREENSHOT_CAPTURED.',
+    assert_pattern: 'SCREENSHOT_CAPTURED',
+    assert_tool: 'browser_take_screenshot',
+    assert_tool_pattern: '^image/',
     assert_tool_count: 1,
   },
   {
@@ -253,10 +253,14 @@ function run() {
   const forceAll = eventName === 'workflow_dispatch' || !base || !head || /^0+$/.test(base);
   const files = forceAll ? [] : changedFiles(base, head, eventName);
   let include = selectIntegrationMatrix(files, { forceAll, browserSessionOnly: process.env.BROWSER_SESSION_ONLY === 'true' });
-  // pull_request_target executes base YAML; it cannot run a newly added scenario.
+  // pull_request_target executes the base workflow against the head matrix.
   if (eventName === 'pull_request_target') {
     const workflow = execFileSync('git', ['show', `${process.env.GITHUB_WORKFLOW_SHA}:.github/workflows/integration.yml`], { encoding: 'utf8' });
     if (!workflow.includes('node .github/scripts/browser-session-model-e2e.mjs')) include = include.filter(entry => entry.extension !== 'pi-browser-use' || entry.scenario !== 'session');
+    // A text-only success cannot prove that the tool delivered an image.
+    if (!workflow.includes('if $tool == "browser_take_screenshot" then')) {
+      include = include.filter(entry => entry.assert_tool !== 'browser_take_screenshot');
+    }
   }
   const output = [`matrix=${JSON.stringify({ include })}`, `has_extensions=${include.length > 0}`].join('\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);

@@ -4,15 +4,17 @@ import { registerHooks } from 'node:module';
 export const transportHits = {};
 globalThis.__piPerformanceTransportHits = transportHits;
 const hit = `const __perfHit = name => { const hits = globalThis.__piPerformanceTransportHits; hits[name] = (hits[name] ?? 0) + 1; };`;
-const patches = new Map([
-  [
-    'pi-browser-use/dist/index.js',
-    `
+// The baseline defines the client in index.js. Newer CLI entries re-export it.
+const browserPatch = `
+  if (typeof DevToolsClient !== 'undefined') {
     for (const name of ['connect', 'ensureReady']) DevToolsClient.prototype[name] = async function () { __perfHit('browser.ready'); this.state = 'ready'; };
     DevToolsClient.prototype.listAllTools = async function () { __perfHit('browser.catalog'); return ['list_pages', 'take_snapshot'].map(name => ({name, description: 'Offline fixture', inputSchema: {type: 'object', properties: {}}})); };
     DevToolsClient.prototype.close = async function () { this.state = 'disconnected'; };
-  `,
-  ],
+  }
+`;
+const patches = new Map([
+  ['pi-browser-use/dist/index.js', browserPatch],
+  ['pi-browser-use/dist/feature.js', browserPatch],
   [
     'pi-computer-use/dist/mcp-client.js',
     `

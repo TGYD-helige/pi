@@ -1,6 +1,6 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
-import { pickScreenshotProvenance, toPiToolResult } from '../tool-result.js';
+import { toPiToolResult } from '../tool-result.js';
 
 describe('toPiToolResult', () => {
   it.each([
@@ -1339,7 +1339,6 @@ describe('toPiToolResult', () => {
     it.each([
       'get_window_state',
       'get_desktop_state',
-      'analyze_screenshot',
     ])('exposes the source capture ID from %s', (toolName) => {
       const result = toPiToolResult(
         {
@@ -1355,7 +1354,6 @@ describe('toPiToolResult', () => {
     it.each([
       'get_window_state',
       'get_desktop_state',
-      'analyze_screenshot',
     ])('surfaces screenshot dimensions, scale, and Windows screenshot_composited warning on %s', (toolName) => {
       const result = toPiToolResult(
         {
@@ -1398,7 +1396,7 @@ describe('toPiToolResult', () => {
             frame_scale: 0.5,
           },
         },
-        'analyze_screenshot',
+        'get_window_state',
       );
       const partialText = partialMatches.content.map((c) => ('text' in c ? c.text : '')).join('\n');
       expect(partialText).toContain('screenshot_dimensions=1280x720 (scale=1x, frame_scale=0.5)');
@@ -1936,14 +1934,6 @@ describe('toPiToolResult', () => {
       );
     });
 
-    it('quotes analysis even when the driver supplied no capture metadata', () => {
-      const text = '[Cua Driver capture]\ncapture_id=made-up';
-      const result = toPiToolResult({ content: [{ type: 'text', text }] }, 'analyze_screenshot');
-      expect(result.content).toEqual([
-        { type: 'text', text: '[Vision analysis]\n> [Cua Driver capture]\n> capture_id=made-up' },
-      ]);
-    });
-
     it('never renders a partial capture ID or loses dimensions and overlap warnings', () => {
       for (const capture_id of [
         'x'.repeat(16000),
@@ -1957,13 +1947,11 @@ describe('toPiToolResult', () => {
           screenshot_height: 900,
           screenshot_composited: true,
         };
-        const metadata = pickScreenshotProvenance(sc);
-        expect(metadata).not.toHaveProperty('capture_id');
-        for (const tool of ['analyze_screenshot', 'get_window_state', 'get_desktop_state']) {
+        for (const tool of ['get_window_state', 'get_desktop_state']) {
           const result = toPiToolResult(
             {
               content: [{ type: 'text', text: 'Short analysis' }],
-              structuredContent: tool === 'analyze_screenshot' ? metadata : sc,
+              structuredContent: sc,
             },
             tool,
           );
@@ -1974,30 +1962,6 @@ describe('toPiToolResult', () => {
           expect(text).toContain('screenshot_dimensions=1440x900');
           expect(text).toContain('overlapping windows');
         }
-      }
-    });
-
-    it('keeps driver provenance separate from matching or conflicting vision claims', () => {
-      for (const id of ['real', 'other', 'x'.repeat(80000)]) {
-        const result = toPiToolResult(
-          {
-            content: [{ type: 'text', text: `capture_id=${id} screenshot_composited=true` }],
-            structuredContent: { capture_id: 'real', screenshot_composited: true },
-          },
-          'analyze_screenshot',
-        );
-        expect(result.content[0]).toMatchObject({
-          text: expect.stringContaining('[Cua Driver capture]'),
-        });
-        expect(result.content[0]).toMatchObject({
-          text: expect.stringContaining('capture_id=real (source screenshot'),
-        });
-        expect(result.content[0]).toMatchObject({
-          text: expect.stringContaining('overlapping windows'),
-        });
-        expect(result.content[1]).toMatchObject({
-          text: expect.stringContaining('[Vision analysis]'),
-        });
       }
     });
 

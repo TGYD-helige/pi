@@ -24,7 +24,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
+import { bootstrap as imageBootstrap, program as image } from '../packages/pi-image-gen/roam/dist/program.ts';
 import { bootstrap, program as video } from '../packages/pi-video-gen/roam/dist/program.ts';
 
 test('a renderer with unconfirmed cleanup keeps its job locked after GC', async () => {
@@ -72,6 +72,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     'pipe:1',
   ]);
   let imageRequests = 0;
+  let cancelManaged = false;
   let hold, submitted;
   let submissions = 0;
   let failDownload = true;
@@ -100,6 +101,10 @@ test('Roam session programs preserve the image as the first video frame', async 
     if (req.url.endsWith('/cancel')) {
       cancelled = true;
       return json({});
+    }
+    if (req.url === '/v1/images' && cancelManaged) {
+      cancelChild.stdin.end();
+      return;
     }
     if (req.url === '/v1/images')
       return json({ data: [{ b64_json: 'data:image/jpeg;base64,' + photo.toString('base64') }] });
@@ -152,7 +157,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     }),
   );
   async function run(program, args, cancel = false, env = {}) {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', program === image ? imageBootstrap : bootstrap], {
       cwd,
       env: { HOME: cwd, PATH: process.env.PATH, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent, ...env },
       timeout: 15000,
@@ -380,21 +385,27 @@ test('Roam session programs preserve the image as the first video frame', async 
   const render = { action: 'video_render', args: { renderSpecPath: spec } };
   hold = Promise.withResolvers();
   submitted = Promise.withResolvers();
+  const manifest = join(dir, 'manifest.json');
+  function cliCommand(args) {
+    const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
+    return execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import register from ${JSON.stringify(entry.href)};
+      let command;
+      register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
+      await command.handler(${JSON.stringify(args)}, {
+        cwd: process.cwd(), ui: { notify: message => console.log(message) },
+      });
+    `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
+  }
+  // CLI diagnostics keep the complete argument. Only Roam limits the command response.
+  const longFlag = 'x'.repeat(17000);
+  assert.equal(cliCommand('generate --' + longFlag + ' x').trimEnd(), 'Unknown flag(s): --' + longFlag + '.');
   const first = run(video, render);
   try {
     await Promise.race([submitted.promise, first.then((r) => assert.fail(JSON.stringify(r)))]);
     // Recover through the actual CLI command while the Roam worker awaits a paid submit.
-    const manifest = join(dir, 'manifest.json');
     const before = await readFile(manifest, 'utf8');
-    const entry = new URL('../packages/pi-video-gen/dist/index.js', import.meta.url);
-    const notification = execFileSync(process.execPath, ['--input-type=module', '-e', `
-      import register from ${JSON.stringify(entry.href)};
-      let command;
-      register({ on() {}, registerCommand(name, c) { if (name === 'video-gen') command = c; } });
-      await command.handler('recover campaign/parallel a adopt other-task', {
-        cwd: process.cwd(), ui: { notify: message => console.log(message) },
-      });
-    `], { cwd, env: { ...process.env, HOME: cwd, PI_AGENT_HOME: agent, PI_CODING_AGENT_DIR: agent }, encoding: 'utf8' });
+    const notification = cliCommand('recover campaign/parallel a adopt other-task');
     assert.match(notification, /already running/);
     assert.equal(await readFile(manifest, 'utf8'), before);
     const second = await run(video, render);
@@ -407,6 +418,25 @@ test('Roam session programs preserve the image as the first video frame', async 
     await first;
   }
   assert.equal((await first).data.state, 'done');
+  const job = JSON.parse(await readFile(manifest, 'utf8'));
+  job.shots.a = { state: 'ambiguous', cancelled: true, attempt: 1 };
+  const stoppedJob = JSON.stringify(job);
+  await writeFile(manifest, stoppedJob);
+  const recover = (args) => run(video, { action: 'video_gen', args: { args } });
+  const status = await recover('recover campaign/parallel');
+  assert.match(status.data.message, /a: cancelled/);
+  assert.equal(status.data.message, cliCommand('recover campaign/parallel').trimEnd());
+  assert.equal(await readFile(manifest, 'utf8'), stoppedJob);
+  for (const args of [
+    'recover campaign/parallel a reset',
+    'recover campaign/parallel a adopt remote-task',
+    'recover parallel adopt remote-task',
+  ]) {
+    const denied = await recover(args);
+    assert.equal(await readFile(manifest, 'utf8'), stoppedJob);
+    assert.match(denied.data.error.message, /read-only/);
+  }
+  assert.equal(submissions, 2);
   // A matching job ID in a different directory does not authorize its recovery handles.
   const otherJob = join(cwd, '.video-gen', 'other', 'parallel');
   await mkdir(otherJob, { recursive: true });
@@ -455,10 +485,55 @@ test('Roam session programs preserve the image as the first video frame', async 
   settings['pi-image-gen'].customProviders = { fallback: gateway };
   await writeFile(settingsFile, JSON.stringify(settings));
   const dataHome = join(cwd, 'separate-data');
+  const managedList = await run(image, { command: 'list' });
+  assert.match(managedList.data.message, /Pi registry studio \[openrouter-images\]/);
+  const preferred = await run(image, { prompt: 'sea', filename: 'preferred' });
+  assert.deepEqual(await readFile(preferred.data.images[0].path), photo);
+
+  // Exercise the environment-only provider without allowing external traffic.
+  await writeFile(settingsFile, JSON.stringify({ 'pi-image-gen': { defaultModel: 'openai/gpt-image-2' } }));
+  await writeFile(join(cwd, 'loopback.mjs'), `
+    const request = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      if (String(url) !== 'https://api.openai.com/v1/images/generations') throw Error('Unexpected endpoint');
+      return request(${JSON.stringify(base + '/v1/images/generations')}, options);
+    };
+  `);
+  const route = await run(image, { command: 'list' }, false, { OPENAI_API_KEY: 'test' });
+  assert.match(route.data.message, /routes to: openai .*apiKey: set/);
+  const builtin = await run(image, { prompt: 'sea', filename: 'builtin' }, false, {
+    OPENAI_API_KEY: 'test',
+    NODE_OPTIONS: '--import=./loopback.mjs',
+  });
+  assert.equal(builtin.data.provider, 'openai', builtin.data.message);
+  assert.deepEqual(await readFile(builtin.data.images[0].path), photo);
+  await writeFile(settingsFile, JSON.stringify(settings));
   const beforeRegistry = imageRequests;
+  const recovered = await run(image, { prompt: 'sea', filename: 'recovered' });
+  assert.equal(recovered.data.provider, 'studio', recovered.data.message);
+  assert.deepEqual(await readFile(join(cwd, '.pi', 'images', 'recovered.jpg')), photo);
+  cancelManaged = true;
+  const stoppedImage = await run(image, { prompt: 'sea' }, true);
+  cancelManaged = false;
+  assert.match(stoppedImage.data.error.message, /cancelled/);
+  const listed = await run(image, { command: 'list' });
+  assert.match(listed.data.message, /routes to: Pi registry studio/);
+  settings['pi-image-gen'].defaultModel = 'studio/vendor/missing';
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const routed = await run(image, { prompt: 'sea' });
+  assert.equal(routed.data.provider, 'fallback (custom)');
+  assert.deepEqual(await readFile(routed.data.images[0].path), photo);
+  delete settings['pi-image-gen'].customProviders;
+  await writeFile(settingsFile, JSON.stringify(settings));
+  const unavailable = await run(image, { prompt: 'sea' });
+  assert.match(unavailable.data.error.message, /Unknown image model/);
+  assert.equal(imageRequests, beforeRegistry + 1);
+  settings['pi-image-gen'].customProviders = { fallback: gateway };
+  settings['pi-image-gen'].defaultModel = 'studio/vendor/art';
+  await writeFile(settingsFile, JSON.stringify(settings));
   const managed = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(managed.data.provider, 'studio');
-  assert.equal(imageRequests, beforeRegistry, 'unexpected OpenAI fallback request');
+  assert.equal(imageRequests, beforeRegistry + 1, 'unexpected OpenAI fallback request');
   const customInstall = join(dataHome, 'install');
   await mkdir(dataHome, { recursive: true });
   await rename(join(agent, 'install'), customInstall);
@@ -466,7 +541,7 @@ test('Roam session programs preserve the image as the first video frame', async 
     PI_MANAGED_INSTALL_ROOT: 'separate-data/install',
   });
   assert.match(relativeRoot.data.error?.message ?? '', /absolute.*PI_MANAGED_INSTALL_ROOT/);
-  assert.equal(imageRequests, beforeRegistry);
+  assert.equal(imageRequests, beforeRegistry + 1);
   const relocated = await run(image, { prompt: 'sea' }, false, { PI_AGENT_HOME: dataHome });
   assert.equal(relocated.data.provider, 'studio');
   await mkdir(join(agent, 'install'));
@@ -475,7 +550,11 @@ test('Roam session programs preserve the image as the first video frame', async 
     PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
   });
   assert.ok(emptyVersion.data.error);
-  assert.equal(imageRequests, beforeRegistry);
+  const reload = await run(image, { command: 'reload' }, false, {
+    PI_MANAGED_INSTALL_ROOT: join(agent, 'install'),
+  });
+  assert.equal(reload.data.message, 'pi-image-gen settings reloaded.');
+  assert.equal(imageRequests, beforeRegistry + 1);
   const registry = await run(image, {
     prompt: 'sea',
     filename: 'registry',

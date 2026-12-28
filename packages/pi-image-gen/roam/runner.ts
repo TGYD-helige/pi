@@ -5,12 +5,13 @@ import { pathToFileURL } from 'node:url';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
 import { loadImageGenSettings, resolveConfiguredImage } from '../src/config.js';
 import { ImageGenError } from '../src/errors.js';
-import { generateImage } from '../src/generate.js';
 import {
   buildImageToolParameters,
+  describeImageSettings,
   markdownImageUrl,
   resolveImageToolCapabilities,
-} from '../src/index.js';
+} from '../src/feature.js';
+import { generateImage } from '../src/generate.js';
 import { imageOutput, imageToolFailure } from '../src/tool-output.js';
 import type { GenerateImageParams } from '../src/types.js';
 
@@ -99,20 +100,32 @@ async function outputDirectory(cwd: string, explicit?: string, configured?: stri
   return dir;
 }
 
-export async function main(params: GenerateImageParams, stop: AbortSignal) {
+export async function main(params: GenerateImageParams | { command: string }, stop: AbortSignal) {
   let models: Awaited<ReturnType<typeof imageRegistry>>;
   try {
     const cwd = process.cwd();
     const settings = loadImageGenSettings(cwd, false);
-    if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
-    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
+    if ('command' in params && params.command === 'reload') {
+      console.log(JSON.stringify({ data: { message: 'pi-image-gen settings reloaded.' } }));
+      return;
+    }
     const signal = AbortSignal.any([stop, AbortSignal.timeout(285000)]);
     if (settings.defaultModel?.includes('/')) {
       const route = resolveConfiguredImage(settings.defaultModel, settings);
-      if ('providerKey' in route && route.providerKey && route.remoteId)
+      if ('providerKey' in route && route.providerKey && route.remoteId) {
         models = await imageRegistry(signal);
+        signal.throwIfAborted();
+      }
     }
-    const caps = resolveImageToolCapabilities(settings, models?.registry);
+    const registry = models?.registry;
+    if ('command' in params) {
+      const message = describeImageSettings(settings, registry);
+      console.log(JSON.stringify({ data: { message } }));
+      return;
+    }
+    if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
+    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
+    const caps = resolveImageToolCapabilities(settings, registry);
     const fields = buildImageToolParameters(caps).properties;
     for (const [key, value] of Object.entries(params)) {
       if (!Object.hasOwn(fields, key))
@@ -129,10 +142,7 @@ export async function main(params: GenerateImageParams, stop: AbortSignal) {
         );
     }
     const result = imageOutput(
-      await generateImage(
-        { ...params, outputDir: target },
-        { cwd, settings, signal, registry: models?.registry },
-      ),
+      await generateImage({ ...params, outputDir: target }, { cwd, settings, signal, registry }),
     );
     const data = {
       ...result,

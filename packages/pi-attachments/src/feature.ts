@@ -28,9 +28,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
-import { describeToolError } from '@amaster.ai/pi-shared';
+import { describeToolError, type FeatureHost } from '@amaster.ai/pi-shared';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
-import type { ExtensionAPI, InputEventResult } from '@earendil-works/pi-coding-agent';
 import {
   type AttachmentMeta,
   classifyAttachment,
@@ -84,14 +83,14 @@ const MIME_BY_EXT: Record<string, string> = {
   xml: 'application/xml',
 };
 
-export default function piAttachmentsExtension(pi: ExtensionAPI): void {
+export function registerFeature(host: FeatureHost): void {
   const configuredTextChars = Number(process.env.PI_ATTACHMENT_MAX_TEXT_CHARS);
   const maxTextChars =
     Number.isSafeInteger(configuredTextChars) && configuredTextChars > 0
       ? configuredTextChars
       : 128_000;
 
-  pi.on('input', async (event, ctx): Promise<InputEventResult | undefined> => {
+  host.listen('input', async (event, ctx) => {
     const { mentions } = extractMentions(event.text);
     const incomingImages = event.images ?? [];
 

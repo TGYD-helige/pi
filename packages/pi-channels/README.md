@@ -103,9 +103,13 @@ With `bridge.commands` enabled (the default), a chat can control its own convers
 - `/abort` — stop the prompt that is currently running for this chat.
 - `/new` — start a clean conversation: abort the running prompt, discard queued messages (their temporary attachments are cleaned up), and delete the persisted session file at `.pi/channel-sessions/<adapter>-<hash>.jsonl`, so the next message does not resume the old history.
 
+WeCom and DingTalk acknowledge accepted messages on enqueue. Session start reports are sent when processing begins. Replacing a connection discards its pending messages without forwarding them to the replacement.
+
 Messages sharing the same persisted conversation also share a queue. In Feishu, this includes the main chat and its threads: `/abort` and `/new` apply to that shared conversation, while replies still go to the original chat or thread.
 
 `/new` waits for the aborted child process to exit before deleting the file, because Pi rewrites the whole session file when it saves. New prompts wait until all overlapping resets finish. Bridge turns mirrored to the local pi-agent API by `bridge.persistSessions` are not removed by `/new`.
+
+If a model reply is still awaiting confirmation after 30 seconds, other chats can proceed. The original chat waits up to 60 seconds total to keep replies in order. `/new` and `/channel reload` request cancellation immediately. The Feishu adapter forwards that signal to pending HTTP requests. The service may already have received the message, so the bridge does not retry it automatically.
 
 ### Feishu modes
 
@@ -140,7 +144,7 @@ Use HTTP callback mode when the deployment already exposes a Feishu event URL. T
 }
 ```
 
-Outgoing Markdown uses rich-text `post` messages with `md` elements by default (`"renderMode": "markdown"`), for both direct sends and replies. Markdown tables are passed through unchanged for native rendering; each fenced code block is sent in a separate paragraph so trailing prose is preserved. Ordinary messages remain verbatim `text`. This follows the [Hermes Feishu adapter's post/md approach](https://github.com/NousResearch/hermes-agent/blob/ecac27c0af86064c40eeb8097cc20377cf2eee12/plugins/platforms/feishu/adapter.py). If Feishu rejects a post with a nonzero business code (including an explicit HTTP 4xx rejection), the adapter logs `feishu-render-fallback` and retries once as readable plain text; only then are tables expanded into records labeled by their column headings. A rejected text send is reported as an error; ambiguous transport or HTTP 5xx failures are not retried because delivery may already have succeeded. Cancellation is checked before each send attempt; the SDK does not expose an in-flight request cancellation option. Set `"renderMode": "text"` to retain verbatim plain-text delivery for all messages.
+Outgoing Markdown uses rich-text `post` messages with `md` elements by default (`"renderMode": "markdown"`), for both direct sends and replies. Markdown tables are passed through unchanged for native rendering; each fenced code block is sent in a separate paragraph so trailing prose is preserved. Ordinary messages remain verbatim `text`. This follows the [Hermes Feishu adapter's post/md approach](https://github.com/NousResearch/hermes-agent/blob/ecac27c0af86064c40eeb8097cc20377cf2eee12/plugins/platforms/feishu/adapter.py). If Feishu rejects a post with a nonzero business code (including an explicit HTTP 4xx rejection), the adapter logs `feishu-render-fallback` and retries once as readable plain text; only then are tables expanded into records labeled by their column headings. A rejected text send is reported as an error; ambiguous transport or HTTP 5xx failures are not retried because delivery may already have succeeded. The adapter checks for cancellation before each attempt and passes the signal to the SDK’s token and message requests. Set `"renderMode": "text"` to retain verbatim plain-text delivery for all messages.
 
 Set `"eventMode": "off"` for outgoing-only usage.
 
@@ -215,10 +219,14 @@ cid_xxx
 ## Events
 
 - `channel:send`
-- `channel:receive`
+- `channel:receive` — When the bridge is off or a `channel:capture` callback claims a message, Pi CLI keeps temporary Feishu images available for 5 seconds after dispatch or until session shutdown, whichever comes first. Listeners that need longer access should copy the image within that window. Roam Work has no external CLI listeners and cleans up immediately.
 - `channel:register`
 - `channel:remove`
 - `channel:list`
+
+The CLI events `channel:send` and `channel:ensure-listening` accept a scoped configuration. Only the selected adapter and its routes are updated. A request that loses a concurrent connection replacement reports failure. Use `/channel reload` to apply the complete session configuration.
+
+A `channel:ensure-listening` retry without `config` keeps the existing listener’s workspace even if it includes a different `cwd`. When a configured request specifies another workspace in `cwd`, automatic recipient capture requires saved Pi trust for that workspace and an existing `.pi/settings.json` there. Otherwise capture is skipped. The listener never uses the owning session's trust to write another project's settings.
 
 ## Commands
 
@@ -229,3 +237,15 @@ cid_xxx
 /channel bridge off
 /channel bridge status
 ```
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_channels__tools__channel` for channel status and `pi_channels__tools__notify` to send notifications. Adapter connections run on the selected machine. Replies go directly to the receiving adapter even if an outbound alias uses its name. Roam uses the same [reply deadlines](#bridge-commands) as the CLI. A successful reply confirmed within that window enters history.
+
+Roam contacts a session API only when configured through `bridge.apiBase`, `PI_AGENT_API_BASE` or `DESKTOP_API_BASE`. Only Pi CLI also uses the local `DESKTOP_PORT` or `PORT` fallback. The session API records model completion independently. Roam adds a model response to channel history only after the adapter reports successful delivery. If a history write fails, Roam logs a warning and keeps the delivered turn in memory for the next message (up to 64 conversations). The next successful write saves the recent history. Unsaved turns do not survive restart or reload. With `bridge.enabled`, inbound messages use the configured Roam model or the selected conversation model, including after a restart without an owner prompt. By default, the latest 12 text messages per channel conversation persist as separate Pi Durable documents in the Roam conversation. Each document is scoped to the Work machine, workspace, adapter and channel conversation ID. Channel messages stay out of the owner's chat transcript. Members of a Feishu group share one history by chat ID. Sending `/new` clears that history for the whole group. With `bridge.persistSessions: false`, context stays in memory for up to 64 conversations and is cleared on restart. In this mode `/new` leaves previously saved conversations unchanged. The shared queue, session API, `/status`, `/abort` and `/new` remain available. Inbound senders have no access to owner tools. CLI subprocess options (`piBin`, `env`, `extensions`) and CLI session files do not apply.
+
+WeCom allows one connection per bot. Pi CLI and Roam sessions sharing a Pi home reserve the bot for the first session that connects. A second session cannot open another socket, including for outgoing messages. The reservation survives temporary network outages while the SDK retries. It ends when the adapter stops, the server disconnects it in favor of another connection, or the SDK exhausts its retries. Automatic channel reloads must acquire the reservation again. To transfer a running bot, close the owning session and run the channel command with `reload` in the new session. This coordination is local to the machine and Pi home. After a forced process exit, allow 10 seconds for the reservation to expire before reloading.
+
+The CLI bridge can load its own `anthropic-compatible` provider from the child process environment. In Roam, configure the provider in the model catalog available to the conversation and select it with the bridge settings. CLI event-bus callbacks registered by other extensions cannot run across isolated Work processes.

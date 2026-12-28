@@ -1,10 +1,17 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { ValidationError } from '@amaster.ai/pi-shared';
+import { resolveHome } from '@amaster.ai/pi-shared/settings';
 import {
   type TextMessage,
+  WSAuthFailureError,
   WSClient,
   type WSClientOptions,
+  WSReconnectExhaustedError,
   type WsFrame,
 } from '@wecom/aibot-node-sdk';
+import lockfile from 'proper-lockfile';
 import type {
   AdapterConfig,
   ChannelAdapter,
@@ -154,6 +161,20 @@ function normalizeWeComError(error: Error): Error {
   return error;
 }
 
+// WeCom replaces an existing socket when the same bot connects again.
+function claimWeCom(botId: string, onCompromised: () => void) {
+  const dir = join(resolveHome(), 'roam', 'pi-channels');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = createHash('sha256').update(botId).digest('hex');
+  try {
+    return lockfile.lockSync(join(dir, `wecom-${key}`), { realpath: false, onCompromised });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOCKED')
+      throw Error('Another Pi session owns this WeCom bot. Close it and reload the channel.');
+    throw error;
+  }
+}
+
 export function createWeComAdapter(
   config: AdapterConfig,
   context: {
@@ -182,8 +203,10 @@ export function createWeComAdapter(
   const client = new WSClient(clientOptions);
 
   let authenticated = false;
+  let release: (() => void) | undefined;
+  let cancelAuth: ((error: Error) => void) | undefined;
   let connectPromise: Promise<void> | null = null;
-  let started = false;
+  let state: 'idle' | 'started' | 'stopped' = 'idle';
 
   client.on('authenticated', () => {
     authenticated = true;
@@ -194,7 +217,7 @@ export function createWeComAdapter(
     context.log?.('wecom-disconnected', { reason }, 'WARN');
   });
   client.on('event.disconnected_event', () => {
-    authenticated = false;
+    disconnect();
     context.log?.(
       'wecom-server-disconnected',
       { error: '企业微信长连接已被新的机器人连接顶下线，请停止其他同 Bot ID 的连接后重新连接。' },
@@ -206,13 +229,24 @@ export function createWeComAdapter(
     context.log?.('wecom-reconnecting', { attempt }, 'WARN');
   });
   client.on('error', (error) => {
+    // Ordinary disconnects are followed by SDK retries on the same client.
+    if (error instanceof WSReconnectExhaustedError || error instanceof WSAuthFailureError) {
+      disconnect(error);
+    }
     context.log?.('wecom-client-error', { error: normalizeWeComError(error).message }, 'ERROR');
   });
 
   async function ensureConnected(): Promise<void> {
+    // A queued send can reach the old adapter while its replacement awaits stop().
+    if (state === 'stopped') throw new Error('WeCom adapter has stopped');
     if (client.isConnected && authenticated) return;
     if (connectPromise) return connectPromise;
 
+    release ??= claimWeCom(cfg.botId, () => {
+      release = undefined;
+      disconnect();
+      context.log?.('wecom-reservation-lost', {}, 'WARN');
+    });
     connectPromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();
@@ -229,21 +263,41 @@ export function createWeComAdapter(
       };
       const cleanup = () => {
         clearTimeout(timer);
+        cancelAuth = undefined;
         client.off('authenticated', onAuthenticated);
         client.off('error', onError);
         connectPromise = null;
       };
+      cancelAuth = onError;
       client.on('authenticated', onAuthenticated);
       client.on('error', onError);
       client.connect();
     });
 
-    return connectPromise;
+    try {
+      await connectPromise;
+    } catch (error) {
+      disconnect();
+      throw error;
+    }
   }
 
-  async function sendText(message: ChannelMessage): Promise<void> {
+  function disconnect(error?: Error) {
+    cancelAuth?.(error ?? new Error('WeCom authentication stopped'));
+    authenticated = false;
+    try {
+      client.disconnect();
+    } finally {
+      release?.();
+      release = undefined;
+    }
+  }
+
+  async function sendText(message: ChannelMessage, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const text = textFromMessage(message);
     await ensureConnected();
+    signal?.throwIfAborted();
     const replyFrame = replyFrameFromMetadata(message.metadata);
     if (replyFrame) {
       await client.replyStream(
@@ -261,12 +315,15 @@ export function createWeComAdapter(
   }
 
   async function start(onMessage: OnIncomingMessage): Promise<void> {
-    if (cfg.eventMode === 'off') return;
-    if (started) {
+    if (cfg.eventMode === 'off') {
+      state = 'idle';
+      return;
+    }
+    if (state === 'started') {
       await ensureConnected();
       return;
     }
-    started = true;
+    state = 'started';
     client.on('message.text', (frame: WsFrame<TextMessage>) => {
       const body = frame.body;
       if (!body) return;
@@ -288,10 +345,8 @@ export function createWeComAdapter(
     send: sendText,
     start,
     async stop(): Promise<void> {
-      started = false;
-      authenticated = false;
-      connectPromise = null;
-      client.disconnect();
+      state = 'stopped';
+      disconnect();
     },
   };
 }

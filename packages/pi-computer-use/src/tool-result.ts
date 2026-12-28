@@ -378,10 +378,7 @@ export function toPiToolResult(
     }
     remainingBytes -= textBlockOverhead;
 
-    const rawText =
-      toolName === 'analyze_screenshot'
-        ? `[Vision analysis]\n> ${item.text.replace(/\r\n?|\n/g, '\n> ')}`
-        : item.text;
+    const rawText = item.text;
     const sourceText = rawText.replace(
       /^([ \t]*- \[(\d+)\])(.*)$/gm,
       (row, prefix, index, rest) => {
@@ -417,7 +414,6 @@ export function toPiToolResult(
   const shouldRecomputeEnrichment =
     (toolName === 'get_window_state' ||
       toolName === 'get_desktop_state' ||
-      toolName === 'analyze_screenshot' ||
       toolName === 'launch_app') &&
     (anyTextTruncatedOrSkipped ||
       (Boolean(reservedEnrichment) && !isSmallText(joinTextContent(result.content ?? []))));
@@ -430,8 +426,7 @@ export function toPiToolResult(
     : reservedEnrichment;
   if (enrichment) {
     const block = { type: 'text' as const, text: enrichment };
-    if (toolName === 'analyze_screenshot') content.unshift(block);
-    else content.push(block);
+    content.push(block);
   }
 
   if (content.length === 0) content.push({ type: 'text', text: 'Action executed.' });
@@ -575,26 +570,6 @@ function usableCaptureId(sc: Record<string, unknown>): string | undefined {
   return byteLength(block.join('\n')) <= ENRICHMENT_MAX_BYTES ? id : undefined;
 }
 
-export function pickScreenshotProvenance(
-  sc: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const provenance: Record<string, unknown> = {};
-  if (!sc) return provenance;
-  const id = usableCaptureId(sc);
-  if (id) provenance.capture_id = id;
-  if (isPositiveId(sc.screenshot_width) && isPositiveId(sc.screenshot_height)) {
-    provenance.screenshot_width = sc.screenshot_width;
-    provenance.screenshot_height = sc.screenshot_height;
-  }
-  if (isPositiveFinite(sc.screenshot_scale)) provenance.screenshot_scale = sc.screenshot_scale;
-  if (isPositiveFinite(sc.frame_scale)) provenance.frame_scale = sc.frame_scale;
-  if (isPositiveId(sc.screenshot_original_width)) {
-    provenance.screenshot_original_width = sc.screenshot_original_width;
-  }
-  if (sc.screenshot_composited === true) provenance.screenshot_composited = true;
-  return provenance;
-}
-
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
@@ -686,8 +661,7 @@ function buildEnrichment(
   const existingText = isSmallText(originalText) ? originalText : '';
   // Post-truncation deduplication for ui_tree_revision and self_activation_suppressed
   // checks what actually survived in content without changing existing tool behavior.
-  // Generated analysis is never evidence that a Driver field was delivered.
-  const visibleFieldText = toolName === 'analyze_screenshot' ? '' : (retainedText ?? existingText);
+  const visibleFieldText = retainedText ?? existingText;
   const parts = structuredFieldLines(
     {
       effect: sc.effect,
@@ -836,11 +810,7 @@ function buildEnrichment(
     }
   }
 
-  if (
-    toolName === 'get_window_state' ||
-    toolName === 'get_desktop_state' ||
-    toolName === 'analyze_screenshot'
-  ) {
+  if (toolName === 'get_window_state' || toolName === 'get_desktop_state') {
     const capture = screenshotProvenanceLines(sc, visibleFieldText);
     const id = usableCaptureId(sc);
     if (id && !hasVisibleCaptureId(visibleFieldText, id)) capture.push(captureIdLine(id));
@@ -903,8 +873,7 @@ function buildEnrichment(
     }
   }
 
-  const heading =
-    toolName === 'analyze_screenshot' ? 'Cua Driver capture' : 'pi-computer-use model-visible';
+  const heading = 'pi-computer-use model-visible';
   return parts.length > 0 ? `[${heading}]\n${parts.join('\n')}` : undefined;
 }
 

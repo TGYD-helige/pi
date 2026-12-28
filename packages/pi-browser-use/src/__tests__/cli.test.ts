@@ -16,7 +16,7 @@ const { mockHandlers, mockCliCall } = vi.hoisted(() => ({
 
 vi.mock('../profile.js', () => ({ prepareBrowserProfile: mockPrepareBrowserProfile }));
 
-vi.mock('../index.js', () => ({
+vi.mock('../devtools-client.js', () => ({
   DevToolsClient: class {
     connect = vi.fn();
     listAllTools = vi.fn(() =>
