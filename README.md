@@ -116,7 +116,7 @@ CLI and Roam share the [scenario matrix](.github/scripts/integration-matrix.mjs)
 
 ### Integration gates
 
-Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses stay missing until a reviewed run reports on that exact head commit.
+Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. A separate `workflow_run` on the default branch checks the completed suite, its approval, smoke and gate jobs, and the current PR head before publishing a status. Neither test suite has status-write permission. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses stay missing until a reviewed run reports on that exact head commit.
 
 For a fork, review the full revision, including build scripts, actions and dependencies. From **Actions → Reviewed fork integration → Run workflow**, select `master` and enter the PR number and full head SHA. The `fork-integration` reviewer must trust that revision with the integration credentials. After approval, the workflow checks that the PR is open and the head still matches, then runs both suites at the pinned SHA. A new commit needs a new review. Manual single-package runs do not satisfy the PR gates.
 

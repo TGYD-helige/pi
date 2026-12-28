@@ -46,9 +46,6 @@ jobs:
 
   cli:
     needs: approve
-    permissions:
-      contents: read
-      statuses: write
     uses: ./.github/workflows/integration.yml
     with:
       reviewed_sha: ${{ needs.approve.outputs.sha }}
@@ -57,11 +54,29 @@ jobs:
 
   roam:
     needs: approve
-    permissions:
-      contents: read
-      statuses: write
     uses: ./.github/workflows/roam-integration.yml
     with:
       reviewed_sha: ${{ needs.approve.outputs.sha }}
       base_sha: ${{ needs.approve.outputs.base }}
     secrets: inherit
+
+  report:
+    needs: [approve, cli, roam]
+    if: always() && github.ref == 'refs/heads/master' && needs.approve.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.approve.outputs.sha }}
+          CLI: ${{ needs.cli.result }}
+          Roam: ${{ needs.roam.result }}
+        run: |
+          for host in CLI Roam; do
+            state=failure
+            if [[ "${!host}" == success ]]; then state=success; fi
+            gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+              -f context="$host integration gate" -f state="$state" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done

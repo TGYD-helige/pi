@@ -1422,16 +1422,15 @@ jobs:
     if: >-
       always() && (inputs.reviewed_sha != '' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
-    permissions:
-      statuses: write
-    uses: ./.github/workflows/integration-result.yml
-    with:
-      context: CLI integration gate
-      sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-      passed: >-
-        ${{ needs.detect-extension-matrix.result == 'success' &&
-          needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
-          (needs.detect-extension-matrix.outputs.has_extensions == 'false' || needs.extension-tool-matrix.result == 'success') &&
-          (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-browser-use') || needs.browserless-session-e2e.result == 'success') &&
-          (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-computer-use') ||
-           (needs.computer-use-platform-e2e.result == 'success' && needs.computer-use-browser-refusal-e2e.result == 'success')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          PASSED: >-
+            ${{ needs.detect-extension-matrix.result == 'success' &&
+              needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
+              (needs.detect-extension-matrix.outputs.has_extensions == 'false' || needs.extension-tool-matrix.result == 'success') &&
+              (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-browser-use') || needs.browserless-session-e2e.result == 'success') &&
+              (!contains(needs.detect-extension-matrix.outputs.matrix, 'pi-computer-use') ||
+               (needs.computer-use-platform-e2e.result == 'success' && needs.computer-use-browser-refusal-e2e.result == 'success')) }}
+        run: test "$PASSED" = true

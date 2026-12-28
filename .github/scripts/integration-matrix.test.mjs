@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { test } from 'vitest';
@@ -74,26 +75,76 @@ test('reviewed fork dispatch accepts only the exact open PR revision', async (t)
   assert.throws(() => run({ ...pr, head: { ...pr.head, repo: { full_name: 'org/pi' } } }));
 });
 
-test('integration gates report success and failure on the tested SHA without a checkout', async () => {
-  const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(workflow, /actions\/checkout/);
-  const script = workflow.split('        run: |\n')[1];
-  for (const host of ['CLI', 'Roam']) {
-    const file = host === 'CLI' ? 'integration.yml' : 'roam-integration.yml';
+test('fork status writes stay in the approved master job and use each suite result', async () => {
+  const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
+  const [runners, report] = workflow.split('  report:');
+  assert.doesNotMatch(runners, /statuses: write/);
+  assert.match(report, /github.ref == 'refs\/heads\/master' && needs.approve.result == 'success'/);
+  assert.ok(report.includes('SHA: ${{ needs.approve.outputs.sha }}'));
+  const output = execFileSync('bash', ['-ec', 'gh() { echo "$*"; }\n' + report.split('        run: |\n')[1]], {
+    encoding: 'utf8', env: { SHA: 'reviewed', GITHUB_REPOSITORY: 'org/pi', CLI: 'success', Roam: 'skipped' },
+  });
+  assert.match(output, /statuses\/reviewed .*context=CLI integration gate .*state=success/);
+  assert.match(output, /statuses\/reviewed .*context=Roam integration gate .*state=failure/);
+});
+
+test('integration runners cannot publish or choose a gate status', async () => {
+  for (const file of ['integration.yml', 'roam-integration.yml']) {
     const source = await readFile(new URL('../workflows/' + file, import.meta.url), 'utf8');
-    const context = host + ' integration gate';
-    assert.ok(source.includes('context: ' + context));
-    assert.ok(source.includes('sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}'));
-    for (const state of ['success', 'failure']) {
-      const result = spawnSync('bash', ['-ec', 'gh() { echo "$*"; }\n' + script], {
-        encoding: 'utf8',
-        env: { PATH: process.env.PATH, SHA: 'reviewed', GITHUB_REPOSITORY: 'owner/pi', CONTEXT: context, STATE: state },
-      });
-      assert.equal(result.status, state === 'success' ? 0 : 1);
-      assert.ok(result.stdout.includes('repos/owner/pi/statuses/reviewed'));
-      assert.ok(result.stdout.includes('context=' + context + ' -f state=' + state));
-    }
+    assert.doesNotMatch(source, /statuses: write|integration-result\.yml/);
+    assert.match(source, /test "\$PASSED" = true/);
   }
+});
+
+test('only a completed same-repo run for the current PR head can report its own gate', async (t) => {
+  const root = await mkdtemp(tmpdir() + '/pi-run-report-');
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /workflow_run:/);
+  assert.doesNotMatch(workflow, /actions\/checkout|workflow_call|download-artifact/);
+  const script = workflow.split('        run: |\n')[1];
+  const sha = 'a'.repeat(40);
+  const repo = { full_name: 'owner/pi' };
+  const run = {
+    id: 84, event: 'pull_request', head_repository: repo, head_sha: sha, conclusion: 'success',
+    pull_requests: [{ number: 42, head: { sha }, base: { ref: 'master' } }],
+    path: '.github/workflows/integration.yml',
+  };
+  const pr = { state: 'open', head: { sha, repo }, base: { ref: 'master' }, user: { login: 'dev' } };
+  const report = (changes = {}, current = pr, gate = 'success') => {
+    writeFileSync(root + '/event', JSON.stringify({ workflow_run: { ...run, ...changes } }));
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `
+      gh() {
+        case "$*" in
+          *pulls/42) echo "$PR" ;;
+          *runs/84/jobs*) echo "$JOBS" ;;
+          *statuses/*) echo "$*" ;;
+          *) exit 2 ;;
+        esac
+      }
+    ` + script], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, GITHUB_EVENT_PATH: root + '/event', GITHUB_REPOSITORY: repo.full_name,
+        GITHUB_SERVER_URL: 'https://github.com', PR: JSON.stringify(current),
+        JOBS: JSON.stringify([{ jobs: [
+          { name: 'Approve secret-backed Integration', conclusion: 'success' },
+          { name: 'Pi runtime smoke (Stage B)', conclusion: 'success' },
+        ] }, { jobs: [{ name: 'gate', conclusion: gate }] }]),
+        SHA: 'wrong', CONTEXT: 'wrong', STATE: 'success',
+      },
+    });
+    return result.stdout;
+  };
+  assert.match(report(), new RegExp('statuses/' + sha + ' .*context=CLI integration gate .*state=success'));
+  assert.match(report({ path: '.github/workflows/roam-integration.yml' }), /context=Roam integration gate/);
+  assert.match(report({ conclusion: 'failure' }), /state=failure/);
+  assert.match(report({}, pr, 'skipped'), /state=failure/);
+  assert.equal(report({ event: 'workflow_dispatch' }), '');
+  assert.equal(report({ path: '.github/workflows/other.yml' }), '');
+  assert.equal(report({ head_repository: { full_name: 'fork/pi' } }), '');
+  assert.equal(report({}, { ...pr, head: { sha: 'b'.repeat(40), repo } }), '');
+  assert.equal(report({}, { ...pr, user: { login: 'dependabot[bot]' } }), '');
 });
 
 test('runs the real Cua Driver MCP lifecycle on macOS and Windows', async () => {

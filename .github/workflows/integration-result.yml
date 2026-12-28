@@ -1,33 +1,55 @@
 name: Integration result
 
 on:
-  workflow_call:
-    inputs:
-      context:
-        type: string
-        required: true
-      sha:
-        type: string
-        required: true
-      passed:
-        type: boolean
-        required: true
+  workflow_run:
+    workflows: [Integration, Roam Integration]
+    types: [completed]
 
 permissions:
+  actions: read
+  pull-requests: read
   statuses: write
 
 jobs:
   report:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number != null
     runs-on: ubuntu-latest
     steps:
-      - name: Report the result on the tested PR head
+      - name: Report the completed run on its own PR head
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ inputs.sha }}
-          CONTEXT: ${{ inputs.context }}
-          STATE: ${{ inputs.passed && 'success' || 'failure' }}
+        shell: bash
         run: |
-          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
-            -f context="$CONTEXT" -f state="$STATE" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          test "$STATE" = success
+          # Only GitHub metadata from the triggering run and the current PR is trusted.
+          IFS=$'\t' read -r path id sha result pr base < <(
+            jq -r --arg repo "$GITHUB_REPOSITORY" '
+              .workflow_run | select(.event == "pull_request" and .head_repository.full_name == $repo)
+              | .pull_requests[0] as $pr | select($pr.head.sha == .head_sha)
+              | [.path, .id, .head_sha, .conclusion, $pr.number, $pr.base.ref] | @tsv
+            ' "$GITHUB_EVENT_PATH"
+          )
+          case "$path" in
+            .github/workflows/integration.yml) host=CLI ;;
+            .github/workflows/roam-integration.yml) host=Roam ;;
+            *) exit 0 ;;
+          esac
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$sha" --arg base "$base" '
+            .state == "open" and .head.repo.full_name == $repo and .head.sha == $sha and
+            .base.ref == $base and ($base == "master" or $base == "main") and .user.login != "dependabot[bot]"
+          ' <<< "$current" >/dev/null || exit 0
+
+          state=failure
+          if [[ "$result" == success ]] && gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" |
+            jq -e '
+              [.[].jobs[] | select(.conclusion == "success") | .name] as $passed |
+              (["gate", "Approve secret-backed Integration", "Pi runtime smoke (Stage B)"] - $passed) == []
+            ' >/dev/null; then
+            state=success
+          fi
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$sha" \
+            -f context="$host integration gate" -f state="$state" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"

@@ -199,14 +199,13 @@ jobs:
     if: >-
       always() && (inputs.reviewed_sha != '' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
-    permissions:
-      statuses: write
-    uses: ./.github/workflows/integration-result.yml
-    with:
-      context: Roam integration gate
-      sha: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-      passed: >-
-        ${{ needs.detect-extension-matrix.result == 'success' &&
-          needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
-          (needs.detect-extension-matrix.outputs.packages == '[]' || needs.extension-tool-matrix.result == 'success') &&
-          (needs.detect-extension-matrix.outputs.live == 'false' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          PASSED: >-
+            ${{ needs.detect-extension-matrix.result == 'success' &&
+              needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
+              (needs.detect-extension-matrix.outputs.packages == '[]' || needs.extension-tool-matrix.result == 'success') &&
+              (needs.detect-extension-matrix.outputs.live == 'false' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}
+        run: test "$PASSED" = true
