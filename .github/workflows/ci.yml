@@ -1,6 +1,12 @@
 name: CI
 
 on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Roam plugin name, or all'
+        type: string
+        default: all
   push:
     branches: [master, main]
   pull_request:
@@ -67,4 +73,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-pi-build
-      - run: pnpm build
+      - name: Package Test
+        run: pnpm test:packages "${{ runner.temp }}/packs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pi-packages
+          path: ${{ runner.temp }}/packs/*.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  roam:
+    needs: build
+    uses: ./.github/workflows/roam-integration.yml
+    with:
+      package: ${{ inputs.package || '' }}

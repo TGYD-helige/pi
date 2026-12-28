@@ -106,6 +106,26 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 `@amaster.ai/pi-storage` includes a Prisma schema at `packages/storage/prisma/schema.prisma`. The root `build` and `typecheck` scripts generate the Prisma client before compiling project references.
 
+### Testing packaged extensions
+
+CI and npm publishing run `pnpm test:packages` after building. It packs the workspace, checks published paths and bundled skills, and imports each CLI entry from its archive. CI reuses those archives for Roam Agent tests with local Work and isolated fixtures.
+
+A plugin change selects its own Roam tests and any related authorization cases. Shared runtime, build and matrix changes run all plugins. Documentation-only changes outside skills skip Roam. In **Actions → CI → Run workflow**, set `package` to a plugin directory name such as `pi-goal` or to `all`. The separate Integration workflow runs gateway-backed image generation and web search alongside the corresponding CLI cases under the same approval rules.
+
+To reproduce one local case, build with the workspace toolchain, then use Node 26.15.1 for Roam.
+
+```sh
+pnpm build
+packs=$(mktemp -d)
+pnpm test:packages "$packs"
+
+# Switch to Node 26.15.1 for these commands.
+npm install --prefix "$packs/sdk" --no-save @earendil-works/pi-roam@1.12.0
+node .github/scripts/roam-e2e.mjs "$packs/sdk/node_modules/@earendil-works/pi-roam" "$packs" pi-goal
+```
+
+Media tests need ffmpeg and ffprobe. For computer use, run `node packages/pi-computer-use/scripts/fetch-driver.mjs` to install the verified native driver.
+
 ## Pi CLI and Pi Roam
 
 For Pi CLI, run `pi install npm:@amaster.ai/pi-attachments`. For Roam 1.12, choose a version or npm tag whose package declares `chord.plugins`. On the Roam server, set `PI_PLUGIN_VERSION` to that version or tag, then install and register the package directory.

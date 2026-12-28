@@ -1,0 +1,70 @@
+name: Pi Roam integration
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: select
+        env:
+          INTEGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          INTEGRATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ROAM_PACKAGE: ${{ inputs.package }}
+        run: node .github/scripts/roam-integration-matrix.mjs
+
+  local:
+    name: Roam E2E (${{ matrix.extension }})
+    needs: detect
+    if: needs.detect.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        extension: ${{ fromJSON(needs.detect.outputs.packages) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pi-build
+        with:
+          build: 'false'
+          install-video-tools: ${{ (matrix.extension == 'pi-video-gen' || matrix.extension == 'pi-image-gen') && 'true' || 'false' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: pi-packages
+          path: ${{ runner.temp }}/packs
+      - name: Install the verified native tool catalog
+        if: matrix.extension == 'pi-computer-use'
+        run: node packages/pi-computer-use/scripts/fetch-driver.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Install Roam and run the selected package
+        env:
+          EXTENSION: ${{ matrix.extension }}
+          VIDEO_SELECTED: ${{ contains(fromJSON(needs.detect.outputs.packages), 'pi-video-gen') && '--video-selected' || '' }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund @earendil-works/pi-roam@1.12.0
+          node .github/scripts/roam-e2e.mjs "$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" "$RUNNER_TEMP/packs" "$EXTENSION" "$VIDEO_SELECTED"

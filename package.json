@@ -15,6 +15,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
+    "test:packages": "node .github/scripts/check-packages.mjs",
     "prepare": "husky"
   },
   "devDependencies": {

@@ -24,6 +24,18 @@ import { pathToFileURL } from 'node:url';
 
 const scenario = process.argv[4];
 switch (scenario) {
+  case 'live': {
+    const id = process.argv[5];
+    assert(['pi-image-gen', 'pi-web-access'].includes(id));
+    const gateway = {
+      apiKey: process.env.PI_INTEGRATION_API_KEY,
+      baseUrl: process.env.PI_INTEGRATION_BASE_URL,
+      model: process.env.PI_INTEGRATION_MODEL,
+    };
+    const { liveCase } = await import('./roam-live.check.mjs');
+    await withPackedPlugin(id, (runtime) => liveCase(id, gateway, runtime));
+    break;
+  }
   case 'attachments':
     await withPackedPlugin('pi-attachments', checkAttachments);
     break;
@@ -41,7 +53,10 @@ switch (scenario) {
     await checkFeishu();
     break;
   default:
-    throw Error('Unknown local Roam scenario: ' + scenario);
+    await withPackedPlugin(scenario, async (runtime) => {
+      const { checkExtension } = await import('./roam-extensions.check.mjs');
+      await checkExtension(scenario, runtime, callTool, checkCli);
+    });
 }
 
 async function withPackedPlugin(name, check, env = {}) {
@@ -65,6 +80,10 @@ async function withPackedPlugin(name, check, env = {}) {
     ...env,
   });
   for (const dir of [agent, work, plugin]) mkdirSync(dir, { recursive: true });
+  if (scenario === name) {
+    const { prepare } = await import('./roam-extensions.check.mjs');
+    prepare(name, home, agent);
+  }
   execFileSync('tar', ['-xzf', process.argv[3], '-C', plugin, '--strip-components=1']);
   await api('src/api/v1/testing-register');
   const { BACKGROUND_CONTEXT: ctx, until } = await api('src/api/v1/index');
@@ -102,7 +121,7 @@ async function withPackedPlugin(name, check, env = {}) {
     async (c) => (await harness.host.registry(SessionSettings, c)).value.model,
     ctx,
   );
-  await check({ api, agent, work, machine, plugin, harness, ctx, provider, model });
+  await check({ api, agent, work, machine, plugin, harness, ctx, provider, model, home });
 }
 
 async function callTool({ api, harness, ctx }, namespace, name, args) {
@@ -257,9 +276,7 @@ async function checkCli(name, toolName, plugin, agent, verify) {
   const deps = join(import.meta.dirname, '../packages', name, 'node_modules');
   symlinkSync(deps, join(plugin, 'node_modules'), 'junction');
   const { default: extension } = await import(pathToFileURL(join(plugin, 'dist/index.js')));
-  const ai = await import(
-    pathToFileURL(join(deps, '@earendil-works/pi-ai/dist/providers/faux.js'))
-  );
+  const ai = await import('../packages/shared/node_modules/@earendil-works/pi-ai/dist/providers/faux.js');
   const { ModelRuntime, createAgentSession, DefaultResourceLoader, SessionManager } = await import(
     pathToFileURL(join(deps, '@earendil-works/pi-coding-agent/dist/index.js'))
   );
@@ -298,9 +315,10 @@ async function checkCli(name, toolName, plugin, agent, verify) {
       const event = events.pop();
       assert.equal(event.toolName, toolName);
       assert.equal(event.isError, isError);
-      return event.result.structuredContent ?? event.result.details;
+      return event.result.structuredContent ?? event.result.details ?? event.result.content;
     });
   } finally {
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
     session.dispose();
     await modelRuntime.dispose();
   }

@@ -1441,3 +1441,28 @@ jobs:
         run: |
           echo "::error::PI_INTEGRATION_* secrets are required for Stage C ${{ matrix.extension }}."
           exit 1
+
+      # Reuse Stage C's exact checkout, provider selection and fork approval.
+      - name: Pack Roam gateway extension
+        if: matrix.extension == 'pi-image-gen' || matrix.provider == 'dashscope'
+        env:
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/roam-packs"
+          pnpm --dir "packages/$EXTENSION" pack --pack-destination "$RUNNER_TEMP/roam-packs"
+
+      - uses: actions/setup-node@v7
+        if: matrix.extension == 'pi-image-gen' || matrix.provider == 'dashscope'
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
+      - name: Roam gateway E2E
+        if: matrix.extension == 'pi-image-gen' || matrix.provider == 'dashscope'
+        timeout-minutes: 5
+        env:
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund --ignore-scripts @earendil-works/pi-roam@1.12.0
+          node tests/roam-local.mjs "$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" \
+            "$RUNNER_TEMP"/roam-packs/*.tgz live "$EXTENSION"

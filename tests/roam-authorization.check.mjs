@@ -2,6 +2,7 @@
 // node tests/roam-authorization.check.mjs /path/to/node_modules/@earendil-works/pi-roam
 // Pass a second argument with packed pi-security, pi-memory-mem0, pi-memory and pi-task-scheduler to exercise the real policies.
 // A server-owned worker delivers signed-in answers to suspended tool calls.
+import { authorizationPlugins } from './fixtures/roam-authorization.mjs';
 import { buildRoamExtension } from '../packages/shared/roam/extension/build.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -43,6 +44,14 @@ Object.assign(process.env, {
 const api = (path) => import(pathToFileURL(join(sdk, 'dist', path + '.js')).href);
 
 const packs = process.argv[3];
+const selected = process.argv[4];
+const cases = {
+  'pi-task-scheduler': ['scheduler'],
+  'pi-memory': ['dream', 'full'],
+  'pi-security': ['deny-second'],
+  'pi-memory-mem0': ['scope', 'stale-batch', 'allow-batch', 'interrupted', 'late-delete', 'after-timeout', 'uncertain-batch'],
+};
+if (selected) assert(Object.hasOwn(cases, selected), selected);
 let server;
 const deleted = [];
 let otherSession;
@@ -435,9 +444,9 @@ try {
     policy();
   }
   const plugins = packs
-    ? ['pi-security', 'pi-memory-mem0', 'pi-memory', 'pi-task-scheduler'].map(install)
+    ? (authorizationPlugins[selected] ?? Object.keys(cases)).map(install)
     : [await fixture()];
-  if (packs) {
+  if (packs && (!selected || selected === 'pi-memory-mem0')) {
     await checkEmbedded();
     policy();
   }
@@ -481,12 +490,8 @@ try {
     ).workspace;
   }, ctx);
 
-  for (const mode of packs
-    ? [
-        'scheduler', 'dream', 'full', 'scope', 'deny-second',
-        'stale-batch', 'allow-batch', 'interrupted', 'late-delete', 'after-timeout', 'uncertain-batch',
-      ]
-    : ['allow', 'reject', 'grant']) {
+  const modes = packs ? (cases[selected] ?? Object.values(cases).flat()) : ['allow', 'reject', 'grant'];
+  for (const mode of modes) {
     deleted.length = 0;
     if (mode !== 'after-timeout') memories = ['first', 'second', 'latest'];
     if (mode === 'scope') memories.push(...Array.from({ length: 998 }, (_, i) => String(i)));
