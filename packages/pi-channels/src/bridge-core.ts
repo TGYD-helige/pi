@@ -150,48 +150,34 @@ export class ChannelBridge {
       await cleanupBridgeAttachments(message.attachments);
       return;
     }
-    if (builtInReply !== null) {
-      try {
-        await this.registry.sendReply({
-          adapter: message.adapter,
-          recipient: message.sender,
-          text: builtInReply,
-          ...(message.metadata ? { metadata: message.metadata } : {}),
-        });
-      } finally {
-        await cleanupBridgeAttachments(message.attachments);
-      }
-      return;
-    }
+    if (builtInReply !== null) return this.replyWithoutPrompt(message, builtInReply);
 
     const session = this.getSession(senderKey);
     if (session.queue.length >= this.config.maxQueuePerSender) {
-      try {
-        await this.registry.sendReply({
-          adapter: message.adapter,
-          recipient: message.sender,
-          text: `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
-          ...(message.metadata ? { metadata: message.metadata } : {}),
-        });
-      } finally {
-        await cleanupBridgeAttachments(message.attachments);
-      }
-      return;
+      return this.replyWithoutPrompt(
+        message,
+        `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
+      );
     }
 
     session.queue.push({ current, message });
-    void persistChannelTurnStarted({
-      apiBase: this.sessionApiBase,
-      enabled: this.config.persistSessions,
-      cwd: this.cwd,
-      message,
-    });
-    await this.sendProcessingAck(message);
     void this.processNext(senderKey);
   }
 
-  private async sendProcessingAck(message: IncomingMessage): Promise<void> {
-    if (!shouldSendProcessingAck(message)) return;
+  private async replyWithoutPrompt(message: IncomingMessage, text: string): Promise<void> {
+    try {
+      await this.registry.sendReply({
+        adapter: message.adapter,
+        recipient: message.sender,
+        text,
+        ...(message.metadata ? { metadata: message.metadata } : {}),
+      });
+    } finally {
+      await cleanupBridgeAttachments(message.attachments);
+    }
+  }
+
+  private async sendProcessingAck(message: IncomingMessage, signal: AbortSignal): Promise<void> {
     const metadata =
       message.adapter === 'wecom'
         ? {
@@ -200,12 +186,15 @@ export class ChannelBridge {
           }
         : message.metadata;
     await this.registry
-      .sendReply({
-        adapter: message.adapter,
-        recipient: message.sender,
-        text: '收到，正在处理...',
-        ...(metadata ? { metadata } : {}),
-      })
+      .sendReply(
+        {
+          adapter: message.adapter,
+          recipient: message.sender,
+          text: '收到，正在处理...',
+          ...(metadata ? { metadata } : {}),
+        },
+        signal,
+      )
       .catch(() => undefined);
   }
 
@@ -327,7 +316,19 @@ export class ChannelBridge {
       this.drainWaiting();
     };
     try {
-      if (!queued.current()) return await cleanupBridgeAttachments(queued.message.attachments);
+      if (!queued.current()) {
+        console.error('[pi-channels] Dropped a queued message after its connection was replaced.');
+        return await cleanupBridgeAttachments(queued.message.attachments);
+      }
+      const { message } = queued;
+      if (shouldSendProcessingAck(message)) {
+        const ack = new AbortController();
+        session.abortController = ack;
+        await this.sendProcessingAck(message, ack.signal);
+        if (!queued.current() || this.sessions.get(senderKey) !== session)
+          return await cleanupBridgeAttachments(message.attachments);
+        if (ack.signal.aborted) return await this.replyWithoutPrompt(message, '(aborted)');
+      }
       // Wait until this turn can no longer write to the conversation.
       const reply = this.reply(senderKey, session, queued, releaseSlot);
       session.runDone = reply.catch(() => undefined);
@@ -351,6 +352,13 @@ export class ChannelBridge {
   ): Promise<void> {
     const ac = new AbortController();
     session.abortController = ac;
+    // Queued work can be discarded by replacement, reset or shutdown before it starts.
+    const started = persistChannelTurnStarted({
+      apiBase: this.sessionApiBase,
+      enabled: this.config.persistSessions,
+      cwd: this.cwd,
+      message: queued.message,
+    });
     const adapter = this.registry.getRegistration(queued.message.adapter)?.adapter;
     adapter?.sendTyping?.(queued.message.sender).catch(() => undefined);
 
@@ -386,6 +394,7 @@ export class ChannelBridge {
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
     // The session API records model completion independently of transport delivery.
+    await started;
     await persistChannelTurn({
       apiBase: this.sessionApiBase,
       enabled: this.config.persistSessions,

@@ -50,7 +50,7 @@ type Registration = {
   fingerprint?: string;
   requiresRoute?: boolean;
   listening?: boolean;
-  listenerCwd?: string;
+  readonly listenerCwd?: string;
   starting?: Promise<string | undefined>;
   stopping?: Promise<void>;
 };
@@ -103,6 +103,7 @@ export class ChannelRegistry {
     config: AdapterConfig,
     cwd: string,
     routes?: ChannelConfig['routes'],
+    purpose: 'listen' | 'send' = 'listen',
   ) {
     if (this.shutdown) return;
     const active = this.active;
@@ -124,7 +125,9 @@ export class ChannelRegistry {
       return { entry, routes: scoped };
     };
     const current = active.get(name);
-    if (current?.fingerprint === fingerprint) return bind(current);
+    // A send can reuse credentials. A listener also owns its capture workspace.
+    if (current?.fingerprint === fingerprint && (purpose === 'send' || current.listenerCwd === cwd))
+      return bind(current);
     const factory = adapterFactories[config.type];
     if (!factory) {
       const error = `Unknown adapter type: ${config.type}`;
@@ -150,6 +153,7 @@ export class ChannelRegistry {
       return bind({
         adapter,
         fingerprint,
+        listenerCwd: cwd,
         requiresRoute: isCredentialedWebhook(config),
       });
     } catch (error) {
@@ -157,7 +161,12 @@ export class ChannelRegistry {
     }
   }
 
-  async ensureAdapter(name: string, config: ChannelConfig | undefined, cwd: string) {
+  async ensureAdapter(
+    name: string,
+    config: ChannelConfig | undefined,
+    cwd: string,
+    purpose: 'listen' | 'send' = 'listen',
+  ) {
     if (!config) {
       const existing = this.active.get(name);
       if (!existing) throw Error(`No adapter "${name}"`);
@@ -165,7 +174,7 @@ export class ChannelRegistry {
     }
     const adapterConfig = config.adapters?.[name];
     if (!adapterConfig) throw Error(`No adapter config "${name}"`);
-    return this.loadAdapter(name, adapterConfig, cwd, config.routes ?? {});
+    return this.loadAdapter(name, adapterConfig, cwd, config.routes ?? {}, purpose);
   }
 
   hasListeners() {

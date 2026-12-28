@@ -103,6 +103,8 @@ With `bridge.commands` enabled (the default), a chat can control its own convers
 - `/abort` — stop the prompt that is currently running for this chat.
 - `/new` — start a clean conversation: abort the running prompt, discard queued messages (their temporary attachments are cleaned up), and delete the persisted session file at `.pi/channel-sessions/<adapter>-<hash>.jsonl`, so the next message does not resume the old history.
 
+Processing acknowledgements and session start reports are sent when a message leaves the queue for processing. Replacing a connection discards its pending messages without forwarding them to the replacement.
+
 Messages sharing the same persisted conversation also share a queue. In Feishu, this includes the main chat and its threads: `/abort` and `/new` apply to that shared conversation, while replies still go to the original chat or thread.
 
 `/new` waits for the aborted child process to exit before deleting the file, because Pi rewrites the whole session file when it saves. New prompts wait until all overlapping resets finish. Bridge turns mirrored to the local pi-agent API by `bridge.persistSessions` are not removed by `/new`.
@@ -217,14 +219,14 @@ cid_xxx
 ## Events
 
 - `channel:send`
-- `channel:receive` — With the bridge off, Pi CLI keeps temporary Feishu images available for 5 seconds after dispatch or until session shutdown, whichever comes first. Listeners that need longer access should copy the image within that window. Roam Work has no external CLI listeners and cleans up immediately.
+- `channel:receive` — When the bridge is off or a `channel:capture` callback claims a message, Pi CLI keeps temporary Feishu images available for 5 seconds after dispatch or until session shutdown, whichever comes first. Listeners that need longer access should copy the image within that window. Roam Work has no external CLI listeners and cleans up immediately.
 - `channel:register`
 - `channel:remove`
 - `channel:list`
 
 The CLI events `channel:send` and `channel:ensure-listening` accept a scoped configuration. Only the selected adapter and its routes are updated. A request that loses a concurrent connection replacement reports failure. Use `/channel reload` to apply the complete session configuration.
 
-When `channel:ensure-listening` specifies another workspace in `cwd`, automatic recipient capture requires saved Pi trust for that workspace and an existing `.pi/settings.json` there. Otherwise capture is skipped. The listener never uses the owning session's trust to write another project's settings.
+A `channel:ensure-listening` retry without `config` keeps the existing listener’s workspace even if it includes a different `cwd`. When a configured request specifies another workspace in `cwd`, automatic recipient capture requires saved Pi trust for that workspace and an existing `.pi/settings.json` there. Otherwise capture is skipped. The listener never uses the owning session's trust to write another project's settings.
 
 ## Commands
 

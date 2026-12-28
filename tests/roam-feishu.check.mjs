@@ -22,6 +22,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
   const { fauxAssistantMessage, fauxText, fauxToolCall } = await api('src/api/v1/worker');
   const signal = AbortSignal.timeout(75000);
   const cliPrompts = [];
+  const turns = [];
   const gateway = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -40,6 +41,11 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       return;
     }
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/internal/channel-sessions/turn') {
+      turns.push(JSON.parse(body));
+      res.end('{}');
+      return;
+    }
     if (req.url.includes('/auth/')) {
       res.end(JSON.stringify({ code: 0, tenant_access_token: 'fixture', expire: 7200 }));
       return;
@@ -75,7 +81,14 @@ await withPackedPlugin('pi-channels', async (runtime) => {
         JSON.stringify({
           'pi-channels': {
             adapters: { feishu },
-            bridge: { enabled: true, maxConcurrent: 1, provider, model, persistSessions: true },
+            bridge: {
+              enabled: true,
+              maxConcurrent: 1,
+              provider,
+              model,
+              persistSessions: true,
+              apiBase: feishu.domain,
+            },
           },
         }),
       );
@@ -229,7 +242,41 @@ await withPackedPlugin('pi-channels', async (runtime) => {
         'Verified CLI /new, reload, image cleanup and persisted history during stuck sends',
       );
 
+      async function listen(options) {
+        const result = await new Promise((callback) =>
+          events.emit('channel:ensure-listening', { adapter: 'feishu', ...options, callback }),
+        );
+        assert.equal(result.ok, true, result.error);
+      }
+      const busy = await exchange('blocked-owner');
+      await send('waiting', 'second-chat');
+      assert.match(await exchange('queued-status', '/status'), /Queued: 1/);
+      const adapters = { feishu: { ...feishu, appId: 'replacement' } };
+      await listen({ config: { adapters } });
+      busy.end('{"code":0,"data":{}}');
+      assert.match(await exchange('after-replacement'), /CLI reply 5/);
+      assert.equal(
+        turns.some((turn) => turn.userMessage === 'waiting'),
+        false,
+      );
+      assert.deepEqual(
+        turns.filter((turn) => turn.userMessage === 'after-replacement').map((turn) => turn.phase),
+        ['started', 'completed'],
+      );
+      console.log('Verified queued turn isolation during listener replacement');
+
       await session.prompt('/channel bridge off');
+      let captured;
+      events.emit('channel:capture', {
+        adapter: 'feishu',
+        callback: (result) => {
+          captured = result;
+        },
+      });
+      await checkImageCleanup('captured-image');
+      assert.equal(captured?.message.metadata.messageId, 'captured-image');
+      assert.equal(cliPrompts.length, 5);
+
       const other = join(work, '..', 'other');
       const settings = (dir) => join(dir, '.pi', 'settings.json');
       const routes = { chat: { adapter: 'feishu', recipient: '', capture: true } };
@@ -240,15 +287,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       }
       const trust = new ProjectTrustStore(cliDir);
       trust.set(other, false);
-      const result = await new Promise((callback) =>
-        events.emit('channel:ensure-listening', {
-          adapter: 'feishu',
-          config: { adapters: { feishu }, routes },
-          cwd: other,
-          callback,
-        }),
-      );
-      assert.equal(result.ok, true, result.error);
+      await listen({ config: { adapters, routes }, cwd: other });
       async function incoming(id) {
         const delivered = once(gateway, 'received', { signal: AbortSignal.timeout(5000) });
         await send(id, id);
@@ -258,10 +297,17 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       assert.equal(await readFile(settings(work), 'utf8'), blank);
       assert.equal(await readFile(settings(other), 'utf8'), blank);
       trust.set(other, true);
-      await incoming('trusted-chat');
-      assert.equal(await readFile(settings(work), 'utf8'), blank);
-      const saved = JSON.parse(await readFile(settings(other), 'utf8'));
-      assert.equal(saved['pi-channels'].routes.chat.recipient, 'trusted-chat');
+      for (const [id, options] of [
+        ['retry', {}],
+        ['foreign-retry', { cwd: work }],
+      ]) {
+        writeFileSync(settings(other), blank);
+        await listen(options);
+        await incoming(id);
+        assert.equal(await readFile(settings(work), 'utf8'), blank);
+        const saved = JSON.parse(await readFile(settings(other), 'utf8'));
+        assert.equal(saved['pi-channels'].routes.chat.recipient, id);
+      }
       console.log('Verified scoped CLI route capture and workspace trust');
     } finally {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });

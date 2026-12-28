@@ -121,10 +121,11 @@ export function registerFeature(
       message,
       log,
     );
-    if (captured) return;
-    const turn = bridge?.isActive() ? channelIncomingTurn(message) : undefined;
-    if (turn) host.events.emit('channel:turn', turn);
-    if (bridge?.isActive()) return bridge.handleMessage(message);
+    if (!captured && bridge?.isActive()) {
+      const turn = channelIncomingTurn(message);
+      if (turn) host.events.emit('channel:turn', turn);
+      if (bridge?.isActive()) return bridge.handleMessage(message);
+    }
     const { attachments } = message;
     if (!attachments?.length) return;
     if (!cli) return cleanupBridgeAttachments(attachments);
@@ -233,10 +234,13 @@ export function registerFeature(
     rejectCaptureWaiters('pi-channels session is shutting down.');
     bridge?.stop();
     bridge = null;
-    await registry.stopAll();
-    for (const timer of pendingImages.keys()) clearTimeout(timer);
-    await Promise.all(Array.from(pendingImages.values(), cleanupBridgeAttachments));
-    pendingImages.clear();
+    try {
+      await registry.stopAll();
+    } finally {
+      for (const timer of pendingImages.keys()) clearTimeout(timer);
+      await Promise.all(Array.from(pendingImages.values(), cleanupBridgeAttachments));
+      pendingImages.clear();
+    }
     ctx.ui.setStatus?.('pi-channels', undefined);
   });
 
@@ -594,7 +598,11 @@ export function registerFeature(
       if (waiter.adapter !== message.adapter) continue;
       if (waiter.captureToken && !message.text.includes(waiter.captureToken)) continue;
       captured = true;
-      waiter.callback({ ok: true, message });
+      try {
+        waiter.callback({ ok: true, message });
+      } catch {
+        console.error('[pi-channels] Channel capture callback failed.');
+      }
     }
     return captured;
   }
@@ -606,7 +614,12 @@ export function registerFeature(
   ) {
     const target = registry.resolveMessage(message, config);
     const { adapter } = target;
-    const binding = await registry.ensureAdapter(adapter, config, cwd?.trim() || sessionCwd());
+    const binding = await registry.ensureAdapter(
+      adapter,
+      config,
+      cwd?.trim() || sessionCwd(),
+      'send',
+    );
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
     return registry.deliver(target, undefined, binding.routes);
@@ -626,7 +639,6 @@ export function registerFeature(
     const binding = await registry.ensureAdapter(adapter, config, listenerCwd);
     if (!binding || binding.entry !== registry.getRegistration(adapter))
       return connectionFailed(adapter);
-    binding.entry.listenerCwd = listenerCwd;
     const error = await registry.startListening(adapter);
     if (binding.entry !== registry.getRegistration(adapter)) return connectionFailed(adapter);
     if (error) return { ok: false, error };

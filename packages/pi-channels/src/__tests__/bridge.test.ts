@@ -383,6 +383,48 @@ describe('ChatBridge', () => {
     bridge.stop();
   });
 
+  it.each(['replace', 'stop', 'reset'])('does not start discarded turns on %s', async (action) => {
+    const child = createPendingChild();
+    mockSpawn.mockReturnValue(child);
+    const phases: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const { userMessage, phase } = JSON.parse(String(init.body));
+      phases.push(`${userMessage}:${phase}`);
+      return new Response('{}');
+    });
+    const registry = {
+      getRegistration: mockRegistrationLookup(),
+      sendReply: vi.fn(async () => ({ ok: true })),
+    };
+    const bridge = new ChatBridge({ apiBase: 'http://localhost' }, '/workspace', registry as never);
+    bridge.start();
+    const chat = { adapter: 'wecom', sender: 'chat' };
+    await bridge.handleMessage({ ...chat, text: 'first' });
+    const { directory, path } = createTemporaryImage();
+    await bridge.handleMessage({
+      ...chat,
+      text: 'queued',
+      metadata: { wecomReplyFrame: { headers: { req_id: 'queued' } } },
+      attachments: [{ type: 'image', path }],
+    });
+    expect(bridge.stats().queued).toBe(1);
+    if (action === 'replace') {
+      registry.getRegistration.mockReturnValue({ adapter: {} });
+      child.emit('close', 0);
+    } else if (action === 'reset') {
+      await bridge.handleMessage({ ...chat, text: '/new' });
+    } else {
+      bridge.stop();
+    }
+    await vi.waitFor(() => {
+      expect(existsSync(directory)).toBe(false);
+      expect(phases).toContain('first:completed');
+    });
+    expect(phases).toEqual(['first:started', 'first:completed']);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    expect(registry.sendReply).toHaveBeenCalledTimes(action === 'reset' ? 1 : 0);
+  });
+
   it('cleans queued image attachments when the bridge stops', async () => {
     const pendingChild = createPendingChild();
     mockSpawn.mockReturnValue(pendingChild);
@@ -757,6 +799,40 @@ describe('ChatBridge', () => {
     );
   });
 
+  it.each([
+    '/abort',
+    '/new',
+  ])('handles %s while the WeCom processing ack is pending', async (text) => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sendReply = vi.fn(async (message: { text: string }) => {
+      if (message.text === '收到，正在处理...') await pending;
+      return { ok: true };
+    });
+    const registry = { getRegistration: mockRegistrationLookup(), sendReply };
+    const bridge = new ChatBridge({ enabled: true }, '/workspace', registry as never);
+    bridge.start();
+    const chat = { adapter: 'wecom', sender: 'chat' };
+    const metadata = { wecomReplyFrame: { headers: { req_id: 'original' } } };
+    await bridge.handleMessage({ ...chat, text: 'question', metadata });
+    expect(sendReply).toHaveBeenCalledTimes(1);
+    try {
+      void bridge.handleMessage({ ...chat, text });
+      await vi.waitFor(() => expect(sendReply).toHaveBeenCalledTimes(2));
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(bridge.stats().activePrompts).toBe(0));
+    expect(mockSpawn).not.toHaveBeenCalled();
+    if (text === '/abort') {
+      expect(sendReply.mock.calls.at(-1)?.[0]).toMatchObject({ text: '(aborted)', metadata });
+    } else {
+      expect(sendReply).toHaveBeenCalledTimes(2);
+    }
+  });
+
   test('acks WeCom messages before running the prompt and finishes with the final reply', async () => {
     mockSpawn.mockReturnValue(createChild('done'));
     const registry = {
@@ -777,7 +853,7 @@ describe('ChatBridge', () => {
       },
     });
 
-    expect(registry.sendReply).toHaveBeenNthCalledWith(1, {
+    expect(registry.sendReply.mock.calls[0]?.at(0)).toEqual({
       adapter: 'wecom',
       recipient: 'wr_group:user_1',
       text: '收到，正在处理...',
@@ -788,6 +864,7 @@ describe('ChatBridge', () => {
         wecomReplyFinish: false,
       },
     });
+    expect(registry.sendReply.mock.calls[0]?.at(1)).toBeInstanceOf(AbortSignal);
     await vi.waitFor(() => {
       expect(registry.sendReply.mock.calls[1]?.at(0)).toEqual({
         adapter: 'wecom',
@@ -823,7 +900,7 @@ describe('ChatBridge', () => {
       },
     });
 
-    expect(registry.sendReply).toHaveBeenNthCalledWith(1, {
+    expect(registry.sendReply.mock.calls[0]?.at(0)).toEqual({
       adapter: 'dingtalk',
       recipient: 'cid_group',
       text: '收到，正在处理...',
@@ -834,6 +911,7 @@ describe('ChatBridge', () => {
         sessionWebhookExpiredTime: expect.any(Number),
       },
     });
+    expect(registry.sendReply.mock.calls[0]?.at(1)).toBeInstanceOf(AbortSignal);
     await vi.waitFor(() => {
       expect(registry.sendReply.mock.calls[1]?.at(0)).toEqual({
         adapter: 'dingtalk',
