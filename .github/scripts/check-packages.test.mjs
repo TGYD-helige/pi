@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'vitest';
+import { replaceSkills } from '../../packages/pi-dingtalk/scripts/fetch-skills.mjs';
 import { checkManifest } from './check-packages.mjs';
 
 test('packed entries are mandatory even when discovery fields disappear', (t) => {
@@ -67,4 +68,15 @@ test('a failed DingTalk refresh requires and preserves a cached skill', (t) => {
   writeFileSync(skill, '# Cached chat skill');
   refresh();
   assert.equal(readFileSync(skill, 'utf8'), '# Cached chat skill');
+});
+
+test('a failed skill directory replacement restores the cached DingTalk skills', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-dingtalk-swap-'));
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const destination = join(root, 'skills');
+  mkdirSync(join(destination, 'dingtalk-chat'), { recursive: true });
+  const skill = join(destination, 'dingtalk-chat/SKILL.md');
+  writeFileSync(skill, 'cached');
+  assert.throws(() => replaceSkills(join(root, 'missing'), destination), { code: 'ENOENT' });
+  assert.equal(readFileSync(skill, 'utf8'), 'cached');
 });

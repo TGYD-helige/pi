@@ -2,7 +2,7 @@
  * Fetches the latest dws skills from GitHub and writes them to the skills/ directory.
  */
 import { execSync } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +10,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SKILLS_DIR = join(__dirname, '..', 'skills');
 const REPO = 'DingTalk-Real-AI/dingtalk-workspace-cli';
 const REMOTE_PATH = 'skills/multi';
+
+export function replaceSkills(source, destination) {
+  const backup = destination + '.previous';
+  if (existsSync(destination)) renameSync(destination, backup);
+  try {
+    renameSync(source, destination);
+  } catch (error) {
+    if (existsSync(backup)) renameSync(backup, destination);
+    throw error;
+  }
+  rmSync(backup, { recursive: true, force: true });
+}
 
 async function fetchSkills() {
   console.log('[pi-dingtalk] Fetching skills from github.com/%s ...', REPO);
@@ -30,15 +42,17 @@ async function fetchSkills() {
       throw new Error(`Skills directory not found at ${srcSkills}`);
     }
 
-    rmSync(SKILLS_DIR, { recursive: true, force: true });
-    renameSync(srcSkills, SKILLS_DIR);
+    replaceSkills(srcSkills, SKILLS_DIR);
     console.log('[pi-dingtalk] Skills fetched successfully.');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
-fetchSkills().catch((err) => {
-  console.warn('[pi-dingtalk] Failed to fetch skills (using existing if available):', err.message);
-  if (!globSync('dingtalk-*/SKILL.md', { cwd: SKILLS_DIR }).length) process.exitCode = 1;
-});
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  fetchSkills().catch(() => {
+    const cached = globSync('dingtalk-*/SKILL.md', { cwd: SKILLS_DIR }).length > 0;
+    console.warn('[pi-dingtalk] Skill refresh failed.', cached ? 'Using cached skills.' : 'No cached skills.');
+    if (!cached) process.exitCode = 1;
+  });
+}

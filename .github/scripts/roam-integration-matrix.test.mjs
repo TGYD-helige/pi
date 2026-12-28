@@ -61,3 +61,13 @@ test('only Roam Integration expands the selected plugins into separate checks', 
   assert.match(roam, /needs\.e2e\.result == 'success'/);
   assert.doesNotMatch(read('ci'), /roam-integration\.yml|matrix\.extension/);
 });
+
+test('gateway checks preserve spaces in the model argument', async () => {
+  const { matchesToolCall } = await import('../../tests/roam-live.check.mjs');
+  const value = 'a solid red square';
+  const match = (code) => matchesToolCall(code, 'tools.image', 'prompt', value);
+  assert(match("return await tools.image({ prompt: 'a solid red square' });"));
+  assert(!match('return await tools.image({"prompt":"asolidredsquare"})'));
+  assert(!match('return await tools.image({"prompt":"a  solid red square"})'));
+  assert(!match('return await tools.other({"prompt":"a solid red square"})'));
+});

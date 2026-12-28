@@ -39,7 +39,7 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
             jq -er --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
-              select(.state == "open" and .base.ref == "master" and
+              select(.state == "open" and (.base.ref == "master" or .base.ref == "main") and
                      .head.repo.full_name != null and .head.sha == $sha and
                      (.head.repo.full_name != $repo or .user.login == "dependabot[bot]")) |
               "sha=\(.head.sha)\nbase=\(.base.sha)"' >> "$GITHUB_OUTPUT"

@@ -67,6 +67,8 @@ test('reviewed fork dispatch accepts only the exact open PR revision', async (t)
   });
   run(pr);
   assert.equal(await readFile(root + '/result', 'utf8'), 'sha=' + sha + '\nbase=' + pr.base.sha + '\n');
+  run({ ...pr, base: { ...pr.base, ref: 'main' } });
+  assert.throws(() => run({ ...pr, base: { ...pr.base, ref: 'feature' } }));
   assert.throws(() => run({ ...pr, state: 'closed' }));
   assert.throws(() => run({ ...pr, head: { ...pr.head, sha: 'c'.repeat(40) } }));
   assert.throws(() => run({ ...pr, head: { ...pr.head, repo: { full_name: 'org/pi' } } }));

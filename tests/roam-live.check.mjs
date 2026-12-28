@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fullMatrix } from '../.github/scripts/integration-matrix.mjs';
-import { completeModelRequest } from '../packages/shared/dist/models.js';
+// Accept the two simple literal calls used by these scenarios. Never evaluate model code.
+export function matchesToolCall(code, target, field, value) {
+  const call = /^\s*return\s+await\s+([\w.]+)\s*\(\s*\{\s*(['"]?)(\w+)\2\s*:\s*(['"])([^'"]*)\4\s*\}\s*\)\s*;?\s*$/.exec(code);
+  return call?.[1] === target && call[3] === field && call[5] === value;
+}
 
 export async function liveCase(id, gateway, runtime) {
+  const { completeModelRequest } = await import('../packages/shared/dist/models.js');
   const { ModelRuntime } = await import(
     '../packages/pi-goal/node_modules/@earendil-works/pi-coding-agent/dist/index.js'
   );
@@ -58,14 +63,8 @@ export async function liveCase(id, gateway, runtime) {
         { signal: AbortSignal.timeout(90000) },
         {},
       );
-    const code =
-      'return await ' +
-      target +
-      '({ "' +
-      field +
-      '": "' +
-      (image ? 'a solid red square' : 'Qwen3.8 Max model release') +
-      '" })';
+    const value = image ? 'a solid red square' : 'Qwen3.8 Max model release';
+    const code = 'return await ' + target + '(' + JSON.stringify({ [field]: value }) + ')';
     // Only execute the requested call. Do not execute arbitrary model-generated code.
     const { fauxAssistantMessage, fauxToolCall } = await runtime.api('src/api/v1/worker');
     const lookup = 'return api("' + id.replaceAll('-', '_') + '__tools")';
@@ -86,15 +85,8 @@ export async function liveCase(id, gateway, runtime) {
           calls.map((call) => call.name),
           ['codemode'],
         );
-        const normalize = (text) =>
-          text
-            .trim()
-            .replace(/;$/, '')
-            .replaceAll("'", '"')
-            .replace(/([{,])\s*(prompt|query)\s*:/g, '$1"$2":')
-            .replace(/\s+/g, '');
         assert(
-          normalize(calls[0].arguments.code) === normalize(code),
+          matchesToolCall(calls[0].arguments.code, target, field, value),
           'Unexpected gateway tool arguments',
         );
         calls[0].arguments.code = code;
