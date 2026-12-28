@@ -343,15 +343,28 @@ describe('WeCom adapter', () => {
     expect(mock.clients[0]!.connectCount).toBe(0);
   });
 
+  test('does not send after cancellation during authentication', async () => {
+    const adapter = openAdapter({ type: 'wecom', botId: 'bot_x', secret: 'secret' });
+    const controller = new AbortController();
+    const pending = adapter.send?.(
+      { adapter: 'wecom', recipient: 'room', text: 'hello' },
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mock.clients[0]!.sent).toHaveLength(0);
+  });
+
   test('explains invalid bot credentials with the intelligent bot setup hint', async () => {
     const adapter = openAdapter({
       type: 'wecom',
       botId: 'bot_x',
       secret: 'wrong',
     });
-    mock.clients[0]!.authError = new Error(
-      'Authentication failed: invalid bot_id or secret, more info at https://open.work.weixin.qq.com/devtool/query?e=853000 (code: 853000)',
-    );
+    const { WSAuthFailureError } = await import('@wecom/aibot-node-sdk');
+    mock.clients[0]!.authError = Object.assign(new WSAuthFailureError(1), {
+      message: 'Authentication failed: invalid bot_id or secret (code: 853000)',
+    });
 
     await expect(
       adapter.send?.({ adapter: 'wecom', recipient: 'wr_group', text: 'hello' }),
@@ -470,10 +483,10 @@ describe('WeCom session ownership', () => {
     expect(mock.clients[2]?.connectCount).toBe(1);
     expect(owner.disconnectCount).toBe(1);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 0, 1, 0]);
+    expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 0, 1]);
   });
 
-  test('Work can take over when CLI exhausts its channel reloads', async () => {
+  test('Work can take over when CLI exhausts its reconnect attempts', async () => {
     const boot = await wecomSessions();
     vi.useFakeTimers();
     await boot('CLI');
@@ -481,9 +494,9 @@ describe('WeCom session ownership', () => {
       mock.clients.at(-1)!.emit('event.disconnected_event');
       await vi.advanceTimersByTimeAsync(delay);
     }
-    expect(mock.clients.map((client) => client.connectCount)).toEqual([1, 1, 1, 1]);
+    expect(mock.clients.map((client) => client.connectCount)).toEqual([4]);
     mock.clients.at(-1)!.emit('event.disconnected_event');
     await boot('Work');
-    expect(mock.clients[4]?.connectCount).toBe(1);
+    expect(mock.clients[1]?.connectCount).toBe(1);
   });
 });

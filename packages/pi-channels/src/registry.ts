@@ -116,11 +116,14 @@ export class ChannelRegistry {
         for (const [alias, route] of this.routes) {
           if (route.adapter === name) this.routes.delete(alias);
         }
-        for (const [alias, route] of scoped) this.routes.set(alias, route);
+        // A scoped caller can use its own route without replacing another adapter's alias.
+        for (const [alias, route] of scoped) {
+          if (!this.routes.has(alias)) this.routes.set(alias, route);
+        }
       }
       if (isCredentialedWebhook(config)) {
         entry.recipients = new Set(
-          [...this.routes.values()]
+          (routes ? Object.values(routes) : [...this.routes.values()])
             .filter((route) => route.adapter === name && route.recipient)
             .map((route) => route.recipient),
         );

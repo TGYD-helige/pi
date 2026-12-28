@@ -560,6 +560,12 @@ describe('ChannelRegistry', () => {
       },
       '.',
     );
+    expect(registry.resolveMessage({ adapter: 'ops', recipient: '', text: 'hello' })).toMatchObject(
+      {
+        adapter: 'original',
+        recipient,
+      },
+    );
     expect((await send()).ok).toBe(true);
     expect(
       (

@@ -204,7 +204,7 @@ export function createWeComAdapter(
 
   let authenticated = false;
   let release: (() => void) | undefined;
-  let cancelAuth: (() => void) | undefined;
+  let cancelAuth: ((error: Error) => void) | undefined;
   let connectPromise: Promise<void> | null = null;
   let state: 'idle' | 'started' | 'stopped' = 'idle';
 
@@ -231,7 +231,7 @@ export function createWeComAdapter(
   client.on('error', (error) => {
     // Ordinary disconnects are followed by SDK retries on the same client.
     if (error instanceof WSReconnectExhaustedError || error instanceof WSAuthFailureError) {
-      disconnect();
+      disconnect(error);
     }
     context.log?.('wecom-client-error', { error: normalizeWeComError(error).message }, 'ERROR');
   });
@@ -268,10 +268,7 @@ export function createWeComAdapter(
         client.off('error', onError);
         connectPromise = null;
       };
-      cancelAuth = () => {
-        cleanup();
-        reject(new Error('WeCom authentication stopped'));
-      };
+      cancelAuth = onError;
       client.on('authenticated', onAuthenticated);
       client.on('error', onError);
       client.connect();
@@ -285,8 +282,8 @@ export function createWeComAdapter(
     }
   }
 
-  function disconnect() {
-    cancelAuth?.();
+  function disconnect(error?: Error) {
+    cancelAuth?.(error ?? new Error('WeCom authentication stopped'));
     authenticated = false;
     try {
       client.disconnect();
@@ -296,9 +293,11 @@ export function createWeComAdapter(
     }
   }
 
-  async function sendText(message: ChannelMessage): Promise<void> {
+  async function sendText(message: ChannelMessage, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const text = textFromMessage(message);
     await ensureConnected();
+    signal?.throwIfAborted();
     const replyFrame = replyFrameFromMetadata(message.metadata);
     if (replyFrame) {
       await client.replyStream(

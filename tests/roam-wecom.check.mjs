@@ -37,6 +37,7 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
       const { cmd, headers, body } = JSON.parse(bytes);
       if (cmd === 'aibot_subscribe') {
         subscriptions.push(body.bot_id);
+        server.emit('subscribed:' + body.bot_id);
       }
       if (body?.markdown) messages.push(body.markdown.content);
       socket.send(JSON.stringify({ headers, errcode: 0, errmsg: 'ok' }));
@@ -153,13 +154,14 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   assert.equal((await status(standby)).ok, true);
 
   const kicked = once(sockets[1], 'close', { signal: AbortSignal.timeout(3000) });
-  sockets[1].send(
+  const kick = (socket) => socket.send(
     JSON.stringify({
       cmd: 'aibot_event_callback',
       headers: { req_id: 'kick' },
       body: { msgid: 'kick', msgtype: 'event', event: { eventtype: 'disconnected_event' } },
     }),
   );
+  kick(sockets[1]);
   await kicked;
   const reconnecting = await boot();
   assert.equal(sockets.length, 3, 'disconnected owner retained the bot lock');
@@ -237,6 +239,10 @@ test('a WeCom bot can move to another Pi session after replacement and terminal 
   assert.equal((await loser).ok, false);
   assert.equal((await winner).ok, true);
   assert.deepEqual(subscriptions, [...Array(4).fill('fixture'), 'handoff']);
+  const resumed = once(server, 'subscribed:handoff', { signal: AbortSignal.timeout(4500) });
+  kick(sockets.at(-1));
+  await resumed;
+  assert.deepEqual(subscriptions.slice(4), ['handoff', 'handoff']);
 
   let nested;
   owner.emit('channel:register', {

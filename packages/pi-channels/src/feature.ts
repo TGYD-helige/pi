@@ -78,6 +78,7 @@ export function registerFeature(
   let activeReload: Promise<ReturnType<ChannelRegistry['getErrors']>> | undefined;
   let connectedAt: string | undefined;
   let reloadError: string | undefined;
+  const reconnecting = new Map<string, ChannelAdapter>();
   let reconnectAttempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectResetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +105,7 @@ export function registerFeature(
       if (adapter) registry.setState(adapter, 'error', error);
       else reloadError = error;
       connectedAt = undefined;
-      scheduleReconnect(event, error);
+      if (adapter) scheduleReconnect(adapter, event, error);
     }
     if (level === 'ERROR') console.error('[pi-channels]', event, data ?? {});
     else if (process.env.DEBUG?.includes('pi-channels'))
@@ -656,33 +657,43 @@ export function registerFeature(
     }
   }
 
-  function scheduleReconnect(event: string, error: string): void {
-    const ctx = currentCtx;
-    if (!ctx || reconnectTimer) return;
+  function scheduleReconnect(name: string, event: string, error: string): void {
+    const entry = registry.getRegistration(name);
+    if (!currentCtx || !entry?.listening) return;
+    if (reconnectTimer) {
+      reconnecting.set(name, entry.adapter);
+      return;
+    }
     clearReconnectResetTimer();
     const nextAttempt = reconnectAttempts + 1;
     if (nextAttempt > RECONNECT_DELAYS_MS.length) {
       log('channel_reconnect_exhausted', { event, error, attempts: reconnectAttempts }, 'WARN');
       return;
     }
+    reconnecting.set(name, entry.adapter);
     reconnectAttempts = nextAttempt;
     const delayMs = RECONNECT_DELAYS_MS[nextAttempt - 1] ?? RECONNECT_DELAYS_MS.at(-1)!;
     log('channel_reconnect_scheduled', { event, error, attempt: nextAttempt, delayMs }, 'WARN');
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
-      const activeCtx = currentCtx;
-      if (!activeCtx) return;
-      void applyChannelConfig(activeCtx, 'reconnect', true).catch((reconnectError) => {
-        log(
-          'channel_reconnect_failed',
-          {
-            attempt: nextAttempt,
-            error:
-              reconnectError instanceof Error ? reconnectError.message : String(reconnectError),
-          },
-          'ERROR',
-        );
-      });
+      const pending = [...reconnecting];
+      reconnecting.clear();
+      for (const [name, adapter] of pending) {
+        if (registry.getRegistration(name)?.adapter !== adapter) continue;
+        void registry.startListening(name).then((failure) => {
+          if (registry.getRegistration(name)?.adapter !== adapter) return;
+          if (failure)
+            log(
+              'channel_reconnect_failed',
+              { adapter: name, attempt: nextAttempt, error: failure },
+              'ERROR',
+            );
+          else if (!registry.getErrors().length) {
+            connectedAt = new Date().toISOString();
+            scheduleReconnectAttemptReset();
+          }
+        });
+      }
     }, delayMs);
   }
 
@@ -695,6 +706,7 @@ export function registerFeature(
   }
 
   function clearReconnectTimers(): void {
+    reconnecting.clear();
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     clearReconnectResetTimer();
