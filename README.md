@@ -108,9 +108,11 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 ### Testing packaged extensions
 
-CI and npm publishing run `pnpm test:packages` after building. It packs the workspace, checks published paths and bundled skills, and imports each CLI entry from its archive. CI reuses those archives for Roam Agent tests with local Work and isolated fixtures.
+The Package step in CI reuses the Build job’s output and runs `pnpm test:packages` to check published paths and bundled skills and import CLI entries from the archives. The publish workflow checks only the packages still due for release and publishes those archives in dependency order.
 
-A plugin change selects its own Roam tests and any related authorization cases. Shared runtime, build and matrix changes run all plugins. Documentation-only changes outside skills skip Roam. In **Actions → CI → Run workflow**, set `package` to a plugin directory name such as `pi-goal` or to `all`. The separate Integration workflow runs gateway-backed image generation and web search alongside the corresponding CLI cases under the same approval rules.
+**Roam Integration** selects changed plugins and related authorization cases, then runs them in one job with local Work. Shared runtime and build changes run all plugins. Documentation-only changes outside skills skip Roam. In **Actions → Roam Integration → Run workflow**, choose a plugin such as `pi-goal` or use `all`.
+
+Local scenarios use scripted model responses. Image generation and DashScope search also check the Roam tool catalog and use the integration gateway for tool selection and the final response. Fork PRs require approval through the `fork-integration` environment before the job checks out the PR code and runs the cases.
 
 To reproduce one local case, build with the workspace toolchain, then use Node 26.15.1 for Roam.
 

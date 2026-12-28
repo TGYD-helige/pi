@@ -70,10 +70,12 @@ function checkPackages() {
   const packs = resolve(process.argv[2] ?? join(temp, 'packs'));
   mkdirSync(packs, { recursive: true });
   try {
+    const requested = new Set(process.argv.slice(3));
     const installed = new Map();
     for (const path of globSync('packages/*/package.json').sort()) {
       const source = dirname(path);
       const { name, version } = json(path);
+      if (requested.size && !requested.has(name)) continue;
       const id = source.split(sep).at(-1);
       const archive = join(packs, name.slice(1).replace('/', '-') + '-' + version + '.tgz');
       console.log('Checking', name);
@@ -89,7 +91,8 @@ function checkPackages() {
       checkManifest(root, id, pkg);
       installed.set(name, { root, pkg, source });
     }
-    // Link only declared dependencies. Local libraries must come from their own tarballs.
+    for (const name of requested) assert(installed.has(name), 'Unknown package: ' + name);
+    // Prefer the checked archives. A partial release uses the workspace for unchanged dependencies.
     for (const { root, pkg, source } of installed.values()) {
       for (const name of Object.keys({
         ...pkg.dependencies,

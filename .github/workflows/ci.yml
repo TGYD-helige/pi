@@ -1,12 +1,6 @@
 name: CI
 
 on:
-  workflow_dispatch:
-    inputs:
-      package:
-        description: 'Roam plugin name, or all'
-        type: string
-        default: all
   push:
     branches: [master, main]
   pull_request:
@@ -27,6 +21,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: biomejs/setup-biome@v2
       - run: biome check .
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check Roam scripts
+        run: |
+          for file in tests/roam-*.mjs .github/scripts/roam-*.mjs packages/shared/roam/{,extension/}*.mjs; do
+            node --check "$file"
+          done
 
   typecheck:
     name: Typecheck
@@ -55,6 +58,8 @@ jobs:
       - run: pnpm --filter @amaster.ai/pi-storage prisma:generate
       - run: pnpm --filter @amaster.ai/pi-shared build
       - run: pnpm test
+      - name: Test Roam media hosts
+        run: node --test packages/pi-image-gen/roam/tests/images.check.ts packages/pi-video-gen/roam/tests/jobs.ts
       - name: Check registered tool errors on Pi 0.79.1 and current Pi
         run: |
           pnpm --filter @amaster.ai/pi-channels build
@@ -72,18 +77,8 @@ jobs:
     needs: [lint, typecheck, test]
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-pi-build
-      - name: Package Test
-        run: pnpm test:packages "${{ runner.temp }}/packs"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pi-packages
-          path: ${{ runner.temp }}/packs/*.tgz
-          retention-days: 1
-          if-no-files-found: error
-
-  roam:
-    needs: build
-    uses: ./.github/workflows/roam-integration.yml
-    with:
-      package: ${{ inputs.package || '' }}
+      - name: Build Pi CLI and Roam extensions
+        uses: ./.github/actions/setup-pi-build
+      # The media packages build their standalone Roam hosts during prepack.
+      - name: Package
+        run: pnpm test:packages

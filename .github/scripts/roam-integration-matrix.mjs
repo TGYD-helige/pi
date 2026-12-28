@@ -32,11 +32,11 @@ export function selectRoam(files, requested = '') {
   const paths = files.flatMap((file) => {
     if (owners[file]) return owners[file].map((id) => 'packages/' + id + '/');
     if (/\.(md|mdx)$/i.test(file) && !file.includes('/skills/')) return [];
-    return [file];
+    return file === '.github/workflows/integration.yml' ? [] : [file];
   });
   const forceAll = paths.some(
     (file) =>
-      /^\.github\/(workflows\/(ci|roam-integration)\.yml|scripts\/(roam-integration-matrix(\.test)?|build-typescript|roam-e2e|check-packages)\.mjs)$/.test(
+      /^\.github\/(workflows\/roam-integration\.yml|scripts\/(roam-integration-matrix(\.test)?|build-typescript|roam-e2e|check-packages)\.mjs)$/.test(
         file,
       ) ||
       /^tests\/(roam-.*\.mjs|fixtures\/roam-authorization\.mjs|fixtures\/extension-packages\.ts)$/.test(
@@ -54,6 +54,16 @@ export function selectRoam(files, requested = '') {
   return extensionPackageNames.filter((id) => selected.has(id));
 }
 
+export function packagesToPack(selected) {
+  const packages = new Set(selected);
+  for (const id of selected) {
+    for (const dependency of authorizationPlugins[id] ?? []) packages.add(dependency);
+    if (id === 'pi-image-gen') packages.add('pi-video-gen');
+    if (id === 'pi-video-gen') packages.add('pi-image-gen');
+  }
+  return [...packages].map((id) => '@amaster.ai/' + id);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const {
     INTEGRATION_BASE_SHA: base,
@@ -63,10 +73,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } = process.env;
   const all = !base || !head || /^0+$/.test(base);
   const selected = selectRoam(
-    all ? [] : changedFiles(base, head, event),
+    all ? [] : changedFiles(base, head, event === 'pull_request_target' ? 'pull_request' : event),
     ROAM_PACKAGE || (all ? 'all' : ''),
   );
   console.log('Roam E2E:', selected.join(', ') || 'no affected plugins');
-  if (process.env.GITHUB_OUTPUT)
-    appendFileSync(process.env.GITHUB_OUTPUT, 'packages=' + JSON.stringify(selected) + '\n');
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      [
+        'packages=' + JSON.stringify(selected),
+        'pack=' + packagesToPack(selected).join(' '),
+        'live=' + selected.filter((id) => ['pi-image-gen', 'pi-web-access'].includes(id)).join(' '),
+        '',
+      ].join('\n'),
+    );
+  }
 }

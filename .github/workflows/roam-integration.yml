@@ -1,25 +1,40 @@
-name: Pi Roam integration
+name: Roam Integration
 
 on:
-  workflow_call:
+  push:
+    branches: [master, main]
+  pull_request_target:
+    branches: [master, main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
     inputs:
       package:
+        description: Roam plugin name, or all
         type: string
-        default: ''
+        default: all
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   detect:
+    name: Select Roam cases
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.select.outputs.packages }}
+      pack: ${{ steps.select.outputs.pack }}
+      live: ${{ steps.select.outputs.live }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -31,40 +46,62 @@ jobs:
           ROAM_PACKAGE: ${{ inputs.package }}
         run: node .github/scripts/roam-integration-matrix.mjs
 
-  local:
-    name: Roam E2E (${{ matrix.extension }})
+  e2e:
+    name: Roam E2E
     needs: detect
     if: needs.detect.outputs.packages != '[]'
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        extension: ${{ fromJSON(needs.detect.outputs.packages) }}
+    environment:
+      name: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-integration' || 'integration' }}
+      deployment: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
       - uses: ./.github/actions/setup-pi-build
         with:
-          build: 'false'
-          install-video-tools: ${{ (matrix.extension == 'pi-video-gen' || matrix.extension == 'pi-image-gen') && 'true' || 'false' }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: pi-packages
-          path: ${{ runner.temp }}/packs
+          install-video-tools: ${{ contains(needs.detect.outputs.pack, 'pi-video-gen') && 'true' || 'false' }}
+      - name: Pack selected extensions
+        env:
+          PACK: ${{ needs.detect.outputs.pack }}
+        run: |
+          read -ra packages <<< "$PACK"
+          pnpm test:packages "$RUNNER_TEMP/packs" "${packages[@]}"
       - name: Install the verified native tool catalog
-        if: matrix.extension == 'pi-computer-use'
+        if: contains(fromJSON(needs.detect.outputs.packages), 'pi-computer-use')
         run: node packages/pi-computer-use/scripts/fetch-driver.mjs
       - uses: actions/setup-node@v7
         with:
           node-version: 26.15.1
           package-manager-cache: false
-      - name: Install Roam and run the selected package
+      - name: Install Roam
+        run: |
+          npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund --ignore-scripts @earendil-works/pi-roam@1.12.0
+          echo "PI_ROAM_ROOT=$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" >> "$GITHUB_ENV"
+      - name: Exercise selected plugins in local Work
         env:
-          EXTENSION: ${{ matrix.extension }}
+          PACKAGES: ${{ needs.detect.outputs.packages }}
           VIDEO_SELECTED: ${{ contains(fromJSON(needs.detect.outputs.packages), 'pi-video-gen') && '--video-selected' || '' }}
         run: |
-          npm install --prefix "$RUNNER_TEMP/roam" --no-save --no-audit --no-fund @earendil-works/pi-roam@1.12.0
-          node .github/scripts/roam-e2e.mjs "$RUNNER_TEMP/roam/node_modules/@earendil-works/pi-roam" "$RUNNER_TEMP/packs" "$EXTENSION" "$VIDEO_SELECTED"
+          failed=0
+          while read -r id; do
+            echo "::group::$id"
+            node .github/scripts/roam-e2e.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" "$id" "$VIDEO_SELECTED" || failed=1
+            echo "::endgroup::"
+          done < <(jq -r '.[]' <<< "$PACKAGES")
+          exit "$failed"
+      - name: Verify tool discovery and execution with the integration model
+        if: needs.detect.outputs.live != '' && vars.PI_INTEGRATION_SKIP_STAGE_C != 'true'
+        timeout-minutes: 10
+        env:
+          LIVE: ${{ needs.detect.outputs.live }}
+          PI_INTEGRATION_MODEL: ${{ vars.PI_INTEGRATION_MODEL || secrets.PI_INTEGRATION_MODEL || 'deepseek-v4-flash' }}
+          PI_INTEGRATION_API_KEY: ${{ secrets.PI_INTEGRATION_API_KEY }}
+          PI_INTEGRATION_BASE_URL: ${{ secrets.PI_INTEGRATION_BASE_URL }}
+        run: |
+          for id in $LIVE; do
+            node tests/roam-local.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs/amaster.ai-$id-"*.tgz live "$id"
+          done

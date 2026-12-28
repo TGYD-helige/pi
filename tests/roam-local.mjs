@@ -316,7 +316,7 @@ async function checkCli(name, toolName, plugin, agent, verify) {
       assert.equal(event.toolName, toolName);
       assert.equal(event.isError, isError);
       return event.result.structuredContent ?? event.result.details ?? event.result.content;
-    });
+    }, { session, scripted });
   } finally {
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
     session.dispose();

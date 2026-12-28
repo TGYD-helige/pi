@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { selectRoam } from './roam-integration-matrix.mjs';
+import { packagesToPack, selectRoam } from './roam-integration-matrix.mjs';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
 
 test('every plugin has a case, including those outside the CLI matrix', () => {
@@ -11,7 +11,7 @@ test('every plugin has a case, including those outside the CLI matrix', () => {
     'pi-memory-mem0': ['pi-memory', 'pi-memory-mem0', 'pi-security'],
     'pi-security': ['pi-memory-mem0', 'pi-security', 'pi-task-scheduler'],
   };
-  assert.deepEqual(selectRoam(['.github/workflows/ci.yml']), all);
+  assert.deepEqual(selectRoam(['.github/workflows/roam-integration.yml']), all);
   for (const id of all) {
     const picked = selectRoam(['packages/' + id + '/package.json']);
     assert.deepEqual(picked, related[id] ?? [id]);
@@ -35,4 +35,18 @@ test('filter docs, deduplicate packages and select the owners of changed tests',
   assert.deepEqual(selectRoam(['pnpm-lock.yaml']), extensionPackageNames);
   assert.deepEqual(selectRoam([], 'pi-goal'), ['pi-goal']);
   assert.throws(() => selectRoam([], 'unknown'));
+});
+
+test('Roam owns its gateway tests and packs only the cases and their fixtures', () => {
+  assert.deepEqual(
+    selectRoam(['.github/workflows/ci.yml', '.github/workflows/integration.yml']),
+    [],
+  );
+  assert.deepEqual(selectRoam(['tests/roam-live.check.mjs']), ['pi-image-gen', 'pi-web-access']);
+  assert.deepEqual(selectRoam(['tests/roam-local.mjs']), extensionPackageNames);
+  assert.deepEqual(packagesToPack(['pi-goal']), ['@amaster.ai/pi-goal']);
+  assert.deepEqual(packagesToPack(['pi-security']), [
+    '@amaster.ai/pi-security',
+    '@amaster.ai/pi-memory-mem0',
+  ]);
 });

@@ -1,4 +1,4 @@
-// Run both model turns against the Stage C gateway using the Roam Agent's own context.
+// Run both model turns against the integration gateway using the Roam Agent's own context.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,8 +67,18 @@ export async function liveCase(id, gateway, runtime) {
       (image ? 'a solid red square' : 'Qwen3.8 Max model release') +
       '" })';
     // Only execute the requested call. Do not execute arbitrary model-generated code.
+    const { fauxAssistantMessage, fauxToolCall } = await runtime.api('src/api/v1/worker');
+    const lookup = 'return api("' + id.replaceAll('-', '_') + '__tools")';
     harness.respond([
+      fauxAssistantMessage([fauxToolCall('codemode', { code: lookup })], { stopReason: 'toolUse' }),
       async (input) => {
+        const catalog = input.messages.at(-1);
+        assert.equal(catalog.role, 'toolResult');
+        assert.equal(catalog.isError, false);
+        assert(
+          catalog.content.some((part) => part.text?.includes(target + '(')),
+          'Missing ' + target,
+        );
         const answer = await request(input);
         assert.equal(answer.stopReason, 'toolUse');
         const calls = answer.content.filter((part) => part.type === 'toolCall');
@@ -76,7 +86,13 @@ export async function liveCase(id, gateway, runtime) {
           calls.map((call) => call.name),
           ['codemode'],
         );
-        const normalize = (text) => text.replace(/\s+|;$/g, '').replaceAll("'", '"');
+        const normalize = (text) =>
+          text
+            .trim()
+            .replace(/;$/, '')
+            .replaceAll("'", '"')
+            .replace(/([{,])\s*(prompt|query)\s*:/g, '$1"$2":')
+            .replace(/\s+/g, '');
         assert(
           normalize(calls[0].arguments.code) === normalize(code),
           'Unexpected gateway tool arguments',
@@ -93,10 +109,9 @@ export async function liveCase(id, gateway, runtime) {
     ]);
     const prompt =
       scenario.prompt +
-      ' Use codemode once with exactly this code, then reply in plain text: ' +
-      code;
+      ' Pick the matching tool from the catalog. Use codemode once with return await tools.<name>(<JSON object>) and only the requested argument. Then reply in plain text.';
     assert.equal((await harness.ask(prompt, ctx)).status, 'done');
-    const [execution] = harness.results();
+    const execution = harness.results().at(-1);
     assert.equal(execution.tool, 'codemode');
     assert.equal(execution.isError, false);
     const result = JSON.parse(execution.text.split('Output:\n').at(-1));

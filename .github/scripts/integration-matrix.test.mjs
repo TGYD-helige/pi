@@ -445,12 +445,3 @@ test('uses the same completion acknowledgement throughout the nested hierarchy p
   assert.ok(hierarchy.prompt.endsWith(`single word ${hierarchy.assert_pattern}.`));
   assert.doesNotMatch(script, /HIERARCHY-CHILD-READY/);
 });
-
-test('both Roam gateway entry files select only the two live cases', () => {
-  for (const path of ['tests/roam-local.mjs', 'tests/roam-live.check.mjs']) {
-    assert.deepEqual(
-      selectIntegrationMatrix([path]).map(({ extension, provider }) => [extension, provider]),
-      [['pi-web-access', 'dashscope'], ['pi-image-gen', undefined]],
-    );
-  }
-});

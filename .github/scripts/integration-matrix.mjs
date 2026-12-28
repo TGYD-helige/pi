@@ -234,11 +234,7 @@ export function selectIntegrationMatrix(changedFiles, { forceAll = false, browse
     if (file === '.github/scripts/pi-memory-snapshot-e2e.mjs') selected.add('pi-memory');
     if (file.startsWith('.github/scripts/browser-session-') || file === '.github/scripts/browserless-session-e2e.mjs' || file.startsWith('tests/browser-session-') || file.startsWith('tests/fixtures/browser-session-')) selected.add('pi-browser-use');
   }
-  const gateway = changedFiles.includes('tests/roam-live.check.mjs') || changedFiles.includes('tests/roam-local.mjs');
-  return matrix.filter((entry) =>
-    selected.has(entry.extension) ||
-    (gateway && (entry.extension === 'pi-image-gen' || entry.provider === 'dashscope')),
-  );
+  return matrix.filter((entry) => selected.has(entry.extension));
 }
 
 export function changedFiles(base, head, eventName) {

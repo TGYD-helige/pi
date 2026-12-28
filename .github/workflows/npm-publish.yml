@@ -396,7 +396,11 @@ jobs:
         run: pnpm run pr-check
 
       - name: Verify packed packages and bundled skills
-        run: pnpm test:packages "$RUNNER_TEMP/packs"
+        env:
+          PACKAGES: ${{ steps.versioning.outputs.publish_filters }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          pnpm test:packages "$RUNNER_TEMP/packs" "${packages[@]}"
 
       - name: Publish to npm
         if: steps.versioning.outputs.skip_publish != 'true'
@@ -406,11 +410,17 @@ jobs:
           RELEASE_CHANNEL: ${{ inputs.npm_tag }}
           PACKAGES: ${{ steps.versioning.outputs.publish_filters }}
         run: |
+          filters=()
           for package_name in $PACKAGES; do
-            name="${package_name#@}"
+            filters+=(--filter "$package_name")
+          done
+          # Let pnpm order the selected workspaces by dependency, but publish the checked tarballs.
+          # shellcheck disable=SC2016
+          pnpm -r --workspace-concurrency=1 "${filters[@]}" exec bash -ec '
+            name="${PNPM_PACKAGE_NAME#@}"
             archive="$RUNNER_TEMP/packs/${name/\//-}-$RELEASE_VERSION.tgz"
             npm publish "$archive" --access public --tag "$RELEASE_CHANNEL"
-          done
+          '
 
       - name: Tag release
         env:

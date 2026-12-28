@@ -102,21 +102,47 @@ export async function checkExtension(id, runtime, callTool, checkCli) {
         return fauxAssistantMessage([fauxText(text)]);
       };
       const code = 'return await tools.pi_goal__tools__goal({args:"Report READY"})';
-      harness.respond([
-        fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
+      const rounds = [
         reply('Working'),
         reply('{"ok":false,"reason":"READY missing"}'),
         reply('READY'),
         reply('{"ok":true,"reason":"Reported READY"}'),
         reply('Unexpected extra turn'),
+      ];
+      harness.respond([
+        fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
+        ...rounds,
       ]);
       assert.equal((await harness.ask('Start goal', ctx)).status, 'done');
-      assert.equal(steps.length, 4);
       assert.equal(steps[0].role, 'toolResult');
       assert.equal(steps[0].isError, false);
-      assert.match(steps[1].content[0].text, /Working/);
-      assert.match(steps[2].content, /not yet met: "Report READY". READY missing/);
-      assert.match(steps[3].content[0].text, /\[assistant\] READY/);
+      const followUp = steps[2].content;
+      assert.match(followUp, /not yet met: "Report READY". READY missing/);
+      checkRounds();
+
+      // CLI exposes /goal as a command, not a model tool.
+      settings({ model: { provider: 'faux', model: 'faux-1' } });
+      steps.length = 0;
+      await checkCli(id, undefined, plugin, agent, async (_, __, { session, scripted }) => {
+        scripted.setResponses(rounds);
+        const settled = Promise.withResolvers();
+        const unsubscribe = session.subscribe((event) => {
+          if (event.type === 'agent_settled') settled.resolve();
+        });
+        try {
+          await session.prompt('/goal Report READY');
+          await settled.promise;
+        } finally {
+          unsubscribe();
+        }
+        checkRounds();
+      });
+      function checkRounds() {
+        assert.equal(steps.length, 4);
+        assert.match(steps[1].content[0].text, /Working/);
+        assert.equal(steps[2].content[0]?.text ?? steps[2].content, followUp);
+        assert.match(steps[3].content[0].text, /\[assistant\] READY/);
+      }
       break;
     }
     case 'pi-teamwork': {
