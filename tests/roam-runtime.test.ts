@@ -168,6 +168,62 @@ describe('Work lifecycle listeners', () => {
 });
 
 describe('Work approvals', () => {
+  it('rejects oversized batch checks before requesting approval', async () => {
+    const approvals = createApprovals();
+    const tool: FeatureTool = {
+      name: 'batch', label: 'Batch', description: 'test', parameters: {},
+      async execute(_call, _args, _signal, _update, ctx) {
+        await ctx.ui.confirm?.('confirm', 'batch', { policyChecks: ['x'.repeat(1024 * 1024 + 1)] });
+        return { content: [], details: undefined };
+      },
+    };
+    await expect(
+      approvals.execute(tool, 'batch', {}, new AbortController().signal, { ui: {} } as FeatureContext),
+    ).rejects.toThrow('policy_check_limit');
+  });
+
+  it.each([
+    'sequential',
+    'parallel',
+  ] as const)('runs %s policy checks before committing an approved batch', async (executionMode) => {
+    const approvals = createApprovals();
+    const order: string[] = [];
+    const tool: FeatureTool = {
+      name: 'batch',
+      label: 'Batch',
+      description: 'test',
+      parameters: {},
+      executionMode,
+      async execute(call, _args, _signal, _update, ctx) {
+        if (call !== 'batch') order.push(call);
+        else if (await ctx.ui.confirm?.('confirm', call, { policyChecks: ['check a', 'check b'] }))
+          order.push('write');
+        return { content: [], details: undefined };
+      },
+    };
+    const signal = new AbortController().signal;
+    const writes: string[] = [];
+    const issue = (call: string, args: string, extra = {}) =>
+      approvals.execute(tool, call, { args, ...extra }, signal, { ui: {} } as FeatureContext, () => {
+        writes.push(call);
+      });
+    const batch = await issue('batch', 'apply');
+    if (!('token' in batch)) throw Error('Expected approval');
+    const other =
+      executionMode === 'sequential' ? issue('other', 'check a', { write: true }) : undefined;
+    const checks = (async () => {
+      for (const check of batch.policyChecks!) await issue(check, check);
+    })();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(order).toEqual(['check a', 'check b']);
+    await checks;
+    expect(writes).toEqual([]);
+    await approvals.resume('batch', batch.token, true, signal);
+    await other;
+    expect(writes).toEqual(other ? ['batch', 'other'] : ['batch']);
+    expect(order).toEqual(['check a', 'check b', 'write', ...(other ? ['other'] : [])]);
+  });
+
   it('cancels queued desktop input before dispatch and keeps the next action behind approval', async () => {
     const approvals = createApprovals();
     const life = new AbortController();

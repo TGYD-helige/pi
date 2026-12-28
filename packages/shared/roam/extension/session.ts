@@ -8,7 +8,13 @@ import type { Context } from '@earendil-works/pi-roam/v1';
 import type { ImageContent, JsonObject, Message, Models } from '@earendil-works/pi-roam/v1/worker';
 import { truncateUtf8Bytes } from './agent-error.ts';
 import { createApprovals } from './approval.ts';
-import type { FeatureCommand, FeatureContext, FeatureTool, WorkHost } from './contracts.ts';
+import type {
+  FeatureCommand,
+  FeatureContext,
+  FeatureTool,
+  InputSources,
+  WorkHost,
+} from './contracts.ts';
 import { failureResult } from './failure.ts';
 import { id, profile } from './identity.ts';
 import { createListeners } from './listeners.ts';
@@ -49,7 +55,8 @@ function exec(
   options: { cwd: string; signal: AbortSignal; timeout: number },
 ) {
   return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) =>
-    execFile(command, args, { ...options, maxBuffer: 51200 }, (error, stdout, stderr) => {
+    // Allow JSON records to reach tool-level compaction. Bound each stream to 1 MiB.
+    execFile(command, args, { ...options, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') reject(error);
       else resolve({ stdout, stderr, code: typeof error?.code === 'number' ? error.code : 0 });
     }),
@@ -73,6 +80,7 @@ export function createSession(
   const sessionId = `roam-${createHash('sha256').update(key).digest('hex')}`;
   const store = sessionStore(home, id, sessionId, cwd, !!profile.persist, profile.archive);
   const { entries } = store;
+  let inputPlugins: string[] | undefined;
   let historyListener: Parameters<WorkHost['onHistory']>[0] | undefined;
   const handlers = createListeners();
   const definitions = new Map<string, Tool>();
@@ -107,6 +115,7 @@ export function createSession(
       warn(index);
     },
   ): FeatureContext => ({
+    ...(inputPlugins && { inputPlugins }),
     cwd,
     signal,
     isProjectTrusted: () => false,
@@ -263,7 +272,12 @@ export function createSession(
       return { skills: await skills(paths, signalFor(ctx)), disposable };
     },
     retained: () => approvals.pending() || retain(),
-    hooks: handlers.names,
+    hooks: () => {
+      const names = handlers.names();
+      if (historyListener) names.push('history');
+      if (host.trackInputPlugins) names.push('input_plugins');
+      return names;
+    },
     get capturePayloads() {
       return capturePayloads;
     },
@@ -286,6 +300,9 @@ export function createSession(
       const result = await handlers.emit('tool_call', data, {
         ...context(signal),
         hasUI: true,
+        ...('inputPlugins' in data && Array.isArray(data.inputPlugins)
+          ? { inputPlugins: data.inputPlugins }
+          : {}),
         requestApproval,
       });
       return { challenge, block: result?.block, reason: result?.reason };
@@ -328,12 +345,11 @@ export function createSession(
       images: ImageContent[] | undefined,
       history: Message[],
       ctx: Context,
+      sources?: InputSources,
     ) {
       messages = history;
-      if (historyListener && currentModel) {
-        historyListener(messages, currentModel);
-        historyListener = undefined;
-      }
+      inputPlugins = sources?.plugins;
+      if (currentModel) historyListener?.(messages.slice(), currentModel, sources);
       const input = await emit('input', { text, images, source: 'rpc' }, ctx);
       const start = await emit(
         'before_agent_start',

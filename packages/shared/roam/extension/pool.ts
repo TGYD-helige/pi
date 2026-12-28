@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import {
   awaitWithContext,
   type Context,
   contribute,
   type FacetHost,
   forbidden,
+  type JsonValue,
   type PiRoamPrincipal,
-  plugin,
   sleep,
   untilAborted,
   withAbortSignal,
@@ -14,6 +15,7 @@ import {
 import { conversationId, conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
 import {
   type ConversationId,
+  defineDocFamily,
   defineExtension,
   defineTask,
   type Message,
@@ -38,11 +40,10 @@ import { id, profile } from './identity.ts';
 import { createSession, type Tool } from './machine.ts';
 import { extension } from './plugin.ts';
 
-type Observer = (key: string, location: Location, event: object) => void;
-// Optional registries belong to the consumer. A standalone extension must not
-// wait for a telemetry plugin to be installed.
-const usage = (producer: string) =>
-  plugin(producer).registry<Observer, Observer | undefined>('model-usage', { version: 1 });
+// Optional producers and telemetry share a session worker. Chord contributions
+// to an absent plugin would generate registry_undeclared on every standalone load.
+const usage = channel('@amaster.ai/pi-shared:model-usage');
+type Usage = { runtime: string; producer: string; key: string; location: Location; event: object };
 type Session = {
   key: string;
   yielded?: boolean;
@@ -75,6 +76,18 @@ export function createPool(
   enabled: () => boolean,
   refresh: () => void,
 ) {
+  const documents = profile.documents
+    ? defineDocFamily<{ value: JsonValue }, null>({
+        kind: extension.id('work-state'),
+        family: true,
+        version: 1,
+        scope: 'conversation',
+        history: 'latest',
+        fork: 'initial',
+        initial: () => ({ value: null }),
+        checkpointWhen: () => true,
+      })
+    : undefined;
   const sessions = new Map<string, Session>();
   // Roam exposes provider access on tasks and hooks, not on OpenHarness.
   // A cold channel can request the catalog without submitting an owner turn.
@@ -107,8 +120,6 @@ export function createPool(
             runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx),
         })
       : undefined;
-  let observe: Observer | undefined;
-  if (profile.models) host.serve(usage(id), { compose: (table) => table[0]?.value });
   let busy: ((value: number) => void) | undefined;
   let discovery: ReturnType<typeof discover> | undefined;
   const denied = new Set<string>();
@@ -280,6 +291,21 @@ export function createPool(
       );
       await source.durable.waitForTask(task, ctx);
     }
+    async function currentContext(signal: AbortSignal) {
+      const ctx = withAbortSignal(AbortSignal.any([signal, AbortSignal.timeout(14000)]), lifetime);
+      if (
+        !source ||
+        !location ||
+        !(await source.env(location, ctx)) ||
+        source !== open ||
+        !enabled() ||
+        session.feature.closed ||
+        sessions.get(key) !== session ||
+        ctx.abortSignal?.aborted
+      )
+        throw forbidden('Work session unavailable');
+      return ctx;
+    }
     const session: Session = {
       key,
       running: false,
@@ -294,21 +320,8 @@ export function createPool(
         `${runtimeId}:${key}`,
         async (text, signal) => {
           const requestId = randomUUID();
-          const ctx = withAbortSignal(
-            AbortSignal.any([signal, AbortSignal.timeout(14000)]),
-            lifetime,
-          );
-          if (
-            profile.background !== 'submit' ||
-            !source ||
-            !(await source.env(location, ctx)) ||
-            source !== open ||
-            !enabled() ||
-            session.feature.closed ||
-            sessions.get(key) !== session ||
-            ctx.abortSignal?.aborted
-          )
-            throw forbidden('Submission unavailable');
+          if (profile.background !== 'submit' || !source) throw forbidden('Submission unavailable');
+          const ctx = await currentContext(signal);
           await source.submit(
             key as Parameters<OpenHarness['submit']>[0],
             {
@@ -322,7 +335,14 @@ export function createPool(
         },
         (event) => {
           try {
-            observe?.(key, location, event);
+            if (profile.models && usage.hasSubscribers)
+              usage.publish({
+                runtime: runtimeId,
+                producer: id,
+                key,
+                location,
+                event,
+              } satisfies Usage);
           } catch {
             /* Telemetry is optional. */
           }
@@ -345,6 +365,21 @@ export function createPool(
                 loading = undefined;
               });
               return awaitWithContext(loading, withAbortSignal(signal, lifetime));
+            }
+          : undefined,
+        documents && source
+          ? async ({ key: name, value }, signal) => {
+              const ctx = await currentContext(signal);
+              const owner = conversationId(key as Parameters<typeof conversationId>[0]);
+              const member = createHash('sha256')
+                .update(JSON.stringify([location.machine, location.folder, name]))
+                .digest('hex');
+              if (value === undefined)
+                return (await source.durable.snapshot(documents, owner, member, ctx))?.value;
+              await source.durable.commit(async (tx) => {
+                if (value === null) await tx.retireDoc(documents, owner, member);
+                else (await tx.doc(documents, owner, member, null)).value = value;
+              }, ctx);
             }
           : undefined,
       ),
@@ -404,21 +439,17 @@ export function createPool(
       part.contribute(WorkerBusy, running);
       busy = (value) => running.set(value);
     }
-    if (profile.observe) {
-      for (const producer of profile.producers ?? [])
-        part.contribute(usage(producer), (key, location, event) => {
-          const session = sessions.get(key);
-          if (
-            !session ||
-            session.location.machine !== location.machine ||
-            session.location.folder !== location.folder
-          )
-            return;
-          void session.feature.emit('auxiliary', event, lifetime).catch(() => {});
-        });
-    } else if (profile.models) {
-      const sink = part.registry(usage(id));
-      observe = (key, location, event) => sink.value?.(key, location, event);
+    function observe(message: unknown) {
+      const { runtime, producer, key, location, event } = message as Usage;
+      if (runtime !== runtimeId || !profile.producers?.includes(producer)) return;
+      const session = sessions.get(key);
+      if (
+        !session ||
+        session.location.machine !== location.machine ||
+        session.location.folder !== location.folder
+      )
+        return;
+      void session.feature.emit('auxiliary', event, lifetime).catch(() => {});
     }
     const runtime = part.registry(WorkerRuntime);
     const harness = part.registry(SessionHarness);
@@ -471,6 +502,7 @@ export function createPool(
         });
       }
       try {
+        if (profile.observe) usage.subscribe(observe);
         opened.start(follow);
         holding.start(async () => {
           const retry = [...denied];
@@ -488,6 +520,7 @@ export function createPool(
         await follow();
         await untilAborted(ctx);
       } finally {
+        if (profile.observe) usage.unsubscribe(observe);
         starter = undefined;
         open = undefined;
         clear();
