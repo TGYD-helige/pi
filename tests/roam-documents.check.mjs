@@ -50,13 +50,14 @@ writeFileSync(
   `
 export const profile = { documents: true };
 export function registerFeature(host) {
+  const initial = host.document({key: 'first'}, AbortSignal.timeout(5000));
   host.tool({
     name: 'state', description: 'Read, save or retire a document',
     parameters: { type: 'object', properties: { key: {type:'string'}, action: {type:'string'} }, required:['key','action'] },
     async execute(call, {key, action}, signal) {
       if (action === 'save') await host.document({key, value: {text: key}}, signal);
       if (action === 'clear') await host.document({key, value: null}, signal);
-      const value = await host.document({key}, signal);
+      const value = action === 'initial' ? await initial : await host.document({key}, signal);
       return {content: [{type:'text', text: value?.text ?? 'empty'}], structuredContent: {text: value?.text ?? 'empty'}};
     },
   });
@@ -119,10 +120,10 @@ async function check(key, action, expected) {
 await check('first', 'save', 'first');
 await check('second', 'save', 'second');
 await harness.restart(ctx);
-await check('first', 'read', 'first');
+await check('first', 'initial', 'first');
 await check('first', 'clear', 'empty');
 await harness.restart(ctx);
-await check('first', 'read', 'empty');
+await check('first', 'initial', 'empty');
 await check('second', 'read', 'second');
 assert.deepEqual(harness.errors, []);
 console.log('Verified Work document recovery and isolated retirement through a packed Roam plugin');

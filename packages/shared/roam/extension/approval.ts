@@ -5,6 +5,7 @@ import type { FeatureContext, FeatureTool, FeatureToolResult as Result } from '.
 export function createApprovals() {
   // Hold the slot through a confirmation, until the underlying action settles.
   let running = false;
+  let heldChecks: { tool: FeatureTool<JsonObject>; args: Set<string> } | undefined;
   const queue = new Set<() => void>();
   async function sequential(signal: AbortSignal, run: () => Promise<Result>) {
     signal.throwIfAborted();
@@ -64,6 +65,13 @@ export function createApprovals() {
         policyChecks?: string[];
       }>();
 
+      // Only the held tool's declared, inert checks may run while it awaits approval.
+      const checking =
+        heldChecks?.tool === tool &&
+        typeof args.args === 'string' &&
+        Object.keys(args).length === 1 &&
+        heldChecks.args.has(args.args);
+      const serial = tool.executionMode === 'sequential' && !checking;
       let allowed = true;
       const confirm = async (
         title: string,
@@ -71,7 +79,7 @@ export function createApprovals() {
         options?: { signal?: AbortSignal; policyChecks?: string[] },
       ) => {
         allowed = false;
-        if (waiting.size >= 16 || asked) return false;
+        if (checking || waiting.size >= 16 || asked) return false;
         asked = true;
         const prompt = `${title}\n${message}`;
         if (prompt.length > 20000) return false;
@@ -109,11 +117,13 @@ export function createApprovals() {
             }
           },
         });
+        if (serial && checks?.length) heldChecks = { tool, args: new Set(checks) };
         pending.resolve({ prompt, token, ...(checks ? { policyChecks: checks } : {}) });
         try {
           allowed = await decision.promise;
           return allowed;
         } finally {
+          if (serial) heldChecks = undefined;
           stop.removeEventListener('abort', expire);
         }
       };
@@ -127,10 +137,8 @@ export function createApprovals() {
           hasUI: true,
           ui: { ...base.ui, confirm },
         });
-      const result = (
-        tool.executionMode === 'sequential' ? sequential(workSignal, run) : run()
-      ).then((value) => {
-        if (allowed && !value.isError) onSuccess?.();
+      const result = (serial ? sequential(workSignal, run) : run()).then((value) => {
+        if (!checking && allowed && !value.isError) onSuccess?.();
         return value;
       });
       return Promise.race([result, pending.promise]);
