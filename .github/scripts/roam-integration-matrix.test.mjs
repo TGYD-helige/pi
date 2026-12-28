@@ -113,3 +113,41 @@ test('both integrations gate the runtime, approval, smoke, and matrix and config
     assert(workflow.includes("vars.PHOENIX_PROJECT_NAME || 'github-pi'"));
   }
 });
+
+test('Roam smoke only accepts READY and Phoenix requires one span per invocation', async () => {
+  const { checkSmoke, checkSpans } = await import('../../tests/roam-live.check.mjs');
+  checkSmoke('READY');
+  assert.throws(() => checkSmoke('NOT READY'));
+  const bash = { name: 'bash', attributes: { 'tool.name': 'bash' } };
+  assert(!checkSpans([bash], ['bash', 'bash']));
+  assert(checkSpans([bash, { ...bash }], ['bash', 'bash']));
+  assert.throws(() => checkSpans([{ ...bash, name: 'bash probe' }], [], 'probe'));
+  for (const key of ['input.value', 'output.value'])
+    assert.throws(() => checkSpans([{ ...bash, attributes: { [key]: 'other' } }], [], 'probe'));
+});
+
+test('Roam finds a Phoenix trace beyond the newest page', async () => {
+  const { verifyPhoenix } = await import('../../tests/roam-live.check.mjs');
+  const { mock } = await import('node:test');
+  const cursors = [];
+  const get = mock.method(globalThis, 'fetch', async (url) => {
+    cursors.push(url.searchParams.get('cursor'));
+    if (cursors.length === 1) return Response.json({ data: [], next_cursor: 'older' });
+    return Response.json({
+      data: [
+        {
+          name: 'chat-turn',
+          status_code: 'OK',
+          context: { trace_id: 'found' },
+          attributes: { 'session.id': 'roam-test', 'user.id': 'case', 'llm.model_name': 'test' },
+        },
+      ],
+    });
+  });
+  try {
+    await verifyPhoenix('case', { PHOENIX_COLLECTOR_ENDPOINT: 'https://example.test' }, 'start', []);
+    assert.deepEqual(cursors, [null, 'older']);
+  } finally {
+    get.mock.restore();
+  }
+});

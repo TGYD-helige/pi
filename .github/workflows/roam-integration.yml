@@ -125,7 +125,7 @@ jobs:
       - uses: ./.github/actions/setup-pi-build
         with:
           build: 'false'
-          install-pi-cli: ${{ matrix.extension == 'pi-telemetry' && 'true' || 'false' }}
+          install-pi-cli: ${{ (matrix.extension == 'pi-telemetry' || matrix.extension == 'pi-teamwork') && 'true' || 'false' }}
           install-video-tools: ${{ (matrix.extension == 'pi-video-gen' || matrix.extension == 'pi-image-gen') && 'true' || 'false' }}
       - &download
         uses: actions/download-artifact@v8

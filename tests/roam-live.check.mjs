@@ -72,6 +72,8 @@ export function prepareLive(id, env, { agent, home, work }) {
       };
       break;
     case 'pi-memory-mem0': {
+      // dotenv's startup banner would corrupt the Work process's JSON stdout.
+      process.env.DOTENV_CONFIG_QUIET = 'true';
       const modules = join(home, '.pi/roam-packages/node_modules');
       mkdirSync(modules, { recursive: true });
       symlinkSync(
@@ -211,7 +213,7 @@ export async function liveCase(id, env, runtime, callTool) {
   const { work, harness, ctx, api } = runtime;
   const smoke = variant === 'smoke';
   const task = smoke
-    ? { prompt: 'Reply with the single word READY and nothing else.', assert_pattern: 'READY' }
+    ? { prompt: 'Reply with the single word READY and nothing else.' }
     : fullMatrix.find(
         (row) =>
           row.extension === id &&
@@ -290,8 +292,7 @@ export async function liveCase(id, env, runtime, callTool) {
       const path = join(runtime.agent, 'settings.json');
       const settings = JSON.parse(readFileSync(path));
       const model = { provider: runtime.provider, model: runtime.model };
-      if (id === 'pi-goal')
-        settings[id] = { model, maxIterations: 1, requireConfirmForDerived: false };
+      if (id === 'pi-goal') settings[id] = { model, maxIterations: 1, requireConfirmForDerived: false };
       else settings[id].fetch.summary = model;
       writeFileSync(path, JSON.stringify(settings));
     }
@@ -418,7 +419,8 @@ export async function liveCase(id, env, runtime, callTool) {
           );
       }
     }
-    if (id === 'pi-goal') {
+    if (smoke) checkSmoke(finalText);
+    else if (id === 'pi-goal') {
       assert(evaluated, 'Goal was not evaluated');
       assert.equal(readFileSync('/tmp/pi-goal-ci.txt', 'utf8').trim(), task.assert_pattern);
     } else if (!task.allow_tool_error)
@@ -428,28 +430,54 @@ export async function liveCase(id, env, runtime, callTool) {
         ),
         'Missing expected output for ' + id,
       );
-    await verifyPhoenix(id, env, start, expected);
+    await verifyPhoenix(userId(id), env, start, expected, variant === 'redacted' ? probe : undefined);
     console.log('Verified Roam gateway task', id, variant, expected);
   } finally {
     await models.dispose();
   }
 }
 
+export function checkSmoke(text) {
+  assert(text === 'READY', 'Expected only READY');
+}
+
+export function checkSpans(spans, tools, redactedProbe) {
+  if (redactedProbe) {
+    for (const { name, attributes } of spans) {
+      assert(!name.includes(redactedProbe), 'Phoenix span name contains the probe');
+      assert(
+        !('input.value' in attributes || 'output.value' in attributes),
+        'Phoenix received payloads',
+      );
+    }
+  }
+  const names = spans.map((s) => s.attributes['tool.name']);
+  for (const tool of tools) {
+    const index = names.findIndex((name) => name === tool || name?.endsWith('__' + tool));
+    if (index < 0) return false;
+    names.splice(index, 1);
+  }
+  return true;
+}
+
 // Roam assigns trace IDs. Find this job by its unique user ID, then query just that trace.
-async function verifyPhoenix(id, env, start, tools) {
+export async function verifyPhoenix(user, env, start, tools, redactedProbe) {
   const origin = phoenixApiBase(env.PHOENIX_COLLECTOR_ENDPOINT);
   const url = new URL(
     origin + '/v1/projects/' + encodeURIComponent(env.PHOENIX_PROJECT_NAME) + '/spans',
   );
   const signal = AbortSignal.timeout(60000);
   let trace;
+  let cursor;
   while (!signal.aborted) {
-    await delay(1500, undefined, { signal });
+    if (!cursor) await delay(1500, undefined, { signal });
     url.search = new URLSearchParams({
       limit: '100',
+      ...(cursor ? { cursor } : {}),
       order: 'desc',
       ...(trace ? { trace_id: trace } : { start_time: start }),
     });
+    cursor = undefined;
     const response = await fetch(url, {
       headers: { authorization: 'Bearer ' + env.PHOENIX_API_KEY },
       signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
@@ -460,23 +488,18 @@ async function verifyPhoenix(id, env, start, tools) {
       continue;
     }
     assert(response.ok, 'Phoenix query failed: ' + response.status);
-    const { data } = JSON.parse(await readBodyCapped(response, 32 * 1024 * 1024));
-    const spans = data.filter((s) => s.attributes?.['user.id'] === userId(id));
+    const { data, next_cursor } = JSON.parse(await readBodyCapped(response, 32 * 1024 * 1024));
+    const spans = data.filter((s) => s.attributes?.['user.id'] === user);
     trace ??= spans.find((s) => s.attributes['session.id']?.startsWith('roam-'))?.context?.trace_id;
-    if (!trace) continue;
+    if (!trace) {
+      cursor = next_cursor;
+      continue;
+    }
     const same = spans.filter((s) => s.context?.trace_id === trace);
     if (!same.some((s) => s.name === 'chat-turn' && s.status_code === 'OK')) continue;
     if (!same.some((s) => s.attributes['llm.model_name'] && s.attributes['llm.model_name'] !== 'faux-1'))
       continue;
-    const names = same.map((s) => s.attributes['tool.name']);
-    if (!tools.every((t) => names.some((n) => n === t || n?.endsWith('__' + t)))) continue;
-    if (variant === 'redacted')
-      for (const s of same) {
-        assert(
-          !JSON.stringify([s.attributes['input.value'], s.attributes['output.value']]).includes(probe),
-          'Phoenix received redacted probe text',
-        );
-      }
+    if (!checkSpans(same, tools, redactedProbe)) continue;
     console.log('Verified Phoenix trace', trace);
     return;
   }
