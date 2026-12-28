@@ -64,7 +64,7 @@ esac
           : '@amaster.ai/pi-computer-use-cua-driver-' + target;
       const modules = join(home, '.pi/roam-packages/node_modules');
       mkdirSync(join(modules, '@amaster.ai'), { recursive: true });
-      symlinkSync(resolve('packages', id, 'node_modules', dependency), join(modules, dependency));
+      symlinkSync(resolve('packages', id, 'node_modules', dependency), join(modules, dependency), 'junction');
       break;
     }
   }

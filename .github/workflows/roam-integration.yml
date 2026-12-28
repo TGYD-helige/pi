@@ -110,7 +110,7 @@ jobs:
       queue: max
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 8
       matrix:
         include: ${{ fromJSON(needs.detect-extension-matrix.outputs.jobs) }}
     runs-on: ${{ matrix.scenario == 'macos' && 'macos-15' || matrix.scenario == 'windows' && 'windows-2025' || 'ubuntu-latest' }}
@@ -142,6 +142,12 @@ jobs:
         env:
           VIDEO_SELECTED: ${{ contains(fromJSON(needs.detect-extension-matrix.outputs.packages), 'pi-video-gen') && '--video-selected' || '' }}
         run: node .github/scripts/roam-e2e.mjs "$PI_ROAM_ROOT" "$RUNNER_TEMP/packs" "$EXTENSION" "$VIDEO_SELECTED"
+      - name: Rebuild Mem0 native dependency for the Roam Node runtime
+        if: matrix.extension == 'pi-memory-mem0' && needs.integration-approval.result == 'success'
+        run: |
+          cd node_modules/.pnpm/better-sqlite3@*/node_modules/better-sqlite3
+          npm run install
+          node -e "new (require('./'))(':memory:').close()"
       - name: Install pinned multica CLI
         if: matrix.extension == 'pi-teamwork' && needs.integration-approval.result == 'success'
         run: bash .github/scripts/install-multica.sh

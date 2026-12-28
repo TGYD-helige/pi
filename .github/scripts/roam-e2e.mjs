@@ -4,6 +4,10 @@ import { globSync } from 'node:fs';
 import { join } from 'node:path';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
 
+// Git Bash tar interprets drive letters as remote hosts. Use Windows bsdtar in child checks too.
+if (process.platform === 'win32')
+  process.env.PATH = join(process.env.SystemRoot, 'System32') + ';' + process.env.PATH;
+
 const [sdk, packs, id] = process.argv.slice(2);
 assert(extensionPackageNames.includes(id), 'Expected a plugin name');
 function archive(name) {

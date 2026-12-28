@@ -3,6 +3,7 @@ import { phoenixApiBase } from '../.github/scripts/telemetry-phoenix-verify.mjs'
 import { readBodyCapped } from '../.github/scripts/telemetry-langfuse-verify.mjs';
 import JSON5 from 'json5';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fullMatrix } from '../.github/scripts/integration-matrix.mjs';
@@ -52,6 +53,15 @@ export function prepareLive(id, env, { agent, home, work }) {
       break;
     case 'pi-teamwork':
       assert(env.PI_INTEGRATION_MULTICA_TOKEN);
+      // Work has a fresh HOME, so authenticate there before the plugin starts its daemon.
+      assert.equal(
+        spawnSync('multica', ['login', '--token', env.PI_INTEGRATION_MULTICA_TOKEN], {
+          stdio: 'ignore',
+          timeout: 30000,
+        }).status,
+        0,
+        'Multica login failed',
+      );
       settings[id] = {
         provider: 'multica',
         multica: {
@@ -113,12 +123,12 @@ export function prepareLive(id, env, { agent, home, work }) {
         assert(env.FIRECRAWL_API_KEY);
         settings[id] = {
           search: { provider: variant },
-          fetch: { provider: variant, summary: { provider, model } },
+          fetch: { provider: variant },
           providers: { firecrawl: { apiKey: env.FIRECRAWL_API_KEY } },
         };
       }
   }
-  if (['pi-telemetry', 'pi-memory-mem0', 'pi-web-access'].includes(id))
+  if (['pi-telemetry', 'pi-memory-mem0'].includes(id))
     writeFileSync(
       join(agent, 'models.json'),
       JSON.stringify({
@@ -275,15 +285,17 @@ export async function liveCase(id, env, runtime, callTool) {
             ')',
         ),
       );
-    if (id === 'pi-goal') {
+    // Nested requests must use the model granted to Work and the same gateway callback.
+    if (id === 'pi-goal' || variant === 'firecrawl') {
       const path = join(runtime.agent, 'settings.json');
       const settings = JSON.parse(readFileSync(path));
-      settings[id] = {
-        model: { provider: runtime.provider, model: runtime.model },
-        maxIterations: 1,
-        requireConfirmForDerived: false,
-      };
+      const model = { provider: runtime.provider, model: runtime.model };
+      if (id === 'pi-goal')
+        settings[id] = { model, maxIterations: 1, requireConfirmForDerived: false };
+      else settings[id].fetch.summary = model;
       writeFileSync(path, JSON.stringify(settings));
+    }
+    if (id === 'pi-goal') {
       replies.push(
         command('return await tools.pi_goal__tools__goal(' + JSON.stringify({ args: prompt }) + ')'),
       );
@@ -302,7 +314,8 @@ export async function liveCase(id, env, runtime, callTool) {
         {},
       );
     let finalText;
-    for (let i = 0; i <= expected.length; i++)
+    for (let i = 0; i <= expected.length; i++) {
+      if (expected[i - 1] === 'web_fetch') replies.push(request);
       replies.push(async (input, options) => {
         const tool = expected[i];
 
@@ -356,6 +369,7 @@ export async function liveCase(id, env, runtime, callTool) {
         answer.responseModel ??= answer.model;
         return answer;
       });
+    }
     let evaluated = false;
     if (id === 'pi-goal')
       replies.push(async (input, options) => {

@@ -72,7 +72,9 @@ async function withPackedPlugin(name, check, env = {}, prepareLive) {
   const work = join(home, 'work');
   const plugin = join(home, 'plugin');
   for (const key of Object.keys(process.env)) {
-    if (!['PATH', 'TMPDIR', 'LANG', 'TMP', 'TEMP', 'SystemRoot'].includes(key)) delete process.env[key];
+    if (!['PATH', 'TMPDIR', 'LANG', 'TMP', 'TEMP', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT'].includes(key.toUpperCase())) {
+      delete process.env[key];
+    }
   }
   Object.assign(process.env, {
     HOME: home,
