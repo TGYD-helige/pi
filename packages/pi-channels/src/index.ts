@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { cliFeatureHost } from '@amaster.ai/pi-shared';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
 import { type ExtensionAPI, ProjectTrustStore } from '@earendil-works/pi-coding-agent';
-import { ChatBridge } from './bridge.js';
+import { ChatBridge } from './cli.js';
 import { registerFeature } from './feature.js';
 
 export * from './feature.js';

@@ -2,7 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { VideoGenError } from '../src/errors.js';
-import { createVideoRuntime, videoCommand } from '../src/index.js';
+import { createVideoRuntime, videoCommand } from '../src/feature.js';
 import { RoamQuota } from './coordination.ts';
 
 type Runtime = ReturnType<typeof createVideoRuntime>;

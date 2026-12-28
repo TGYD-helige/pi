@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { completeModelRequest } from '@amaster.ai/pi-shared/models';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
-import { ChannelBridge, type ChannelPrompt, formatBridgePrompt } from './bridge-core.js';
+import { ChannelBridge, type ChannelPrompt, formatBridgePrompt } from './bridge.js';
 import { registerFeature as register } from './feature.js';
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig } from './types.js';

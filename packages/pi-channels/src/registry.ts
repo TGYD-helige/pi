@@ -3,7 +3,7 @@ import { createDingTalkAdapter } from './adapters/dingtalk.js';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import { createWebhookAdapter } from './adapters/webhook.js';
 import { createWeComAdapter } from './adapters/wecom.js';
-import { cleanupBridgeAttachments } from './bridge-core.js';
+import { cleanupBridgeAttachments } from './bridge.js';
 import type {
   AdapterConfig,
   AdapterDirection,

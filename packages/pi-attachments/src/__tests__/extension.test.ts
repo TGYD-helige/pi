@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, open, readdir, rm, stat, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractMentions, skillSearchPaths, stripMentions } from '../extension.js';
+import { extractMentions, skillSearchPaths, stripMentions } from '../feature.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -167,7 +167,7 @@ describe('skill loading via extension input handler', () => {
       | undefined
     >;
   }> {
-    const ext = (await import('../extension.js')).default;
+    const ext = (await import('../index.js')).default;
     let handler:
       | ((
           event: {
@@ -332,7 +332,7 @@ describe('skill loading via extension input handler', () => {
     await writeFile(join(skillDir, 'SKILL.md'), 'BODY', 'utf8');
 
     // Re-implement loadExtension inline so we can pass images through.
-    const ext = (await import('../extension.js')).default;
+    const ext = (await import('../index.js')).default;
     let handler:
       | ((event: { text: string; images?: unknown[] }, ctx: { cwd: string }) => Promise<unknown>)
       | undefined;
@@ -381,7 +381,7 @@ describe('image attachments produce parallel vision + markdown channels', () => 
   });
 
   async function loadExt() {
-    const ext = (await import('../extension.js')).default;
+    const ext = (await import('../index.js')).default;
     let handler:
       | ((
           event: {

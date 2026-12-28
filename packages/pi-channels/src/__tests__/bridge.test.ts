@@ -30,7 +30,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
   rm: (...args: Parameters<typeof remove>) => mockRm(...args),
 }));
 
-const { ChatBridge, resolvePiCommand } = await import('../bridge.js');
+const { ChatBridge, resolvePiCommand } = await import('../cli.js');
 
 function createChild(stdoutText: string, exitCode = 0) {
   const child = new EventEmitter() as EventEmitter & {

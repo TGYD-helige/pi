@@ -3,7 +3,7 @@ import type { FeatureContext, FeatureTool } from '@amaster.ai/pi-shared';
 import { agentToolErrorResult, type FeatureHost, withAgentToolErrors } from '@amaster.ai/pi-shared';
 import { isProjectTrusted } from '@amaster.ai/pi-shared/settings';
 import { Type } from 'typebox';
-import { type ChannelBridge, cleanupBridgeAttachments } from './bridge-core.js';
+import { type ChannelBridge, cleanupBridgeAttachments } from './bridge.js';
 import { loadChannelConfig, updateLocalChannelConfig } from './config.js';
 import { ChannelRegistry } from './registry.js';
 import type { ChannelAdapter, ChannelConfig, ChannelMessage, IncomingMessage } from './types.js';

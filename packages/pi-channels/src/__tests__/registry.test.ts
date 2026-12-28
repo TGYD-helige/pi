@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChannelBridge } from '../bridge-core.js';
+import { ChannelBridge } from '../bridge.js';
 import { ChannelRegistry } from '../registry.js';
 import type { OnIncomingMessage } from '../types.js';
 

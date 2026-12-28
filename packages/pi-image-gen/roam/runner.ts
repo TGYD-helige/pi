@@ -5,13 +5,13 @@ import { pathToFileURL } from 'node:url';
 import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
 import { loadImageGenSettings, resolveConfiguredImage } from '../src/config.js';
 import { ImageGenError } from '../src/errors.js';
-import { generateImage } from '../src/generate.js';
 import {
   buildImageToolParameters,
   describeImageSettings,
   markdownImageUrl,
   resolveImageToolCapabilities,
-} from '../src/index.js';
+} from '../src/feature.js';
+import { generateImage } from '../src/generate.js';
 import { imageOutput, imageToolFailure } from '../src/tool-output.js';
 import type { GenerateImageParams } from '../src/types.js';
 
