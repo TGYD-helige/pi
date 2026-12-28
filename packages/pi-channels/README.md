@@ -217,7 +217,7 @@ cid_xxx
 ## Events
 
 - `channel:send`
-- `channel:receive`
+- `channel:receive` — With the bridge off, Pi CLI keeps temporary Feishu images available for 5 seconds after dispatch or until session shutdown, whichever comes first. Listeners that need longer access should copy the image within that window. Roam Work has no external CLI listeners and cleans up immediately.
 - `channel:register`
 - `channel:remove`
 - `channel:list`

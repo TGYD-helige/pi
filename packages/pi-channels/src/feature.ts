@@ -55,6 +55,7 @@ export function registerFeature(
     cwd: string,
     registry: ChannelRegistry,
   ) => ChannelBridge,
+  receiveImageLifetimeMs = 0,
 ): void {
   const registry = new ChannelRegistry();
   const registerTool = (tool: FeatureTool) =>
@@ -80,6 +81,7 @@ export function registerFeature(
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectResetTimer: ReturnType<typeof setTimeout> | undefined;
   const captureWaiters = new Set<CaptureWaiter>();
+  const pendingImages = new Map<NodeJS.Timeout, IncomingMessage['attachments']>();
 
   host.retainWhile?.(
     () =>
@@ -112,8 +114,15 @@ export function registerFeature(
     if (captured) return;
     const turn = bridge?.isActive() ? channelIncomingTurn(message) : undefined;
     if (turn) host.events.emit('channel:turn', turn);
-    if (bridge?.isActive()) await bridge.handleMessage(message);
-    else await cleanupBridgeAttachments(message.attachments);
+    if (bridge?.isActive()) return bridge.handleMessage(message);
+    const { attachments } = message;
+    if (!attachments?.length) return;
+    if (!receiveImageLifetimeMs) return cleanupBridgeAttachments(attachments);
+    const timer = setTimeout(() => {
+      pendingImages.delete(timer);
+      void cleanupBridgeAttachments(attachments);
+    }, receiveImageLifetimeMs);
+    pendingImages.set(timer, attachments);
   });
 
   async function applyChannelConfig(
@@ -215,6 +224,9 @@ export function registerFeature(
     bridge?.stop();
     bridge = null;
     await registry.stopAll();
+    for (const timer of pendingImages.keys()) clearTimeout(timer);
+    await Promise.all(Array.from(pendingImages.values(), cleanupBridgeAttachments));
+    pendingImages.clear();
     ctx.ui.setStatus?.('pi-channels', undefined);
   });
 

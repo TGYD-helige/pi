@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempDisposableSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -149,7 +150,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       if (stuck) await expectCancelled(stuck);
       download.end();
       await Promise.all([incoming, reloaded]);
-      const cleaned = AbortSignal.timeout(3000);
+      const cleaned = AbortSignal.timeout(8000);
       while (images().length && !cleaned.aborted) await delay(20);
       assert.deepEqual(images(), [], id + ' left a downloaded image behind');
     }
@@ -175,12 +176,23 @@ await withPackedPlugin('pi-channels', async (runtime) => {
     };
     writeFileSync(join(cliDir, 'models.json'), JSON.stringify({ providers: { fixture } }));
     configure(cliDir, 'fixture', 'local');
+    let received;
     const resourceLoader = new DefaultResourceLoader({
       cwd: work,
       agentDir: cliDir,
       noExtensions: true,
       noSkills: true,
       additionalExtensionPaths: [join(plugin, 'dist/index.js')],
+      extensionFactories: [
+        (pi) => {
+          pi.events.on('channel:receive', (message) => {
+            if (message.metadata?.messageId !== 'cli-off') return;
+            received = delay(100)
+              .then(() => readFile(message.attachments[0].path, 'utf8'))
+              .catch((error) => error.code);
+          });
+        },
+      ],
     });
     await resourceLoader.reload();
     const { session } = await createAgentSession({
@@ -201,6 +213,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       await checkImageCleanup('cli-image', restarting, () => session.prompt('/channel reload'));
       await session.prompt('/channel bridge off');
       await checkImageCleanup('cli-off');
+      assert.equal(await received, 'partial image');
       assert.equal(cliPrompts.length, 2);
       await session.prompt('/channel bridge on');
       assert.match(await exchange('cli-resumed'), /CLI reply 3/);

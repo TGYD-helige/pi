@@ -6,5 +6,6 @@ import { registerFeature } from './feature.js';
 export * from './feature.js';
 
 export default function piChannelsExtension(pi: ExtensionAPI): void {
-  registerFeature(cliFeatureHost(pi), ChatBridge);
+  // Pi's event bus returns before asynchronous channel:receive listeners finish.
+  registerFeature(cliFeatureHost(pi), ChatBridge, 5000);
 }
