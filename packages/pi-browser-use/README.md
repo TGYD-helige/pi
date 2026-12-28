@@ -15,7 +15,6 @@ pi-coding-agent extension that wraps [chrome-devtools-mcp](https://github.com/Ch
 - **Navigation safety** — supports URL allow/block patterns and redacts sensitive network headers by default
 - **Tool description augmentation** — adds usage hints for key tools (click, fill, press_key, etc.)
 - **Result post-processing** — strips embedded snapshots, detects overlay/stale element issues
-- **Optional visual analysis** — `browser_analyze_screenshot` via configurable vision model
 - **Standalone mode** — also runnable as an independent MCP server via CLI
 
 ## Install
@@ -488,30 +487,7 @@ browser_take_screenshot({ "pageId": 2 })
 
 This avoids relying on `browser_select_page` when multiple browser calls or tabs are active. A single chrome-devtools-mcp process still serializes tool execution; page ID routing provides isolation rather than parallel throughput.
 
-### Vision Model (Optional)
-
-Enable `browser_analyze_screenshot` by referencing a model already configured in Pi's model registry (`models.json`):
-
-```json
-{
-  "pi-browser-use": {
-    "visionModel": {
-      "provider": "openai",
-      "model": "gpt-4o"
-    }
-  }
-}
-```
-
-The extension resolves API key, base URL, and headers from the model registry automatically — no need to duplicate credentials here.
-
-Screenshot-analysis failures report the failing phase, HTTP status when available, and a bounded explanation in both stderr and the tool result. Credentials, image data, raw provider responses, and stack traces are omitted. For example, HTTP 429 identifies a service rate limit or quota problem instead of a generic `Error`.
-
-With the default page ID routing enabled, visual analysis also targets a page explicitly:
-
-```text
-browser_analyze_screenshot({ "pageId": 2, "instruction": "Find the blue submit button" })
-```
+The retired `browser_analyze_screenshot` tool is no longer registered. Existing `visionModel` settings are ignored. Use `browser_take_screenshot` to return the image directly to the calling model.
 
 ## Tool Augmentation
 
@@ -540,3 +516,11 @@ None. Previously excluded upstream tools (`lighthouse_audit`, performance traces
 Apache-2.0
 
 When native `tool_search` is active, the plugin hides its group-activation tool declaration and guidance from the model. Disabling `tool_search` restores that fallback. Group-activation tools are model-only management tools on native runtimes, so codemode scripts use native discovery instead. The corresponding slash command remains available in both cases; older runtimes keep the existing activation behavior.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Use `pi_browser_use__tools__browser_tools` to inspect and enable groups. The browser and MCP process run on the selected machine. Moving the conversation releases live browser bindings.
+
+Install Chrome and make the MCP server available on the selected machine with `npm install --prefix "$HOME/.pi/roam-packages" chrome-devtools-mcp@^1.14.0`.

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
@@ -67,6 +68,7 @@ type ParsedMessageContent = {
 
 const MAX_FEISHU_IMAGE_BYTES = 20 * 1024 * 1024;
 const FEISHU_IMAGE_TEMP_PREFIX = 'pi-channels-feishu-image-';
+const sendSignal = new AsyncLocalStorage<AbortSignal>();
 
 type FeishuApiResponse = {
   code?: number;
@@ -275,6 +277,7 @@ function createSdkLogger(
   log: ((event: string, data?: Record<string, unknown>, level?: string) => void) | undefined,
 ) {
   const emit = (level: string, msg: unknown[]) => {
+    if (sendSignal.getStore()?.aborted) return;
     log?.('feishu-sdk', { message: msg.map(String).join(' ') }, level);
   };
   return {
@@ -351,7 +354,21 @@ export function createFeishuAdapter(
   const domain = resolveDomain(cfg.domain);
   const appType = resolveAppType(cfg.appType);
 
+  // The SDK's message methods omit signal. Scope it to this send, including
+  // the token POST, without changing the SDK's shared HTTP defaults.
   const client = new lark.Client({
+    get httpInstance(): lark.HttpInstance {
+      const http = lark.defaultHttpInstance as lark.HttpInstance;
+      const scoped = <D>(options?: lark.HttpRequestOptions<D>) => ({
+        ...options,
+        signal: sendSignal.getStore(),
+      });
+      return {
+        ...http,
+        request: (options) => http.request(scoped(options)),
+        post: (url, data, options) => http.post(url, data, scoped(options)),
+      };
+    },
     appId,
     appSecret,
     logger,
@@ -458,6 +475,7 @@ export function createFeishuAdapter(
           data: { receive_id: receiveId, msg_type: msgType, content },
         });
       } catch (error) {
+        signal?.throwIfAborted();
         const response = (
           error as { response?: { status?: unknown; data?: { code?: unknown } } } | null
         )?.response;
@@ -679,7 +697,7 @@ export function createFeishuAdapter(
 
     if (eventMode === 'websocket') {
       if (channel) return;
-      channel = lark.createLarkChannel({
+      const opening = lark.createLarkChannel({
         appId,
         appSecret,
         transport: 'websocket',
@@ -704,13 +722,20 @@ export function createFeishuAdapter(
           ? { wsConfig: { pingTimeout: cfg.wsPingTimeoutSeconds } }
           : {}),
       });
-      channel.on('message', (msg) => {
+      opening.on('message', (msg) => {
         void handleNormalizedMessage(msg, onMessage);
       });
-      channel.on('error', (error) => {
+      opening.on('error', (error) => {
         context.log?.('feishu-channel-error', { error: error.message, code: error.code }, 'ERROR');
       });
-      await channel.connect();
+      try {
+        await opening.connect();
+        channel = opening;
+      } catch (error) {
+        // The SDK's disconnect() is a no-op before the first successful handshake.
+        opening.rawWsClient?.close({ force: true });
+        throw error;
+      }
       return;
     }
 
@@ -735,21 +760,23 @@ export function createFeishuAdapter(
       },
     });
     const handler = lark.adaptDefault(path, dispatcher, { autoChallenge: true });
-    server = createServer((request, response) => {
+    const listener = createServer((request, response) => {
       void handler(request, response);
     });
     await new Promise<void>((resolve, reject) => {
-      server!.once('error', reject);
-      server!.listen(port, host, () => {
-        server!.off('error', reject);
+      listener.once('error', reject);
+      listener.listen(port, host, () => {
+        listener.off('error', reject);
         resolve();
       });
     });
+    server = listener;
   }
 
   return {
     direction: eventMode === 'off' ? 'outgoing' : 'bidirectional',
-    send: sendText,
+    send: (message, signal) =>
+      signal ? sendSignal.run(signal, sendText, message, signal) : sendText(message),
     start,
     async stop(): Promise<void> {
       if (channel) {

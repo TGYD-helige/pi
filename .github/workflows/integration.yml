@@ -1150,11 +1150,17 @@ jobs:
                   and .toolName == $tool
                   and ($allow_error or (.isError != true and .result.isError != true))
                   and (
-                    any((.result.content // [])[]?;
-                      .type == "text"
-                      and ((.text // "") | test($pattern; "i"))
-                    )
-                    or ((.result.details // {}) | tostring | test($pattern; "i"))
+                    if $tool == "browser_take_screenshot" then
+                      any((.result.content // [])[]?;
+                        .type == "image" and ((.mimeType // "") | test($pattern))
+                        and (.data | type == "string" and length > 0))
+                    else
+                      any((.result.content // [])[]?;
+                        .type == "text"
+                        and ((.text // "") | test($pattern; "i"))
+                      )
+                      or ((.result.details // {}) | tostring | test($pattern; "i"))
+                    end
                   )
                 )
               ' <<<"$EVENTS_JSON" >/dev/null; then

@@ -32,6 +32,14 @@ Project settings are loaded only after project trust is accepted. For environmen
 | `appSecret` | Yes | App Secret |
 | `domain` | No | `"feishu"` (default) or `"lark"` (international) |
 
+Both hosts select and update the matching app in the machine’s lark-cli config and preserve existing users, other apps and unrelated fields. If app selection fails, the extension withholds its skills and leaves the existing configuration untouched. Repair the file before restarting the session.
+
+### Shared profiles and rollback
+
+The default app belongs to the lark-cli configuration directory. Starting or restarting another session can switch that default for commands from an earlier session. Skills do not pin the app. When sessions use different apps, give each app a separate `LARKSUITE_CLI_CONFIG_DIR` in the environment of both the extension and its lark-cli commands. Keep credentials and sign-in data private to that environment.
+
+Before downgrading, stop the sessions and securely back up `config.json` (the target file if it is a symlink). Older pi-lark versions can replace the file with one app and an empty users list. Use a separate directory for the older version. If an older version overwrites a shared file, stop it and restore the backup with restricted permissions, or configure each app and sign in again. Upgrading alone cannot restore deleted records.
+
 ## Skills Provided
 
 27 skills from lark-cli covering:
@@ -53,3 +61,9 @@ Project settings are loaded only after project trust is accepted. For environmen
 - Repository: https://github.com/larksuite/cli
 - Install: `npm install -g @larksuite/cli`
 - Docs: https://github.com/larksuite/cli#readme
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). Replace `@amaster.ai/pi-attachments` with `@amaster.ai/pi-lark` in both example commands. It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+The session initializes lark-cli with machine settings and includes discovered skill names, descriptions and paths in the request. Complete interactive sign-in on that machine. There is no native Roam skill picker.

@@ -247,20 +247,20 @@ test('can isolate manual Browserless session runs while preserving the shared ap
 test('checks screenshot tool results even when stderr diagnostics are mixed into the event stream', async () => {
   const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
   const scenario = fullMatrix.find(({ extension, scenario }) => extension === 'pi-browser-use' && scenario === 'screenshot');
-  assert.equal(scenario.assert_tool, 'browser_analyze_screenshot');
+  assert.equal(scenario.assert_tool, 'browser_take_screenshot');
   assert.equal(scenario.assert_tool_count, 1);
   assert.notEqual(scenario.assert_visual_analysis, true);
   const assertion = workflow.slice(workflow.indexOf('          # Cases with assert_tool'), workflow.indexOf('          # Image generation may'))
     .replace(/\$\{\{ matrix\.(assert_tool_pattern \|\| matrix\.assert_pattern|assert_tool_count \|\| 0|assert_tool_count|allow_tool_error \|\| false|allow_tool_error|assert_tool) \}\}/g, (_, key) => String(scenario[key.split(' || ')[0]] ?? (key === 'allow_tool_error || false' ? 'false' : '')));
-  const result = { type: 'tool_execution_end', toolName: 'browser_analyze_screenshot', isError: false,
-    result: { content: [{ type: 'text', text: 'Large heading: VISUAL CHECK 7391\nDominant background: bright blue (#1E50E0)' }] } };
-  for (const text of [result.result.content[0].text, 'Heading: VISUAL CHECK 7391 only', 'Background: blue only']) {
-    const event = { ...result, result: { content: [{ type: 'text', text }] } };
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+  const text = { type: 'text', text: 'Took a screenshot of the current page’s viewport.' };
+  for (const item of [image, { ...image, data: '' }, { ...image, mimeType: 'text/plain' }, text]) {
+    const event = { type: 'tool_execution_end', toolName: scenario.assert_tool, isError: false, result: { content: [item] } };
     const events = JSON.stringify({ type: 'tool_execution_start', toolName: scenario.assert_tool }) + '\n' + JSON.stringify(event);
     const run = () => execFileSync('bash', ['-c', assertion], { encoding: 'utf8', stdio: 'pipe', env: {
       PATH: process.env.PATH, output: `[pi-telemetry] export completed\n${events}\nstartup diagnostic`, EVENTS_JSON: events,
     } });
-    if (text === result.result.content[0].text) assert.doesNotThrow(run);
+    if (item === image) assert.doesNotThrow(run);
     else assert.throws(run);
   }
 });
@@ -396,22 +396,31 @@ test('selects the real Pi model session scenario for browser code and model test
   assert.equal(sessionOnly[0].scenario, 'session');
 });
 
-test('omits the model scenario when pull_request_target still executes an older workflow', async () => {
+test('only selects browser scenarios the pull_request_target workflow can verify', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-integration-workflow-'));
   const script = fileURLToPath(new URL('./integration-matrix.mjs', import.meta.url));
   const git = (...args) => execFileSync('git', args, { cwd: root, env: { PATH: process.env.PATH }, encoding: 'utf8', stdio: 'pipe' });
   try {
     git('init', '-q');
     await mkdir(join(root, '.github/workflows'), { recursive: true });
-    for (const supported of [false, true]) {
-      await writeFile(join(root, '.github/workflows/integration.yml'), supported ? 'node .github/scripts/browser-session-model-e2e.mjs' : 'old workflow');
+    const current = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
+    for (const [workflow, session, screenshot] of [
+      ['old workflow', false, false],
+      ['node .github/scripts/browser-session-model-e2e.mjs', true, false],
+      [current, true, true],
+    ]) {
+      await writeFile(join(root, '.github/workflows/integration.yml'), workflow);
       git('add', '.');
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'workflow');
       const result = execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', env: {
         PATH: process.env.PATH, GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_WORKFLOW_SHA: git('rev-parse', 'HEAD').trim(),
       }, stdio: ['ignore', 'pipe', 'pipe'] });
       const { include } = JSON.parse(result.split('\n')[0].slice('matrix='.length));
-      assert.equal(include.some(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session'), supported);
+      assert.equal(include.some(entry => entry.extension === 'pi-browser-use' && entry.scenario === 'session'), session);
+      const shot = include.find(entry => entry.assert_tool === 'browser_take_screenshot');
+      assert.equal(!!shot, screenshot, 'a text-only assertion cannot verify screenshot delivery');
+      if (shot) assert.equal(shot.assert_tool_pattern, '^image/');
+      assert.ok(include.some(entry => entry.extension === 'pi-browser-use' && !entry.scenario));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

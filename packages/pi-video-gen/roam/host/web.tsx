@@ -40,6 +40,7 @@ const messages = studio.messages({
   en: {
     note: "Use the generation provider on the session machine. Charges may apply.",
     hidden: "Generation is disabled here.",
+    settings: "Models, settings and diagnostics",
     generate: "Generate videos",
     capabilities: "Model capabilities",
     render: "Render shots",
@@ -50,6 +51,7 @@ const messages = studio.messages({
   "zh-Hans": {
     note: "使用会话机器配置的生成服务，可能产生费用。",
     hidden: "此处已禁用生成。",
+    settings: "模型、设置和诊断",
     generate: "生成视频",
     capabilities: "模型能力",
     render: "渲染分镜",
@@ -356,6 +358,7 @@ export default defineFacet((_host, self) => {
     hiddenLine: messages.message("hidden"),
     switches: names,
     labels: {
+      video_gen: { label: messages.message("settings") },
       video_generate: { label: messages.message("generate") },
       video_capabilities: { label: messages.message("capabilities") },
       video_compose: { label: messages.message("compose") },

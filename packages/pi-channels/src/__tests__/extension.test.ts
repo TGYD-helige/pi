@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
 
@@ -113,6 +116,71 @@ describe('piChannelsExtension', () => {
     expect(tools.has('notify')).toBe(true);
   });
 
+  test('concurrent reloads share the actual failure', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    const invalid = { adapters: { bad: { type: 'invalid' } } } as never;
+    vi.mocked(configModule.loadChannelConfig)
+      .mockReturnValueOnce(invalid)
+      .mockReturnValueOnce(invalid);
+    const reload = () =>
+      new Promise((resolve) => events.get('channel:reload')!({ callback: resolve }));
+    const [first, second] = await Promise.all([reload(), reload()]);
+    expect(first).toMatchObject({ ok: false });
+    expect(second).toEqual(first);
+    await handlers.get('session_shutdown')?.({}, ctx);
+  });
+
+  test('a force reload during teardown applies changed settings', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    let release!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stop = vi.fn(() => stopped);
+    await events.get('channel:register')!({
+      name: 'slow',
+      adapter: {
+        direction: 'incoming',
+        stop,
+      },
+    });
+    const reload = () =>
+      new Promise((resolve) => events.get('channel:reload')!({ callback: resolve }));
+    const first = reload();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    const status = await new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(status).toMatchObject({ ok: false });
+    expect(status).not.toHaveProperty('connectedAt');
+    const changed = { adapters: { changed: { type: 'bad' } } } as never;
+    vi.mocked(configModule.loadChannelConfig)
+      .mockReturnValueOnce(changed)
+      .mockReturnValueOnce(changed);
+    const second = reload();
+    release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, error: expect.stringContaining('changed') });
+    await handlers.get('session_shutdown')?.({}, ctx);
+  });
+
+  test('shutdown cancels a pending reload and a new session rebuilds the same config', async () => {
+    piChannelsExtension(mockPi as never);
+    const ctx = mockCtx();
+    await handlers.get('session_start')?.({}, ctx);
+    const reloading = new Promise((resolve) =>
+      events.get('channel:reload')!({ callback: resolve }),
+    );
+    await handlers.get('session_shutdown')?.({}, ctx);
+    expect(await reloading).toMatchObject({ ok: false });
+    const next = mockCtx();
+    await handlers.get('session_start')?.({}, next);
+    expect(next.ui.setStatus).toHaveBeenCalledWith('pi-channels', 'channels: 1');
+    await handlers.get('session_shutdown')?.({}, next);
+  });
+
   test('notify list shows configured adapters and routes after session_start', async () => {
     piChannelsExtension(mockPi as never);
     const ctx = mockCtx();
@@ -217,6 +285,122 @@ describe('piChannelsExtension', () => {
     );
   });
 
+  test.each([
+    'channel:send',
+    'channel:ensure-listening',
+  ])('%s rejects the losing configuration instead of using the winning connection', async (event) => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, { ...mockCtx(), cwd: '/first' });
+    let release!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    events.get('channel:register')?.({
+      name: 'hook',
+      adapter: { direction: 'outgoing', stop: () => stopped },
+    });
+    safeFetchMock.mockResolvedValue(new Response('', { status: 200 }));
+    const invoke = (name: string) =>
+      new Promise((callback) =>
+        events.get(event)?.({
+          adapter: event === 'channel:send' ? 'ops' : 'hook',
+          cwd: `/${name}`,
+          recipient: '',
+          text: name,
+          config: {
+            adapters: { hook: { type: 'webhook', headers: { 'X-Account': name } } },
+            routes: { ops: { adapter: 'hook', recipient: `https://example.test/${name}` } },
+          },
+          callback,
+        }),
+      );
+    const first = invoke('first');
+    const second = invoke('second');
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(await second).toMatchObject({ ok: false });
+    const status = vi.fn();
+    events.get('channel:status')?.({ callback: status });
+    expect(status).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/first' }));
+    if (event === 'channel:send') {
+      expect(safeFetchMock).toHaveBeenCalledExactlyOnceWith(
+        'https://example.test/first',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Account': 'first' }),
+          body: expect.stringContaining('"text":"first"'),
+        }),
+        expect.anything(),
+      );
+    }
+  });
+
+  test('publishes a new adapter and its routes together for concurrent unscoped sends', async () => {
+    piChannelsExtension(mockPi as never);
+    safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
+    const connectOther = () =>
+      new Promise((callback) =>
+        events.get('channel:ensure-listening')?.({
+          adapter: 'other',
+          config: {
+            adapters: { other: { type: 'webhook' }, hook: { type: 'webhook' } },
+            routes: { ops: { adapter: 'hook', recipient: 'https://example.test/old' } },
+          },
+          callback,
+        }),
+      );
+    const send = (config?: unknown) =>
+      new Promise((callback) =>
+        events.get('channel:send')?.({
+          adapter: 'ops',
+          recipient: '',
+          text: 'hi',
+          config,
+          callback,
+        }),
+      );
+    await connectOther();
+    const configured = send({
+      adapters: { hook: { type: 'webhook', method: 'PUT' } },
+      routes: { ops: { adapter: 'hook', recipient: 'https://example.test/new' } },
+    });
+    expect(await Promise.all([configured, send()])).toEqual([{ ok: true }, { ok: true }]);
+    await connectOther();
+    expect(await send()).toEqual({ ok: true });
+    expect(safeFetchMock.mock.calls.map(([url, request]) => [url, request.method])).toEqual([
+      ['https://example.test/new', 'PUT'],
+      ['https://example.test/new', 'PUT'],
+      ['https://example.test/new', 'PUT'],
+    ]);
+  });
+
+  test('checks each scoped destination against its own routes when credentials are shared', async () => {
+    piChannelsExtension(mockPi as never);
+    safeFetchMock.mockImplementation(async () => new Response('', { status: 200 }));
+    const send = (name: string, recipient = '') =>
+      new Promise((callback) =>
+        events.get('channel:send')?.({
+          adapter: 'ops',
+          recipient,
+          text: name,
+          config: {
+            adapters: { hook: { type: 'webhook', headers: { 'X-Account': 'shared' } } },
+            routes: { ops: { adapter: 'hook', recipient: `https://example.test/${name}` } },
+          },
+          callback,
+        }),
+      );
+    const results = await Promise.all([
+      send('first'),
+      send('blocked', 'https://example.test/second'),
+      send('second'),
+    ]);
+    expect(results).toMatchObject([{ ok: true }, { ok: false }, { ok: true }]);
+    expect(safeFetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.test/first',
+      'https://example.test/second',
+    ]);
+  });
+
   test('channel:send can send with scoped config without loading unrelated adapters', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -251,6 +435,60 @@ describe('piChannelsExtension', () => {
         method: 'POST',
       }),
     );
+  });
+
+  test('listener retries report the current attempt without clearing another adapter’s failure', async () => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, mockCtx());
+    let offline = true;
+    for (const name of ['first', 'second']) {
+      events.get('channel:register')?.({
+        name,
+        adapter: {
+          direction: 'incoming',
+          async start() {
+            if (offline) throw Error('offline');
+          },
+        },
+      });
+    }
+    const listen = (adapter: string) =>
+      new Promise((callback) => events.get('channel:ensure-listening')?.({ adapter, callback }));
+    const status = () => new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(await listen('first')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('offline'),
+    });
+    offline = false;
+    expect(await listen('first')).toEqual({ ok: true });
+    expect(await status()).toMatchObject({
+      ok: false,
+      errors: [{ adapter: 'second' }],
+      adapterStates: { first: { state: 'connected' }, second: { state: 'error' } },
+    });
+    expect(await listen('second')).toEqual({ ok: true });
+    expect(await status()).toMatchObject({ ok: true, errors: [] });
+    await handlers.get('session_shutdown')?.({}, mockCtx());
+  });
+
+  test('an invalid scoped request leaves the live connection healthy', async () => {
+    piChannelsExtension(mockPi as never);
+    await handlers.get('session_start')?.({}, mockCtx());
+    const result = await new Promise((callback) =>
+      events.get('channel:ensure-listening')?.({
+        adapter: 'webhook',
+        config: { adapters: { webhook: { type: 'typo' } } },
+        callback,
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('Unknown adapter') });
+    const status = await new Promise((callback) => events.get('channel:status')?.({ callback }));
+    expect(status).toMatchObject({
+      ok: true,
+      errors: [],
+      adapterStates: { webhook: { state: 'connected' } },
+    });
+    await handlers.get('session_shutdown')?.({}, mockCtx());
   });
 
   test('channel:status reports active session health', async () => {
@@ -362,6 +600,171 @@ describe('piChannelsExtension', () => {
         }),
       });
     });
+  });
+
+  test('an idle outgoing-only Work session is reclaimable', async () => {
+    const { registerFeature } = await import('../roam.js');
+    let retained!: () => boolean;
+    registerFeature({
+      sessionId: 'outgoing',
+      listen: mockPi.on,
+      events: mockPi.events,
+      tool: mockPi.registerTool,
+      command: mockPi.registerCommand,
+      retainWhile(fn: () => boolean) {
+        retained = fn;
+      },
+    } as never);
+    vi.mocked(configModule.loadChannelConfig).mockReturnValueOnce({
+      adapters: { webhook: { type: 'webhook' } },
+      routes: {},
+      bridge: { enabled: true },
+    });
+    try {
+      await handlers.get('session_start')?.({}, mockCtx(false));
+      expect(retained()).toBe(false);
+    } finally {
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    }
+  });
+
+  async function roamBridge() {
+    const home = await mkdtemp(join(tmpdir(), 'pi-channels-roam-'));
+    vi.stubEnv('PI_AGENT_HOME', home);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
+    const start = (persistSessions: boolean) => {
+      vi.mocked(configModule.loadChannelConfig).mockReturnValueOnce({
+        adapters: {},
+        routes: {},
+        bridge: { enabled: true, persistSessions },
+      });
+    };
+    const { registerFeature } = await import('../roam.js');
+    const model = { provider: 'fixture', id: 'test' };
+    const streamSimple = vi.fn((_model: unknown, _context: unknown) => ({
+      result: async () => ({
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'model reply' }],
+      }),
+    }));
+    const documents = new Map<string, object>();
+    const document = vi.fn(async ({ key, value }: { key: string; value?: object | null }) => {
+      if (value === undefined) return documents.get(key);
+      if (value === null) documents.delete(key);
+      else documents.set(key, value);
+    });
+    const boot = async (persist = true) => {
+      start(persist);
+      registerFeature({
+        sessionId: 'test',
+        document,
+        listen: mockPi.on,
+        events: mockPi.events,
+        tool: mockPi.registerTool,
+        command: mockPi.registerCommand,
+        modelContext: () => ({ registry: { getAll: () => [model], streamSimple }, model }),
+      } as never);
+      await handlers.get('session_start')?.({}, mockCtx(false));
+
+      events.get('channel:register')?.({
+        name: 'custom',
+        adapter: {
+          direction: 'bidirectional',
+          send,
+          start: async (fn: typeof receive) => {
+            receive = fn;
+          },
+        },
+      });
+    };
+    const send = vi.fn(async (_message: { text: string }) => {});
+    let receive!: (msg: unknown) => void;
+    const ask = async (sender: string, text: string, image?: string) => {
+      const expected = send.mock.calls.length + 1;
+      const attachments = image ? [{ type: 'image', path: image }] : undefined;
+      receive({ adapter: 'custom', sender, text, attachments });
+      // Delivery precedes the history commit. Wait for both before restarting the host.
+      await vi.waitFor(async () => {
+        expect(send).toHaveBeenCalledTimes(expected);
+        const ctx = mockCtx(false);
+        await commands.get('channel')!.handler('bridge status', ctx);
+        expect(ctx.ui.notify).toHaveBeenCalledWith(
+          expect.stringContaining('Active prompts: 0'),
+          'info',
+        );
+      });
+      return send.mock.calls[expected - 1]![0].text;
+    };
+    onTestFinished(async () => {
+      await handlers.get('session_shutdown')?.({}, mockCtx(false));
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    });
+    return { home, boot, ask, streamSimple, document };
+  }
+
+  test('Roam isolates incoming conversations and clears the shared history on /new', async () => {
+    const { document, boot, ask, streamSimple } = await roamBridge();
+    await boot();
+    expect(await ask('room:alice', 'first question')).toBe('model reply');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('bob', 'second question');
+    expect(JSON.stringify(streamSimple.mock.calls[1])).not.toContain('first question');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    document.mockClear();
+    await boot(false);
+    await ask('room:bob', '/new');
+    expect(document).not.toHaveBeenCalled();
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room:bob', 'follow up');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first question');
+    await ask('room:bob', '/new');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room:bob', 'another question');
+    expect(streamSimple).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(streamSimple.mock.calls[3])).not.toContain('first question');
+  });
+
+  test('Roam keeps a delivered turn in memory until the next Durable write succeeds', async () => {
+    const { document, boot, ask, streamSimple } = await roamBridge();
+    await boot();
+    document.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('write failed'));
+    expect(await ask('room', 'first')).toBe('model reply');
+    await ask('room', 'second');
+    expect(JSON.stringify(streamSimple.mock.calls[1])).toContain('first');
+    await handlers.get('session_shutdown')?.({}, mockCtx(false));
+    await boot();
+    await ask('room', 'third');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('first');
+    expect(JSON.stringify(streamSimple.mock.calls[2])).toContain('second');
+  });
+
+  test('Roam distinguishes attachment, model and history failures without exposing private data', async () => {
+    const { document, home, boot, ask, streamSimple } = await roamBridge();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await boot();
+    expect(await ask('room', 'secret', join(home, 'secret.png'))).toMatch(/attachment/i);
+    expect(streamSimple).not.toHaveBeenCalled();
+    streamSimple.mockImplementationOnce(() => {
+      throw Error('secret provider response');
+    });
+    expect(await ask('room', 'secret')).toMatch(/model/i);
+    expect(await ask('room', 'hello')).toBe('model reply');
+    document.mockRejectedValueOnce(Error('secret invalid history'));
+    expect(await ask('room', 'secret')).toMatch(/history/i);
+    expect(streamSimple).toHaveBeenCalledTimes(2);
+    for (const stage of ['attachment', 'model', 'history']) {
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('[pi-channels] ' + stage));
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toContain('secret');
   });
 
   test('emits channel:turn for incoming bridge messages', async () => {

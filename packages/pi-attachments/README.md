@@ -66,3 +66,11 @@ Image attachments share a 20 MiB raw-byte budget per input, including drag uploa
 ### Failure diagnostics
 
 Missing or unreadable referenced files are included as explicit per-attachment failure notices. Other readable attachments remain available, and the model is told which sources were not inspected.
+
+## Pi Roam
+
+[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+
+Roam expands file mentions and images in the current input before the model request. The original chat entry stays unchanged.
+
+The attachment worker allows 32 MiB per serialized request or response, enough for the default 20 MiB vision budget after Base64 encoding. The CLI’s separate 128 MiB upload storage budget does not guarantee that a drag upload of that size can cross the Work connection. For larger uploads, put the file on the selected machine and mention its path.

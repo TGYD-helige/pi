@@ -1,27 +1,36 @@
-import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { resolveConfigDir } from '@amaster.ai/pi-shared/settings';
-import {
-  DefaultPackageManager,
-  getPackageDir,
-  SettingsManager,
-} from '@earendil-works/pi-coding-agent';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig, IncomingAttachment, IncomingMessage } from './types.js';
 
+export type PromptOptions = {
+  cwd: string;
+  prompt: string;
+  attachments?: IncomingAttachment[];
+  sessionFile?: string;
+  senderKey: string;
+  timeoutMs: number;
+  model: string | null;
+  provider: string | null;
+  piBin: string;
+  env?: Record<string, string>;
+  extensions?: string[];
+  signal?: AbortSignal;
+};
+export type ChannelPrompt = (options: PromptOptions) => Promise<BridgeRunResult>;
 type BridgeRunResult = {
   ok: boolean;
   response: string;
   error?: string;
+  commit?: () => Promise<void>;
 };
 
 type QueuedMessage = {
-  id: string;
+  ack?: { controller: AbortController; done: Promise<void> };
+  current: () => boolean;
   message: IncomingMessage;
 };
 
@@ -50,21 +59,30 @@ const DEFAULTS: Required<BridgeConfig> = {
   extensions: [],
 };
 
-let idCounter = 0;
+// A reload replaces the bridge but reuses its registry and sender session files.
+const barriers = new WeakMap<ChannelRegistry, Map<string, Promise<void>>>();
 
-export class ChatBridge {
+export class ChannelBridge {
   private config: Required<BridgeConfig>;
   private cwd: string;
   private registry: ChannelRegistry;
   private running = false;
   private activeCount = 0;
   private sessions = new Map<string, SessionState>();
-  private resets = new Map<string, Promise<void>>();
+  private resets: Map<string, Promise<void>>;
 
-  constructor(config: BridgeConfig | undefined, cwd: string, registry: ChannelRegistry) {
+  constructor(
+    config: BridgeConfig | undefined,
+    cwd: string,
+    registry: ChannelRegistry,
+    private readonly runPrompt: ChannelPrompt,
+    private readonly reset?: (key: string) => Promise<void>,
+  ) {
     this.config = { ...DEFAULTS, ...(config ?? {}) };
     this.cwd = cwd;
     this.registry = registry;
+    this.resets = barriers.get(registry) ?? new Map();
+    barriers.set(registry, this.resets);
   }
 
   start(): void {
@@ -73,16 +91,34 @@ export class ChatBridge {
 
   stop(): void {
     this.running = false;
-    for (const session of this.sessions.values()) {
+    for (const [key, session] of this.sessions) {
       session.abortController?.abort();
-      for (const queued of session.queue) void cleanupBridgeAttachments(queued.message.attachments);
+      const done = session.runDone;
+      if (done) {
+        this.resets.set(key, done);
+        void done.then(() => {
+          if (this.resets.get(key) === done) this.resets.delete(key);
+        });
+      }
+      for (const queued of session.queue) {
+        queued.ack?.controller.abort();
+        void cleanupBridgeAttachments(queued.message.attachments);
+      }
     }
-    this.sessions.clear();
+    this.sessions = new Map();
     this.activeCount = 0;
   }
 
   isActive(): boolean {
     return this.running;
+  }
+
+  protected get sessionApiBase(): string {
+    const explicit =
+      trimToNull(this.config.apiBase) ??
+      trimToNull(process.env.PI_AGENT_API_BASE) ??
+      trimToNull(process.env.DESKTOP_API_BASE);
+    return explicit?.replace(/\/+$/, '') ?? '';
   }
 
   stats(): { active: boolean; sessions: number; activePrompts: number; queued: number } {
@@ -108,49 +144,49 @@ export class ChatBridge {
     }
 
     const senderKey = channelSessionKey(message);
+    // A channel name can be reused while a command or model request is in flight.
+    const sessions = this.sessions;
+    const registration = this.registry.getRegistration(message.adapter);
+    const current = () =>
+      this.sessions === sessions && this.registry.getRegistration(message.adapter) === registration;
     const builtInReply = await this.handleBuiltInCommand(message, text);
-    if (builtInReply !== null) {
-      try {
-        await this.registry.send({
-          adapter: message.adapter,
-          recipient: message.sender,
-          text: builtInReply,
-          ...(message.metadata ? { metadata: message.metadata } : {}),
-        });
-      } finally {
-        await cleanupBridgeAttachments(message.attachments);
-      }
+    if (!current()) {
+      await cleanupBridgeAttachments(message.attachments);
       return;
     }
+    if (builtInReply !== null) return this.replyWithoutPrompt(message, builtInReply);
 
     const session = this.getSession(senderKey);
     if (session.queue.length >= this.config.maxQueuePerSender) {
-      try {
-        await this.registry.send({
-          adapter: message.adapter,
-          recipient: message.sender,
-          text: `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
-          ...(message.metadata ? { metadata: message.metadata } : {}),
-        });
-      } finally {
-        await cleanupBridgeAttachments(message.attachments);
-      }
-      return;
+      return this.replyWithoutPrompt(
+        message,
+        `Queue full (${this.config.maxQueuePerSender} pending). Wait or send /abort.`,
+      );
     }
 
-    session.queue.push({ id: `msg-${Date.now()}-${++idCounter}`, message });
-    void persistChannelTurnStarted({
-      apiBase: this.config.apiBase,
-      enabled: this.config.persistSessions,
-      cwd: this.cwd,
-      message,
-    });
-    await this.sendProcessingAck(message);
+    const queued: QueuedMessage = { current, message };
+    session.queue.push(queued);
+    if (shouldSendProcessingAck(message)) {
+      const controller = new AbortController();
+      queued.ack = { controller, done: this.sendProcessingAck(message, controller.signal) };
+    }
     void this.processNext(senderKey);
   }
 
-  private async sendProcessingAck(message: IncomingMessage): Promise<void> {
-    if (!shouldSendProcessingAck(message)) return;
+  private async replyWithoutPrompt(message: IncomingMessage, text: string): Promise<void> {
+    try {
+      await this.registry.sendReply({
+        adapter: message.adapter,
+        recipient: message.sender,
+        text,
+        ...(message.metadata ? { metadata: message.metadata } : {}),
+      });
+    } finally {
+      await cleanupBridgeAttachments(message.attachments);
+    }
+  }
+
+  private async sendProcessingAck(message: IncomingMessage, signal: AbortSignal): Promise<void> {
     const metadata =
       message.adapter === 'wecom'
         ? {
@@ -159,12 +195,15 @@ export class ChatBridge {
           }
         : message.metadata;
     await this.registry
-      .send({
-        adapter: message.adapter,
-        recipient: message.sender,
-        text: '收到，正在处理...',
-        ...(metadata ? { metadata } : {}),
-      })
+      .sendReply(
+        {
+          adapter: message.adapter,
+          recipient: message.sender,
+          text: '收到，正在处理...',
+          ...(metadata ? { metadata } : {}),
+        },
+        signal,
+      )
       .catch(() => undefined);
   }
 
@@ -236,12 +275,17 @@ export class ChatBridge {
       await previous?.catch(() => undefined);
       if (session) {
         for (const queued of session.queue) {
+          queued.ack?.controller.abort();
           await cleanupBridgeAttachments(queued.message.attachments);
         }
         session.queue.length = 0;
         await session.runDone;
       }
       const sessionId = channelSessionId(message);
+      if (this.reset) {
+        await this.reset(senderKey);
+        return;
+      }
       if (!sessionId) return;
       await rm(channelSessionFilePath(this.cwd, message, sessionId), { force: true });
     })();
@@ -271,23 +315,83 @@ export class ChatBridge {
     const queued = session.queue.shift();
     if (!queued) return;
 
+    const sessions = this.sessions;
     session.processing = true;
-    this.activeCount++;
+    let holdingSlot = false;
+    const releaseSlot = () => {
+      if (sessions !== this.sessions) return;
+      holdingSlot = false;
+      this.activeCount--;
+      this.drainWaiting();
+    };
+    try {
+      if (!queued.current()) {
+        queued.ack?.controller.abort();
+        console.error('[pi-channels] Dropped a queued message after its connection was replaced.');
+        return await cleanupBridgeAttachments(queued.message.attachments);
+      }
+      const { message } = queued;
+      if (queued.ack) {
+        const ack = queued.ack.controller;
+        session.abortController = ack;
+        await queued.ack.done;
+        if (!queued.current() || this.sessions.get(senderKey) !== session)
+          return await cleanupBridgeAttachments(message.attachments);
+        if (ack.signal.aborted) return await this.replyWithoutPrompt(message, '(aborted)');
+        // Another chat may have taken the model slot while the transport was busy.
+        if (this.activeCount >= this.config.maxConcurrent) {
+          delete queued.ack;
+          session.queue.unshift(queued);
+          return;
+        }
+      }
+      this.activeCount++;
+      holdingSlot = true;
+      // Wait until this turn can no longer write to the conversation.
+      const reply = this.reply(senderKey, session, queued, releaseSlot);
+      session.runDone = reply.catch(() => undefined);
+      await reply;
+    } catch {
+      console.error('[pi-channels] channel reply failed');
+    } finally {
+      session.abortController = undefined;
+      session.processing = false;
+      if (holdingSlot) releaseSlot();
+      else if (sessions === this.sessions && session.queue.length > 0)
+        void this.processNext(senderKey);
+    }
+  }
+
+  private async reply(
+    senderKey: string,
+    session: SessionState,
+    queued: QueuedMessage,
+    releaseSlot: () => void,
+  ): Promise<void> {
     const ac = new AbortController();
     session.abortController = ac;
-    const adapter = this.registry.getAdapter(queued.message.adapter);
+    // Queued work can be discarded by replacement, reset or shutdown before it starts.
+    const turn = {
+      apiBase: this.sessionApiBase,
+      enabled: this.config.persistSessions,
+      cwd: this.cwd,
+      message: queued.message,
+    };
+    const started = persistChannelTurn(turn);
+    const adapter = this.registry.getRegistration(queued.message.adapter)?.adapter;
     adapter?.sendTyping?.(queued.message.sender).catch(() => undefined);
 
-    const bridgeModel = this.config.model ?? resolveDefaultBridgeModel();
+    const bridgeModel = this.config.model ?? (this.reset ? null : resolveDefaultBridgeModel());
     const bridgeProvider = this.config.provider ?? resolveDefaultBridgeProvider(bridgeModel);
     const sessionId = channelSessionId(queued.message);
     let result: BridgeRunResult;
     try {
-      const run = runPrompt({
+      result = await this.runPrompt({
         cwd: this.cwd,
         prompt: queued.message.text,
         ...(queued.message.attachments ? { attachments: queued.message.attachments } : {}),
-        ...(sessionId
+        senderKey,
+        ...(!this.reset && sessionId
           ? { sessionFile: channelPromptSessionFile(this.cwd, queued.message, sessionId) }
           : {}),
         timeoutMs: this.config.timeoutMs,
@@ -298,39 +402,39 @@ export class ChatBridge {
         env: this.config.env,
         extensions: this.config.extensions,
       });
-      session.runDone = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      result = await run;
     } finally {
       await cleanupBridgeAttachments(queued.message.attachments);
     }
 
+    // The CLI child has finished writing its session. Only a deferred history
+    // commit (Roam) needs to keep reset or reload waiting for delivery.
+    if (!result.commit) session.runDone = undefined;
     const reply = result.ok
       ? result.response
       : result.response || formatBridgeErrorReply(result.error);
-    await persistChannelTurn({
-      apiBase: this.config.apiBase,
-      enabled: this.config.persistSessions,
-      cwd: this.cwd,
-      message: queued.message,
-      reply,
-      model: bridgeModel,
-      provider: bridgeProvider,
-    });
-    await this.registry.send({
-      adapter: queued.message.adapter,
-      recipient: queued.message.sender,
-      text: reply,
-      ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
-    });
-
-    session.abortController = undefined;
-    session.processing = false;
-    this.activeCount--;
-    if (session.queue.length > 0) void this.processNext(senderKey);
-    this.drainWaiting();
+    // The session API records model completion independently of transport delivery.
+    await started;
+    await persistChannelTurn(turn, { reply, model: bridgeModel, provider: bridgeProvider });
+    if (!queued.current() || this.sessions.get(senderKey) !== session) return;
+    // /abort stops the prompt, but its acknowledgement still needs a live signal.
+    if (ac.signal.aborted) session.abortController = new AbortController();
+    // A slow reply keeps its place in this chat without blocking other chats.
+    const timer = setTimeout(releaseSlot, 30_000);
+    try {
+      const delivered = await this.registry.sendReply(
+        {
+          adapter: queued.message.adapter,
+          recipient: queued.message.sender,
+          text: reply,
+          ...(queued.message.metadata ? { metadata: queued.message.metadata } : {}),
+        },
+        session.abortController.signal,
+        60_000,
+      );
+      if (delivered.ok && result.commit) await result.commit();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private drainWaiting(): void {
@@ -350,34 +454,32 @@ function shouldSendProcessingAck(message: IncomingMessage): boolean {
   return false;
 }
 
-async function persistChannelTurn(input: {
-  apiBase: string;
-  enabled: boolean;
-  cwd: string;
-  message: IncomingMessage;
-  reply: string;
-  model: string | null;
-  provider: string | null;
-}): Promise<void> {
+async function persistChannelTurn(
+  input: { apiBase: string; enabled: boolean; cwd: string; message: IncomingMessage },
+  result?: { reply: string; model: string | null; provider: string | null },
+): Promise<void> {
   if (!input.enabled) return;
-  const apiBase = resolvePiAgentApiBase(input.apiBase);
+  const { apiBase } = input;
   if (!apiBase) return;
   const sessionId = channelSessionId(input.message);
   if (!sessionId) return;
   const title = channelSessionTitle(input.message, sessionId);
   const body = {
-    phase: 'completed',
+    phase: result ? 'completed' : 'started',
     sessionId,
     conversationId: sessionId,
     title,
     adapter: input.message.adapter,
     recipient: sessionId,
     userMessage: input.message.text,
-    assistantMessage: input.reply,
+    assistantMessage: result?.reply,
     createdAt: channelMessageCreatedAt(input.message),
     workspaceDir: process.env.PI_AGENT_WORKSPACE || input.cwd,
-    model: modelPayload(input.provider, input.model),
+    model: result ? modelPayload(result.provider, result.model) : undefined,
   };
+  const diagnostic = result
+    ? '[pi-channels] channel_session_persist_failed'
+    : '[pi-channels] channel_session_start_failed';
   try {
     const response = await fetch(`${apiBase}/internal/channel-sessions/turn`, {
       method: 'POST',
@@ -389,60 +491,13 @@ async function persistChannelTurn(input: {
       signal: AbortSignal.timeout(CHANNEL_SESSION_PERSIST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      console.warn('[pi-channels] channel_session_persist_failed', {
+      console.warn(diagnostic, {
         status: response.status,
         sessionId,
       });
     }
   } catch (error) {
-    console.warn('[pi-channels] channel_session_persist_failed', {
-      sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-async function persistChannelTurnStarted(input: {
-  apiBase: string;
-  enabled: boolean;
-  cwd: string;
-  message: IncomingMessage;
-}): Promise<void> {
-  if (!input.enabled) return;
-  const apiBase = resolvePiAgentApiBase(input.apiBase);
-  if (!apiBase) return;
-  const sessionId = channelSessionId(input.message);
-  if (!sessionId) return;
-  const title = channelSessionTitle(input.message, sessionId);
-  const body = {
-    phase: 'started',
-    sessionId,
-    conversationId: sessionId,
-    title,
-    adapter: input.message.adapter,
-    recipient: sessionId,
-    userMessage: input.message.text,
-    createdAt: channelMessageCreatedAt(input.message),
-    workspaceDir: process.env.PI_AGENT_WORKSPACE || input.cwd,
-  };
-  try {
-    const response = await fetch(`${apiBase}/internal/channel-sessions/turn`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-pi-agent-internal': 'channel-bridge',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(CHANNEL_SESSION_PERSIST_TIMEOUT_MS),
-    });
-    if (!response.ok) {
-      console.warn('[pi-channels] channel_session_start_failed', {
-        status: response.status,
-        sessionId,
-      });
-    }
-  } catch (error) {
-    console.warn('[pi-channels] channel_session_start_failed', {
+    console.warn(diagnostic, {
       sessionId,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -514,131 +569,6 @@ function modelPayload(
   };
 }
 
-function resolvePiAgentApiBase(configured: string): string | undefined {
-  const explicit =
-    trimToNull(configured) ??
-    trimToNull(process.env.PI_AGENT_API_BASE) ??
-    trimToNull(process.env.DESKTOP_API_BASE);
-  if (explicit) return explicit.replace(/\/+$/, '');
-  const port = trimToNull(process.env.DESKTOP_PORT) ?? trimToNull(process.env.PORT);
-  return port ? `http://127.0.0.1:${port}` : undefined;
-}
-
-function runPrompt(options: {
-  cwd: string;
-  prompt: string;
-  attachments?: IncomingAttachment[];
-  sessionFile?: string;
-  timeoutMs: number;
-  model: string | null;
-  provider: string | null;
-  piBin: string;
-  env?: Record<string, string>;
-  extensions?: string[];
-  signal?: AbortSignal;
-}): Promise<BridgeRunResult> {
-  return new Promise((resolve) => {
-    const args = ['-p', '--offline', '--no-extensions'];
-    if (options.sessionFile) {
-      args.push('--session', options.sessionFile);
-    } else {
-      args.push('--no-session');
-    }
-    const model = options.model ?? resolveDefaultBridgeModel();
-    const provider = options.provider ?? resolveDefaultBridgeProvider(model);
-    if (shouldAttachBridgeProvider(provider)) {
-      args.push('-e', resolveBridgeProviderExtensionPath());
-    }
-    // The child always runs with `--no-extensions`; the allowlist only adds back
-    // the extension sources an operator named explicitly.
-    for (const source of normalizeExtensionSources(options.extensions)) {
-      args.push('-e', resolveInstalledExtensionSource(source));
-    }
-    if (provider) args.push('--provider', provider);
-    if (model) args.push('--model', model);
-    for (const attachment of options.attachments ?? []) {
-      if (attachment.type === 'image') args.push(`@${attachment.path}`);
-    }
-    args.push(formatBridgePrompt(options.prompt));
-    let command: string;
-    let commandArgs: string[];
-    try {
-      const resolvedCommand = resolvePiCommand(options.piBin, options.cwd);
-      command = resolvedCommand.command;
-      commandArgs = [...resolvedCommand.argsPrefix, ...args];
-    } catch (error) {
-      resolve({
-        ok: false,
-        response: '',
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-
-    if (process.env.DEBUG?.includes('pi-channels')) {
-      console.error('[pi-channels] bridge_run_prompt', {
-        cwd: options.cwd,
-        command,
-        provider,
-        model,
-        sessionFile: options.sessionFile,
-        extensions: normalizeExtensionSources(options.extensions),
-        hasAnthropicBaseUrl: Boolean(process.env.ANTHROPIC_BASE_URL),
-        hasAnthropicApiKey: Boolean(process.env.ANTHROPIC_API_KEY),
-        providerExtension: shouldAttachBridgeProvider(provider)
-          ? resolveBridgeProviderExtensionPath()
-          : undefined,
-      });
-    }
-
-    let child: ChildProcess;
-    try {
-      child = spawn(command, commandArgs, {
-        cwd: options.cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, ...(options.env ?? {}) },
-        timeout: options.timeoutMs,
-      });
-    } catch (error) {
-      resolve({
-        ok: false,
-        response: '',
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-
-    let stdout = '';
-    let stderr = '';
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-
-    const abort = () => child.kill('SIGTERM');
-    options.signal?.addEventListener('abort', abort, { once: true });
-
-    child.on('close', (code) => {
-      options.signal?.removeEventListener('abort', abort);
-      const response = stdout.trim();
-      if (options.signal?.aborted) {
-        resolve({ ok: false, response: response || '(aborted)', error: 'Aborted' });
-      } else if (code === 0) {
-        resolve({ ok: true, response: response || '(no output)' });
-      } else {
-        resolve({ ok: false, response, error: stderr.trim() || `Exit code ${code ?? 1}` });
-      }
-    });
-
-    child.on('error', (error) => {
-      options.signal?.removeEventListener('abort', abort);
-      resolve({ ok: false, response: '', error: error.message });
-    });
-  });
-}
-
 function channelPromptSessionFile(
   cwd: string,
   message: IncomingMessage,
@@ -671,29 +601,33 @@ function formatBridgeErrorReply(error: string | undefined): string {
   return `Error: ${message}`;
 }
 
-function formatBridgePrompt(prompt: string): string {
+export function formatBridgePrompt(prompt: string): string {
   return `来自即时通讯的用户消息：\n${prompt}`;
 }
 
-async function cleanupBridgeAttachments(
+export async function cleanupBridgeAttachments(
   attachments: IncomingAttachment[] | undefined,
 ): Promise<void> {
+  if (!attachments?.length) return;
   const tempRoot = resolve(tmpdir());
-  const tempPrefix = join(tempRoot, 'pi-channels-feishu-image-');
   await Promise.all(
-    (attachments ?? [])
-      .filter((attachment) => resolve(attachment.path).startsWith(tempPrefix))
-      .map((attachment) =>
-        rm(dirname(attachment.path), { recursive: true, force: true }).catch(() => undefined),
-      ),
+    attachments.map(async ({ type, path }) => {
+      if (type !== 'image' || basename(path) !== 'image') return;
+      const dir = dirname(resolve(path));
+      if (dirname(dir) !== tempRoot || !basename(dir).startsWith('pi-channels-feishu-image-'))
+        return;
+      await rm(dir, { recursive: true, force: true }).catch(() => {
+        console.error('[pi-channels] Failed to remove a temporary Feishu image.');
+      });
+    }),
   );
 }
 
-function resolveDefaultBridgeModel(): string | null {
+export function resolveDefaultBridgeModel(): string | null {
   return trimToNull(process.env.ANTHROPIC_MODEL) ?? trimToNull(process.env.MODEL) ?? null;
 }
 
-function resolveDefaultBridgeProvider(model: string | null): string | null {
+export function resolveDefaultBridgeProvider(model: string | null): string | null {
   if (!model || model.includes('/')) return null;
   if (process.env.ANTHROPIC_BASE_URL && process.env.ANTHROPIC_API_KEY) {
     return 'anthropic-compatible';
@@ -701,129 +635,7 @@ function resolveDefaultBridgeProvider(model: string | null): string | null {
   return null;
 }
 
-function shouldAttachBridgeProvider(provider: string | null): boolean {
-  return provider === 'anthropic-compatible';
-}
-
-function resolveBridgeProviderExtensionPath(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), 'bridge-provider.js');
-}
-
-export function resolvePiCommand(
-  configured: string,
-  cwd: string,
-  packageDir = getPackageDir(),
-): { command: string; argsPrefix: string[] } {
-  const explicit = trimToNull(configured) ?? trimToNull(process.env.PI_CHANNELS_PI_BIN);
-  if (explicit) {
-    if (isAbsolute(explicit)) {
-      const command = realpathSync.native(explicit);
-      if (isInsideWorkspace(command, cwd)) {
-        throw new Error('Channel bridge Pi binary must be outside the workspace.');
-      }
-      return { command, argsPrefix: [] };
-    }
-    if (explicit.includes('/') || explicit.includes('\\')) {
-      throw new Error(
-        'Channel bridge Pi binary must be an absolute path or executable name on PATH.',
-      );
-    }
-    const command = resolvePiBinaryOnPath(explicit, cwd);
-    if (command) return { command, argsPrefix: [] };
-    throw new Error(`Channel bridge Pi binary "${explicit}" was not found on PATH.`);
-  }
-
-  const cliPath = join(packageDir, 'dist', 'cli.js');
-  if (existsSync(cliPath)) {
-    return {
-      command: realpathSync.native(process.execPath),
-      argsPrefix: [realpathSync.native(cliPath)],
-    };
-  }
-
-  const command = resolvePiBinaryOnPath('pi', cwd);
-  if (command) return { command, argsPrefix: [] };
-  throw new Error(
-    `Channel bridge could not find Pi CLI at "${cliPath}" or on PATH; set ` +
-      'pi-channels.bridge.piBin or PI_CHANNELS_PI_BIN to an absolute path or executable name on PATH.',
-  );
-}
-
-function resolvePiBinaryOnPath(name: string, cwd: string): string | null {
-  const executableNames =
-    process.platform === 'win32' && !name.toLowerCase().endsWith('.exe')
-      ? [`${name}.exe`, name]
-      : [name];
-  for (const rawEntry of (process.env.PATH ?? '').split(delimiter)) {
-    const entry = rawEntry.trim().replace(/^"(.*)"$/, '$1');
-    if (!entry || !isAbsolute(entry)) continue;
-    for (const executableName of executableNames) {
-      const candidate = join(entry, executableName);
-      if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
-      const command = realpathSync.native(candidate);
-      if (isInsideWorkspace(command, cwd)) continue;
-      if (process.platform !== 'win32') {
-        try {
-          accessSync(command, constants.X_OK);
-        } catch {
-          continue;
-        }
-      }
-      return command;
-    }
-  }
-  return null;
-}
-
-function isInsideWorkspace(command: string, cwd: string): boolean {
-  const canonicalCwd = existsSync(cwd) ? realpathSync.native(cwd) : resolve(cwd);
-  const pathFromCwd = relative(canonicalCwd, command);
-  return (
-    pathFromCwd === '' ||
-    (pathFromCwd !== '..' && !pathFromCwd.startsWith(`..${sep}`) && !isAbsolute(pathFromCwd))
-  );
-}
-
-function trimToNull(value: string | undefined): string | null {
+export function trimToNull(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-/**
- * Map `npm:`/`git:` sources onto the user-scope install so the offline child can load them.
- * The child runs with `--offline`, and Pi resolves those sources into a temporary install dir;
- * when that dir is missing, offline mode skips the source without an error.
- * Sources that are not installed stay untouched so Pi still reports them normally.
- * Parsing and install paths come from Pi's own package manager so they stay in sync.
- */
-function resolveInstalledExtensionSource(source: string): string {
-  if (!source.startsWith('npm:') && !source.startsWith('git:')) return source;
-  const spec = source.slice(source.indexOf(':') + 1).trim();
-  if (!spec) return source;
-  try {
-    const packageManager = new DefaultPackageManager({
-      cwd: process.cwd(),
-      agentDir: resolveConfigDir(),
-      settingsManager: SettingsManager.inMemory(),
-    });
-    return packageManager.getInstalledPath(source, 'user') ?? source;
-  } catch (error) {
-    // Keep the raw source so Pi reports the problem instead of dropping the entry.
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[pi-channels] failed to resolve extension source ${source}: ${message}`);
-    return source;
-  }
-}
-
-/** Bridge extension allowlist: trimmed, de-duplicated, never a CLI flag. */
-function normalizeExtensionSources(values: readonly string[] | undefined): string[] {
-  const sources: string[] = [];
-  const seen = new Set<string>();
-  for (const value of values ?? []) {
-    const source = trimToNull(typeof value === 'string' ? value : undefined);
-    if (!source || source.startsWith('-') || seen.has(source)) continue;
-    seen.add(source);
-    sources.push(source);
-  }
-  return sources;
 }

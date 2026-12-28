@@ -22,6 +22,9 @@
     "preview.png",
     "README.md"
   ],
+  "chord": {
+    "plugins": ["dist/roam"]
+  },
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-attachments/preview.png",
     "extensions": [
@@ -39,7 +42,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "prepack": "node ../shared/roam/extension/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"

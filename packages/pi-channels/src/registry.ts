@@ -3,6 +3,7 @@ import { createDingTalkAdapter } from './adapters/dingtalk.js';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import { createWebhookAdapter } from './adapters/webhook.js';
 import { createWeComAdapter } from './adapters/wecom.js';
+import { cleanupBridgeAttachments } from './bridge.js';
 import type {
   AdapterConfig,
   AdapterDirection,
@@ -20,10 +21,7 @@ export type AdapterFactoryContext = {
   log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
 };
 
-type AdapterFactory = (
-  config: AdapterConfig,
-  context: AdapterFactoryContext,
-) => Promise<ChannelAdapter> | ChannelAdapter;
+type AdapterFactory = (config: AdapterConfig, context: AdapterFactoryContext) => ChannelAdapter;
 
 const adapterFactories: Record<string, AdapterFactory> = {
   dingtalk: createDingTalkAdapter,
@@ -32,12 +30,44 @@ const adapterFactories: Record<string, AdapterFactory> = {
   wecom: createWeComAdapter,
 };
 
+// A timed-out adapter still owns its name until cleanup actually settles.
+async function waitForAdapter<T>(work: Promise<T>, timeoutMs = 10000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error('Channel adapter timed out.')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Registration = {
+  adapter: ChannelAdapter;
+  fingerprint?: string;
+  recipients?: ReadonlySet<string>;
+  listening?: boolean;
+  readonly listenerCwd?: string;
+  starting?: Promise<string | undefined>;
+  stopping?: Promise<void>;
+};
+
+type AdapterState = {
+  state: 'connected' | 'connecting' | 'disconnected' | 'error';
+  updatedAt: string;
+  connectedAt?: string;
+  error?: string;
+};
+
 export class ChannelRegistry {
-  private adapters = new Map<string, ChannelAdapter>();
-  private adapterFingerprints = new Map<string, string>();
+  private active = new Map<string, Registration>();
+  private retiring = new Map<string, Registration>();
+  private shutdown: Promise<void> | undefined;
   private routes = new Map<string, ChannelRouteConfig>();
-  private credentialedWebhookRecipients = new Map<string, Set<string>>();
-  private errors: Array<{ adapter: string; error: string }> = [];
+  private states = new Map<string, AdapterState>();
   private onIncoming: OnIncomingMessage = () => undefined;
   private log?: (event: string, data?: Record<string, unknown>, level?: string) => void;
 
@@ -50,161 +80,313 @@ export class ChannelRegistry {
   }
 
   async loadConfig(config: ChannelConfig, cwd: string): Promise<void> {
-    await this.stopAll();
-    this.adapters.clear();
-    this.adapterFingerprints.clear();
-    this.routes.clear();
-    this.credentialedWebhookRecipients.clear();
-    this.errors = [];
+    const shutdown = this.stopAll();
+    const active = this.active;
+    await shutdown;
+    if (active !== this.active) return;
+    this.states.clear();
 
     this.loadRoutes(config);
 
     for (const [name, adapterConfig] of Object.entries(config.adapters ?? {})) {
+      if (active !== this.active) return;
       await this.loadAdapter(name, adapterConfig, cwd);
     }
   }
 
   loadRoutes(config: ChannelConfig): void {
-    this.routes.clear();
-    for (const [alias, target] of Object.entries(config.routes ?? {})) {
-      this.routes.set(alias, target);
-    }
+    this.routes = new Map(Object.entries(config.routes ?? {}));
   }
 
-  async loadAdapter(name: string, config: AdapterConfig, cwd: string): Promise<void> {
-    this.setCredentialedWebhookPolicy(name, config);
+  async loadAdapter(
+    name: string,
+    config: AdapterConfig,
+    cwd: string,
+    routes?: ChannelConfig['routes'],
+    purpose: 'listen' | 'send' = 'listen',
+  ) {
+    if (this.shutdown) return;
+    const active = this.active;
     const fingerprint = JSON.stringify(config);
-    if (this.adapters.has(name) && this.adapterFingerprints.get(name) === fingerprint) return;
-    this.errors = this.errors.filter((error) => error.adapter !== name);
+    // Publish a connection and its routes together. A caller keeps its own policy
+    // even if another request reuses the connection before this one resumes.
+    const scoped = routes && Object.entries(routes).filter(([, route]) => route.adapter === name);
+    const bind = (entry: Registration) => {
+      if (scoped) {
+        for (const [alias, route] of this.routes) {
+          if (route.adapter === name) this.routes.delete(alias);
+        }
+        // A scoped caller can use its own route without replacing another adapter's alias.
+        for (const [alias, route] of scoped) {
+          if (!this.routes.has(alias)) this.routes.set(alias, route);
+        }
+      }
+      if (isCredentialedWebhook(config)) {
+        entry.recipients = new Set(
+          (routes ? Object.values(routes) : [...this.routes.values()])
+            .filter((route) => route.adapter === name && route.recipient)
+            .map((route) => route.recipient),
+        );
+      }
+      if (!active.has(name)) {
+        active.set(name, entry);
+        this.setState(name, 'connected');
+      }
+      return { entry, recipients: entry.recipients };
+    };
+    const current = active.get(name);
+    // A send can reuse credentials. A listener also owns its capture workspace.
+    if (current?.fingerprint === fingerprint && (purpose === 'send' || current.listenerCwd === cwd))
+      return bind(current);
     const factory = adapterFactories[config.type];
     if (!factory) {
-      this.errors.push({ adapter: name, error: `Unknown adapter type: ${config.type}` });
+      const error = `Unknown adapter type: ${config.type}`;
+      if (current) throw Error(error);
+      this.setState(name, 'error', error);
       return;
     }
-    const previous = this.adapters.get(name);
-    await previous?.stop?.();
-    this.adapters.delete(name);
-    this.adapterFingerprints.delete(name);
+    const previous = current ?? this.retiring.get(name);
+    if (previous) await this.stopForReplacement(name, previous);
+    if (active !== this.active || active.has(name)) return;
     try {
+      let adapter: ChannelAdapter;
       const context: AdapterFactoryContext = this.log
         ? {
             cwd,
-            log: (event, data, level) =>
-              this.log?.(event, { adapter: name, ...(data ?? {}) }, level),
+            log: (event, data, level) => {
+              if (this.active.get(name)?.adapter === adapter)
+                this.log?.(event, { ...data, adapter: name }, level);
+            },
           }
         : { cwd };
-      const adapter = await factory(config, context);
-      this.adapters.set(name, adapter);
-      this.adapterFingerprints.set(name, fingerprint);
+      adapter = factory(config, context);
+      return bind({
+        adapter,
+        fingerprint,
+        listenerCwd: cwd,
+      });
     } catch (error) {
-      this.errors.push({ adapter: name, error: errorMessage(error) });
+      this.setState(name, 'error', errorMessage(error));
     }
   }
 
-  async ensureAdapter(name: string, config: ChannelConfig, cwd: string): Promise<void> {
+  async ensureAdapter(
+    name: string,
+    config: ChannelConfig | undefined,
+    cwd: string,
+    purpose: 'listen' | 'send' = 'listen',
+  ) {
+    if (!config) {
+      const existing = this.active.get(name);
+      if (!existing) throw Error(`No adapter "${name}"`);
+      return { entry: existing, recipients: undefined };
+    }
     const adapterConfig = config.adapters?.[name];
-    if (!adapterConfig) {
-      this.errors = this.errors.filter((error) => error.adapter !== name);
-      this.errors.push({ adapter: name, error: `No adapter config "${name}"` });
-      return;
-    }
-    await this.loadAdapter(name, adapterConfig, cwd);
+    if (!adapterConfig) throw Error(`No adapter config "${name}"`);
+    return this.loadAdapter(name, adapterConfig, cwd, config.routes ?? {}, purpose);
   }
 
-  async startListening(adapterName?: string): Promise<void> {
-    for (const [name, adapter] of this.adapters) {
+  hasListeners() {
+    for (const entry of this.active.values()) if (entry.listening) return true;
+    return false;
+  }
+
+  async startListening(adapterName?: string) {
+    for (const [name, entry] of this.active) {
       if (adapterName && name !== adapterName) continue;
-      if (!adapter.start || adapter.direction === 'outgoing') continue;
+      const starting = this.startAdapter(name, entry);
+      if (adapterName) return starting;
+      if (starting) await starting;
+    }
+  }
+
+  private startAdapter(name: string, entry: Registration) {
+    const { adapter } = entry;
+    if (!adapter.start || adapter.direction === 'outgoing') return;
+    const listen = async (message: IncomingMessage) => {
+      // A download can finish after this listener has been replaced.
+      if (this.active.get(name) !== entry) return cleanupBridgeAttachments(message.attachments);
       try {
-        await adapter.start((message: IncomingMessage) => {
-          const withAdapter = { ...message, adapter: name };
-          try {
-            const maybePromise = this.onIncoming(withAdapter);
-            if (maybePromise instanceof Promise) {
-              maybePromise.catch((error) => {
-                this.errors.push({
-                  adapter: name,
-                  error: `Incoming handler failed: ${errorMessage(error)}`,
-                });
-              });
-            }
-          } catch (error) {
-            this.errors.push({
-              adapter: name,
-              error: `Incoming handler failed: ${errorMessage(error)}`,
-            });
-          }
-        });
+        await this.onIncoming({ ...message, adapter: name });
       } catch (error) {
-        this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
+        if (this.active.get(name) === entry)
+          this.setState(name, 'error', `Incoming handler failed: ${errorMessage(error)}`);
       }
+    };
+    const start = async () => {
+      this.setState(name, 'connecting');
+      entry.listening = true;
+      try {
+        await adapter.start?.(listen);
+        if (this.active.get(name) === entry) this.setState(name, 'connected');
+      } catch (error) {
+        if (this.active.get(name) !== entry) return;
+        entry.listening = false;
+        const failure = `Failed to start: ${errorMessage(error)}`;
+        this.setState(name, 'error', failure);
+        return failure;
+      }
+    };
+    entry.starting ??= start().finally(() => {
+      delete entry.starting;
+    });
+    // A timeout ends the wait, not the start. Its eventual result still owns this entry.
+    return waitForAdapter(entry.starting).catch((error: Error) => {
+      if (this.active.get(name) === entry) this.setState(name, 'error', error.message);
+      return error.message;
+    });
+  }
+
+  private async stopForReplacement(name: string, entry: Registration) {
+    const active = this.active;
+    this.setState(name, 'connecting');
+    try {
+      await waitForAdapter(this.stopAdapter(name, entry));
+    } catch (error) {
+      if (active === this.active && !active.has(name))
+        this.setState(name, 'error', 'Failed to stop adapter');
+      throw error;
     }
   }
 
-  async stopAll(): Promise<void> {
-    for (const adapter of this.adapters.values()) {
-      await adapter.stop?.();
-    }
-    this.adapters.clear();
-    this.adapterFingerprints.clear();
+  private stopAdapter(name: string, entry: Registration): Promise<void> {
+    if (entry.stopping) return entry.stopping;
+    this.active.delete(name);
+    this.retiring.set(name, entry);
+    const { adapter } = entry;
+    // Install both stopping and shutdown before a stop callback can reenter the registry.
+    entry.stopping = Promise.resolve()
+      .then(async () => {
+        // Some adapters need stop to release connect. Others finish opening after stop.
+        await adapter.stop?.();
+        if (entry.starting) {
+          await entry.starting;
+          await adapter.stop?.();
+        }
+        this.retiring.delete(name);
+      })
+      .finally(() => {
+        delete entry.stopping;
+      });
+    return entry.stopping;
   }
 
-  register(name: string, adapter: ChannelAdapter): void {
-    this.adapters.set(name, adapter);
-    if (adapter.start && adapter.direction !== 'outgoing') {
-      adapter
-        .start((message) => this.onIncoming({ ...message, adapter: name }))
-        .catch((error) => {
-          this.errors.push({ adapter: name, error: `Failed to start: ${errorMessage(error)}` });
-        });
-    }
+  stopAll(): Promise<void> {
+    const previous = this.active;
+    this.active = new Map();
+    if (this.shutdown) return this.shutdown;
+    for (const name of this.states.keys()) this.setState(name, 'disconnected');
+    const stops = [...this.retiring, ...previous].map(([name, entry]) =>
+      this.stopAdapter(name, entry),
+    );
+    previous.clear();
+    this.shutdown = waitForAdapter(Promise.allSettled(stops))
+      .then((results) => {
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      })
+      .finally(() => {
+        this.shutdown = undefined;
+      });
+    return this.shutdown;
+  }
+
+  register(name: string, adapter: ChannelAdapter): boolean | Promise<boolean> {
+    if (this.shutdown) return false;
+    const active = this.active;
+    const current = active.get(name);
+    if (current?.adapter === adapter) return true;
+    const previous = current ?? this.retiring.get(name);
+    const install = () => {
+      if (active !== this.active || active.has(name)) return false;
+      const entry = { adapter };
+      active.set(name, entry);
+      if (!this.startAdapter(name, entry)) this.setState(name, 'connected');
+      return true;
+    };
+    return previous ? this.stopForReplacement(name, previous).then(install) : install();
   }
 
   unregister(name: string): boolean {
-    const adapter = this.adapters.get(name);
-    adapter?.stop?.();
-    return this.adapters.delete(name);
+    const entry = this.active.get(name);
+    if (!entry) return false;
+    this.states.delete(name);
+    void this.stopAdapter(name, entry).catch(() => {
+      this.setState(name, 'error', 'Failed to stop adapter');
+    });
+    return true;
   }
 
-  async send(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
-    const resolved = this.resolve(message.adapter, message.recipient);
-    const allowedWebhookRecipients = this.credentialedWebhookRecipients.get(resolved.adapter);
-    if (allowedWebhookRecipients && !allowedWebhookRecipients.has(resolved.recipient)) {
+  resolveMessage(message: ChannelMessage, config?: ChannelConfig): ChannelMessage {
+    const route = config ? config.routes?.[message.adapter] : this.routes.get(message.adapter);
+    return route
+      ? { ...message, adapter: route.adapter, recipient: message.recipient || route.recipient }
+      : message;
+  }
+
+  send(message: ChannelMessage, signal?: AbortSignal): Promise<SendResult> {
+    return this.deliver(this.resolveMessage(message), signal);
+  }
+
+  // Inbound replies already identify a concrete connection, never an outbound alias.
+  async sendReply(
+    message: ChannelMessage,
+    turn?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<SendResult> {
+    const controller = new AbortController();
+    const signal = turn ? AbortSignal.any([turn, controller.signal]) : controller.signal;
+    try {
+      return await waitForAdapter(this.deliver(message, signal), timeoutMs);
+    } catch {
+      controller.abort();
+      if (!turn?.aborted) console.error('[pi-channels] Could not confirm reply delivery.');
+      return { ok: false, error: 'Reply delivery unconfirmed.' };
+    }
+  }
+
+  async deliver(
+    message: ChannelMessage,
+    signal?: AbortSignal,
+    recipients?: ReadonlySet<string>,
+  ): Promise<SendResult> {
+    const entry = this.active.get(message.adapter);
+    const adapter = entry?.adapter;
+    const allowed = recipients ?? entry?.recipients;
+    if (allowed && !allowed.has(message.recipient)) {
       const error = 'Credentialed webhook destinations must use a configured route.';
       this.log?.(
         'message_send_failed',
-        { adapter: resolved.adapter, source: message.source },
+        { adapter: message.adapter, source: message.source },
         'ERROR',
       );
       return { ok: false, error };
     }
-    const adapter = this.adapters.get(resolved.adapter);
     if (!adapter) {
-      const error = `No adapter "${resolved.adapter}"`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `No adapter "${message.adapter}"`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
     if (adapter.direction === 'incoming') {
-      const error = `Adapter "${resolved.adapter}" is incoming-only`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `Adapter "${message.adapter}" is incoming-only`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
     if (!adapter.send) {
-      const error = `Adapter "${resolved.adapter}" cannot send`;
-      this.log?.('message_send_failed', { adapter: resolved.adapter, error }, 'ERROR');
+      const error = `Adapter "${message.adapter}" cannot send`;
+      this.log?.('message_send_failed', { adapter: message.adapter, error }, 'ERROR');
       return { ok: false, error };
     }
 
     try {
       this.log?.('message_send_start', {
-        adapter: resolved.adapter,
+        adapter: message.adapter,
         source: message.source,
       });
-      const outbound = { ...message, adapter: resolved.adapter, recipient: resolved.recipient };
-      if (signal) await adapter.send(outbound, signal);
-      else await adapter.send(outbound);
+      if (signal) await adapter.send(message, signal);
+      else await adapter.send(message);
       this.log?.('message_send_ok', {
-        adapter: resolved.adapter,
+        adapter: message.adapter,
         source: message.source,
       });
       return { ok: true };
@@ -224,7 +406,7 @@ export class ChannelRegistry {
       this.log?.(
         'message_send_failed',
         {
-          adapter: resolved.adapter,
+          adapter: message.adapter,
           source: message.source,
           errorCategory: failure.errorCategory,
           ...(failure.httpStatus ? { httpStatus: failure.httpStatus } : {}),
@@ -235,8 +417,8 @@ export class ChannelRegistry {
     }
   }
 
-  getAdapter(name: string): ChannelAdapter | undefined {
-    return this.adapters.get(name);
+  getRegistration(name: string) {
+    return this.active.get(name);
   }
 
   list(): Array<{
@@ -255,7 +437,7 @@ export class ChannelRegistry {
       target?: string;
       label?: string;
     }> = [];
-    for (const [name, adapter] of this.adapters) {
+    for (const [name, { adapter }] of this.active) {
       result.push({ name, type: 'adapter', direction: adapter.direction });
     }
     for (const [name, route] of this.routes) {
@@ -270,38 +452,38 @@ export class ChannelRegistry {
     return result;
   }
 
+  setState(name: string, state: AdapterState['state'], error?: string) {
+    const updatedAt = new Date().toISOString();
+    this.states.set(name, {
+      state,
+      updatedAt,
+      ...(state === 'connected' ? { connectedAt: updatedAt } : {}),
+      ...(error ? { error } : {}),
+    });
+  }
+
+  getStates() {
+    return Object.fromEntries(this.states);
+  }
+
   getErrors(): Array<{ adapter: string; error: string }> {
-    return [...this.errors];
-  }
-
-  resolveTarget(adapterName: string, recipient: string): { adapter: string; recipient: string } {
-    const route = this.routes.get(adapterName);
-    if (!route) return { adapter: adapterName, recipient };
-    return { adapter: route.adapter, recipient: recipient || route.recipient };
-  }
-
-  private resolve(adapterName: string, recipient: string): { adapter: string; recipient: string } {
-    return this.resolveTarget(adapterName, recipient);
-  }
-
-  private setCredentialedWebhookPolicy(name: string, config: AdapterConfig): void {
-    const headers =
-      config.headers && typeof config.headers === 'object' && !Array.isArray(config.headers)
-        ? Object.keys(config.headers)
-        : [];
-    if (config.type !== 'webhook' || (!config.secret && headers.length === 0)) {
-      this.credentialedWebhookRecipients.delete(name);
-      return;
+    const errors = [];
+    for (const [adapter, { error }] of this.states) {
+      if (error) errors.push({ adapter, error });
     }
-    this.credentialedWebhookRecipients.set(
-      name,
-      new Set(
-        [...this.routes.values()]
-          .filter((route) => route.adapter === name && route.recipient)
-          .map((route) => route.recipient),
-      ),
-    );
+    return errors;
   }
+}
+
+function isCredentialedWebhook(config: AdapterConfig): boolean {
+  return (
+    config.type === 'webhook' &&
+    (Boolean(config.secret) ||
+      (config.headers !== null &&
+        typeof config.headers === 'object' &&
+        !Array.isArray(config.headers) &&
+        Object.keys(config.headers).length > 0))
+  );
 }
 
 function recipientForDisplay(recipient: string): string {

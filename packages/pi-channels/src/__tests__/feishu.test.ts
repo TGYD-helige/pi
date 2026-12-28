@@ -510,6 +510,21 @@ describe('Feishu adapter', () => {
     });
   });
 
+  it('closes a failed websocket handshake and connects again on retry', async () => {
+    const close = vi.fn();
+    vi.mocked(lark.createLarkChannel).mockReturnValueOnce({
+      on: vi.fn(),
+      connect: vi.fn().mockRejectedValue(Error('handshake failed')),
+      rawWsClient: { close },
+    } as never);
+    const adapter = createFeishuAdapter({ type: 'feishu', appId: 'id', appSecret: 'secret' });
+    await expect(adapter.start?.(vi.fn())).rejects.toThrow('handshake failed');
+    await adapter.start?.(vi.fn());
+    expect(close).toHaveBeenCalledOnce();
+    expect(mockChannelConnect).toHaveBeenCalledOnce();
+    await adapter.stop?.();
+  });
+
   test('connects the SDK websocket channel and emits accepted incoming messages', async () => {
     const adapter = createFeishuAdapter({
       type: 'feishu',

@@ -40,6 +40,7 @@ const messages = studio.messages({
   en: {
     note: 'Use the generation provider on the session machine. Charges may apply.',
     hidden: 'Generation is disabled here.',
+    settings: 'List models and reload settings',
     generate: 'Generate images',
     title: 'Image Studio',
     preview: 'Image preview',
@@ -47,6 +48,7 @@ const messages = studio.messages({
   'zh-Hans': {
     note: '使用会话机器配置的生成服务，可能产生费用。',
     hidden: '此处已禁用生成。',
+    settings: '列出模型和重新加载设置',
     generate: '生成图片',
     title: '图片工作台',
     preview: '图片预览',
@@ -333,7 +335,10 @@ export default defineFacet((_host, self) => {
     note: messages.message('note'),
     hiddenLine: messages.message('hidden'),
     switches: names,
-    labels: { image_generate: { label: messages.message('generate') } },
+    labels: {
+      image_gen: { label: messages.message('settings') },
+      image_generate: { label: messages.message('generate') },
+    },
   });
   self.contribute(SessionParts, [
     sidePart({

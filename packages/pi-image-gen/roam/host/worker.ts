@@ -5,6 +5,7 @@ import {
   defineFacet,
   int,
   obj,
+  oneOf,
   opt,
   str,
   union,
@@ -21,6 +22,18 @@ import { names, Tools } from './plugin.ts';
 export default defineFacet((host, self) => {
   const run = machineRunner(host);
   switchedTools(self, Tools, [
+    defineTool({
+      name: agentTool(Tools.name, 'image_gen'),
+      description:
+        'List image providers and models or reload settings. Use image_generate for generation.',
+      parameters: obj({ args: opt(oneOf('list', 'reload')) }),
+      structuredOutputSchema: obj({}, { open: true }),
+      replay: 'safe',
+      execute: async (args, api, ctx) => {
+        const value = await run(api.env, { command: args.args ?? 'list' }, ctx, 300000);
+        return value.error ? mediaFailureReply(value) : answered(value);
+      },
+    }),
     defineTool({
       name: agentTool(Tools.name, image_generate.name),
       description: image_generate.description,

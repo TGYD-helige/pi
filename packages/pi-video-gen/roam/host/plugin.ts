@@ -12,6 +12,7 @@ export const Editor = studio.remote('editor', {
   methods: { open: method(obj({}), str()) },
 });
 export const names = [
+  'video_gen',
   mediaTools.video_generate.name,
   mediaTools.video_capabilities.name,
   mediaTools.video_compose.name,

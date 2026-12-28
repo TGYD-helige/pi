@@ -28,6 +28,9 @@
     "preview.png",
     "README.md"
   ],
+  "chord": {
+    "plugins": ["dist/roam"]
+  },
   "pi": {
     "image": "https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-browser-use/preview.png",
     "extensions": [
@@ -45,7 +48,8 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "prepack": "node ../shared/roam/extension/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*",
@@ -56,6 +60,11 @@
     "@earendil-works/pi-ai": ">=0.80.10",
     "@earendil-works/pi-coding-agent": ">=0.80.10",
     "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": { "optional": true },
+    "@earendil-works/pi-coding-agent": { "optional": true },
+    "typebox": { "optional": true }
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.12.0",
