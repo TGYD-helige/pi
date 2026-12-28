@@ -38,7 +38,12 @@ export function createApprovals() {
   // confirmation. Never rerun a destructive command to reconstruct its preview.
   const waiting = new Map<
     string,
-    { call: string; finish: (allow: boolean, signal: AbortSignal) => Promise<Result> }
+    {
+      call: string;
+      tool: FeatureTool<JsonObject>;
+      checks?: Set<string>;
+      finish: (allow: boolean, signal: AbortSignal) => Promise<Result>;
+    }
   >();
   return {
     sequential,
@@ -64,6 +69,13 @@ export function createApprovals() {
         policyChecks?: string[];
       }>();
 
+      // Only exact, inert checks declared by a pending batch can skip the queue and write tracking.
+      const check = args.args;
+      const checking =
+        typeof check === 'string' &&
+        Object.keys(args).length === 1 &&
+        [...waiting.values()].some((entry) => entry.tool === tool && entry.checks?.has(check));
+      const serial = tool.executionMode === 'sequential' && !checking;
       let allowed = true;
       const confirm = async (
         title: string,
@@ -71,7 +83,7 @@ export function createApprovals() {
         options?: { signal?: AbortSignal; policyChecks?: string[] },
       ) => {
         allowed = false;
-        if (waiting.size >= 16 || asked) return false;
+        if (checking || waiting.size >= 16 || asked) return false;
         asked = true;
         const prompt = `${title}\n${message}`;
         if (prompt.length > 20000) return false;
@@ -97,6 +109,8 @@ export function createApprovals() {
         stop.addEventListener('abort', expire, { once: true });
         waiting.set(token, {
           call,
+          tool,
+          checks: checks?.length ? new Set(checks) : undefined,
           finish: async (allow, resumed) => {
             waiting.delete(token);
             const cancel = () => controller.abort();
@@ -127,10 +141,8 @@ export function createApprovals() {
           hasUI: true,
           ui: { ...base.ui, confirm },
         });
-      const result = (
-        tool.executionMode === 'sequential' ? sequential(workSignal, run) : run()
-      ).then((value) => {
-        if (allowed && !value.isError) onSuccess?.();
+      const result = (serial ? sequential(workSignal, run) : run()).then((value) => {
+        if (!checking && allowed && !value.isError) onSuccess?.();
         return value;
       });
       return Promise.race([result, pending.promise]);

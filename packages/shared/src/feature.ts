@@ -219,6 +219,7 @@ export interface RoamProfile {
   history?: 'text' | 'turns' | 'all';
   continuation?: boolean;
   compaction?: boolean;
+  documents?: boolean;
   persist?: boolean;
   trackWrites?: string[];
   sessionFiles?: boolean;
@@ -236,6 +237,11 @@ export interface InputSources {
 /** Extra services for Work-specific feature entries. */
 export interface WorkHost extends FeatureHost {
   trackInputPlugins?: boolean;
+  /** Omit value to read a conversation document, pass null to retire it. */
+  document?(
+    request: { key: string; value?: Record<string, unknown> | null },
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined>;
   sessionId: string;
   modelContext(
     signal: AbortSignal,

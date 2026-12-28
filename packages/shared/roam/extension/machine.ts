@@ -2,6 +2,7 @@ import {
   awaitWithContext,
   BACKGROUND_CONTEXT,
   type Context,
+  type JsonValue,
   withAbortSignal,
 } from '@earendil-works/pi-roam/v1';
 import type { ExecutionEnv, JsonObject, Models } from '@earendil-works/pi-roam/v1/worker';
@@ -32,6 +33,7 @@ type ModelRequest = {
   NonNullable<Parameters<Models['streamSimple']>[2]>,
   'temperature' | 'maxTokens' | 'reasoning'
 >;
+type DocumentRequest = { key: string; value?: JsonValue };
 type Frame = {
   ready?: boolean;
   warning?: number;
@@ -44,6 +46,7 @@ type Frame = {
   error?: string;
   cancel?: number;
 } & (
+  | { callback: number; action: 'document'; data: DocumentRequest }
   | { callback: number; action: 'submit'; data: string }
   | { callback: number; action: 'loadModels' }
   | { callback: number; action: 'model'; owner?: string; data: ModelRequest }
@@ -74,6 +77,7 @@ export function createSession(
   disconnected: () => void,
   activity: () => void,
   loadModels?: (signal: AbortSignal) => Promise<void>,
+  document?: (data: DocumentRequest, signal: AbortSignal) => Promise<unknown>,
 ) {
   let child: Awaited<ReturnType<MachineProcessStarter['start']>> | undefined;
   let closed = false;
@@ -133,6 +137,10 @@ export function createSession(
       if (frame.action === 'submit') {
         await submit(frame.data, controller.signal);
         send({ callback });
+      } else if (frame.action === 'document') {
+        if (!document) throw Error('Document access unavailable');
+        const value = await document(frame.data, controller.signal);
+        if (!controller.signal.aborted) send({ callback, value });
       } else if (frame.action === 'loadModels' && loadModels) {
         await loadModels(controller.signal);
         send({ callback });

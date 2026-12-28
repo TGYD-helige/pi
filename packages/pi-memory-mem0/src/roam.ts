@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { type RoamProfile, ValidationError } from '@amaster.ai/pi-shared';
 import { readBoundedConfig, resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
+import lockfile from 'proper-lockfile';
 import { registerFeature as register } from './feature.js';
 import { embeddedProviderNames, type ResolvedProviderInfo } from './provider.js';
 import type { Mem0ExtensionConfig } from './types.js';
@@ -64,48 +65,47 @@ function credential(value: unknown) {
   );
 }
 
-// Commit the intent before a backend can receive DELETE. Exclusive mode keeps
-// the lock across that commit until close, even if another session starts.
+// Mark targets before DELETE so an interrupted request cannot leave an unsafe survivor.
 function claimDeletion(targets: Iterable<string>, survivors: readonly string[] = []) {
-  const db = new DatabaseSync(join(resolveHome(), 'roam', 'pi-memory-mem0', 'delete.sqlite'));
-  const digest = (id: string) => createHash('sha256').update(id).digest('hex');
+  const dir = join(resolveHome(), 'roam', 'pi-memory-mem0', 'deletions');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const marker = (id: string) => join(dir, createHash('sha256').update(id).digest('hex'));
+  let release: () => void;
   try {
-    db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
-    db.exec('CREATE TABLE IF NOT EXISTS unconfirmed (digest TEXT PRIMARY KEY)');
-    const pending = db.prepare('SELECT 1 FROM unconfirmed WHERE digest = ?');
+    release = lockfile.lockSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+    throw new ValidationError(
+      'Mem0 deletion in progress. This request did not start. Review the remaining memories before retrying.',
+    );
+  }
+  const added = new Map<string, string>();
+  function finish(unconfirmed: readonly string[] = []) {
+    try {
+      for (const id of unconfirmed) added.delete(id);
+      for (const path of added.values()) rmSync(path, { force: true });
+    } finally {
+      release();
+    }
+  }
+  try {
     for (const id of new Set(survivors)) {
-      if (pending.get(digest(id))) {
+      if (statSync(marker(id), { throwIfNoEntry: false })) {
         throw new ValidationError(
           'A previous deletion of a Mem0 survivor is unconfirmed. No deletions were started. Verify the record on the server before cleanup.',
         );
       }
     }
-    const save = db.prepare('INSERT OR IGNORE INTO unconfirmed VALUES (?)');
-    const added = new Map<string, string>();
     for (const id of targets) {
-      const hash = digest(id);
-      if (save.run(hash).changes) added.set(id, hash);
+      const path = marker(id);
+      // Never clear a marker left by a previous attempt.
+      if (statSync(path, { throwIfNoEntry: false })) continue;
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      added.set(id, path);
     }
-    db.exec('COMMIT');
-    return (unconfirmed: readonly string[] = []) => {
-      try {
-        // A refused retry cannot clear an earlier request's unresolved outcome.
-        for (const id of unconfirmed) added.delete(id);
-        if (!added.size) return;
-        db.exec('BEGIN');
-        const clear = db.prepare('DELETE FROM unconfirmed WHERE digest = ?');
-        for (const hash of added.values()) clear.run(hash);
-        db.exec('COMMIT');
-      } finally {
-        db.close();
-      }
-    };
+    return finish;
   } catch (error) {
-    db.close();
-    if ((error as { errcode?: number }).errcode === 5)
-      throw new ValidationError(
-        'Mem0 deletion in progress. This request did not start. Review the remaining memories before retrying.',
-      );
+    finish();
     throw error;
   }
 }

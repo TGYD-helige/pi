@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
   awaitWithContext,
@@ -6,6 +6,7 @@ import {
   contribute,
   type FacetHost,
   forbidden,
+  type JsonValue,
   type PiRoamPrincipal,
   sleep,
   untilAborted,
@@ -14,6 +15,7 @@ import {
 import { conversationId, conversationKey, type Location } from '@earendil-works/pi-roam/v1/harness';
 import {
   type ConversationId,
+  defineDocFamily,
   defineExtension,
   defineTask,
   type Message,
@@ -74,6 +76,18 @@ export function createPool(
   enabled: () => boolean,
   refresh: () => void,
 ) {
+  const documents = profile.documents
+    ? defineDocFamily<{ value: JsonValue }, null>({
+        kind: extension.id('work-state'),
+        family: true,
+        version: 1,
+        scope: 'conversation',
+        history: 'latest',
+        fork: 'initial',
+        initial: () => ({ value: null }),
+        checkpointWhen: () => true,
+      })
+    : undefined;
   const sessions = new Map<string, Session>();
   // Roam exposes provider access on tasks and hooks, not on OpenHarness.
   // A cold channel can request the catalog without submitting an owner turn.
@@ -277,6 +291,21 @@ export function createPool(
       );
       await source.durable.waitForTask(task, ctx);
     }
+    async function currentContext(signal: AbortSignal) {
+      const ctx = withAbortSignal(AbortSignal.any([signal, AbortSignal.timeout(14000)]), lifetime);
+      if (
+        !source ||
+        !location ||
+        !(await source.env(location, ctx)) ||
+        source !== open ||
+        !enabled() ||
+        session.feature.closed ||
+        sessions.get(key) !== session ||
+        ctx.abortSignal?.aborted
+      )
+        throw forbidden('Work session unavailable');
+      return ctx;
+    }
     const session: Session = {
       key,
       running: false,
@@ -291,21 +320,8 @@ export function createPool(
         `${runtimeId}:${key}`,
         async (text, signal) => {
           const requestId = randomUUID();
-          const ctx = withAbortSignal(
-            AbortSignal.any([signal, AbortSignal.timeout(14000)]),
-            lifetime,
-          );
-          if (
-            profile.background !== 'submit' ||
-            !source ||
-            !(await source.env(location, ctx)) ||
-            source !== open ||
-            !enabled() ||
-            session.feature.closed ||
-            sessions.get(key) !== session ||
-            ctx.abortSignal?.aborted
-          )
-            throw forbidden('Submission unavailable');
+          if (profile.background !== 'submit' || !source) throw forbidden('Submission unavailable');
+          const ctx = await currentContext(signal);
           await source.submit(
             key as Parameters<OpenHarness['submit']>[0],
             {
@@ -349,6 +365,21 @@ export function createPool(
                 loading = undefined;
               });
               return awaitWithContext(loading, withAbortSignal(signal, lifetime));
+            }
+          : undefined,
+        documents && source
+          ? async ({ key: name, value }, signal) => {
+              const ctx = await currentContext(signal);
+              const owner = conversationId(key as Parameters<typeof conversationId>[0]);
+              const member = createHash('sha256')
+                .update(JSON.stringify([location.machine, location.folder, name]))
+                .digest('hex');
+              if (value === undefined)
+                return (await source.durable.snapshot(documents, owner, member, ctx))?.value;
+              await source.durable.commit(async (tx) => {
+                if (value === null) await tx.retireDoc(documents, owner, member);
+                else (await tx.doc(documents, owner, member, null)).value = value;
+              }, ctx);
             }
           : undefined,
       ),

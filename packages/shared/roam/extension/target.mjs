@@ -6,6 +6,7 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/event-s
 import { createSession } from './session.ts';
 
 export async function run(lines, key, start) {
+  const scope = new AsyncLocalStorage();
   const active = new Map();
   const pending = new Map();
   let seq = 0;
@@ -38,12 +39,14 @@ export async function run(lines, key, start) {
     key,
     (text) => ask('submit', text, AbortSignal.timeout(30000)),
     resolveHome(),
-    registerFeature,
+    (host) => {
+      if (profile.documents) host.document = (request, signal) => ask('document', request, signal);
+      registerFeature(host);
+    },
     (execute) => withAgentToolErrors({ name: 'command', execute }, undefined, id),
     (warning) => send({ warning }),
     (signal) => ask('loadModels', null, signal),
   );
-  const scope = new AsyncLocalStorage();
   // Lifecycle tasks may outlive a hook. A tool only owns its active call.
   let sessionCatalog = [];
   let toolCatalog = [];

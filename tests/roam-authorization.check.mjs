@@ -13,6 +13,7 @@ import {
   globSync,
   watch,
   statSync,
+  utimesSync,
   mkdirSync,
   symlinkSync,
   realpathSync,
@@ -149,9 +150,12 @@ async function interruptDelete() {
     });
     await dispatched;
   });
+  // A killed owner cannot refresh its lease. Simulate expiry without a wall-clock sleep.
+  const lock = join(agent, 'roam', 'pi-memory-mem0', 'deletions.lock');
+  utimesSync(lock, 0, 0);
 }
 
-// The packed worker owns the queue, cancellation and SQLite lock. Only the SDK
+// The packed worker owns the queue, cancellation and deletion lock. Only the SDK
 // boundary is controlled so reads and extraction can stay pending across calls.
 async function checkEmbedded() {
   const sdkDir = join(home, '.pi', 'roam-packages/node_modules/mem0ai');
@@ -787,6 +791,7 @@ try {
             assert.deepEqual(deleted, [mode === 'interrupted' ? '/memories/interrupted' : '/memories/latest']);
             assert.equal(result.details.calls[0].status, 'error');
             assert.match(JSON.stringify(result), /unconfirmed/i);
+            assert.ok(globSync(join(agent, 'roam', 'pi-memory-mem0', 'deletions', '*')).length > 0);
             console.log('Verified Mem0 survivor protection', mode);
             return;
           }
