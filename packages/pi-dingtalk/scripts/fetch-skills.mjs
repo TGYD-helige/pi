@@ -40,5 +40,5 @@ async function fetchSkills() {
 
 fetchSkills().catch((err) => {
   console.warn('[pi-dingtalk] Failed to fetch skills (using existing if available):', err.message);
-  process.exit(0);
+  if (!globSync('dingtalk-*/SKILL.md', { cwd: SKILLS_DIR }).length) process.exitCode = 1;
 });

@@ -51,15 +51,20 @@ test('DingTalk ships fallback skills even without pi.skills', (t) => {
   checkManifest(root, id, manifest);
 });
 
-test('a failed DingTalk refresh preserves the last downloaded skills', (t) => {
+test('a failed DingTalk refresh requires and preserves a cached skill', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-dingtalk-refresh-'));
   t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
-  mkdirSync(join(root, 'skills/dingtalk-chat'), { recursive: true });
-  const skill = join(root, 'skills/dingtalk-chat/SKILL.md');
-  writeFileSync(skill, '# Cached chat skill');
   const script = join(root, 'scripts/fetch-skills.mjs');
   copyFileSync(new URL('../../packages/pi-dingtalk/scripts/fetch-skills.mjs', import.meta.url), script);
-  execFileSync(process.execPath, [script], { env: { ...process.env, PATH: root }, stdio: 'pipe' });
+  const refresh = () =>
+    execFileSync(process.execPath, [script], { env: { ...process.env, PATH: root }, stdio: 'pipe' });
+  assert.throws(refresh, { status: 1 });
+  mkdirSync(join(root, 'skills/dingtalk-chat'), { recursive: true });
+  assert.throws(refresh, { status: 1 });
+
+  const skill = join(root, 'skills/dingtalk-chat/SKILL.md');
+  writeFileSync(skill, '# Cached chat skill');
+  refresh();
   assert.equal(readFileSync(skill, 'utf8'), '# Cached chat skill');
 });
