@@ -62,7 +62,7 @@ Older versions ignored `bgmVolume` and `loop`. If a saved job already specified 
 | `openrouter` | google/veo-3.1 / fast / lite; google/gemini-omni-1.1-flash / 1.2-flash (+ custom models) | ✅ built-in |
 | `newapi` | self-hosted NewAPI relay (Kling / Jimeng / Vidu / Gemini channels) | ✅ via `customProviders` — `baseUrl` **required** |
 | `loopling` | `loopling/` + happywan / kling-4.0 / 4.5 / magi-2 / muse-video-2 / omni-1.2-flash / pixverse-v7 / seedance-2.0 / 2.0-fast / 2.0-mini / 2.5 / 2.5-flash / 2.6 / 2.6-flash | ✅ built-in |
-| `ark` through [HaryAI](https://haryai.com/en/docs/video) | Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 / 2.0 Fast / 2.0 mini; Kling 4.5 Preview | ✅ via `customProviders` |
+| `ark` through [HaryAI](https://haryai.com/en/docs/video) | Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 / 2.0 Fast / 2.0 mini | ✅ via `customProviders` |
 | custom | your own endpoints | ✅ via `customProviders` |
 
 Registry entries are written against provider documentation (each adapter's header notes the source) and are pending live smoke tests against real accounts — verify with `/video-gen doctor` + one small paid clip before heavy use.
@@ -174,7 +174,7 @@ Models with discrete clip durations expose `capabilities.durationValues` alongsi
 
 **loopling notes** ([API docs](https://loopling.ai/developers/docs)): set `defaultModel` to a prefixed id such as `loopling/happywan`; a matching custom ID or alias takes precedence over a built-in Loopling ID. Unprefixed vendor routes are unchanged. Auth is a plain Bearer key ([create one](https://loopling.ai/developers/keys); `providers.loopling.apiKey`, env `LOOPLING_API_KEY`), sent to `https://loopling.ai/v1` only: another `baseUrl` is refused. Clips render at 720p (`kling-4.5` and `magi-2`: 1080p); for another resolution, declare the same id in a `customProviders` entry with `"api": "loopling"`, its own `"apiKey": "${LOOPLING_API_KEY}"` (the built-in key is not inherited), an `alias` and a `defaultResolution`, and set `defaultModel` to that alias. First and last frames work on every model except `pixverse-v7` and `muse-video-2` (first frame only) and `magi-2` (text only). A clip with a first frame takes its shape from that frame (`kling-4.5`: from `aspectRatio`). Frames are uploaded to your loopling account, which keeps each file for 7 days after its last use. Submits carry a random `Idempotency-Key`: after an unclear answer the same request is repeated under the same key, which cannot start a second clip, and a still unclear one is parked for manual resolution. Polling stops one minute after the API deadline or after 24 hours, whichever comes first. Each submit also carries `metadata.client: "pi-video-gen"`, which names this package and nothing about you.
 
-**HaryAI notes** ([video API docs](https://haryai.com/en/docs/video)): HaryAI takes the ModelArk task format, so the `ark` wire format works with its `baseUrl` and a key from its [dashboard](https://haryai.com/en/dashboard). Give each model an `alias` that is not a built-in name and select it by that alias, because an id that this package already ships (such as `doubao-seedance-2-5-flash-261115`) goes to the built-in Ark route when it is requested by id. Such an entry inherits the built-in capability table. An id that is not built in declares its own. Kling 4.5 Preview takes first and last frames only. The API has no idempotency key, so ambiguous submits are parked for manual resolution as on Ark.
+**HaryAI notes** ([video API docs](https://haryai.com/en/docs/video)): HaryAI takes the ModelArk task format, so the `ark` wire format works with its `baseUrl` and a key from its [dashboard](https://haryai.com/en/dashboard). Give each model an `alias` that is not a built-in name and select it by that alias, because an id that this package already ships (such as `doubao-seedance-2-5-flash-261115`) goes to the built-in Ark route when it is requested by id. Such an entry inherits the built-in capability table. An id that is not built in declares its own. The API has no idempotency key, so ambiguous submits are parked for manual resolution as on Ark.
 
 ```jsonc
 {
@@ -192,8 +192,7 @@ Models with discrete clip durations expose `capabilities.durationValues` alongsi
               "aspectRatios": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],
               "nativeAudio": true, "supportsFirstLastFrame": true },
             "defaultResolution": "720p" },
-          { "id": "doubao-seedance-2-5-flash-261115", "alias": "haryai-seedance-2.5-flash" },
-          { "id": "kling-4.5-preview", "alias": "haryai-kling-4.5-preview" }
+          { "id": "doubao-seedance-2-5-flash-261115", "alias": "haryai-seedance-2.5-flash" }
         ]
       }
     }

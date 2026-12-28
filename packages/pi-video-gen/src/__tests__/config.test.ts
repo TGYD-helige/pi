@@ -584,14 +584,13 @@ describe('resolveModel', () => {
     expect(resolved?.entry.defaultDurationSec).toBe(5);
   });
 
-  it('resolves the README HaryAI entry by alias, past the built-in Ark and Kling routes', () => {
+  it('resolves the README HaryAI entry by alias, past the built-in Ark route', () => {
     const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf-8');
     const block = readme.split('```jsonc').find((part) => part.includes('"haryai": {'))!;
     const settings = JSON.parse(block.split('```')[0]!)['pi-video-gen'];
     for (const [alias, id, resolutions] of [
       [undefined, 'doubao-seedance-2-6-flash-261215', ['480p', '720p', '1080p']],
       ['haryai-seedance-2.5-flash', 'doubao-seedance-2-5-flash-261115', ['480p', '720p']],
-      ['haryai-kling-4.5-preview', 'kling-4.5-preview', ['480p', '1080p']],
     ] as const) {
       const resolved = resolveModel(settings, alias);
       expect(resolved?.remoteId).toBe(id);
