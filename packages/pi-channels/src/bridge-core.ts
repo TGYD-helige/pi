@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ChannelRegistry } from './registry.js';
 import type { BridgeConfig, IncomingAttachment, IncomingMessage } from './types.js';
 
@@ -633,17 +633,21 @@ export function formatBridgePrompt(prompt: string): string {
   return `来自即时通讯的用户消息：\n${prompt}`;
 }
 
-async function cleanupBridgeAttachments(
+export async function cleanupBridgeAttachments(
   attachments: IncomingAttachment[] | undefined,
 ): Promise<void> {
+  if (!attachments?.length) return;
   const tempRoot = resolve(tmpdir());
-  const tempPrefix = join(tempRoot, 'pi-channels-feishu-image-');
   await Promise.all(
-    (attachments ?? [])
-      .filter((attachment) => resolve(attachment.path).startsWith(tempPrefix))
-      .map((attachment) =>
-        rm(dirname(attachment.path), { recursive: true, force: true }).catch(() => undefined),
-      ),
+    attachments.map(async ({ type, path }) => {
+      if (type !== 'image' || basename(path) !== 'image') return;
+      const dir = dirname(resolve(path));
+      if (dirname(dir) !== tempRoot || !basename(dir).startsWith('pi-channels-feishu-image-'))
+        return;
+      await rm(dir, { recursive: true, force: true }).catch(() => {
+        console.error('[pi-channels] Failed to remove a temporary Feishu image.');
+      });
+    }),
   );
 }
 

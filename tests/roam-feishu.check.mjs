@@ -3,12 +3,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempDisposableSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { withPackedPlugin } from './roam-local.mjs';
+
+// Keep downloaded images isolated and exercise URL escaping in the CLI import.
+using temp = mkdtempDisposableSync(join(tmpdir(), 'pi-channels-feishu-#'));
+Object.assign(process.env, { TMPDIR: temp.path, TMP: temp.path, TEMP: temp.path });
 
 await withPackedPlugin('pi-channels', async (runtime) => {
   const { api, agent, work, plugin, harness, ctx, provider, model } = runtime;
@@ -24,6 +30,12 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       const chunk = { choices: [{ index: 0, delta, finish_reason: 'stop' }] };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+      return;
+    }
+    if (req.url.includes('/resources/')) {
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.write('partial image');
+      gateway.emit('download', res);
       return;
     }
     res.setHeader('content-type', 'application/json');
@@ -66,7 +78,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
           },
         }),
       );
-    async function send(id, chat, text = id) {
+    async function send(id, chat, content = { text: id }) {
       const body = JSON.stringify({
         schema: '2.0',
         header: { event_id: id, event_type: 'im.message.receive_v1' },
@@ -76,8 +88,8 @@ await withPackedPlugin('pi-channels', async (runtime) => {
             message_id: id,
             chat_id: chat,
             chat_type: 'p2p',
-            message_type: 'text',
-            content: JSON.stringify({ text }),
+            message_type: content.image_key ? 'image' : 'text',
+            content: JSON.stringify(content),
           },
         },
       });
@@ -111,7 +123,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
     async function exchange(id, text = id) {
       const [reply] = await Promise.all([
         once(gateway, 'reply', { signal: AbortSignal.timeout(10000) }),
-        send(id, 'recovery', text),
+        send(id, 'recovery', { text }),
       ]);
       const [url, confirm, response, content] = reply;
       assert.ok(url.includes('/' + id + '/reply'), url);
@@ -123,6 +135,23 @@ await withPackedPlugin('pi-channels', async (runtime) => {
     async function expectCancelled(response) {
       if (!response.destroyed) await once(response, 'close', { signal: AbortSignal.timeout(3000) });
       assert.equal(response.writableEnded, false);
+    }
+    async function reloadDuringDownload(id, stuck, reload) {
+      const images = () =>
+        readdirSync(temp.path).filter((name) => name.startsWith('pi-channels-feishu-image-'));
+      const pending = once(gateway, 'download', { signal: AbortSignal.timeout(5000) });
+      const incoming = send(id, 'recovery', { image_key: 'img_fixture' });
+      const [download] = await pending;
+      const started = AbortSignal.timeout(5000);
+      while (!images().length) await delay(20, undefined, { signal: started });
+      const reloaded = reload();
+      // Cancellation tells us the old bridge has stopped. Finish its image only now.
+      await expectCancelled(stuck);
+      download.end();
+      await Promise.all([incoming, reloaded]);
+      const cleaned = AbortSignal.timeout(3000);
+      while (images().length && !cleaned.aborted) await delay(20);
+      assert.deepEqual(images(), [], 'retired listener left a downloaded image behind');
     }
 
     // Run the packed CLI extension and its actual Pi child against a local model.
@@ -136,7 +165,7 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       'junction',
     );
     const { createAgentSession, DefaultResourceLoader, SessionManager } = await import(
-      join(modules, '@earendil-works/pi-coding-agent/dist/index.js')
+      pathToFileURL(join(modules, '@earendil-works/pi-coding-agent/dist/index.js')).href
     );
     const fixture = {
       api: 'openai-completions',
@@ -169,12 +198,13 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       await expectCancelled(stuck);
       assert.deepEqual(files(), []);
       const restarting = await exchange('blocked-cli-reload');
-      await session.prompt('/channel reload');
+      await reloadDuringDownload('cli-image', restarting, () => session.prompt('/channel reload'));
       assert.match(await exchange('cli-resumed'), /CLI reply 3/);
-      await expectCancelled(restarting);
       assert.doesNotMatch(JSON.stringify(cliPrompts[1]), /CLI reply 1/);
       assert.match(JSON.stringify(cliPrompts[2]), /CLI reply 2/);
-      console.log('Verified CLI /new, reload and persisted history during stuck Feishu sends');
+      console.log(
+        'Verified CLI /new, reload, image cleanup and persisted history during stuck sends',
+      );
     } finally {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
       session.dispose();
@@ -206,17 +236,18 @@ await withPackedPlugin('pi-channels', async (runtime) => {
       fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' }),
       answer('done'),
     ]);
-    assert.equal((await harness.ask('reload channels', ctx)).status, 'done');
+    await reloadDuringDownload('roam-image', reloading, async () => {
+      assert.equal((await harness.ask('reload channels', ctx)).status, 'done');
+    });
     const result = harness.results().at(-1);
     assert.equal(result.tool, 'codemode');
     assert.equal(result.isError, false, result.text);
     assert.match(result.text, /config reloaded/);
     harness.respond([capture]);
     await exchange('resumed');
-    await expectCancelled(reloading);
     assert.match(prompts[1], /after reset/);
     assert.doesNotMatch(prompts[1], /unconfirmed reload/);
-    console.log('Verified /new and channel reload during unconfirmed Feishu sends');
+    console.log('Verified Roam /new, reload and image cleanup during stuck sends');
     const history = [];
     harness.respond(
       ['slow reply', 'other reply', 'next reply'].map((text) => (input) => {

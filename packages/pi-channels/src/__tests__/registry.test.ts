@@ -1,6 +1,10 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelBridge } from '../bridge-core.js';
 import { ChannelRegistry } from '../registry.js';
+import type { OnIncomingMessage } from '../types.js';
 
 const { safeFetchMock } = vi.hoisted(() => ({ safeFetchMock: vi.fn() }));
 
@@ -18,6 +22,37 @@ function deferred<T>() {
 }
 
 describe('ChannelRegistry', () => {
+  it('discards only temporary Feishu images from a retired listener', async () => {
+    const registry = new ChannelRegistry();
+    const receive = vi.fn();
+    registry.setOnIncoming(receive);
+    const start = vi.fn(async (_onMessage: OnIncomingMessage) => {});
+    const adapter = { direction: 'incoming' as const, start };
+    await registry.register('chat', adapter);
+    const [retired] = start.mock.calls[0]!;
+    await registry.register('chat', { ...adapter });
+    const [current] = start.mock.calls[1]!;
+    const dir = mkdtempSync(join(tmpdir(), 'pi-channels-feishu-image-'));
+    const other = mkdtempSync(join(tmpdir(), 'pi-channels-other-'));
+    try {
+      const attachments = [dir, other].map((directory) => {
+        const path = join(directory, 'image');
+        writeFileSync(path, 'fixture');
+        return { type: 'image' as const, path };
+      });
+      const message = { adapter: 'feishu', sender: 'sender', text: '', attachments };
+      await retired(message);
+      expect(receive).not.toHaveBeenCalled();
+      expect(existsSync(dir)).toBe(false);
+      expect(existsSync(join(other, 'image'))).toBe(true);
+      await current({ ...message, text: 'active', attachments: [] });
+      expect(receive).toHaveBeenCalledWith(expect.objectContaining({ text: 'active' }));
+    } finally {
+      await registry.stopAll();
+      for (const directory of [dir, other]) rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('guards shutdown before calling a runtime stop handler', async () => {
     const registry = new ChannelRegistry();
     const start = vi.fn(async () => {});

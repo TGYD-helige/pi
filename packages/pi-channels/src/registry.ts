@@ -3,6 +3,7 @@ import { createDingTalkAdapter } from './adapters/dingtalk.js';
 import { createFeishuAdapter } from './adapters/feishu.js';
 import { createWebhookAdapter } from './adapters/webhook.js';
 import { createWeComAdapter } from './adapters/wecom.js';
+import { cleanupBridgeAttachments } from './bridge-core.js';
 import type {
   AdapterConfig,
   AdapterDirection,
@@ -184,7 +185,8 @@ export class ChannelRegistry {
     const { adapter } = entry;
     if (!adapter.start || adapter.direction === 'outgoing') return;
     const listen = async (message: IncomingMessage) => {
-      if (this.active.get(name) !== entry) return;
+      // A download can finish after this listener has been replaced.
+      if (this.active.get(name) !== entry) return cleanupBridgeAttachments(message.attachments);
       try {
         await this.onIncoming({ ...message, adapter: name });
       } catch (error) {
