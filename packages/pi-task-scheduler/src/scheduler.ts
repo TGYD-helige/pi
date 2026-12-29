@@ -261,7 +261,7 @@ async function serializeFallback<T>(
   store: ScheduledTaskStore,
   id: string,
   signal: AbortSignal | undefined,
-  write: () => Promise<T>,
+  operation: (beginWrite: () => void) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted();
   let writes = fallbackWrites.get(store);
@@ -274,12 +274,18 @@ async function serializeFallback<T>(
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal?.reason);
     signal?.addEventListener('abort', abort, { once: true });
-    const start = () => {
-      signal?.removeEventListener('abort', abort);
+    const stopListening = () => signal?.removeEventListener('abort', abort);
+    const beginWrite = () => {
       signal?.throwIfAborted();
-      return write();
+      // Once the store starts writing, only its result can tell us what happened.
+      stopListening();
+    };
+    const start = () => {
+      signal?.throwIfAborted();
+      return operation(beginWrite);
     };
     const pending = previous.then(start, start).finally(() => {
+      stopListening();
       if (writes.get(id) === pending) writes.delete(id);
     });
     writes.set(id, pending);
@@ -379,11 +385,13 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private async modify(id: string, change: TaskChange, scope = this.scope, signal?: AbortSignal) {
     const { store } = this.options;
     if (store.modify) return store.modify(id, scope, change, signal);
-    return serializeFallback(store, id, signal, async () => {
+    return serializeFallback(store, id, signal, async (beginWrite) => {
       const current = await store.get(id, scope);
       signal?.throwIfAborted();
       const updated = current && change(current);
-      return updated ? store.update(id, updated, scope) : undefined;
+      if (!updated) return;
+      beginWrite();
+      return store.update(id, updated, scope);
     });
   }
 
@@ -411,13 +419,14 @@ export class PersistentTaskScheduler implements TaskScheduler {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const { store } = this.options;
-    const remove = () => {
-      signal?.throwIfAborted();
-      return store.delete(taskId, this.applyScope(scope), signal);
-    };
+    signal?.throwIfAborted();
+    const remove = () => store.delete(taskId, this.applyScope(scope), signal);
     const deleted = await (store.modify
       ? remove()
-      : serializeFallback(store, taskId, signal, remove));
+      : serializeFallback(store, taskId, signal, (beginWrite) => {
+          beginWrite();
+          return remove();
+        }));
     if (deleted) {
       this.unschedule(taskId);
     }

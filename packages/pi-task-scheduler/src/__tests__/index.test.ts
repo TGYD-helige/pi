@@ -624,6 +624,61 @@ describe('task scheduler', () => {
     });
   });
 
+  it.each(['read', 'write'])('handles cancellation during a fallback %s', async (phase) => {
+    await withFakeClock(async () => {
+      const { store, writer } = watchedSchedulers();
+      const task = await writer.create({
+        type: 'interval',
+        intervalSeconds: 60,
+        schedule: '60s',
+        sessionId: 'a',
+        prompt: 'original',
+        model,
+        enabled: true,
+        toolPolicyProfile: 'default',
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const get = store.get.bind(store);
+      const save = store.update.bind(store);
+      const update = vi.spyOn(store, 'update');
+      if (phase === 'read') {
+        vi.spyOn(store, 'get').mockImplementationOnce(async (...args) => {
+          await gate;
+          return get(...args);
+        });
+      } else {
+        update.mockImplementationOnce(async (...args) => {
+          await gate;
+          return save(...args);
+        });
+      }
+      const controller = new AbortController();
+      const aborted = vi.fn();
+      const first = writer
+        .update(task.id, { prompt: 'changed' }, {}, controller.signal)
+        .catch(aborted);
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      const next = writer.update(task.id, { name: 'later' });
+      await vi.advanceTimersByTimeAsync(0);
+      const earlyAborts = aborted.mock.calls.length;
+      const earlyWrites = update.mock.calls.length;
+      release();
+      const [result, latest] = await Promise.all([first, next]);
+      expect(earlyAborts).toBe(phase === 'read' ? 1 : 0);
+      expect(earlyWrites).toBe(phase === 'read' ? 0 : 1);
+      if (phase === 'read') expect(aborted).toHaveBeenCalledWith(controller.signal.reason);
+      else expect(result).toMatchObject({ prompt: 'changed' });
+      expect(latest).toMatchObject({
+        name: 'later',
+        prompt: phase === 'read' ? 'original' : 'changed',
+      });
+    });
+  });
+
   it('serializes a delayed fallback recovery write with a new claim', async () => {
     await withPendingOneShot('success', async ({ owner, store, writer, task, finish, runner }) => {
       await vi.advanceTimersByTimeAsync(60000);
