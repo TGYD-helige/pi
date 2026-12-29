@@ -1,8 +1,33 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { packagesToPack, selectRoam } from './roam-integration-matrix.mjs';
+import { fullMatrix, selectIntegrationMatrix } from './integration-matrix.mjs';
+import { packagesToPack, roamJobs, selectRoam } from './roam-integration-matrix.mjs';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
+
+test('provider build changes in #421 select the same four media cases on both hosts', () => {
+  const files = [
+    '.github/scripts/build-typescript.mjs',
+    '.github/scripts/generate-providers.mjs',
+    'packages/pi-image-gen/scripts/generate-providers.mjs',
+    'packages/pi-image-gen/src/registry.ts',
+    'packages/pi-video-gen/scripts/generate-providers.mjs',
+  ];
+  const cases = (rows) =>
+    rows.map(({ extension, scenario }) => [extension, scenario].filter(Boolean).join('-')).sort();
+  const cli = cases(selectIntegrationMatrix(files));
+  assert.deepEqual(cli, ['pi-image-gen', 'pi-video-gen-linux', 'pi-video-gen-macos', 'pi-video-gen-windows']);
+  assert.deepEqual(cases(roamJobs(selectRoam(files))), cli);
+});
+
+test('generic build and package checks do not expand a single-plugin change', () => {
+  const files = ['.github/scripts/build-typescript.mjs', '.github/scripts/check-packages.mjs'];
+  assert.deepEqual(selectIntegrationMatrix(files), []);
+  assert.deepEqual(selectRoam(files), []);
+  files.push('packages/pi-image-gen/src/index.ts');
+  assert.deepEqual(selectRoam(files), ['pi-image-gen']);
+  assert.deepEqual(selectIntegrationMatrix(files).map((row) => row.extension), ['pi-image-gen']);
+});
 
 test('every plugin has a case, including those outside the CLI matrix', () => {
   const all = selectRoam(['packages/shared/roam/extension/hooks.ts']);
@@ -13,6 +38,7 @@ test('every plugin has a case, including those outside the CLI matrix', () => {
     'pi-security': ['pi-memory-mem0', 'pi-security', 'pi-task-scheduler'],
   };
   assert.deepEqual(selectRoam(['.github/workflows/roam-integration.yml']), all);
+  assert.deepEqual(selectRoam(['.github/scripts/roam-e2e.mjs']), all);
   for (const id of all) {
     const picked = selectRoam(['packages/' + id + '/package.json']);
     assert.deepEqual(picked, related[id] ?? [id]);
@@ -75,9 +101,7 @@ test('gateway checks preserve spaces in the model argument', async () => {
   assert.throws(() => parse('return await tools.image({}); other({})'));
 });
 
-test('Roam runs the CLI tasks and prompts except browser sessions, and each local check once', async () => {
-  const { fullMatrix } = await import('./integration-matrix.mjs');
-  const { roamJobs } = await import('./roam-integration-matrix.mjs');
+test('Roam runs the CLI tasks and prompts except browser sessions, and each local check once', () => {
   const jobs = roamJobs(extensionPackageNames);
   assert.deepEqual(
     jobs.filter((row) => row.local).map((row) => row.extension),
@@ -160,12 +184,16 @@ test('Roam reports the failed live step without printing private model or tool d
     registerProvider() {},
     getModel() { return {}; },
     dispose() {},
-    streamSimple(_model, _input, options) {
+    streamSimple(_model, input, options) {
+      systemPrompt = input.systemPrompt;
+      toolDescription = input.messages?.[0]?.toolsAdded?.[0]?.description;
       if (answer.status) options.onResponse({ status: answer.status });
       if (answer instanceof Error) throw answer;
       return { result: async () => answer };
     },
   }));
+  let systemPrompt;
+  let toolDescription;
   let answer;
   let replies;
   const runtime = {
@@ -174,8 +202,13 @@ test('Roam reports the failed live step without printing private model or tool d
       respond(steps) { replies = steps; },
       async ask() {
         try {
-          const text = 'tools.pi_memory__tools__memory_add( tools.pi_image_gen__tools__image_generate(';
-          await replies[1]({ messages: [{ role: 'toolResult', content: [{ text }] }] }, {});
+          const text = [
+            'tools.pi_memory__tools__memory_add(',
+            'tools.pi_image_gen__tools__image_generate(',
+            'tools.pi_web_access__tools__web_search(',
+          ].join(' ');
+          const system = { role: 'system', toolsAdded: [{ name: 'codemode', description: 'Run JavaScript' }] };
+          await replies[1]({ messages: [system, { role: 'toolResult', content: [{ text }] }] }, {});
         } catch (error) {
           return { status: 'unanswered', reason: 'model_error', detail: error.message };
         }
@@ -205,6 +238,8 @@ test('Roam reports the failed live step without printing private model or tool d
         return true;
       });
     }
+    assert.match(toolDescription, /return await tools\.pi_memory__tools__memory_add\(/);
+    assert.doesNotMatch(toolDescription, /memory_read/);
     answer = {
       stopReason: 'toolUse',
       content: [call('tools.pi_image_gen__tools__image_generate({prompt:"private-token",n:2})')],
@@ -214,8 +249,21 @@ test('Roam reports the failed live step without printing private model or tool d
       assert.doesNotMatch(error.message, /private-token/);
       return true;
     });
+    const target = 'tools.pi_web_access__tools__web_search';
+    const dashscope = fullMatrix.find((row) => row.provider === 'dashscope');
+    // Run the search step through the default variant of this in-process harness.
+    fullMatrix.push({ ...dashscope, provider: '' });
+    try {
+      answer = {
+        stopReason: 'toolUse',
+        content: [call(`const result = await ${target}({"query":"Qwen3.8 Max model release"}); return result;`)],
+      };
+      await assert.rejects(liveCase('pi-web-access', {}, runtime), /single literal call.*target present/);
+      assert(systemPrompt.includes('return await ' + target + '('));
+    } finally {
+      fullMatrix.pop();
+    }
     // Reproduce the nested request independently of a live Firecrawl account.
-    const { fullMatrix } = await import('./integration-matrix.mjs');
     fullMatrix.push({ extension: 'pi-fixture', tools: 'web_fetch', prompt: 'test' });
     try {
       answer = { stopReason: 'error', status: 503, errorMessage: 'private-token' };
