@@ -90,6 +90,7 @@ function buildBuiltInProvider(id: BuiltInProviderId, settings: ImageGenSettings)
   const provider: ResolvedProvider = {
     id,
     api: definition.api,
+    envVar: definition.envVar,
     baseUrl: override.baseUrl || definition.baseUrl,
     name: definition.label,
     builtIn: true,

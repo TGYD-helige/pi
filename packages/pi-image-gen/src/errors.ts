@@ -9,7 +9,6 @@ import {
   SafeToolError,
   ValidationError,
 } from '@amaster.ai/pi-shared';
-import { isBuiltInProviderId, PROVIDERS } from './registry.js';
 import type { ResolvedProvider } from './types.js';
 
 /**
@@ -409,9 +408,7 @@ export function cancelledError(what: string): ImageGenError {
  */
 function providerLocator(provider: ResolvedProvider): string {
   if (provider.builtIn) {
-    const envVar = isBuiltInProviderId(provider.id)
-      ? PROVIDERS[provider.id].envVar
-      : `${provider.id.toUpperCase()}_API_KEY`;
+    const envVar = provider.envVar ?? `${provider.id.toUpperCase()}_API_KEY`;
     return `the ${envVar} env var (or pi-image-gen.providers.${provider.id}.apiKey in settings.json)`;
   }
   return `pi-image-gen.customProviders.${provider.id}.apiKey in settings.json`;

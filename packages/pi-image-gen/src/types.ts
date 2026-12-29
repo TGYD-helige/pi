@@ -138,7 +138,9 @@ export type ResolvedProvider = {
   headers?: Record<string, string>;
   /** Display label. */
   name: string;
-  /** True for built-in providers (openai/gemini/dashscope/openrouter). */
+  /** Name of the built-in provider’s API key environment variable. */
+  envVar?: string;
+  /** True for built-in providers. */
   builtIn: boolean;
 };
 

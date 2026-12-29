@@ -35,6 +35,14 @@ describe('built-in image providers', () => {
       ['ark', 'ark', 'e', 'https://ark.cn-beijing.volces.com/api/v3'],
       ['loopling', 'openai', 'f', 'https://loopling.ai/v1'],
     ]);
+    expect(routes.map(({ envVar }) => envVar)).toEqual([
+      'OPENAI_API_KEY',
+      'GEMINI_API_KEY',
+      'DASHSCOPE_API_KEY',
+      'OPENROUTER_API_KEY',
+      'ARK_API_KEY',
+      'LOOPLING_API_KEY',
+    ]);
     expect(PROVIDERS.loopling.adapter).toBe(PROVIDERS.openai.adapter);
   });
 });
