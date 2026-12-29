@@ -33,6 +33,7 @@ export interface TelemetryConfig {
   serviceName?: string;
   serviceVersion?: string;
   includePayloads?: boolean;
+  includeLlmStream?: boolean;
   maxAttributeBytes?: number;
   previewBytes?: number;
   mediaUploadEnabled?: boolean;
@@ -58,6 +59,7 @@ export function resolveConfig(config?: TelemetryConfig): TelemetryConfig {
     ...DEFAULTS,
     ...config,
     includePayloads: parseBoolean(config?.includePayloads),
+    includeLlmStream: parseBoolean(config?.includeLlmStream),
     mediaUploadEnabled:
       parseBoolean(config?.includePayloads) && parseBoolean(config?.mediaUploadEnabled),
   };

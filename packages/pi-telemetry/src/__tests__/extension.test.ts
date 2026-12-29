@@ -57,7 +57,10 @@ describe('telemetryExtension', () => {
     mockPi.on.mockClear();
     mockPi.registerTool.mockClear();
     (loadConfigFromFile as ReturnType<typeof vi.fn>).mockReset();
-    vi.mocked(loadConfigFromFile).mockReturnValue({ includePayloads: true });
+    vi.mocked(loadConfigFromFile).mockReturnValue({
+      includePayloads: true,
+      includeLlmStream: true,
+    });
     (createTelemetryExporter as ReturnType<typeof vi.fn>).mockClear();
 
     (createTelemetryExporter as ReturnType<typeof vi.fn>).mockReturnValue({
@@ -96,7 +99,10 @@ describe('telemetryExtension', () => {
     { type: 'text_delta', delta: 'a' },
     { type: 'roam_partial', attempt: 1 },
   ])('keeps usage and first-token timing for $type without reading payloads when capture is disabled', async (update) => {
-    vi.mocked(loadConfigFromFile).mockReturnValueOnce({ includePayloads: false });
+    vi.mocked(loadConfigFromFile).mockReturnValueOnce({
+      includePayloads: false,
+      includeLlmStream: true,
+    });
     telemetryExtension(mockPi as any);
     await fireEvent('session_start', {});
     await fireEvent('turn_start', { timestamp: Date.now() });

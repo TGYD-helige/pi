@@ -301,6 +301,7 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
   let hasFullContext = false;
   let enabled = false;
   let capturePayloads = false;
+  let includeLlmStream = false;
   let mediaEnabled = false;
   let lastModelConfig: RuntimeModelConfig = { provider: 'unknown', model: 'unknown' };
   let streamInput: JsonValue | undefined;
@@ -434,6 +435,7 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
     exporter = createTelemetryExporter(config);
     enabled = exporter.getStatus?.().enabled !== false;
     capturePayloads = enabled && config.includePayloads === true;
+    includeLlmStream = config.includeLlmStream === true;
     host.setPayloadCapture?.(capturePayloads);
     mediaEnabled = config.includePayloads === true && config.mediaUploadEnabled === true;
     streamInput = undefined;
@@ -1110,8 +1112,8 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
     pendingRequestHeaders = undefined;
     if (capturePayloads) systemPrompt = ctx.getSystemPrompt?.() ?? systemPrompt;
     completionStartTime = undefined;
-    streamStartedAt = Date.now();
-    streamInput = capturePayloads ? (event.payload as JsonValue) : undefined;
+    streamStartedAt = includeLlmStream ? Date.now() : undefined;
+    streamInput = includeLlmStream && capturePayloads ? (event.payload as JsonValue) : undefined;
     streamEvents = [];
     streamBytes = 0;
     streamTruncated = false;
@@ -1150,7 +1152,7 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
   });
 
   host.listen('provider_stream_event', (event) => {
-    if (!enabled || !capturePayloads || !generationOpen || streamTruncated) return;
+    if (!includeLlmStream || !capturePayloads || !generationOpen || streamTruncated) return;
     if (!hasProviderFrames) {
       streamEvents = [];
       streamBytes = 0;
@@ -1179,7 +1181,7 @@ export function registerFeature(host: FeatureHost, runtime?: TelemetryExtensionR
     if (!completionStartTime && hasFirstToken(update, event.message)) {
       completionStartTime = new Date().toISOString();
     }
-    if (!capturePayloads || streamTruncated) return;
+    if (!includeLlmStream || !capturePayloads || streamTruncated) return;
     const { partial: _partial, message: _message, error: _error, ...frame } = update;
     if (!hasProviderFrames) captureFrame(frame);
   });

@@ -336,6 +336,7 @@ jobs:
           {
             "pi-telemetry": {
               "serviceName": "pi-telemetry-ci",
+              "includeLlmStream": true,
               "includePayloads": true,
               "langfuse": {
                 "enabled": true,
@@ -698,6 +699,7 @@ jobs:
             },
             "pi-telemetry": {
               "serviceName": "pi-telemetry-ci",
+              "includeLlmStream": true,
               "includePayloads": ${INCLUDE_PAYLOADS_JSON},
               "langfuse": {
                 "enabled": true,

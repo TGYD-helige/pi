@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import telemetryExtension from '../packages/pi-telemetry/src/extension.js';
 
-const { holder } = vi.hoisted(() => ({ holder: { spans: [] as any[], includePayloads: true } }));
+const { holder } = vi.hoisted(() => ({ holder: { spans: [] as any[], includePayloads: true, includeLlmStream: false } }));
 vi.mock('../packages/pi-telemetry/src/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../packages/pi-telemetry/src/config.js')>()),
-  loadConfigFromFile: () => ({ includePayloads: holder.includePayloads }),
+  loadConfigFromFile: () => ({ includePayloads: holder.includePayloads, includeLlmStream: holder.includeLlmStream }),
 }));
 vi.mock('../packages/pi-telemetry/src/otel.js', async () => {
   const { OtelRuntimeEventExporter } = await import(
@@ -50,7 +50,13 @@ vi.mock('../packages/pi-telemetry/src/otel.js', async () => {
 });
 
 describe('telemetry final prompt', () => {
-  it.each([true, false])('preserves real Pi request and stream contracts with includePayloads=%s', async (includePayloads) => {
+  it.each([
+    [true, false],
+    [false, false],
+    [true, true],
+    [false, true],
+  ] as const)('preserves Pi requests with includePayloads=%s and includeLlmStream=%s', async (includePayloads, includeLlmStream) => {
+    holder.includeLlmStream = includeLlmStream;
     holder.includePayloads = includePayloads;
     const sdk = await import(
       '../packages/pi-telemetry/node_modules/@earendil-works/pi-coding-agent/dist/index.js'
@@ -140,17 +146,22 @@ describe('telemetry final prompt', () => {
       const generation = holder.spans.find(
         (span) => span.attributes['langfuse.observation.type'] === 'generation',
       );
-      const stream = holder.spans.find((span) => span.name === 'llm-stream');
+      const streams = holder.spans.filter((span) => span.name === 'llm-stream');
       expect(generation).toBeDefined();
       expect(JSON.stringify(requests[0].messages)).toContain('APPENDED_BY_REAL_EXTENSION');
-      expect(holder.spans.filter((span) => span.name === 'llm-stream')).toHaveLength(1);
+      expect(streams).toHaveLength(includeLlmStream ? 1 : 0);
       if (includePayloads) {
         expect(JSON.parse(generation.attributes['langfuse.observation.input'])).toEqual(requests[0].messages);
-        expect(JSON.parse(stream.attributes['langfuse.observation.input'])).toEqual(requests[0]);
         expect(JSON.parse(generation.attributes['langfuse.observation.metadata.rawInput'])).toEqual(requests[0]);
       } else {
         expect(generation.attributes['langfuse.observation.input']).toBeUndefined();
         expect(generation.attributes['langfuse.observation.metadata.rawInput']).toBeUndefined();
+      }
+      if (!includeLlmStream) return;
+      const [stream] = streams;
+      if (includePayloads) {
+        expect(JSON.parse(stream.attributes['langfuse.observation.input'])).toEqual(requests[0]);
+      } else {
         expect(stream.attributes['langfuse.observation.input']).toBeUndefined();
         expect(JSON.parse(stream.attributes['langfuse.observation.output'])).toEqual([]);
       }
