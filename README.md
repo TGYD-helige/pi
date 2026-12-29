@@ -106,6 +106,34 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 `@amaster.ai/pi-storage` includes a Prisma schema at `packages/storage/prisma/schema.prisma`. The root `build` and `typecheck` scripts generate the Prisma client before compiling project references.
 
+### Testing packaged extensions
+
+The Package step in CI reuses the Build job’s output and runs `pnpm test:packages` to check published paths and bundled skills and import CLI entries from the archives. The publish workflow checks only the packages still due for release and publishes those archives in dependency order.
+
+**Roam Integration** selects changed plugins and related authorization cases. Stage A packs and loads them together with `pi-telemetry`. Stage B asks the integration model for `READY`. Stage C runs one job per selected plugin, provider or platform scenario. Shared runtime and build changes select all plugins. Documentation-only changes outside skills skip the plugin matrix. In **Actions → Roam Integration → Run workflow**, choose a plugin such as `pi-goal` or use `all`.
+
+CLI and Roam share the [scenario matrix](.github/scripts/integration-matrix.mjs), user prompts and expected results. Browser session lifecycle stays on CLI. Roam uses scripted responses for offline Work checks. Live scenarios use the gateway for model turns, check tool execution and results, and export to the same Phoenix project as CLI. Video composition uses a local timeline without a model. Roam uses its own session and trace IDs, so CLI subagent trace hierarchy assertions are specific to CLI.
+
+### Integration gates
+
+Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. A separate `workflow_run` on the default branch checks the completed suite, its approval, smoke and gate jobs, and the current PR head before publishing a status. Neither test suite has status-write permission. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses stay missing until a reviewed run reports on that exact head commit.
+
+For a fork, review the full revision, including build scripts, actions and dependencies. From **Actions → Reviewed fork integration → Run workflow**, select `master` and enter the PR number and full head SHA. The `fork-integration` reviewer must trust that revision with the integration credentials. After approval, the workflow checks that the PR is open and the head still matches, then runs both suites at the pinned SHA. A new commit needs a new review. Manual single-package runs do not satisfy the PR gates.
+
+To reproduce one local case, build with the workspace toolchain, then use Node 26.15.1 for Roam.
+
+```sh
+pnpm build
+packs=$(mktemp -d)
+pnpm test:packages "$packs"
+
+# Switch to Node 26.15.1 for these commands.
+npm install --prefix "$packs/sdk" --no-save @earendil-works/pi-roam@1.12.0
+node .github/scripts/roam-e2e.mjs "$packs/sdk/node_modules/@earendil-works/pi-roam" "$packs" pi-goal
+```
+
+Media tests need ffmpeg and ffprobe. For computer use, run `node packages/pi-computer-use/scripts/fetch-driver.mjs` to install the verified native driver.
+
 ## Pi CLI and Pi Roam
 
 For Pi CLI, run `pi install npm:@amaster.ai/pi-attachments`. For Roam 1.12, choose a version or npm tag whose package declares `chord.plugins`. On the Roam server, set `PI_PLUGIN_VERSION` to that version or tag, then install and register the package directory.

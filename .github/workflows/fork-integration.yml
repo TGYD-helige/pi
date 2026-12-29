@@ -1,0 +1,99 @@
+name: Reviewed fork integration
+run-name: 'Review fork PR #${{ inputs.pr }} at ${{ inputs.sha }}'
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Fork PR number
+        type: number
+        required: true
+      sha:
+        description: Full reviewed head SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    if: github.ref == 'refs/heads/master'
+    name: Approve secret-backed fork integration
+    environment:
+      name: fork-integration
+      deployment: false
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      base: ${{ steps.verify.outputs.base }}
+    steps:
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -er --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
+              select(.state == "open" and (.base.ref == "master" or .base.ref == "main") and
+                     .head.repo.full_name != null and .head.sha == $sha and
+                     (.head.repo.full_name != $repo or .user.login == "dependabot[bot]")) |
+              "sha=\(.head.sha)\nbase=\(.base.sha)"' >> "$GITHUB_OUTPUT"
+
+  cli:
+    needs: approve
+    uses: ./.github/workflows/integration.yml
+    with:
+      reviewed_sha: ${{ needs.approve.outputs.sha }}
+      base_sha: ${{ needs.approve.outputs.base }}
+    secrets: inherit
+
+  roam:
+    needs: approve
+    uses: ./.github/workflows/roam-integration.yml
+    with:
+      reviewed_sha: ${{ needs.approve.outputs.sha }}
+      base_sha: ${{ needs.approve.outputs.base }}
+    secrets: inherit
+
+  report:
+    needs: [approve, cli, roam]
+    if: always() && github.ref == 'refs/heads/master' && needs.approve.result == 'success'
+    concurrency:
+      group: integration-status-${{ needs.approve.outputs.sha }}
+      queue: max
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ needs.approve.outputs.sha }}
+          CLI: ${{ needs.cli.result }}
+          Roam: ${{ needs.roam.result }}
+        run: |
+          # Dispatch runs use master's SHA. Match the reviewed revision in the run name.
+          newer=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-integration.yml/runs?event=workflow_dispatch&branch=master&per_page=100" |
+            jq -nr --arg title "Review fork PR #$PR at $SHA" --argjson current "[$GITHUB_RUN_NUMBER,$GITHUB_RUN_ATTEMPT]" '
+              inputs.workflow_runs[] | select(.display_title == $title and [.run_number, .run_attempt] > $current) |
+              "\(.id)/attempts/\(.run_attempt)"')
+          # A pending or rejected dispatch cannot publish either gate.
+          for run in $newer; do
+            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
+            if jq -e 'any(.[].jobs[]; .name == "Approve secret-backed fork integration" and .conclusion == "success")' <<< "$jobs" >/dev/null; then
+              exit 0
+            fi
+          done
+          for host in CLI Roam; do
+            state=failure
+            if [[ "${!host}" == success ]]; then state=success; fi
+            gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+              -f context="$host integration gate" -f state="$state" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done

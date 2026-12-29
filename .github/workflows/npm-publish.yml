@@ -395,32 +395,32 @@ jobs:
       - name: Run checks
         run: pnpm run pr-check
 
-      - name: Verify pi-wecom package contents
+      - name: Verify packed packages and bundled skills
+        env:
+          PACKAGES: ${{ steps.versioning.outputs.publish_filters }}
         run: |
-          set -euo pipefail
-          pack_dir="$RUNNER_TEMP/pi-wecom-pack"
-          mkdir -p "$pack_dir"
-          pnpm --dir packages/pi-wecom pack --pack-destination "$pack_dir" >/dev/null
-          tarball="$(find "$pack_dir" -maxdepth 1 -name '*.tgz' -print -quit)"
-          skill_count="$(tar -tzf "$tarball" | grep -Ec '^package/skills/wecomcli-[^/]+/SKILL\.md$' || true)"
-          if [ "$skill_count" -eq 0 ]; then
-            echo "No pi-wecom skills found in $tarball."
-            exit 1
-          fi
+          read -ra packages <<< "$PACKAGES"
+          pnpm test:packages "$RUNNER_TEMP/packs" "${packages[@]}"
 
       - name: Publish to npm
         if: steps.versioning.outputs.skip_publish != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_VERSION: ${{ steps.versioning.outputs.release_version }}
+          RELEASE_CHANNEL: ${{ inputs.npm_tag }}
+          PACKAGES: ${{ steps.versioning.outputs.publish_filters }}
         run: |
-          publish_cmd=(pnpm publish -r --access public --no-git-checks)
-          for package_name in ${{ steps.versioning.outputs.publish_filters }}; do
-            publish_cmd+=(--filter "$package_name")
+          filters=()
+          for package_name in $PACKAGES; do
+            filters+=(--filter "$package_name")
           done
-          if [ "${{ inputs.npm_tag }}" = "beta" ]; then
-            publish_cmd+=(--tag beta)
-          fi
-          "${publish_cmd[@]}"
+          # Let pnpm order the selected workspaces by dependency, but publish the checked tarballs.
+          # shellcheck disable=SC2016
+          pnpm -r --workspace-concurrency=1 "${filters[@]}" exec bash -ec '
+            name="${PNPM_PACKAGE_NAME#@}"
+            archive="$RUNNER_TEMP/packs/${name/\//-}-$RELEASE_VERSION.tgz"
+            npm publish "$archive" --access public --tag "$RELEASE_CHANNEL"
+          '
 
       - name: Tag release
         env:

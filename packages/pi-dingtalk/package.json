@@ -51,7 +51,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run src",
-    "prepack": "node ../shared/roam/extension/build.mjs"
+    "prepack": "node scripts/fetch-skills.mjs && node ../shared/roam/extension/build.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=0.79.1",
