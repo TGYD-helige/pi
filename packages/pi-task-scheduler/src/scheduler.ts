@@ -254,10 +254,15 @@ function scheduleKey(task: ScheduledTask) {
   ]);
 }
 
+interface ActiveRun {
+  task?: ScheduledTask;
+  expired?: ScheduledTask;
+}
+
 export class PersistentTaskScheduler implements TaskScheduler {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly crons = new Map<string, Cron>();
-  private readonly runningTaskIds = new Set<string>();
+  private readonly runs = new Map<string, ActiveRun>();
   private revision = 0;
   private generation = 0;
   private active = false;
@@ -295,15 +300,13 @@ export class PersistentTaskScheduler implements TaskScheduler {
       taskCount: tasks.length,
       scheduledTimerCount: this.timers.size,
       scheduledCronCount: this.crons.size,
-      runningTaskIds: [...this.runningTaskIds],
+      runningTaskIds: [...this.runs.keys()],
       lock,
     };
   }
 
   hasPendingWork(): boolean {
-    return (
-      !this.active || this.timers.size > 0 || this.crons.size > 0 || this.runningTaskIds.size > 0
-    );
+    return !this.active || this.timers.size > 0 || this.crons.size > 0 || this.runs.size > 0;
   }
 
   isActive(): boolean {
@@ -524,6 +527,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
       const target = new Date(task.schedule);
       const delayMs = target.getTime() - Date.now();
       if (!Number.isFinite(delayMs) || delayMs <= 0) {
+        const run = this.runs.get(task.id);
+        if (run) {
+          run.expired = task;
+          return;
+        }
         void this.markScheduleError(task, `Scheduled time ${task.schedule} is in the past`).catch(
           (error) => logSchedulerError('Save schedule error', error),
         );
@@ -570,37 +578,37 @@ export class PersistentTaskScheduler implements TaskScheduler {
     signal?: AbortSignal,
   ): Promise<void> {
     if (!this.active) return;
-    if (this.runningTaskIds.has(taskId)) {
-      // A replacement one-shot can expire during an earlier run. Reconcile it on completion.
-      if (scheduled?.type === 'once') this.schedules.delete(taskId);
+    const active = this.runs.get(taskId);
+    if (active) {
+      // Keep the schedule visible to the watcher until the active run settles.
+      if (scheduled?.type === 'once') active.expired = scheduled;
       return;
     }
-    // Pin before the first read so a due timer and runNow cannot both dispatch.
-    this.runningTaskIds.add(taskId);
+    const run: ActiveRun = {};
+    this.runs.set(taskId, run);
     try {
-      await this.runTask(taskId, scheduled, signal);
+      await this.runTask(taskId, run, scheduled, signal);
     } catch {
       console.error('[pi-task-scheduler] Task state could not be read or persisted.');
     } finally {
-      this.runningTaskIds.delete(taskId);
-      if (this.active && !this.schedules.has(taskId) && this.options.store.watch) {
-        try {
-          const current = await this.options.store.get(taskId, this.scope);
-          if (
-            this.active &&
-            current?.enabled &&
-            current.type === 'once' &&
-            !this.schedules.has(taskId)
-          )
-            this.schedule(current);
-        } catch (error) {
-          logSchedulerError('Refresh one-shot task', error);
-        }
-      }
+      this.runs.delete(taskId);
+      const { expired, task } = run;
+      if (
+        expired &&
+        this.active &&
+        this.schedules.get(taskId) === scheduleKey(expired) &&
+        (!task || scheduleKey(task) !== scheduleKey(expired))
+      )
+        this.schedule(expired);
     }
   }
 
-  private async runTask(taskId: string, scheduled?: ScheduledTask, signal?: AbortSignal) {
+  private async runTask(
+    taskId: string,
+    active: ActiveRun,
+    scheduled?: ScheduledTask,
+    signal?: AbortSignal,
+  ) {
     const generation = this.generation;
     const startedAt = new Date().toISOString();
     const runningEntry = createTaskHistoryEntry('running', 'Run started', {
@@ -634,6 +642,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
       signal,
     );
     if (!task || !this.active || this.generation !== generation) return;
+    active.task = task;
     const run: ScheduledTaskRunContext = {
       historyEntryId: runningEntry.id,
       sessionId: runningEntry.sessionId ?? task.sessionId,
@@ -1010,7 +1019,16 @@ export function appendTaskHistory(
   history: ScheduledTaskRunHistoryEntry[] | undefined,
   entry: ScheduledTaskRunHistoryEntry,
 ): ScheduledTaskRunHistoryEntry[] {
-  return [...(history ?? []), entry].slice(-25);
+  const entries = [...(history ?? []), entry];
+  // The running entry also identifies which completion may update this task.
+  if (
+    entries.length > 25 &&
+    entries[0]?.status === 'running' &&
+    (entry.status === 'paused' || entry.status === 'resumed')
+  ) {
+    return [entries[0], ...entries.slice(-24)];
+  }
+  return entries.slice(-25);
 }
 
 export function updateTaskHistoryEntry(

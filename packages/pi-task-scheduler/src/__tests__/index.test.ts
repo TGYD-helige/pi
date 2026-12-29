@@ -443,44 +443,43 @@ describe('task scheduler', () => {
     });
   });
 
-  it('marks a replacement one-shot as missed when the original is still running', async () => {
-    await withFakeClock(async (now) => {
-      const { runner, owner, writer, notify } = watchedSchedulers();
-      let release!: () => void;
-      runner.mockImplementationOnce(
-        () =>
-          new Promise<void>((done) => {
-            release = done;
-          }),
-      );
-      await owner.start();
-      try {
-        const task = await owner.create({
-          type: 'once',
-          schedule: new Date(now + 60000).toISOString(),
-          intervalSeconds: 0,
-          sessionId: 'a',
-          prompt: 'x',
-          model,
-          enabled: true,
-          toolPolicyProfile: 'default',
-        });
-        await owner.runNow(task.id);
-        await vi.advanceTimersByTimeAsync(0);
-        await writer.update(task.id, { schedule: new Date(now + 1000).toISOString() });
-        notify();
-        await vi.advanceTimersByTimeAsync(1100);
-        release();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(runner).toHaveBeenCalledOnce();
-        expect(await owner.get(task.id)).toMatchObject({
-          enabled: false,
-          lastStatus: 'error',
-          lastError: expect.stringContaining('in the past'),
-        });
-      } finally {
-        await owner.stop();
-      }
+  it.each([
+    'success',
+    'error',
+  ] as const)('records %s after 25 pause and resume changes', async (result) => {
+    await withPendingOneShot(result, async ({ writer, task, finish }) => {
+      for (let i = 0; i < 25; i++) await writer.update(task.id, { enabled: i % 2 !== 0 });
+      const stored = await finish();
+      expect(stored?.lastStatus).toBe(result);
+      expect(stored?.enabled).toBe(false);
+      expect(stored?.runHistory).toHaveLength(25);
+      expect(stored?.runHistory?.[0]?.status).toBe(result);
+      expect(stored?.runHistory?.at(-1)?.status).toBe('paused');
+    });
+  });
+
+  it('keeps a manual run through its own deadline and a watcher refresh', async () => {
+    await withPendingOneShot('success', async ({ notify, finish }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      notify();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await finish()).toMatchObject({ enabled: false, lastStatus: 'success', runCount: 1 });
+    });
+  });
+
+  it('marks a replacement one-shot as missed after the original finishes', async () => {
+    await withPendingOneShot('success', async ({ writer, task, notify, finish }) => {
+      await writer.update(task.id, { schedule: new Date(Date.now() + 1000).toISOString() });
+      notify();
+      await vi.advanceTimersByTimeAsync(1100);
+      notify();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await finish()).toMatchObject({
+        enabled: false,
+        lastStatus: 'error',
+        lastError: expect.stringContaining('in the past'),
+        runCount: 1,
+      });
     });
   });
 
@@ -637,6 +636,55 @@ describe('task scheduler', () => {
     });
   });
 });
+
+async function withPendingOneShot(
+  result: 'success' | 'error',
+  test: (fixture: {
+    writer: PersistentTaskScheduler;
+    task: ScheduledTask;
+    notify: () => void;
+    finish: () => Promise<ScheduledTask | undefined>;
+  }) => Promise<void>,
+) {
+  await withFakeClock(async (now) => {
+    const { runner, owner, writer, notify } = watchedSchedulers();
+    let release!: () => void;
+    runner.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => {
+        release = done;
+      });
+      if (result === 'error') throw new Error('fixture');
+    });
+    await owner.start();
+    try {
+      const task = await owner.create({
+        type: 'once',
+        schedule: new Date(now + 60000).toISOString(),
+        intervalSeconds: 0,
+        sessionId: 'a',
+        prompt: 'x',
+        model,
+        enabled: true,
+        toolPolicyProfile: 'default',
+      });
+      await owner.runNow(task.id);
+      await vi.advanceTimersByTimeAsync(0);
+      await test({
+        writer,
+        task,
+        notify,
+        async finish() {
+          release();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(runner).toHaveBeenCalledOnce();
+          return owner.get(task.id);
+        },
+      });
+    } finally {
+      await owner.stop();
+    }
+  });
+}
 
 function watchedSchedulers() {
   let notify!: () => void;
