@@ -184,12 +184,14 @@ test('Roam reports the failed live step without printing private model or tool d
     registerProvider() {},
     getModel() { return {}; },
     dispose() {},
-    streamSimple(_model, _input, options) {
+    streamSimple(_model, input, options) {
+      systemPrompt = input.systemPrompt;
       if (answer.status) options.onResponse({ status: answer.status });
       if (answer instanceof Error) throw answer;
       return { result: async () => answer };
     },
   }));
+  let systemPrompt;
   let answer;
   let replies;
   const runtime = {
@@ -198,7 +200,11 @@ test('Roam reports the failed live step without printing private model or tool d
       respond(steps) { replies = steps; },
       async ask() {
         try {
-          const text = 'tools.pi_memory__tools__memory_add( tools.pi_image_gen__tools__image_generate(';
+          const text = [
+            'tools.pi_memory__tools__memory_add(',
+            'tools.pi_image_gen__tools__image_generate(',
+            'tools.pi_web_access__tools__web_search(',
+          ].join(' ');
           await replies[1]({ messages: [{ role: 'toolResult', content: [{ text }] }] }, {});
         } catch (error) {
           return { status: 'unanswered', reason: 'model_error', detail: error.message };
@@ -238,6 +244,20 @@ test('Roam reports the failed live step without printing private model or tool d
       assert.doesNotMatch(error.message, /private-token/);
       return true;
     });
+    const target = 'tools.pi_web_access__tools__web_search';
+    const dashscope = fullMatrix.find((row) => row.provider === 'dashscope');
+    // Run the search step through the default variant of this in-process harness.
+    fullMatrix.push({ ...dashscope, provider: '' });
+    try {
+      answer = {
+        stopReason: 'toolUse',
+        content: [call(`const result = await ${target}({"query":"Qwen3.8 Max model release"}); return result;`)],
+      };
+      await assert.rejects(liveCase('pi-web-access', {}, runtime), /single literal call.*target present/);
+      assert(systemPrompt.includes('return await ' + target + '('));
+    } finally {
+      fullMatrix.pop();
+    }
     // Reproduce the nested request independently of a live Firecrawl account.
     fullMatrix.push({ extension: 'pi-fixture', tools: 'web_fetch', prompt: 'test' });
     try {

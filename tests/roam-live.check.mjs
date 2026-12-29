@@ -382,10 +382,10 @@ export async function liveCase(id, env, runtime, callTool) {
         if (i > 0 || !direct)
           check(last.role === 'toolResult' && !last.isError, 'Missing or failed Work tool result');
         const instruction = direct
-          ? 'Use the requested direct tool.'
-          : 'Use codemode for exactly one call per step. The code must be return await tools.' +
-            namespace +
-            '__NAME({"key":"value"}) with strict JSON arguments (quoted keys, no variables or other code).';
+          ? 'Use the requested direct tool. Next tool: ' + tool + '.'
+          : 'Call codemode once. Set code to this single statement with the requested arguments ' +
+            'as a literal JSON object. No variables, extra code, or Markdown.\n' +
+            `return await tools.${namespace}__${tool}(<arguments>)`;
         console.log('Requesting', tool || 'final response');
         const answer = await request(
           {
@@ -401,7 +401,7 @@ export async function liveCase(id, env, runtime, callTool) {
                 : message,
             ),
             systemPrompt: tool
-              ? instruction + ' Next tool: ' + (direct ? tool : 'tools.' + namespace + '__' + tool) + '.'
+              ? instruction
               : 'All steps complete. Reply in plain text without tool calls.',
           },
           options,
