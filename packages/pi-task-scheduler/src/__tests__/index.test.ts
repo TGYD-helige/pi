@@ -562,6 +562,103 @@ describe('task scheduler', () => {
     });
   });
 
+  it.each([
+    ['once', true],
+    ['interval', true],
+    ['cron', true],
+    ['interval', false],
+    ['cron', false],
+  ] as const)('preserves the next %s deadline after write failures (manual=%s)', async (type, manual) => {
+    await withFakeClock(async (now) => {
+      const { owner, store, runner } = watchedSchedulers();
+      await owner.start();
+      try {
+        const schedule =
+          type === 'once'
+            ? new Date(now + 60000).toISOString()
+            : type === 'interval'
+              ? '60s'
+              : '* * * * *';
+        const task = await owner.create({
+          type,
+          schedule,
+          intervalSeconds: 60,
+          sessionId: 'a',
+          prompt: 'x',
+          model,
+          enabled: true,
+          toolPolicyProfile: 'default',
+        });
+        runner.mockImplementationOnce(async () => {
+          const update = vi.spyOn(store, 'update');
+          for (let i = 0; i < 3; i++)
+            update.mockRejectedValueOnce(new Error('storage unavailable'));
+        });
+        if (manual) await owner.runNow(task.id);
+        else await vi.advanceTimersByTimeAsync(60000);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await owner.get(task.id)).toMatchObject({
+          enabled: true,
+          lastStatus: 'error',
+          nextRunAt: new Date(now + (manual ? 60000 : 120000)).toISOString(),
+        });
+        await vi.advanceTimersByTimeAsync(58000);
+        expect(runner).toHaveBeenCalledTimes(2);
+        expect(await owner.get(task.id)).toMatchObject({ lastStatus: 'success', runCount: 1 });
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('closes a pending failed run before a new claim replaces its recovery timer', async () => {
+    await withPendingOneShot('success', async ({ owner, store, task, finish }) => {
+      const update = vi.spyOn(store, 'update');
+      for (let i = 0; i < 3; i++) update.mockRejectedValueOnce(new Error('storage unavailable'));
+      await finish();
+      await owner.runNow(task.id);
+      await vi.advanceTimersByTimeAsync(1500);
+      const stored = await owner.get(task.id);
+      expect(stored?.runHistory?.map((entry) => entry.status)).toEqual(['error', 'success']);
+      expect(stored?.runCount).toBe(1);
+    });
+  });
+
+  it('serializes a delayed fallback recovery write with a new claim', async () => {
+    await withPendingOneShot('success', async ({ owner, store, writer, task, finish, runner }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      const save = store.update.bind(store);
+      const update = vi.spyOn(store, 'update');
+      for (let i = 0; i < 3; i++) update.mockRejectedValueOnce(new Error('storage unavailable'));
+      await finish();
+      await writer.update(task.id, { schedule: new Date(Date.now() + 60000).toISOString() });
+      let release!: () => void;
+      update.mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return save(...args);
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      const controller = new AbortController();
+      const cancelled = writer.update(task.id, { prompt: 'cancelled' }, {}, controller.signal);
+      controller.abort();
+      const rejected = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      await owner.runNow(task.id);
+      await vi.advanceTimersByTimeAsync(0);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      await rejected;
+      expect((await owner.get(task.id))?.prompt).toBe(task.prompt);
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect(await owner.get(task.id)).toMatchObject({
+        lastStatus: 'success',
+        runCount: 1,
+        enabled: false,
+      });
+    });
+  });
+
   it('cancels pending result recovery on shutdown', async () => {
     await withPendingOneShot('success', async ({ owner, store, finish }) => {
       await vi.advanceTimersByTimeAsync(60000);

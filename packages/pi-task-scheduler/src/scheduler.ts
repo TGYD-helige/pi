@@ -254,13 +254,38 @@ function scheduleKey(task: ScheduledTask) {
   ]);
 }
 
+// Stores without atomic modify can only coordinate callers sharing this instance.
+const fallbackWrites = new WeakMap<ScheduledTaskStore, Map<string, Promise<unknown>>>();
+
+async function serializeFallback<T>(
+  store: ScheduledTaskStore,
+  id: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  let writes = fallbackWrites.get(store);
+  if (!writes) {
+    writes = new Map();
+    fallbackWrites.set(store, writes);
+  }
+  const previous = writes.get(id) ?? Promise.resolve();
+  const pending = previous.then(write, write);
+  writes.set(id, pending);
+  try {
+    return await pending;
+  } finally {
+    if (writes.get(id) === pending) writes.delete(id);
+  }
+}
+
+const UNKNOWN_RESULT = 'Run result could not be saved. Check the outcome before retrying.';
+
 interface ActiveRun {
   task?: ScheduledTask;
   expired?: ScheduledTask;
 }
 
 export class PersistentTaskScheduler implements TaskScheduler {
-  private readonly timers = new Map<string, NodeJS.Timeout>();
+  private readonly timers = new Map<string, { handle: NodeJS.Timeout; at: number }>();
   private readonly crons = new Map<string, Cron>();
   private readonly runs = new Map<string, ActiveRun>();
   private readonly recoveryTimers = new Map<string, NodeJS.Timeout>();
@@ -344,10 +369,13 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private async modify(id: string, change: TaskChange, scope = this.scope, signal?: AbortSignal) {
     const { store } = this.options;
     if (store.modify) return store.modify(id, scope, change, signal);
-    const current = await store.get(id, scope);
-    signal?.throwIfAborted();
-    const updated = current && change(current);
-    return updated ? store.update(id, updated, scope) : undefined;
+    return serializeFallback(store, id, async () => {
+      signal?.throwIfAborted();
+      const current = await store.get(id, scope);
+      signal?.throwIfAborted();
+      const updated = current && change(current);
+      return updated ? store.update(id, updated, scope) : undefined;
+    });
   }
 
   async update(
@@ -373,7 +401,12 @@ export class PersistentTaskScheduler implements TaskScheduler {
     scope: TaskSchedulerScope = {},
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const deleted = await this.options.store.delete(taskId, this.applyScope(scope), signal);
+    const { store } = this.options;
+    const remove = () => {
+      signal?.throwIfAborted();
+      return store.delete(taskId, this.applyScope(scope), signal);
+    };
+    const deleted = await (store.modify ? remove() : serializeFallback(store, taskId, remove));
     if (deleted) {
       this.unschedule(taskId);
     }
@@ -455,7 +488,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   async stop(): Promise<void> {
     this.clearStandby();
     for (const timer of this.timers.values()) {
-      clearTimeout(timer);
+      clearTimeout(timer.handle);
     }
     for (const retry of this.recoveryTimers.values()) clearTimeout(retry);
     this.recoveryTimers.clear();
@@ -573,7 +606,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const delayMs = at - Date.now();
     const timer = setTimeout(
       () => {
-        if (this.timers.get(taskId) !== timer) return;
+        if (this.timers.get(taskId)?.handle !== timer) return;
         this.timers.delete(taskId);
         if (delayMs > MAX_TIMER_DELAY_MS || Date.now() < at) {
           this.setTimerAt(taskId, at, onDue);
@@ -584,7 +617,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
       Math.min(delayMs, MAX_TIMER_DELAY_MS),
     );
     timer.unref();
-    this.timers.set(taskId, timer);
+    this.timers.set(taskId, { handle: timer, at });
   }
 
   private async execute(
@@ -646,10 +679,21 @@ export class PersistentTaskScheduler implements TaskScheduler {
               Date.parse(current.nextRunAt) > Date.now()))
         )
           return;
+        const history =
+          current.lastStatus === 'running' && this.recoveryTimers.has(taskId)
+            ? updateTaskHistoryEntry(
+                current.runHistory,
+                findLastRunningEntryId(current.runHistory),
+                {
+                  status: 'error',
+                  message: UNKNOWN_RESULT,
+                },
+              )
+            : current.runHistory;
         return {
           ...current,
           lastStatus: 'running',
-          runHistory: appendTaskHistory(current.runHistory, runningEntry),
+          runHistory: appendTaskHistory(history, runningEntry),
           updatedAt: startedAt,
         };
       },
@@ -716,19 +760,13 @@ export class PersistentTaskScheduler implements TaskScheduler {
       try {
         await this.recordFailure(task, run, message);
       } catch (writeError) {
-        if (
-          !this.active ||
-          generation !== this.generation ||
-          task.type !== 'once' ||
-          Date.parse(task.schedule) > Date.now()
-        )
-          throw writeError;
-        await this.recoverExpiredRun(task, run);
+        if (!this.active || generation !== this.generation) throw writeError;
+        await this.recoverRunResult(task, run);
       }
     }
   }
 
-  private async recoverExpiredRun(
+  private async recoverRunResult(
     task: ScheduledTask,
     run: ScheduledTaskRunContext,
     delayMs = 1000,
@@ -736,14 +774,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const generation = this.generation;
     const pending = this.recoveryTimers.get(task.id);
     try {
-      await this.recordFailure(
-        task,
-        run,
-        'Run result could not be saved. Check the outcome before retrying.',
-        true,
-      );
+      await this.recordFailure(task, run, UNKNOWN_RESULT, true);
     } catch (error) {
-      logSchedulerError('Recover expired run', error);
+      logSchedulerError('Recover run result', error);
       // A failed write produces no file notification. Retry only the status write,
       // independently of any replacement schedule. The run ID guards each write.
       if (
@@ -752,7 +785,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
         this.recoveryTimers.get(task.id) === pending
       ) {
         const timer = setTimeout(() => {
-          void this.recoverExpiredRun(task, run, Math.min(60000, delayMs * 2));
+          void this.recoverRunResult(task, run, Math.min(60000, delayMs * 2));
         }, delayMs);
         timer.unref();
         this.recoveryTimers.set(task.id, timer);
@@ -789,7 +822,15 @@ export class PersistentTaskScheduler implements TaskScheduler {
         updatedAt: failedAt,
       };
       if (scheduleKey(latest) !== scheduleKey(task)) return updated;
-      if (recovering) updated.enabled = false;
+      if (recovering) {
+        if (task.type === 'interval') {
+          const next = this.timers.get(task.id);
+          if (updated.enabled && next)
+            return { ...updated, nextRunAt: new Date(next.at).toISOString() };
+        }
+        if (task.type === 'once' && Date.parse(task.schedule) <= Date.now())
+          updated.enabled = false;
+      }
       return withNextRun(updated);
     });
     if (!stored) return;
@@ -808,7 +849,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     this.schedules.delete(taskId);
     const timer = this.timers.get(taskId);
     if (timer) {
-      clearTimeout(timer);
+      clearTimeout(timer.handle);
       this.timers.delete(taskId);
     }
     const cron = this.crons.get(taskId);
