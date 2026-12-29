@@ -1,7 +1,7 @@
 import { authorizationPlugins } from '../../tests/fixtures/roam-authorization.mjs';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { changedFiles, fullMatrix, selectIntegrationMatrix } from './integration-matrix.mjs';
+import { fullMatrix, integrationChanges, selectIntegrationMatrix } from './integration-matrix.mjs';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
 
 const matrix = extensionPackageNames.map((extension) => ({ extension }));
@@ -36,7 +36,7 @@ export function selectRoam(files, requested = '') {
   });
   const forceAll = paths.some(
     (file) =>
-      /^\.github\/(workflows\/roam-integration\.yml|scripts\/(roam-integration-matrix(\.test)?|build-typescript|roam-e2e|check-packages)\.mjs)$/.test(
+      /^\.github\/(workflows\/roam-integration\.yml|scripts\/(roam-integration-matrix(\.test)?|roam-e2e)\.mjs)$/.test(
         file,
       ) ||
       /^tests\/(roam-.*\.mjs|fixtures\/roam-authorization\.mjs|fixtures\/extension-packages\.ts)$/.test(
@@ -75,17 +75,8 @@ export function packagesToPack(selected) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const {
-    INTEGRATION_BASE_SHA: base,
-    INTEGRATION_HEAD_SHA: head,
-    GITHUB_EVENT_NAME: event,
-    ROAM_PACKAGE,
-  } = process.env;
-  const all = !base || !head || /^0+$/.test(base);
-  const selected = selectRoam(
-    all ? [] : changedFiles(base, head, event),
-    ROAM_PACKAGE || (all ? 'all' : ''),
-  );
+  const { files, forceAll } = integrationChanges();
+  const selected = selectRoam(files, process.env.ROAM_PACKAGE || (forceAll ? 'all' : ''));
   const jobs = roamJobs(selected);
   console.log('Roam E2E:', selected.join(', ') || 'no affected plugins');
   if (process.env.GITHUB_OUTPUT) {
