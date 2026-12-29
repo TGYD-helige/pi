@@ -48,6 +48,46 @@ describe('loopling provider (OpenAI Images API)', () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
+  it.each([
+    'seedream-5.0-flash',
+    'private-model',
+  ])('keeps custom loopling/%s routes', async (id) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => imagesResponse(1));
+    await generateImage(
+      { prompt: 'boat' },
+      {
+        cwd,
+        fetchImpl,
+        settings: {
+          defaultModel: `loopling/${id}`,
+          providers: { loopling: { apiKey: 'built-in' } },
+          customProviders: {
+            loopling: {
+              api: 'openai',
+              baseUrl: 'https://custom.example/v1',
+              apiKey: 'custom',
+              headers: { 'x-route': 'private' },
+              models: [{ id: 'other' }],
+            },
+          },
+        },
+      },
+    );
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe('https://custom.example/v1/images/generations');
+    expect(init?.headers).toMatchObject({ authorization: 'Bearer custom', 'x-route': 'private' });
+    expect(JSON.parse(String(init?.body)).model).toBe(id);
+  });
+
+  it('preserves the full id for a catch-all without a built-in key', () => {
+    vi.stubEnv('LOOPLING_API_KEY', undefined);
+    expect(
+      resolveModel(settings.defaultModel, {
+        customProviders: { gateway: { api: 'openai' } },
+      }),
+    ).toMatchObject({ provider: { id: 'gateway' }, remoteId: settings.defaultModel });
+  });
+
   it('text-to-image posts to /images/generations and saves every returned image', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => imagesResponse(2));
     const result = await generateImage(

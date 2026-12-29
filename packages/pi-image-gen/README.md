@@ -25,6 +25,8 @@ Upstream API docs (handy when debugging gateway behavior or adding new models):
 - OpenRouter image API — [openrouter.ai/docs/api/api-reference/images/create-images](https://openrouter.ai/docs/api/api-reference/images/create-images)
 - loopling images — [loopling.ai/developers/docs/images](https://loopling.ai/developers/docs/images)
 
+> Existing `customProviders.loopling` routes take precedence over the built-in `loopling/` prefix, even with a built-in key configured. Rename the custom provider to use both routes.
+
 > For direct Ark access, set `defaultModel` to `doubao-seedream-5-5-261028`. The original `seedream-5.5` ID remains available for gateways that serve it. The official entry validates 1K, 1.5K, or 2K and up to 10 references against the [Ark API contract](https://docs.volcengine.com/docs/ark/image-generation-tutorial?lang=zh).
 
 The env-var names match [pi.dev's provider table](https://pi.dev/docs/latest/providers) — if the agent already has a key set for a provider, this extension will reuse it. You don't need to introduce a new variable.
@@ -376,7 +378,7 @@ If a custom provider has no `models` list, you can still address it with `<provi
 image_generate({
   prompt: string,                  // required — what to draw or how to edit
   image?: string[],                // optional — array of file paths or http(s) URLs
-  n?: number,                      // per-model ceiling (qwen 1–6, gpt-image 1–10, loopling 1–4); hidden for Seedream on Ark
+  n?: number,                      // suggested range (qwen 1–6, gpt-image 1–10, loopling 1–4); hidden for Seedream on Ark
   size?: string,                   // per-model form (see below); hidden for Gemini models
   aspectRatio?: string,            // Gemini models only — enum from the model's vocabulary
   imageSize?: string,              // Gemini models only — tier enum ("512px"/"1K"/"2K"/"4K"/"8K", model-dependent), when the model has tiers
@@ -397,7 +399,7 @@ Returns the absolute file path(s) of saved images. Files land in `outputDir` (de
   - **loopling** (`loopling/*`): a tier token from the model's list **or** `"<w>x<h>"`, made at the model's nearest tier and ratio.
   - Omit `size` to use the model's own default (qwen-image-3.0 auto-picks from the prompt).
 - `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`512px`/`1K`/`2K`/`4K`/`8K`, model-dependent; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
-- `n` carries the model's documented ceiling in its description (qwen 6, gpt-image 10, loopling 4) and is **hidden for Seedream on Ark** — that API has no count parameter, so `n` would be silently dropped.
+- `n` suggests up to 6 images for Qwen and 10 for GPT Image. For Loopling, this package recommends up to 4 to keep base64 responses within its size budget. Loopling may accept more. The parameter is **hidden for Seedream on Ark** — that API has no count parameter, so `n` would be silently dropped.
 - `image` spells out the active model's documented reference-image contract in its description (formats, max count, per-image byte ceiling, dimension advice): qwen documents ≤ 3 images, or ≤ 10 on the 2.1 series (JPG/JPEG/PNG/BMP/TIFF/WEBP/GIF, ≤ 10MB each), Seedream ≤ 10–14 (incl. HEIC/HEIF, ≤ 30MB), gpt-image ≤ 16 (png/webp/jpg, ≤ 50MB), Gemini ≤ 3–14 (≤ 100MB), loopling ≤ 6–14 (png/jpeg/webp, ≤ 20MB each and 24MB together). These are descriptions of the cloud platform's limits, not client-side gates — the provider enforces its own rules.
 - `quality` appears **only** for a **built-in gpt-image** route — the built-in OpenAI provider on `gpt-image-*`, or the plugin OpenRouter adapter when the model id is gpt-image (e.g. `openrouter/openai/gpt-image-2`). Only there is it constrained to `low`/`medium`/`high`/`auto`; GPT Image 2.5 and 2.6 additionally expose `xhigh` and `max`. It is **omitted from the schema entirely** for:
   - Pi registry models, Gemini, DashScope/Qwen, and Ark/Seedream — their image APIs have no `quality` field (Seedream varies quality by `size` resolution tier instead);

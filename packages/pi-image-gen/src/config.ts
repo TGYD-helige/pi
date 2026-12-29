@@ -175,6 +175,13 @@ export function resolveConfiguredImage(
   const providerKey = slash > 0 ? requested.slice(0, slash) : '';
   const remoteId = requested.slice(slash + 1);
   if (providerKey && remoteId) {
+    // Existing custom Loopling prefixes predate the built-in route.
+    const custom = settings.customProviders?.[providerKey];
+    if (custom && (!isBuiltInProviderId(providerKey) || providerKey === 'loopling')) {
+      const provider = buildCustomProvider(providerKey, custom);
+      if (provider) return { provider, remoteId, requestedId: requested };
+      return { error: 'Invalid custom image provider configuration.' };
+    }
     if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
       const provider = buildBuiltInProvider(providerKey, settings);
       if (provider) {
@@ -184,12 +191,6 @@ export function resolveConfiguredImage(
         if (capabilities) resolved.capabilities = capabilities;
         return resolved;
       }
-    }
-    const custom = settings.customProviders?.[providerKey];
-    if (custom && !isBuiltInProviderId(providerKey)) {
-      const provider = buildCustomProvider(providerKey, custom);
-      if (provider) return { provider, remoteId, requestedId: requested };
-      return { error: 'Invalid custom image provider configuration.' };
     }
   }
   return { providerKey, remoteId };
@@ -236,9 +237,15 @@ export function resolveModel(
     // catch-all customProvider can still pick this up.
   }
 
+  let missingKeyRoute: ResolvedModel | undefined;
   if (remoteId && isBuiltInProviderId(providerKey)) {
     const provider = buildBuiltInProvider(providerKey, settings);
-    if (provider) return { provider, remoteId, requestedId: requested };
+    if (provider) {
+      const route = { provider, remoteId, requestedId: requested };
+      if (providerKey !== 'loopling' || provider.apiKey) return route;
+      // Preserve the full prefixed id for a previously configured gateway.
+      missingKeyRoute = route;
+    }
   }
 
   for (const [name, raw] of Object.entries(settings.customProviders ?? {})) {
@@ -253,6 +260,7 @@ export function resolveModel(
     }
   }
 
+  if (missingKeyRoute) return missingKeyRoute;
   return { error: unknownModelError(requested, settings) };
 }
 

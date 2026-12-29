@@ -428,9 +428,8 @@ export const BUILT_IN_MODELS: BuiltInModelEntry[] = [
     },
   },
 
-  // loopling, over OpenAI's Images API. The prefix keeps these ids apart from the
-  // vendors' own. nMax: every image comes back in base64 in one response, and four
-  // at 4K are what fits under its size ceiling.
+  // Loopling returns base64 images together. We recommend up to four to
+  // keep the response within the package budget.
   ...LOOPLING_MODELS.map(
     ([
       id,

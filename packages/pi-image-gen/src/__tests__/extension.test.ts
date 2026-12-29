@@ -256,6 +256,17 @@ describe('resolveImageToolCapabilities', () => {
     ).toBeNull();
   });
 
+  it('presents the Loopling count as a recommendation', () => {
+    vi.stubEnv('LOOPLING_API_KEY', 'lpl-test');
+    const caps = resolveImageToolCapabilities({ defaultModel: 'loopling/seedream-5.5' });
+    const props = buildImageToolParameters(caps).properties as Record<
+      string,
+      { description?: string }
+    >;
+    expect(props.n?.description).toContain('recommend');
+    expect(props.n?.description).toContain('up to 4');
+  });
+
   it('omits quality for a CUSTOM openai-compatible provider (vocab unknown, e.g. DALL·E 3)', () => {
     // A self-hosted / third-party OpenAI-wire model may use a different quality
     // vocabulary (DALL·E 3: standard/hd) or none — wire format != capability.
