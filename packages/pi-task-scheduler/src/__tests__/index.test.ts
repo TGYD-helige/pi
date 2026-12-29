@@ -455,6 +455,134 @@ describe('task scheduler', () => {
     });
   });
 
+  const fiveSecondInterval = {
+    type: 'interval',
+    intervalSeconds: 5,
+    schedule: '5s',
+    prompt: 'x',
+    model,
+    enabled: true,
+    sessionId: 'a',
+    toolPolicyProfile: 'default',
+  } as const;
+
+  it.each([
+    ['success', 1600, 10000],
+    ['failure', 1600, 10000],
+    ['overlap', 6600, 15000],
+    ['manual', 1600, 5000],
+  ] as const)('keeps interval cadence through %s and file notifications', async (mode, duration, next) => {
+    await withFakeClock(async (now) => {
+      const { runner, owner, notify } = watchedSchedulers();
+      const times: number[] = [];
+      runner.mockImplementation(async () => {
+        times.push(Date.now() - now);
+        if (times.length === 1) {
+          await new Promise((resolve) => setTimeout(resolve, duration));
+          if (mode === 'failure') throw new Error('fixture');
+        }
+      });
+      await owner.start();
+      try {
+        const task = await owner.create(fiveSecondInterval);
+        const first = mode === 'manual' ? 1000 : 5000;
+        await vi.advanceTimersByTimeAsync(first);
+        if (mode === 'manual') await owner.runNow(task.id);
+        await vi.advanceTimersByTimeAsync(duration);
+        notify();
+        await vi.advanceTimersByTimeAsync(0);
+        const saved = await owner.get(task.id);
+        await vi.advanceTimersByTimeAsync(next - first - duration);
+        expect(times).toEqual([first, next]);
+        expect(saved?.nextRunAt).toBe(new Date(now + next).toISOString());
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('ignores a completion notification arriving during the next interval run', async () => {
+    await withFakeClock(async (now) => {
+      const { owner, runner, notify } = watchedSchedulers();
+      const times: number[] = [];
+      runner.mockImplementation(async () => {
+        times.push(Date.now() - now);
+        if (times.length < 3) await new Promise((resolve) => setTimeout(resolve, 4950));
+      });
+      await owner.start();
+      try {
+        await owner.create(fiveSecondInterval);
+        await vi.advanceTimersByTimeAsync(10100);
+        notify();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(times).toEqual([5000, 10000, 15000]);
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('advances the stored deadline on every tick without a file watcher', async () => {
+    await withFakeClock(async (now) => {
+      const owner = new PersistentTaskScheduler({
+        store: new MemoryScheduledTaskStore(),
+        lock: new MemorySchedulerLock(),
+        runner: async () => {},
+      });
+      await owner.start();
+      try {
+        const task = await owner.create(fiveSecondInterval);
+        await vi.advanceTimersByTimeAsync(10000);
+        const saved = await owner.get(task.id);
+        expect(saved?.runCount).toBe(2);
+        expect(saved?.nextRunAt).toBe(new Date(now + 15000).toISOString());
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('keeps an external deadline when a manual run beats the file notification', async () => {
+    await withFakeClock(async (now) => {
+      const { runner, owner, writer, notify } = watchedSchedulers();
+      await owner.start();
+      try {
+        const task = await owner.create(fiveSecondInterval);
+        await vi.advanceTimersByTimeAsync(3000);
+        await writer.update(task.id, { schedule: '10s', intervalSeconds: 10 });
+        await owner.runNow(task.id);
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await owner.get(task.id))?.nextRunAt).toBe(new Date(now + 13000).toISOString());
+        notify();
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(runner).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(runner).toHaveBeenCalledTimes(2);
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('starts a fresh interval when the scheduler restarts', async () => {
+    await withFakeClock(async () => {
+      const { runner, owner, writer } = watchedSchedulers();
+      await writer.create(fiveSecondInterval);
+      await owner.start();
+      await owner.stop();
+      await vi.advanceTimersByTimeAsync(3000);
+      await owner.start();
+      try {
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(runner).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(runner).toHaveBeenCalledOnce();
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
   it('uses the advertised interval deadline after an external edit and delayed save', async () => {
     await withFakeClock(async (now) => {
       const { runner, owner, writer, notify } = watchedSchedulers();

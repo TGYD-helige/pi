@@ -464,7 +464,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
       for (const task of tasks) {
         if (
           task.lastStatus !== 'running' &&
-          (!task.enabled || (task.nextRunAt && Date.parse(task.nextRunAt) > Date.now()))
+          (!task.enabled ||
+            (task.type !== 'interval' && task.nextRunAt && Date.parse(task.nextRunAt) > Date.now()))
         ) {
           this.schedule(task);
           continue;
@@ -474,20 +475,20 @@ export class PersistentTaskScheduler implements TaskScheduler {
             const next = withNextRun(current);
             return next.nextRunAt !== current.nextRunAt ? next : undefined;
           }
-          const fixedAt = new Date().toISOString();
+          const message = 'Process was interrupted while task was running';
           return withNextRun({
             ...current,
             lastStatus: 'error' as const,
-            lastError: 'Process was interrupted while task was running',
+            lastError: message,
             runHistory: updateTaskHistoryEntry(
               current.runHistory,
               findLastRunningEntryId(current.runHistory),
               {
                 status: 'error',
-                message: 'Process was interrupted while task was running',
+                message,
               },
             ),
-            updatedAt: fixedAt,
+            updatedAt: new Date().toISOString(),
           });
         });
         const latest = refreshed ?? (await this.options.store.get(task.id, this.scope));
@@ -611,7 +612,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
       return;
     }
     const intervalMs = task.intervalSeconds * 1000;
-    // Start at the persisted deadline even when notification or lock acquisition was delayed.
+    // Use the persisted deadline even when a file notification was delayed.
     const at = task.nextRunAt ? Date.parse(task.nextRunAt) : Date.now() + intervalMs;
     const runAt = (due: number): void => {
       this.setTimerAt(task.id, due, () => {
@@ -739,46 +740,18 @@ export class PersistentTaskScheduler implements TaskScheduler {
       if (!this.active || this.generation !== generation) return;
       signal?.throwIfAborted();
       await this.options.runner(task, run);
-      const completedAt = new Date().toISOString();
-      const stored = await this.modify(taskId, (latest) => {
-        if (
-          latest.lastStatus !== 'running' ||
-          findLastRunningEntryId(latest.runHistory) !== runningEntry.id
-        )
-          return;
-        const updated = {
-          ...latest,
-          enabled:
-            latest.type === 'once' && task.schedule === latest.schedule ? false : latest.enabled,
-          lastRunAt: completedAt,
-          lastStatus: 'success' as const,
-          runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
-            status: 'success',
-            message: 'Run completed',
-          }),
-          runCount: latest.runCount + 1,
-          updatedAt: completedAt,
-        };
-        delete updated.lastError;
-        return scheduleKey(latest) === scheduleKey(task) ? withNextRun(updated) : updated;
-      });
-      if (!stored) return;
-      if (!stored.enabled && generation === this.generation) this.unschedule(taskId);
-      await this.emitHook(() =>
-        this.options.hooks?.onTaskCompleted?.({ task: stored, run, timestamp: completedAt }),
-      );
+      await this.finishRun(task, run);
     } catch (error) {
       const failure = describeToolError(
         'Scheduled task execution',
         error,
         'The run may have performed actions. Inspect its state before triggering another run.',
       );
-      const message = failure.error;
       console.error(
         `[pi-task-scheduler] task execution failed (category=${failure.errorCategory})`,
       );
       try {
-        await this.recordFailure(task, run, message);
+        await this.finishRun(task, run, failure.error);
       } catch (writeError) {
         if (!this.active || generation !== this.generation) throw writeError;
         await this.recoverRunResult(task, run);
@@ -794,7 +767,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const generation = this.generation;
     const pending = this.recoveryTimers.get(task.id);
     try {
-      await this.recordFailure(task, run, UNKNOWN_RESULT, true);
+      await this.finishRun(task, run, UNKNOWN_RESULT, true);
     } catch (error) {
       logSchedulerError('Recover run result', error);
       // A failed write produces no file notification. Retry only the status write,
@@ -816,14 +789,16 @@ export class PersistentTaskScheduler implements TaskScheduler {
     }
   }
 
-  private async recordFailure(
+  private async finishRun(
     task: ScheduledTask,
     run: ScheduledTaskRunContext,
-    message: string,
+    error?: string,
     recovering = false,
   ) {
     const generation = this.generation;
-    const failedAt = new Date().toISOString();
+    const timestamp = new Date().toISOString();
+    const key = scheduleKey(task);
+    let nextKey: string | undefined;
     const stored = await this.modify(task.id, (latest) => {
       if (
         (recovering && (!this.active || generation !== this.generation)) ||
@@ -831,36 +806,56 @@ export class PersistentTaskScheduler implements TaskScheduler {
         findLastRunningEntryId(latest.runHistory) !== run.historyEntryId
       )
         return;
-      const updated = {
+      const status = error === undefined ? 'success' : 'error';
+      const updated: ScheduledTask = {
         ...latest,
-        lastStatus: 'error' as const,
-        lastError: message,
+        lastStatus: status,
+        updatedAt: timestamp,
         runHistory: updateTaskHistoryEntry(latest.runHistory, run.historyEntryId, {
-          status: 'error',
-          message,
+          status,
+          message: error ?? 'Run completed',
         }),
-        updatedAt: failedAt,
       };
-      if (scheduleKey(latest) !== scheduleKey(task)) return updated;
-      if (recovering) {
-        if (task.type === 'interval') {
-          const next = this.timers.get(task.id);
-          if (updated.enabled && next)
-            return { ...updated, nextRunAt: new Date(next.at).toISOString() };
+      if (error === undefined) {
+        updated.lastRunAt = timestamp;
+        updated.runCount++;
+        delete updated.lastError;
+      } else updated.lastError = error;
+
+      // A concurrent edit owns its new deadline. Otherwise report the timer already
+      // armed at dispatch, never a new interval measured from completion.
+      if (scheduleKey(latest) !== key) return updated;
+      if (task.type === 'interval' && updated.enabled) {
+        // A manual run can see a new schedule before the watcher replaces its timer.
+        if (this.schedules.get(task.id) !== key) return updated;
+        const timer = this.timers.get(task.id);
+        if (timer) {
+          updated.nextRunAt = new Date(timer.at).toISOString();
+          nextKey = scheduleKey(updated);
         }
-        if (task.type === 'once' && Date.parse(task.schedule) <= Date.now())
-          updated.enabled = false;
+        return updated;
       }
+      if (
+        task.type === 'once' &&
+        (error === undefined || (recovering && Date.parse(task.schedule) <= Date.now()))
+      )
+        updated.enabled = false;
       return withNextRun(updated);
     });
     if (!stored) return;
+    if (generation === this.generation) {
+      if (!stored.enabled) this.unschedule(task.id);
+      // A delayed notification for our own write must not re-arm an elapsed deadline.
+      else if (nextKey && this.schedules.get(task.id) === key) {
+        this.schedules.set(task.id, nextKey);
+        this.revision++;
+      }
+    }
+    const event = { task: stored, run, timestamp };
     await this.emitHook(() =>
-      this.options.hooks?.onTaskFailed?.({
-        task: stored,
-        run,
-        timestamp: failedAt,
-        error: message,
-      }),
+      error === undefined
+        ? this.options.hooks?.onTaskCompleted?.(event)
+        : this.options.hooks?.onTaskFailed?.({ ...event, error }),
     );
   }
 
