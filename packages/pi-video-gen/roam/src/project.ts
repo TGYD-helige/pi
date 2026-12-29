@@ -53,6 +53,10 @@ export function timeline(shots: Shot[]) {
     return span;
   });
 }
+export function unknownDuration(src: string) {
+  const file = files.get(src);
+  return !!file && file.type.startsWith('video/') && !lengths.has(file);
+}
 export function isVideo(src: string) {
   return files.get(src)?.type.startsWith('video/') ?? false;
 }
@@ -194,6 +198,10 @@ export async function load(
         const src = URL.createObjectURL(clip);
         try {
           await checkVideo(src, clip, signal);
+        } catch (error) {
+          signal?.throwIfAborted();
+          // Keep an old draft editable using its original four-second slot. Fresh jobs must decode.
+          if (project !== stored) throw error;
         } finally {
           URL.revokeObjectURL(src);
         }

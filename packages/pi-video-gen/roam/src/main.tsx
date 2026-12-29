@@ -64,8 +64,9 @@ import {
   url,
   importFile,
   isVideo,
-  timeline,
   removeUnused,
+  timeline,
+  unknownDuration,
   type Reference,
   type View,
   type Shot,
@@ -641,7 +642,9 @@ function Takes({ i }: { i: number }) {
             onClick={() => patch(s.id, { take: j })}
           >
             <Media src={p} />
-            <span>V{j + 1}</span>
+            <span>
+              V{j + 1}{unknownDuration(p) && " · 时长未知"}
+            </span>
             {j === s.take && <Check />}
           </button>
         ))}
@@ -818,6 +821,10 @@ function Screening({
       setSeeking(true);
       time(target);
     };
+  // A pending import can replace a take after review has already opened.
+  React.useLayoutEffect(() => {
+    time((current) => Math.min(current, (frames - 1) / fps));
+  }, [frames]);
   function step(delta: number) {
     const last = frames - 1;
     const next = Math.max(0, Math.min(last, frame + delta));

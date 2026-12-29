@@ -394,13 +394,8 @@ async function keyboardSelect() {
   assert.equal(await choose.getAttribute('aria-pressed'), 'true');
   await p.close();
 }
-async function switchVideoEngine() {
-  const p = await b.newPage();
-  await editor(p, true);
-  const click = (name: string) => p.getByRole('button', { name, exact: true }).click();
-  await click('展开工作台');
-  await click('分镜');
-  await p.getByLabel('导入候选版本').setInputFiles({
+function videoFixture(seconds: number) {
+  return {
     name: 'motion.mp4',
     mimeType: 'video/mp4',
     buffer: execFileSync(
@@ -411,7 +406,7 @@ async function switchVideoEngine() {
         '-f',
         'lavfi',
         '-i',
-        'testsrc2=size=640x360:rate=30:duration=4',
+        `testsrc2=size=640x360:rate=30:duration=${seconds}`,
         '-c:v',
         'libx264',
         '-movflags',
@@ -422,7 +417,85 @@ async function switchVideoEngine() {
       ],
       { timeout: 10000, maxBuffer: 4 * 1024 ** 2 },
     ),
+  };
+}
+async function legacyDraft() {
+  const page = await b.newPage();
+  await editor(page);
+  await page.getByLabel('片头文字').fill('Keep my draft');
+  await page.getByLabel('保存到本机').click();
+  await page.getByText('已保存到本机').waitFor();
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('amaster.video-studio');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const tx = db.transaction('projects', 'readwrite');
+    const store = tx.objectStore('projects');
+    const read = store.get('qa');
+    read.onsuccess = () => {
+      const draft = read.result;
+      delete draft.videoFrames;
+      draft.files.set('broken', new Blob(['broken'], { type: 'video/mp4' }));
+      draft.shots[0].pics.push('broken');
+      store.put(draft, 'qa');
+    };
+    db.close();
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
   });
+  await page.reload();
+  assert.equal(await page.getByLabel('片头文字').inputValue(), 'Keep my draft');
+  await page.getByLabel('分镜', { exact: true }).click();
+  await page.locator('.takes button').filter({ hasText: '时长未知' }).click();
+  await page.getByLabel('审片', { exact: true }).click();
+  await page.getByLabel('下载合成包').click();
+  await page.getByText(/当前版本中有时长未知/).waitFor();
+  await page.getByLabel('分镜', { exact: true }).click();
+  await page.getByLabel('移除当前版本').click();
+  await page.getByLabel('保存到本机').click();
+  await page.getByText('已保存到本机').waitFor();
+  await page.reload();
+  await page.getByLabel('分镜', { exact: true }).click();
+  assert.equal(await page.locator('.takes button').count(), 3);
+  await page.close();
+}
+
+async function shorterTake() {
+  const page = await b.newPage();
+  await editor(page);
+  await page.getByLabel('分镜', { exact: true }).click();
+  await page.evaluate(() => {
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')!;
+    Object.defineProperty(HTMLVideoElement.prototype, 'src', {
+      configurable: true,
+      set(value) {
+        Reflect.deleteProperty(HTMLVideoElement.prototype, 'src');
+        window.addEventListener('release-video', () => src.set!.call(this, value), { once: true });
+      },
+    });
+  });
+  await page.getByLabel('导入候选版本').setInputFiles(videoFixture(2));
+  await page.getByLabel('审片', { exact: true }).click();
+  await page.locator('.playhead').press('End');
+  await page.getByText('F360 / 360', { exact: true }).waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('release-video')));
+  await page.getByText('F300 / 300', { exact: true }).waitFor();
+  assert.match(await page.locator('.transport code').innerText(), /^00:09\.9/);
+  assert.ok(await page.locator('.track i').evaluate((el) => parseFloat(el.style.left) < 100));
+  await page.close();
+}
+
+async function switchVideoEngine() {
+  const p = await b.newPage();
+  await editor(p, true);
+  const click = (name: string) => p.getByRole('button', { name, exact: true }).click();
+  await click('展开工作台');
+  await click('分镜');
+  await p.getByLabel('导入候选版本').setInputFiles(videoFixture(4));
   await p.locator('aside video.still').waitFor();
   await click('返回预览');
   const enabled = p.locator('button[aria-label="引用到对话"]:enabled');
@@ -569,6 +642,8 @@ async function seekGate(engine: 'HyperFrames' | 'Remotion') {
 }
 try {
   for (const test of [
+    legacyDraft,
+    shorterTake,
     switchVideoEngine,
     shotFlow,
     references,

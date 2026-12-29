@@ -1,6 +1,6 @@
 import { strToU8, Zip, ZipPassThrough } from 'fflate';
 import { connectLimiter, type useMix } from './Audio';
-import { type Shot, timeline } from './project';
+import { type Shot, timeline, unknownDuration } from './project';
 import { fps, totalFrames } from './timing';
 
 type Tracks = ReturnType<typeof useMix>['tracks'];
@@ -83,6 +83,8 @@ export async function exportTimeline(
   }
   const segments = [];
   const spans = timeline(shots);
+  if (spans.some((s) => unknownDuration(s.url)))
+    throw Error('当前版本中有时长未知的视频，请更换或移除后再导出。');
   const seconds = totalFrames(spans) / fps;
   if (spans.some((s) => s.frames < fps / 2 || s.frames > 300 * fps))
     throw Error('合成包要求每段素材时长在 0.5 到 300 秒之间。');
