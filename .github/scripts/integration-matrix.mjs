@@ -247,12 +247,17 @@ export function changedFiles(base, head, eventName) {
     .filter(Boolean);
 }
 
-function run() {
+export function integrationChanges() {
   const eventName = process.env.GITHUB_EVENT_NAME || '';
   const base = process.env.INTEGRATION_BASE_SHA || '';
   const head = process.env.INTEGRATION_HEAD_SHA || '';
   const forceAll = !base || !head || /^0+$/.test(base);
   const files = forceAll ? [] : changedFiles(base, head, eventName);
+  return { files, forceAll };
+}
+
+function run() {
+  const { files, forceAll } = integrationChanges();
   const include = selectIntegrationMatrix(files, { forceAll, browserSessionOnly: process.env.BROWSER_SESSION_ONLY === 'true' });
   const output = [`matrix=${JSON.stringify({ include })}`, `has_extensions=${include.length > 0}`].join('\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${output}\n`);
