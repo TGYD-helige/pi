@@ -1,14 +1,8 @@
 import { loadPiSettings } from '@amaster.ai/pi-shared/settings';
 import { sanitizeCapabilities } from './capabilities.js';
-import {
-  BUILT_IN_MODELS,
-  DEFAULT_API_STYLE,
-  DEFAULT_BASE_URL,
-  ENV_VARS,
-  findBuiltInModel,
-  PROVIDER_DISPLAY_NAME,
-} from './models.js';
+import { BUILT_IN_MODELS, findBuiltInModel, PROVIDER_IDS } from './models.js';
 import type { ImageRegistry, PiImageTarget } from './pi-model.js';
+import { isBuiltInProviderId, PROVIDERS } from './registry.js';
 import type {
   ApiStyle,
   BuiltInProviderId,
@@ -89,17 +83,16 @@ export function loadImageGenSettings(cwd: string, projectTrusted = false): Image
   });
 }
 
-function buildBuiltInProvider(
-  id: BuiltInProviderId,
-  settings: ImageGenSettings,
-): ResolvedProvider | null {
+function buildBuiltInProvider(id: BuiltInProviderId, settings: ImageGenSettings): ResolvedProvider {
+  const definition = PROVIDERS[id];
   const override = settings.providers?.[id] ?? {};
-  const apiKey = override.apiKey || process.env[ENV_VARS[id]];
+  const apiKey = override.apiKey || process.env[definition.envVar];
   const provider: ResolvedProvider = {
     id,
-    api: DEFAULT_API_STYLE[id],
-    baseUrl: override.baseUrl || DEFAULT_BASE_URL[id],
-    name: PROVIDER_DISPLAY_NAME[id],
+    api: definition.api,
+    envVar: definition.envVar,
+    baseUrl: override.baseUrl || definition.baseUrl,
+    name: definition.label,
     builtIn: true,
   };
   if (apiKey) provider.apiKey = apiKey;
@@ -110,7 +103,7 @@ function buildBuiltInProvider(
 function buildCustomProvider(name: string, raw: CustomImageProvider): ResolvedProvider | null {
   const api = raw.api;
   if (!api) return null;
-  const baseUrl = raw.baseUrl || DEFAULT_BASE_URL[api as BuiltInProviderId];
+  const baseUrl = raw.baseUrl || PROVIDERS[api]?.baseUrl;
   if (!baseUrl) return null;
   const provider: ResolvedProvider = {
     id: name,
@@ -175,22 +168,21 @@ export function resolveConfiguredImage(
   const providerKey = slash > 0 ? requested.slice(0, slash) : '';
   const remoteId = requested.slice(slash + 1);
   if (providerKey && remoteId) {
-    // Existing custom Loopling prefixes predate the built-in route.
     const custom = settings.customProviders?.[providerKey];
-    if (custom && (!isBuiltInProviderId(providerKey) || providerKey === 'loopling')) {
+    if (
+      custom &&
+      (!isBuiltInProviderId(providerKey) || PROVIDERS[providerKey].preserveCustomRoutes)
+    ) {
       const provider = buildCustomProvider(providerKey, custom);
       if (provider) return { provider, remoteId, requestedId: requested };
       return { error: 'Invalid custom image provider configuration.' };
     }
     if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
       const provider = buildBuiltInProvider(providerKey, settings);
-      if (provider) {
-        const resolved: ResolvedModel = { provider, remoteId, requestedId: requested };
-        // loopling's registry ids carry the prefix themselves: keep their contract.
-        const capabilities = findBuiltInModel(requested)?.capabilities;
-        if (capabilities) resolved.capabilities = capabilities;
-        return resolved;
-      }
+      const resolved: ResolvedModel = { provider, remoteId, requestedId: requested };
+      const capabilities = findBuiltInModel(requested)?.capabilities;
+      if (capabilities) resolved.capabilities = capabilities;
+      return resolved;
     }
   }
   return { providerKey, remoteId };
@@ -224,7 +216,7 @@ export function resolveModel(
   const builtIn = findBuiltInModel(requested);
   if (builtIn) {
     const provider = buildBuiltInProvider(builtIn.provider, settings);
-    if (provider?.apiKey) {
+    if (provider.apiKey) {
       const resolved: ResolvedModel = {
         provider,
         remoteId: builtIn.remoteId ?? builtIn.id,
@@ -240,12 +232,9 @@ export function resolveModel(
   let missingKeyRoute: ResolvedModel | undefined;
   if (remoteId && isBuiltInProviderId(providerKey)) {
     const provider = buildBuiltInProvider(providerKey, settings);
-    if (provider) {
-      const route = { provider, remoteId, requestedId: requested };
-      if (providerKey !== 'loopling' || provider.apiKey) return route;
-      // Preserve the full prefixed id for a previously configured gateway.
-      missingKeyRoute = route;
-    }
+    const route = { provider, remoteId, requestedId: requested };
+    if (provider.apiKey || !PROVIDERS[providerKey].preserveCustomRoutes) return route;
+    missingKeyRoute = route;
   }
 
   for (const [name, raw] of Object.entries(settings.customProviders ?? {})) {
@@ -303,16 +292,9 @@ export type ConfiguredProvider = ResolvedProvider & {
 
 export function listConfiguredProviders(settings: ImageGenSettings): ConfiguredProvider[] {
   const out: ConfiguredProvider[] = [];
-  for (const id of [
-    'openai',
-    'gemini',
-    'dashscope',
-    'openrouter',
-    'ark',
-    'loopling',
-  ] as BuiltInProviderId[]) {
+  for (const id of PROVIDER_IDS) {
     const provider = buildBuiltInProvider(id, settings);
-    if (provider?.apiKey) out.push({ ...provider, catchAll: false, modelCount: 0 });
+    if (provider.apiKey) out.push({ ...provider, catchAll: false, modelCount: 0 });
   }
   for (const [name, raw] of Object.entries(settings.customProviders ?? {})) {
     const provider = buildCustomProvider(name, raw);
@@ -322,15 +304,4 @@ export function listConfiguredProviders(settings: ImageGenSettings): ConfiguredP
     }
   }
   return out;
-}
-
-function isBuiltInProviderId(value: string): value is BuiltInProviderId {
-  return (
-    value === 'openai' ||
-    value === 'gemini' ||
-    value === 'dashscope' ||
-    value === 'openrouter' ||
-    value === 'ark' ||
-    value === 'loopling'
-  );
 }

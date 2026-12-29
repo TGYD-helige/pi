@@ -19,7 +19,6 @@ import {
   safeBasename,
   VideoGenError,
 } from './errors.js';
-import { PROVIDERS } from './registry.js';
 import type {
   RemoteTaskHandle,
   RemoteTaskStatus,
@@ -292,11 +291,10 @@ export async function downloadFile(opts: {
   // trust a returned DNS host — under fake-ip DNS such hosts resolve to 198.18/16 and
   // the proxy dials the real address upstream. An IP-literal media host (a
   // loopback/private address the provider returned) keeps the full guard.
-  const policy = PROVIDERS[opts.provider.style];
   const mediaHost = hostFromUrl(opts.url);
   const trustedHosts = trustedHostsFromUrls(
     opts.provider.baseUrl,
-    policy.trustMediaHost && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
+    opts.provider.trustMediaHost && mediaHost && !isIP(mediaHost.replace(/^\[|\]$/g, ''))
       ? opts.url
       : undefined,
   );

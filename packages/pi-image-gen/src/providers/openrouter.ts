@@ -3,6 +3,7 @@ import { toDataUri } from '../image-input.js';
 import type {
   GenerateImageParams,
   ImageProviderAdapter,
+  ProviderModel,
   RawImageResult,
   ResolvedImageInput,
   ResolvedProvider,
@@ -18,7 +19,7 @@ import { bearerHeaders, parseImagesResponse } from './openai.js';
  * Response body uses `data[].b64_json` like OpenAI, so we reuse parseImagesResponse.
  * See https://openrouter.ai/blog/announcements/image-api/.
  */
-export const openrouterAdapter: ImageProviderAdapter = {
+export const adapter: ImageProviderAdapter = {
   async generate(
     provider: ResolvedProvider,
     remoteModelId: string,
@@ -58,3 +59,11 @@ export const openrouterAdapter: ImageProviderAdapter = {
     return parseImagesResponse(res, url, provider);
   },
 };
+
+export const label = 'OpenRouter';
+export const baseUrl = 'https://openrouter.ai/api/v1';
+export const api = 'openrouter';
+export const envVar = 'OPENROUTER_API_KEY';
+export const listOrder = 3;
+
+export const models: ProviderModel[] = [];

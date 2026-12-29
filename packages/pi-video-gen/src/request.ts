@@ -1,18 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import {
-  AmbiguousSubmitError,
-  CancelledError,
-  providerLabel,
-  safeBasename,
-  VideoGenError,
-} from './errors.js';
+import { AmbiguousSubmitError, CancelledError, safeBasename, VideoGenError } from './errors.js';
 import { type FrameFormat, frameFormat } from './frame-input.js';
 import type {
   GenerateVideoParams,
   ReferenceAsset,
   ReferenceAssetModality,
   RemoteTaskHandle,
+  ResolvedProvider,
   VideoApiStyle,
   VideoModelCapabilities,
 } from './types.js';
@@ -158,14 +153,14 @@ export function isTaskId(value: unknown): value is string {
 
 /** A malformed success response never proves that a paid task was rejected. */
 export function taskHandle(
-  style: VideoApiStyle,
+  { style, label }: ResolvedProvider,
   taskId: unknown,
   fingerprint: string,
   meta?: RemoteTaskHandle['meta'],
 ): RemoteTaskHandle {
   if (!isTaskId(taskId)) {
     throw new AmbiguousSubmitError(
-      `The provider accepted the request but returned no usable task id. Check the ${providerLabel(style)} console before retrying.`,
+      `The provider accepted the request but returned no usable task id. Check the ${label} console before retrying.`,
       `${style} submit: no task id`,
     );
   }

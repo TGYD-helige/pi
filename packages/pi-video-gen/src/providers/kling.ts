@@ -20,6 +20,7 @@ import type {
   ProviderModel,
   RemoteTaskHandle,
   RemoteTaskStatus,
+  ResolvedProvider,
   VideoProviderAdapter,
 } from '../types.js';
 
@@ -48,7 +49,7 @@ import type {
 
 // An empty lookup can race task creation. Only a recovered handle settles an ambiguous submit.
 async function resolveAmbiguous(
-  provider: { apiKey?: string | undefined; baseUrl: string },
+  provider: ResolvedProvider,
   fp: string,
   taskType: string,
   fetchImpl: typeof fetch,
@@ -124,7 +125,7 @@ export const trustMediaHost = true;
 
 export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
-    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError(provider);
 
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -200,7 +201,7 @@ export const adapter: VideoProviderAdapter = {
           Object.assign(new Error(bodyText ?? ''), { status: res.status }),
         );
       }
-      throw httpStatusError('kling', 'submit', res.status, bodyText);
+      throw httpStatusError(provider, 'submit', res.status, bodyText);
     }
 
     // Only an explicit numeric rejection rules out a charge. Recover malformed replies by external id.
@@ -213,11 +214,11 @@ export const adapter: VideoProviderAdapter = {
     } catch (error) {
       return resolveAmbiguous(provider, fp, taskType, fetchImpl, signal, error);
     }
-    return taskHandle('kling', checkEnvelope(json, 'submit').id, fp, { taskType });
+    return taskHandle(provider, checkEnvelope(json, 'submit').id, fp, { taskType });
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
-    if (!provider.apiKey) throw missingKeyError('kling', provider.apiKeyPath);
+    if (!provider.apiKey) throw missingKeyError(provider);
 
     let res: Response;
     try {
@@ -229,9 +230,9 @@ export const adapter: VideoProviderAdapter = {
         },
       );
     } catch (error) {
-      throw networkError('kling', 'inspect', error);
+      throw networkError(provider, 'inspect', error);
     }
-    if (!res.ok) await throwHttpStatusError(res, 'kling', 'inspect');
+    if (!res.ok) await throwHttpStatusError(res, provider, 'inspect');
 
     const json = (await readTaskStatusJson(res)) as KlingEnvelope<KlingTask[]>;
     const tasks = checkEnvelope(json, 'inspect');
@@ -252,7 +253,7 @@ export const adapter: VideoProviderAdapter = {
 
 // The submission signal may already be aborted. Bound this independent lookup separately.
 export async function tryRecoverByExternalId(
-  provider: { apiKey?: string | undefined; baseUrl: string },
+  provider: ResolvedProvider,
   fp: string,
   taskType: string,
   fetchImpl: typeof fetch,
@@ -269,7 +270,7 @@ export async function tryRecoverByExternalId(
     const task = json.data[0];
     if (!isTaskId(task?.id)) return;
     if (task.external_task_id !== undefined && task.external_task_id !== fp) return;
-    return taskHandle('kling', task.id, fp, { taskType });
+    return taskHandle(provider, task.id, fp, { taskType });
   } catch {
     return;
   }

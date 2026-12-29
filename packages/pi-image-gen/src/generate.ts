@@ -26,7 +26,7 @@ import {
   sniffMime,
 } from './image-input.js';
 import { generatePiImages, type ImageRegistry } from './pi-model.js';
-import { getAdapter } from './providers/index.js';
+import { isBuiltInProviderId, PROVIDERS } from './registry.js';
 import type {
   GeneratedImage,
   GenerateImageParams,
@@ -198,7 +198,12 @@ async function requestImages(
     validateGenerateParams(params, resolved.capabilities, resolved.requestedId);
   }
 
-  const adapter = getAdapter(resolved.provider.api);
+  const { api, id, builtIn } = resolved.provider;
+  const adapterId = builtIn ? id : api;
+  if (!isBuiltInProviderId(adapterId) || PROVIDERS[adapterId].api !== api) {
+    throw new ImageGenError(`Unsupported api "${api}".`, `unsupported api "${api}"`);
+  }
+  const adapter = PROVIDERS[adapterId].adapter;
   const inputs = await resolveImageInputs(
     params.image,
     options.cwd,

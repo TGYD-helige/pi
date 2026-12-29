@@ -20,7 +20,6 @@ import {
 import {
   errorMessageForUser,
   missingKeyError,
-  providerLabel,
   RemoteTaskFailedError,
   RemoteTaskNotFoundError,
   redactUrl,
@@ -281,9 +280,7 @@ export function createVideoRuntime(
       );
     }
     if (!resolved.provider.apiKey) {
-      return errResult(
-        missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
-      );
+      return errResult(missingKeyError(resolved.provider).message);
     }
     // Trim-normalized once — validation, capability checks and the submit
     // mapping must all agree on whether a frame is present.
@@ -826,9 +823,7 @@ export function createVideoRuntime(
         );
       }
       if (resolved && !resolved.provider.apiKey) {
-        return errResult(
-          missingKeyError(resolved.provider.style, resolved.provider.apiKeyPath).message,
-        );
+        return errResult(missingKeyError(resolved.provider).message);
       }
       const ffmpeg = await resolveFfmpeg(settings.ffmpegPath, signal);
       if (!ffmpeg.runnable) {
@@ -1226,7 +1221,7 @@ export function videoCommand(
         `❌ defaultModel "${runtime.settings.defaultModel ?? DEFAULT_VIDEO_MODEL_ID}" not in registry — fix pi-video-gen.defaultModel`,
       );
     } else {
-      const label = providerLabel(resolved.provider.style);
+      const label = resolved.provider.label;
       checks.push(`✅ model: ${resolved.entry.id} [${resolved.provider.style}]`);
       checks.push(
         resolved.provider.apiKey

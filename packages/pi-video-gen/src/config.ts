@@ -5,6 +5,7 @@ import { BUILT_IN_VIDEO_MODELS, findBuiltInModel } from './models.js';
 import { PROVIDERS } from './registry.js';
 import type {
   CustomVideoModel,
+  ProviderSettings,
   ResolvedModel,
   ResolvedProvider,
   VideoApiStyle,
@@ -30,14 +31,15 @@ export const DEFAULT_VIDEO_MODEL_ID = 'doubao-seedance-2-0-260128';
  */
 const PROJECT_ALLOWED_KEYS = new Set(['outputDir', 'defaultModel', 'rateLimit', 'concurrency']);
 
-/** Resolve the effective base URL, failing clearly when the style mandates one. */
-function requireBaseUrl(
+/** Take the label and media trust policy only from the registered wire provider. */
+function resolveProviderSection(
   style: VideoApiStyle,
-  configured: string | undefined,
-  settingsPath: string,
-): string {
+  section: ProviderSettings,
+  path: string,
+): ResolvedProvider {
+  const settingsPath = `${path}.baseUrl`;
   const provider = PROVIDERS[style];
-  const baseUrl = configured ?? provider.baseUrl;
+  const baseUrl = section.baseUrl ?? provider.baseUrl;
   if (!baseUrl) {
     throw new VideoGenError(
       `${provider.label} is a self-hosted relay with no default endpoint. Set "${settingsPath}" to your server address (e.g. "https://newapi.example.com") in global or agent-dir Pi settings, then retry.`,
@@ -45,7 +47,14 @@ function requireBaseUrl(
     );
   }
   provider.validateBaseUrl?.(baseUrl, settingsPath);
-  return baseUrl;
+  return {
+    style,
+    label: provider.label,
+    trustMediaHost: provider.trustMediaHost === true,
+    apiKey: section.apiKey,
+    apiKeyPath: `${path}.apiKey`,
+    baseUrl,
+  };
 }
 
 function settingsSection(value: unknown, path: string): Record<string, unknown> | undefined {
@@ -308,13 +317,11 @@ export function resolveProvider(
   settings: VideoGenSettings,
   style: VideoApiStyle,
 ): ResolvedProvider {
-  const section = settings.providers?.[style] ?? {};
-  return {
+  return resolveProviderSection(
     style,
-    apiKey: section.apiKey,
-    apiKeyPath: `pi-video-gen.providers.${style}.apiKey`,
-    baseUrl: requireBaseUrl(style, section.baseUrl, `pi-video-gen.providers.${style}.baseUrl`),
-  };
+    settings.providers?.[style] ?? {},
+    `pi-video-gen.providers.${style}`,
+  );
 }
 
 /**
@@ -424,16 +431,11 @@ function resolveCustomModel(settings: VideoGenSettings, wanted: string): Resolve
           defaultDurationSec,
         },
         remoteId: model.id,
-        provider: {
-          style: cp.api,
-          apiKey: cp.apiKey,
-          apiKeyPath: `pi-video-gen.customProviders.${providerName}.apiKey`,
-          baseUrl: requireBaseUrl(
-            cp.api,
-            cp.baseUrl,
-            `pi-video-gen.customProviders.${providerName}.baseUrl`,
-          ),
-        },
+        provider: resolveProviderSection(
+          cp.api,
+          cp,
+          `pi-video-gen.customProviders.${providerName}`,
+        ),
       };
     }
   }

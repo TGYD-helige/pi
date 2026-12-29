@@ -51,10 +51,10 @@
     "directory": "packages/pi-image-gen"
   },
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc -b --pretty false",
+    "build": "node scripts/generate-providers.mjs && tsc -b",
+    "typecheck": "pnpm run build --pretty false",
     "test": "vitest run src",
-    "prepack": "tsc -b --force && node roam/build.mjs"
+    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && pnpm run build --force && node roam/build.mjs"
   },
   "dependencies": {
     "@amaster.ai/pi-shared": "workspace:*"

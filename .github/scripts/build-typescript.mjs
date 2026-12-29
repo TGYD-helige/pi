@@ -1,3 +1,4 @@
+import '../../packages/pi-image-gen/scripts/generate-providers.mjs';
 import '../../packages/pi-video-gen/scripts/generate-providers.mjs';
 import { buildRoamExtension } from '../../packages/shared/roam/extension/build.mjs';
 import { dirname } from 'node:path';

@@ -562,6 +562,8 @@ describe('missingKeyError', () => {
       builtIn: true,
     };
     expect(missingKeyError(ark).message).toMatch(/ARK_API_KEY/);
+    const configured = { ...ark, envVar: 'VOLCENGINE_KEY' };
+    expect(missingKeyError(configured).message).toContain('VOLCENGINE_KEY');
   });
 
   it('points a custom provider at its settings path, not an env var', () => {

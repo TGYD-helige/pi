@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { CancelledError } from '../errors.js';
 import { collectTask } from '../jobs/remote-task.js';
 import { adapter as ark } from '../providers/ark.js';
@@ -17,7 +18,10 @@ describe('paid task status deadlines', () => {
   function collect(style: 'newapi' | 'ark', adapter: VideoProviderAdapter, signal?: AbortSignal) {
     return collectTask({
       adapter,
-      provider: { style, baseUrl: 'https://fixture.example', apiKey: 'fixture' },
+      provider: resolveProvider(
+        { providers: { [style]: { apiKey: 'fixture', baseUrl: 'https://fixture.example' } } },
+        style,
+      ),
       handle: { taskId: 'paid', requestFingerprint: 'fp', submittedAt: 'now' },
       videoPath: 'clip.mp4',
       signal,

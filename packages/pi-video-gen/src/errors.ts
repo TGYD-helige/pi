@@ -5,8 +5,7 @@ import {
   readErrorBodyText,
   SafeToolError,
 } from '@amaster.ai/pi-shared';
-import { PROVIDERS } from './registry.js';
-import type { VideoApiStyle } from './types.js';
+import type { ResolvedProvider, VideoApiStyle } from './types.js';
 
 /**
  * Structured error wrapper for pi-video-gen. Carries an actionable summary
@@ -103,24 +102,18 @@ export function safeBasename(path: string): string {
   return path.split(/[\\/]/).pop() || 'file';
 }
 
-export function providerLabel(style: VideoApiStyle): string {
-  return PROVIDERS[style].label;
-}
-
 /** Missing-API-key error naming the exact settings path / env var to fix. */
-export function missingKeyError(
-  style: VideoApiStyle,
-  apiKeyPath = `pi-video-gen.providers.${style}.apiKey`,
-): VideoGenError {
+export function missingKeyError(provider: ResolvedProvider): VideoGenError {
+  const { style, label, apiKeyPath = `pi-video-gen.providers.${style}.apiKey` } = provider;
   return new VideoGenError(
-    `No API key configured for ${providerLabel(style)}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${style.toUpperCase()}_API_KEY}`}" interpolation is supported — then retry.`,
-    `${providerLabel(style)}: missing api key`,
+    `No API key configured for ${label}. Set "${apiKeyPath}" in global or agent-dir Pi settings — "${`$\{${style.toUpperCase()}_API_KEY}`}" interpolation is supported — then retry.`,
+    `${label}: missing api key`,
   );
 }
 
 /** HTTP status error that retains the bounded provider response body when available. */
 export function httpStatusError(
-  style: VideoApiStyle,
+  { label }: ResolvedProvider,
   action: string,
   status: number,
   bodyText?: string,
@@ -138,8 +131,8 @@ export function httpStatusError(
         ? RetryableProviderError
         : VideoGenError;
   return new ErrorType(
-    `${providerLabel(style)} ${action} failed with HTTP ${status}.${hint}`,
-    `${providerLabel(style)} ${action} HTTP ${status}`,
+    `${label} ${action} failed with HTTP ${status}.${hint}`,
+    `${label} ${action} HTTP ${status}`,
     Object.assign(new Error(bodyText ?? ''), { status }),
   );
 }
@@ -147,28 +140,32 @@ export function httpStatusError(
 /** Read a bounded error response body and throw the corresponding HTTP status error. */
 export async function throwHttpStatusError(
   res: Response,
-  style: VideoApiStyle,
+  provider: ResolvedProvider,
   action: string,
 ): Promise<never> {
   const bodyText = await readErrorBodyText(res, 4096);
-  throw httpStatusError(style, action, res.status, bodyText);
+  throw httpStatusError(provider, action, res.status, bodyText);
 }
 
 /** Network-level failure (no HTTP status) retaining the upstream error message. */
-export function networkError(style: VideoApiStyle, action: string, error?: unknown): VideoGenError {
+export function networkError(
+  { label }: ResolvedProvider,
+  action: string,
+  error?: unknown,
+): VideoGenError {
   const upstream = extractErrorCause(error);
   const networkCause =
     classifyError(error).errorCategory === 'request_failed'
       ? Object.assign(new Error(upstream ?? ''), { code: 'UND_ERR_SOCKET' })
       : error;
   const failure = describeToolError(
-    `${providerLabel(style)} ${action}`,
+    `${label} ${action}`,
     networkCause,
     'Inspect the saved task before retrying; do not submit another generation.',
   );
   return new RetryableProviderError(
     failure.error,
-    `${providerLabel(style)} ${action} ${failure.errorCategory}`,
+    `${label} ${action} ${failure.errorCategory}`,
     networkCause,
   );
 }

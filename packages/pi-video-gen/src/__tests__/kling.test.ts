@@ -2,18 +2,17 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { AmbiguousSubmitError } from '../errors.js';
 import { adapter as klingAdapter } from '../providers/kling.js';
-import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-kling');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 
-const provider: ResolvedProvider = {
-  style: 'kling',
-  apiKey: 'test-key',
-  baseUrl: 'https://api-singapore.klingai.com',
-};
+const provider = resolveProvider(
+  { providers: { kling: { apiKey: 'test-key', baseUrl: 'https://api-singapore.klingai.com' } } },
+  'kling',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -406,12 +405,7 @@ describe('klingAdapter.submit (API 2.0)', () => {
       /HTTP 400/,
     );
     await expect(
-      klingAdapter.submit(
-        { style: 'kling', baseUrl: provider.baseUrl },
-        'm',
-        { prompt: 'x' },
-        f400,
-      ),
+      klingAdapter.submit({ ...provider, apiKey: undefined }, 'm', { prompt: 'x' }, f400),
     ).rejects.toThrow(/api key/i);
   });
 

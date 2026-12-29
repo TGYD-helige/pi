@@ -65,7 +65,7 @@ export const trustMediaHost = true;
 export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
     const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const isHappyWan = /^happywan(?:-prime(?:-us)?)?$/i.test(canonicalId);
@@ -169,7 +169,7 @@ export const adapter: VideoProviderAdapter = {
         throw ambiguousSubmitError(
           Object.assign(new Error(bodyText ?? ''), { status: res.status }),
         );
-      throw httpStatusError('dashscope', 'submit', res.status, bodyText);
+      throw httpStatusError(provider, 'submit', res.status, bodyText);
     }
 
     let taskId: unknown;
@@ -179,12 +179,12 @@ export const adapter: VideoProviderAdapter = {
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
+    return taskHandle(provider, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
 
     let res: Response;
@@ -197,9 +197,9 @@ export const adapter: VideoProviderAdapter = {
         },
       );
     } catch (error) {
-      throw networkError('dashscope', 'inspect', error);
+      throw networkError(provider, 'inspect', error);
     }
-    if (!res.ok) await throwHttpStatusError(res, 'dashscope', 'inspect');
+    if (!res.ok) await throwHttpStatusError(res, provider, 'inspect');
 
     const json = (await readTaskStatusJson(res)) as {
       output?: { task_status?: string; video_url?: string; message?: string };
@@ -238,7 +238,7 @@ export const adapter: VideoProviderAdapter = {
   /** Generic DashScope task cancellation: POST /api/v1/tasks/{id}/cancel. */
   async cancel(provider, handle, fetchImpl, signal): Promise<{ cancelled: boolean }> {
     if (!provider.apiKey) {
-      throw missingKeyError('dashscope', provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
     let res: Response;
     try {
@@ -251,9 +251,9 @@ export const adapter: VideoProviderAdapter = {
         },
       );
     } catch (error) {
-      throw networkError('dashscope', 'cancel', error);
+      throw networkError(provider, 'cancel', error);
     }
-    if (!res.ok) await throwHttpStatusError(res, 'dashscope', 'cancel');
+    if (!res.ok) await throwHttpStatusError(res, provider, 'cancel');
     return { cancelled: true };
   },
 };

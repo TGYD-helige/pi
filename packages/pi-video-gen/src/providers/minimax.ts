@@ -100,7 +100,7 @@ export const trustMediaHost = true;
 export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
     if (params.lastFramePath && !params.firstFramePath) {
       throw new VideoGenError(
@@ -160,7 +160,7 @@ export const adapter: VideoProviderAdapter = {
         throw ambiguousSubmitError(
           Object.assign(new Error(bodyText ?? ''), { status: res.status }),
         );
-      throw httpStatusError('minimax', 'submit', res.status, bodyText);
+      throw httpStatusError(provider, 'submit', res.status, bodyText);
     }
 
     let taskId: unknown;
@@ -170,12 +170,12 @@ export const adapter: VideoProviderAdapter = {
     } catch (error) {
       throw ambiguousSubmitError(error);
     }
-    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
+    return taskHandle(provider, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     if (!provider.apiKey) {
-      throw missingKeyError('minimax', provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
 
     let res: Response;
@@ -188,9 +188,9 @@ export const adapter: VideoProviderAdapter = {
         },
       );
     } catch (error) {
-      throw networkError('minimax', 'inspect', error);
+      throw networkError(provider, 'inspect', error);
     }
-    if (!res.ok) await throwHttpStatusError(res, 'minimax', 'inspect');
+    if (!res.ok) await throwHttpStatusError(res, provider, 'inspect');
 
     const json = (await readTaskStatusJson(res)) as { task?: MinimaxTask };
     if (!json.task || typeof json.task !== 'object') {

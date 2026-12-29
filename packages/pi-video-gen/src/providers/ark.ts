@@ -4,7 +4,6 @@ import {
   httpStatusError,
   missingKeyError,
   networkError,
-  providerLabel,
   RemoteTaskNotFoundError,
   redactUrl,
   throwHttpStatusError,
@@ -54,9 +53,9 @@ function bearerHeaders(apiKey: string): Record<string, string> {
 export { requestFingerprint as fingerprint };
 
 /** Thrown when submit failed without a definitive server verdict (network/5xx). */
-function ambiguousSubmitError(style: 'ark' | 'sand', error?: unknown): AmbiguousSubmitError {
+function ambiguousSubmitError(label: string, error?: unknown): AmbiguousSubmitError {
   return new AmbiguousSubmitError(
-    `Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check the ${providerLabel(style)} console before retrying to avoid double billing.`,
+    `Task creation failed with an ambiguous result (network error or server 5xx). The provider MAY have created a paid task — check the ${label} console before retrying to avoid double billing.`,
     'ark submit: ambiguous outcome',
     error,
   );
@@ -95,7 +94,7 @@ export const adapter: VideoProviderAdapter = {
   async submit(provider, remoteModelId, params, fetchImpl, signal): Promise<RemoteTaskHandle> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(style, provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
     const canonicalId = findModel(remoteModelId)?.id ?? remoteModelId;
     const host = URL.parse(provider.baseUrl)?.hostname?.toLowerCase().replace(/\.+$/, '');
@@ -173,21 +172,21 @@ export const adapter: VideoProviderAdapter = {
         signal: signal ?? null,
       });
     } catch (error) {
-      throw ambiguousSubmitError(style, error);
+      throw ambiguousSubmitError(provider.label, error);
     }
 
     if (!res.ok) {
       const bodyText = await readErrorBodyText(res, 4096);
       if (res.status >= 500)
         throw ambiguousSubmitError(
-          style,
+          provider.label,
           Object.assign(new Error(bodyText ?? ''), { status: res.status }),
         );
       if (style === 'ark' && res.status === 400) {
         const privacyError = portraitPrivacyError(bodyText);
         if (privacyError) throw privacyError;
       }
-      throw httpStatusError(style, 'submit', res.status, bodyText);
+      throw httpStatusError(provider, 'submit', res.status, bodyText);
     }
 
     let taskId: unknown;
@@ -196,15 +195,15 @@ export const adapter: VideoProviderAdapter = {
       taskId = json.id;
     } catch (error) {
       // A body failure cannot tell us whether the paid task was created.
-      throw ambiguousSubmitError(style, error);
+      throw ambiguousSubmitError(provider.label, error);
     }
-    return taskHandle(provider.style, taskId, requestFingerprint(remoteModelId, params));
+    return taskHandle(provider, taskId, requestFingerprint(remoteModelId, params));
   },
 
   async inspect(provider, handle, fetchImpl, signal): Promise<RemoteTaskStatus> {
     const style = provider.style === 'sand' ? 'sand' : 'ark';
     if (!provider.apiKey) {
-      throw missingKeyError(style, provider.apiKeyPath);
+      throw missingKeyError(provider);
     }
 
     let res: Response;
@@ -218,9 +217,9 @@ export const adapter: VideoProviderAdapter = {
         },
       );
     } catch (error) {
-      throw networkError(style, 'inspect', error);
+      throw networkError(provider, 'inspect', error);
     }
-    if (!res.ok) await throwHttpStatusError(res, style, 'inspect');
+    if (!res.ok) await throwHttpStatusError(res, provider, 'inspect');
 
     const json = (await readTaskStatusJson(res)) as {
       status?: string;
