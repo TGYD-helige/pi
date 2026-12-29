@@ -1177,7 +1177,7 @@ jobs:
                 | select(type == "string" and length > 0)
               ]
               | unique[]
-            ' <<<"$output")
+            ' <<<"$EVENTS_JSON")
             if [ -z "$IMAGE_PATHS" ]; then
               echo "::error::image_generate returned no generated image paths"
               exit 1
