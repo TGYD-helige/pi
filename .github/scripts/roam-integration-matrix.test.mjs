@@ -214,6 +214,24 @@ test('Roam reports the failed live step without printing private model or tool d
       assert.doesNotMatch(error.message, /private-token/);
       return true;
     });
+    // Reproduce the nested request independently of a live Firecrawl account.
+    const { fullMatrix } = await import('./integration-matrix.mjs');
+    fullMatrix.push({ extension: 'pi-fixture', tools: 'web_fetch', prompt: 'test' });
+    try {
+      answer = { stopReason: 'error', status: 503, errorMessage: 'private-token' };
+      runtime.harness.ask = async () => {
+        await replies[2]({}, {});
+        try {
+          await replies[3]({ messages: [{ role: 'toolResult', isError: true }] }, {});
+        } catch (error) {
+          return { status: 'unanswered', reason: 'model_error', detail: error.message };
+        }
+        throw Error('Expected failed summary result');
+      };
+      await assert.rejects(liveCase('pi-fixture', {}, runtime), /web_fetch summary.*HTTP 503/);
+    } finally {
+      fullMatrix.pop();
+    }
   } finally {
     create.mock.restore();
   }

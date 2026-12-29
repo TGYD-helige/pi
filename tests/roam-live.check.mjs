@@ -330,6 +330,7 @@ export async function liveCase(id, env, runtime, callTool) {
     let step = 'tool discovery';
     let failure;
     let httpStatus;
+    let summaryFailure;
     function check(condition, message) {
       if (condition) return;
       failure = message;
@@ -361,7 +362,12 @@ export async function liveCase(id, env, runtime, callTool) {
     let finalText;
     for (let i = 0; i <= expected.length; i++) {
       if (expected[i - 1] === 'web_fetch')
-        replies.push((input, options) => request(input, options, 'web_fetch summary'));
+        replies.push(async (input, options) => {
+          const answer = await request(input, options, 'web_fetch summary');
+          // Work can deliver a failed summary as a tool result in the next step.
+          if (failure) summaryFailure = 'web_fetch summary: ' + failure;
+          return answer;
+        });
       replies.push(async (input, options) => {
         const tool = expected[i];
         step = tool || 'final response';
@@ -436,7 +442,8 @@ export async function liveCase(id, env, runtime, callTool) {
       done.status,
       'done',
       [id, variant, step].filter(Boolean).join(' ') + ': ' + done.reason + ' — ' +
-        (failure || gatewayFailure(done.detail, httpStatus)),
+        (failure || gatewayFailure(done.detail, httpStatus)) +
+        (summaryFailure && step !== 'web_fetch summary' ? ' — ' + summaryFailure : ''),
     );
     const { durable } = await harness.harness(ctx);
     await (await durable.root(ctx)).waitForIdle(ctx);
@@ -447,10 +454,11 @@ export async function liveCase(id, env, runtime, callTool) {
     for (const [i, execution] of results.entries()) {
       const tool = expected[i];
       assert.equal(execution.tool, direct ? tool : 'codemode');
-      assert.equal(execution.isError, false, tool);
+      const diagnostic = tool === 'web_fetch' && summaryFailure ? summaryFailure : tool;
+      assert.equal(execution.isError, false, diagnostic);
       if (direct) continue;
       const result = JSON.parse(execution.text.split('Output:\n').at(-1));
-      assert(!result.error || task.allow_tool_error, tool + ' failed: ' + result.error?.code);
+      assert(!result.error || task.allow_tool_error, diagnostic + ' failed: ' + result.error?.code);
       if (tool === 'image_generate') assert(statSync(result.images[0].path).size);
       if (tool === 'web_search')
         assert(
