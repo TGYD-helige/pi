@@ -137,6 +137,8 @@ export type VideoGenSettings = {
 
 export type ResolvedProvider = {
   style: VideoApiStyle;
+  label: string;
+  trustMediaHost: boolean;
   apiKey?: string | undefined;
   apiKeyPath?: string | undefined;
   baseUrl: string;

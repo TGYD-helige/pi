@@ -2,18 +2,17 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { RemoteTaskNotFoundError } from '../errors.js';
 import { adapter as openrouterAdapter } from '../providers/openrouter.js';
-import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-openrouter');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 
-const provider: ResolvedProvider = {
-  style: 'openrouter',
-  apiKey: 'test-key',
-  baseUrl: 'https://openrouter.ai/api/v1',
-};
+const provider = resolveProvider(
+  { providers: { openrouter: { apiKey: 'test-key', baseUrl: 'https://openrouter.ai/api/v1' } } },
+  'openrouter',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -141,12 +140,7 @@ describe('openrouterAdapter.submit', () => {
       /ambiguous/i,
     );
     await expect(
-      openrouterAdapter.submit(
-        { style: 'openrouter', baseUrl: provider.baseUrl },
-        'm',
-        { prompt: 'x' },
-        f400,
-      ),
+      openrouterAdapter.submit({ ...provider, apiKey: undefined }, 'm', { prompt: 'x' }, f400),
     ).rejects.toThrow(/api key/i);
   });
 

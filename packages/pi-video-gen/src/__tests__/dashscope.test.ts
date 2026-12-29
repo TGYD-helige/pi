@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { RemoteTaskNotFoundError } from '../errors.js';
 import { adapter as dashscopeAdapter } from '../providers/dashscope.js';
 import type { ResolvedProvider } from '../types.js';
@@ -9,11 +10,10 @@ import type { ResolvedProvider } from '../types.js';
 const suiteDir = join(tmpdir(), 'pi-video-gen-dashscope');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 
-const provider: ResolvedProvider = {
-  style: 'dashscope',
-  apiKey: 'test-key',
-  baseUrl: 'https://dashscope.aliyuncs.com',
-};
+const provider = resolveProvider(
+  { providers: { dashscope: { apiKey: 'test-key', baseUrl: 'https://dashscope.aliyuncs.com' } } },
+  'dashscope',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -97,7 +97,7 @@ describe('dashscopeAdapter.submit', () => {
   });
 
   const happyWanProvider: ResolvedProvider = {
-    style: 'dashscope',
+    ...provider,
     apiKey: 'test-key',
     baseUrl: 'https://ws-123.cn-beijing.maas.aliyuncs.com',
   };

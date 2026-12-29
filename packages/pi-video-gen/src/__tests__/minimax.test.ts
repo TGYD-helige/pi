@@ -3,18 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifyError } from '@amaster.ai/pi-shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
 import { adapter as minimaxAdapter } from '../providers/minimax.js';
-import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-minimax');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
 
-const provider: ResolvedProvider = {
-  style: 'minimax',
-  apiKey: 'test-key',
-  baseUrl: 'https://api.minimax.io',
-};
+const provider = resolveProvider(
+  { providers: { minimax: { apiKey: 'test-key', baseUrl: 'https://api.minimax.io' } } },
+  'minimax',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,

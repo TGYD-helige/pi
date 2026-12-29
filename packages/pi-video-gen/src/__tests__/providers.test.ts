@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifyError } from '@amaster.ai/pi-shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveModel } from '../config.js';
+import { resolveModel, resolveProvider } from '../config.js';
 import {
   AmbiguousSubmitError,
   httpStatusError,
@@ -38,11 +38,10 @@ it('redacts both POSIX and Windows parent directories from path messages', () =>
   expect(safeBasename(String.raw`C:\Users\alice\secret\frame.png`)).toBe('frame.png');
 });
 
-const provider: ResolvedProvider = {
-  style: 'ark',
-  apiKey: 'test-key',
-  baseUrl: 'https://ark.example/api/v3',
-};
+const provider = resolveProvider(
+  { providers: { ark: { apiKey: 'test-key', baseUrl: 'https://ark.example/api/v3' } } },
+  'ark',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -106,7 +105,7 @@ describe('arkAdapter.submit', () => {
       'https://ark.cn-beijing.volces.com./api/v3',
     ]) {
       const cnProvider: ResolvedProvider = {
-        style: 'ark',
+        ...provider,
         apiKey: 'cn-key',
         baseUrl,
       };
@@ -116,7 +115,7 @@ describe('arkAdapter.submit', () => {
     }
 
     const bpProvider: ResolvedProvider = {
-      style: 'ark',
+      ...provider,
       apiKey: 'bp-key',
       baseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
     };
@@ -477,7 +476,7 @@ describe('arkAdapter.downloadTo', () => {
   ] as const)('keeps address validation for %s response media hosts', async (style, adapter, host) => {
     safeFetchMock.mockImplementation(mockFetch(mp4Response));
     await adapter.downloadTo(
-      { ...provider, style, baseUrl: `https://${host}` },
+      resolveProvider({}, style),
       handle,
       'https://cdn.example/v.mp4',
       join(suiteDir, `${style}.mp4`),
@@ -709,7 +708,7 @@ describe('pollTask', () => {
     let calls = 0;
     const flaky = async (): Promise<RemoteTaskStatus> => {
       calls++;
-      if (calls < 3) throw networkError('ark', 'inspect');
+      if (calls < 3) throw networkError(provider, 'inspect');
       return { phase: 'succeeded', videoUrl: 'u' };
     };
     const result = await pollTask({ check: flaky, intervalMs: 1 });
@@ -718,7 +717,7 @@ describe('pollTask', () => {
     await expect(
       pollTask({
         check: async (): Promise<RemoteTaskStatus> => {
-          throw networkError('ark', 'inspect');
+          throw networkError(provider, 'inspect');
         },
         intervalMs: 1,
         maxConsecutiveErrors: 3,
@@ -730,7 +729,7 @@ describe('pollTask', () => {
     await expect(
       pollTask({
         check: async () => {
-          throw networkError('ark', 'inspect', new DOMException('secret', 'TimeoutError'));
+          throw networkError(provider, 'inspect', new DOMException('secret', 'TimeoutError'));
         },
         intervalMs: 1,
         maxConsecutiveErrors: 1,
@@ -743,7 +742,7 @@ describe('pollTask', () => {
     const result = await pollTask({
       check: async () => {
         const status = statuses.shift();
-        if (status) throw httpStatusError('ark', 'inspect', status);
+        if (status) throw httpStatusError(provider, 'inspect', status);
         return { phase: 'succeeded', videoUrl: 'u' };
       },
       intervalMs: 1,
@@ -782,7 +781,7 @@ describe('Ark submit body failures', () => {
   it('parks a paid submit when the task response exceeds the JSON limit', async () => {
     await expect(
       arkAdapter.submit(
-        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        { ...provider, baseUrl: 'https://fixture.invalid' },
         'fixture',
         { prompt: 'fixture' },
         mockFetch(async () => Response.json({ id: 't', extra: 'x'.repeat(8 * 1024 * 1024) })),
@@ -800,7 +799,7 @@ describe('Ark submit body failures', () => {
     );
     const error = await arkAdapter
       .submit(
-        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        { ...provider, baseUrl: 'https://fixture.invalid' },
         'fixture',
         { prompt: 'fixture' },
         mockFetch(async () => response),
@@ -820,7 +819,7 @@ describe('Ark submit body failures', () => {
     });
     const error = await arkAdapter
       .submit(
-        { style: 'ark', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        { ...provider, baseUrl: 'https://fixture.invalid' },
         'fixture',
         { prompt: 'fixture' },
         mockFetch(async () => new Response(body, { status: 400 })),

@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveModel } from '../config.js';
+import { resolveModel, resolveProvider } from '../config.js';
 import { httpStatusError } from '../errors.js';
 import { resolveFfmpeg, runFfmpegCommand } from '../ffmpeg.js';
 import { ActiveJobs, loadRenderJob, loadTimelineJob, saveRenderJob } from '../jobs/store.js';
@@ -72,7 +72,10 @@ function noFlfResolved(): ResolvedModel {
       capabilities: { ...entry.capabilities, supportsFirstLastFrame: false },
     },
     remoteId: entry.id,
-    provider: { style: 'ark', apiKey: 'k', baseUrl: 'https://ark.example' },
+    provider: resolveProvider(
+      { providers: { ark: { apiKey: 'k', baseUrl: 'https://ark.example' } } },
+      'ark',
+    ),
   };
 }
 
@@ -1628,7 +1631,10 @@ describe('runRender', () => {
       ],
     });
     const resolved = baseResolved();
-    resolved.provider = { style, apiKey: 'fixture', baseUrl: 'https://fixture.example' };
+    resolved.provider = resolveProvider(
+      { providers: { [style]: { apiKey: 'fixture', baseUrl: 'https://fixture.example' } } },
+      style,
+    );
     const opts = {
       ...baseOpts(cwd, PROVIDERS[style].adapter, concatCalls, resolved),
       renderSpecPath: join(dir, 'render-input.json'),
@@ -2158,8 +2164,8 @@ describe('runRender', () => {
           requestFingerprint: requestFingerprint(model, params),
         };
       },
-      async inspect() {
-        throw httpStatusError('ark', 'inspect', 404);
+      async inspect(provider) {
+        throw httpStatusError(provider, 'inspect', 404);
       },
       async downloadTo() {
         throw new Error('unreachable');

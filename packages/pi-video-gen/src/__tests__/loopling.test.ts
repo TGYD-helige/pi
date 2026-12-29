@@ -2,10 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError, VideoGenError } from '../errors.js';
 import { adapter as looplingAdapter } from '../providers/loopling.js';
 import { CancelledError, pollTask } from '../task.js';
-import type { GenerateVideoParams, ResolvedProvider } from '../types.js';
+import type { GenerateVideoParams } from '../types.js';
 
 const suiteDir = mkdtempSync(join(tmpdir(), 'pi-video-gen-loopling-'));
 const first = join(suiteDir, 'first_frame.png');
@@ -16,7 +17,10 @@ const TASK_ID = 'vgen_3f0c9a52-7d41-4e8b-9a6e-5b1c2d3e4f50';
 const FIRST_ID = 'file_0123456789abcdef0123456789abcdef';
 const LAST_ID = 'file_fedcba9876543210fedcba9876543210';
 
-const provider: ResolvedProvider = { style: 'loopling', apiKey: 'test-key', baseUrl: API };
+const provider = resolveProvider(
+  { providers: { loopling: { apiKey: 'test-key', baseUrl: API } } },
+  'loopling',
+);
 const handle = { taskId: TASK_ID, submittedAt: '', requestFingerprint: '' };
 const params: GenerateVideoParams = {
   prompt: 'waves',

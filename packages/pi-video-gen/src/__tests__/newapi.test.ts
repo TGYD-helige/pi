@@ -2,9 +2,9 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProvider } from '../config.js';
 import { AmbiguousSubmitError, RemoteTaskNotFoundError } from '../errors.js';
 import { adapter as newapiAdapter } from '../providers/newapi.js';
-import type { ResolvedProvider } from '../types.js';
 
 const suiteDir = join(tmpdir(), 'pi-video-gen-newapi');
 afterEach(() => rmSync(suiteDir, { recursive: true, force: true }));
@@ -13,11 +13,10 @@ beforeEach(() => {
   writeFileSync(join(suiteDir, 'frame.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
 });
 
-const provider: ResolvedProvider = {
-  style: 'newapi',
-  apiKey: 'test-key',
-  baseUrl: 'https://newapi.example.com',
-};
+const provider = resolveProvider(
+  { providers: { newapi: { apiKey: 'test-key', baseUrl: 'https://newapi.example.com' } } },
+  'newapi',
+);
 
 function mockFetch(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -152,12 +151,7 @@ describe('newapiAdapter.submit', () => {
       /ambiguous/i,
     );
     await expect(
-      newapiAdapter.submit(
-        { style: 'newapi', baseUrl: provider.baseUrl },
-        'm',
-        { prompt: 'x' },
-        f400,
-      ),
+      newapiAdapter.submit({ ...provider, apiKey: undefined }, 'm', { prompt: 'x' }, f400),
     ).rejects.toThrow(/api key/i);
   });
 

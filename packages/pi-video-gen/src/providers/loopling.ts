@@ -71,7 +71,7 @@ async function send(
   signal?: AbortSignal,
 ): Promise<Response> {
   if (!provider.apiKey) {
-    throw missingKeyError('loopling', provider.apiKeyPath);
+    throw missingKeyError(provider);
   }
   return fetchImpl(`${provider.baseUrl}${path}`, {
     ...init,
@@ -145,7 +145,7 @@ function uploadFrame(
         error,
       );
     }
-    throw httpStatusError('loopling', 'frame upload', res.status, await readRefusal(res));
+    throw httpStatusError(provider, 'frame upload', res.status, await readRefusal(res));
   });
   lastUpload = upload.catch(() => {});
   return orCancelled(upload, signal);
@@ -157,7 +157,11 @@ function aspectRatioFor(model: string, asked: string | undefined, hasFirstFrame:
   return model === 'happywan' ? 'adaptive' : undefined;
 }
 
-async function submitOnce(post: () => Promise<Response>, idempotencyKey: string): Promise<string> {
+async function submitOnce(
+  provider: ResolvedProvider,
+  post: () => Promise<Response>,
+  idempotencyKey: string,
+): Promise<string> {
   const ambiguous = (cause: unknown) =>
     new AmbiguousSubmitError(
       'loopling did not confirm whether it took this request (network error or server error). A paid clip MAY exist — check https://loopling.ai/developers/usage before starting another.',
@@ -175,7 +179,7 @@ async function submitOnce(post: () => Promise<Response>, idempotencyKey: string)
     if (refusal === undefined || res.status === 409 || res.status === 500) {
       throw ambiguous(Object.assign(new Error(refusal ?? ''), { status: res.status }));
     }
-    throw httpStatusError('loopling', 'submit', res.status, refusal);
+    throw httpStatusError(provider, 'submit', res.status, refusal);
   }
   const task = await readPayload(res).catch(() => null);
   if (!isTaskId(task?.id)) throw ambiguous(new Error('no task id'));
@@ -232,8 +236,8 @@ export const adapter: VideoProviderAdapter = {
     let unclear: AmbiguousSubmitError | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        const id = await submitOnce(post, idempotencyKey);
-        return taskHandle(provider.style, id, requestFingerprint(remoteModelId, params));
+        const id = await submitOnce(provider, post, idempotencyKey);
+        return taskHandle(provider, id, requestFingerprint(remoteModelId, params));
       } catch (error) {
         // From the first unclear answer on, only a task id settles it: a refused or cancelled
         // repeat says nothing about the request before it.
@@ -253,9 +257,9 @@ export const adapter: VideoProviderAdapter = {
       const path = `/video/generations/${encodeURIComponent(handle.taskId)}`;
       res = await send(provider, path, {}, fetchImpl, signal);
     } catch (error) {
-      throw error instanceof VideoGenError ? error : networkError('loopling', 'inspect', error);
+      throw error instanceof VideoGenError ? error : networkError(provider, 'inspect', error);
     }
-    if (!res.ok) throw httpStatusError('loopling', 'inspect', res.status, await readRefusal(res));
+    if (!res.ok) throw httpStatusError(provider, 'inspect', res.status, await readRefusal(res));
 
     const task = (await readTaskStatusJson(res, MAX_JSON_BYTES)) as LooplingTask;
     switch (task?.status) {
