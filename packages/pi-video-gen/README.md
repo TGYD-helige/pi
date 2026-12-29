@@ -6,7 +6,7 @@ Pi extension for video creation. `video_generate` calls a video model directly f
 
 The Roam plugin ID changed from `amaster.video-studio` to `pi-video-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
 
-The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`.
+The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards with measured clip lengths, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`. Choose **任务 → 成片** in Roam to review the rendered MP4 with sound without changing the storyboard.
 
 In Roam, enable Video Studio tools in a Coding session with a working folder. The Agent calls `video_capabilities`, `video_generate`, `video_compose` and `video_render` under `pi_video_gen__tools__`. Image Studio drafts a first-frame request for the same folder. Pass its `firstFrame` and `firstFrameSha256` together to `video_generate` (CLI flags `--first-frame` and `--first-frame-sha256`). The optional digest pins the selected image to the frozen frame before submission. If it differs, select the image again. Opening a preview or preparing the draft does not start a paid call.
 

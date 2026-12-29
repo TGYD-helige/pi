@@ -1,14 +1,24 @@
 import { strToU8, Zip, ZipPassThrough } from 'fflate';
 import { connectLimiter, type useMix } from './Audio';
-import { isVideo, type Shot } from './project';
+import { type Shot, timeline, unknownDuration } from './project';
+import { fps, totalFrames } from './timing';
 
 type Tracks = ReturnType<typeof useMix>['tracks'];
 
 // PCM16 stereo, generated locally from the same clips and offsets as the review mix.
 async function mixdown(tracks: Tracks, seconds: number, signal: AbortSignal) {
   signal.throwIfAborted();
+  // The renderer pads the mix with silence. Avoid allocating full-length PCM for long boards.
+  const audioEnd = Math.max(
+    0,
+    ...tracks.map((t) =>
+      t.muted || !t.level || t.offset >= seconds ? 0 : t.offset + (t.buffer?.duration ?? 0),
+    ),
+  );
+  const mixSeconds = seconds <= 300 ? seconds : Math.max(1, Math.min(seconds, audioEnd));
+  if (mixSeconds > 300) throw Error('混音导出最长 5 分钟，请将音轨前移或静音。');
   const rate = 48000,
-    ctx = new OfflineAudioContext(2, seconds * rate, rate),
+    ctx = new OfflineAudioContext(2, Math.round(mixSeconds * rate), rate),
     limiter = connectLimiter(ctx);
   for (const { buffer, offset, level, muted, name, blob } of tracks) {
     if ((!buffer && !name && !blob) || muted || !level || offset >= seconds) continue;
@@ -72,10 +82,15 @@ export async function exportTimeline(
     return file;
   }
   const segments = [];
-  for (const [i, shot] of shots.entries()) {
+  const spans = timeline(shots);
+  if (spans.some((s) => unknownDuration(s.url)))
+    throw Error('当前版本中有时长未知的视频，请更换或移除后再导出。');
+  const seconds = totalFrames(spans) / fps;
+  if (spans.some((s) => s.frames < fps / 2 || s.frames > 300 * fps))
+    throw Error('合成包要求每段素材时长在 0.5 到 300 秒之间。');
+  for (const [i, shot] of spans.entries()) {
     signal.throwIfAborted();
-    const url = shot.pics[shot.take],
-      video = isVideo(url),
+    const { url, video } = shot,
       id = `shot-${i + 1}`;
     const response = await fetch(url, { signal });
     signal.throwIfAborted();
@@ -94,7 +109,7 @@ export async function exportTimeline(
     file.push(new Uint8Array(), true);
     segments.push({
       id,
-      durationSec: 4,
+      durationSec: shot.frames / fps,
       ...(video
         ? {
             video: path,
@@ -107,12 +122,12 @@ export async function exportTimeline(
     });
   }
   const bgm = 'media/mix.wav';
-  const audio = await mixdown(tracks, shots.length * 4, signal);
+  const audio = await mixdown(tracks, seconds, signal);
   signal.throwIfAborted();
   entry(bgm).push(audio, true);
   const spec = {
     title,
-    output: { resolution: '1920x1080', fps: 30, codec: 'h264' },
+    output: { resolution: '1920x1080', fps, codec: 'h264' },
     bgm,
     bgmVolume: 1,
     segments,

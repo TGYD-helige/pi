@@ -33,7 +33,7 @@ import {
   useNearestDefaults,
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { clips, listJobs, ShotIntegrityError } from "./jobs.ts";
+import { clips, listJobs, renderedVideo, ShotIntegrityError } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
 import { Editor, studio, Tools, names } from "./plugin.ts";
 const messages = studio.messages({
@@ -245,7 +245,7 @@ function EditorFrame({
         if (typeof key === "string" && event.data.scope !== scope) throw Error("Workspace changed");
         const data =
           typeof key === "string"
-            ? await clips(files, place.folder, key, ctx)
+            ? await (event.data.output === true ? renderedVideo : clips)(files, place.folder, key, ctx)
             : {
                 scope,
                 ...(await listJobs(files, place.folder, ctx, (path) =>
@@ -309,7 +309,7 @@ function EditorFrame({
         ![shot, take, number].every((n) => Number.isSafeInteger(n) && n >= 1) ||
         shot > 12 ||
         take > 12 ||
-        number > 1440
+        number > 12 * 3600 * 30
       )
         return;
       const name = jobName.replace(/[^\p{L}\p{N}._/-]/gu, "_");

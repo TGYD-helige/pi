@@ -21,7 +21,6 @@ import tide from "../assets/tide.wav";
 import shore from "../assets/shore.wav";
 import "./audio.css";
 
-const maxDuration = 48;
 const importSeconds = 120;
 const decodeRate = 24000;
 const sizeLimit = 16 * 1024 * 1024;
@@ -78,7 +77,7 @@ function initialTracks(saved?: SavedMix): Track[] {
           : base.level,
       offset:
         row && Number.isFinite(row.offset)
-          ? Math.max(0, Math.min(maxDuration - 1 / 30, row.offset))
+          ? Math.max(0, Math.min(12 * 3600 - 1 / 30, row.offset))
           : 0,
     };
   });
@@ -127,11 +126,7 @@ async function decode(data: ArrayBuffer, signal: AbortSignal) {
       throw new AudioLimitError("请使用单声道或双声道音频。");
     const samples = buffer.getChannelData(0);
     const peaks: number[] = [];
-    for (
-      let i = 0;
-      i < Math.min(maxDuration * buffer.sampleRate, samples.length);
-      i += 720
-    ) {
+    for (let i = 0; i < samples.length; i += 720) {
       let peak = 0;
       for (let k = i; k < Math.min(i + 720, samples.length); k++)
         peak = Math.max(peak, Math.abs(samples[k]));
@@ -539,7 +534,7 @@ function Lane({
           >
             <div
               style={{
-                width: `${(Math.min(maxDuration, t.buffer.duration) / visible) * 100}%`,
+                width: `${(t.buffer.duration / visible) * 100}%`,
               }}
             >
               <Wave track={t} />
@@ -576,11 +571,11 @@ function Lane({
   );
 }
 
-export function Mixer(props: MixerProps) {
+export function Mixer(props: MixerProps & { count: number }) {
   return (
     <div
       className="mixer"
-      data-shots={`画面　 /　 ${String((props.seconds ?? 12) / 4).padStart(2, "0")} 镜头`}
+      data-shots={`画面　 /　 ${String(props.count).padStart(2, "0")} 镜头`}
     >
       {props.mix.error && <div role="alert">{props.mix.error}</div>}
       {props.mix.tracks.map((t, i) => (

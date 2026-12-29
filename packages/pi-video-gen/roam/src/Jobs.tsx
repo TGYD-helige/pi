@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, FolderOpen } from "lucide-react";
 import { load, jobKey } from "./project";
 
@@ -6,6 +6,7 @@ function request<T>(
   signal: AbortSignal,
   key?: string,
   scope?: string,
+  output = false,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
@@ -18,6 +19,8 @@ function request<T>(
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      port1.postMessage("cancel");
       port1.close();
       reject(Error("读取超时，请稍后重试"));
     }, 61000);
@@ -29,19 +32,102 @@ function request<T>(
       else resolve(data.data);
     };
     window.parent.postMessage(
-      { type: "pi-video:jobs", key, scope },
+      { type: "pi-video:jobs", key, scope, output },
       location.origin,
       [port2],
     );
   });
 }
-type Job = { key: string; single: boolean; modified: number };
+export type Output = { name: string; scope: string };
+
+export function OutputReview({
+  target,
+  close,
+}: {
+  target: Output;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const player = useRef<HTMLVideoElement>(null);
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const modal = dialog.current!;
+    modal.showModal();
+    let url = "";
+    request<File>(signal, target.name, target.scope, true)
+      .then((file) => {
+        if (signal.aborted) return;
+        url = URL.createObjectURL(file);
+        setSrc(url);
+      })
+      .catch((e) => {
+        if (!signal.aborted) setError(e.message);
+      });
+    const pause = (e: MessageEvent) => {
+      if (
+        e.origin === location.origin &&
+        e.source === window.parent &&
+        e.data?.type === "pi-video:pause"
+      )
+        player.current?.pause();
+    };
+    window.addEventListener("message", pause);
+    return () => {
+      controller.abort();
+      window.removeEventListener("message", pause);
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [target]);
+  return (
+    <dialog
+      className="outputReview"
+      ref={dialog}
+      onClose={close}
+      onKeyDown={(e) => e.stopPropagation()}
+      aria-label="任务成片"
+    >
+      <header>
+        <strong>任务成片</strong>
+        <span title={target.name}>{target.name}</span>
+        <button aria-label="关闭成片" onClick={() => dialog.current?.close()}>
+          <X size={18} />
+        </button>
+      </header>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : src ? (
+        <video
+          controls
+          playsInline
+          ref={player}
+          src={src}
+          onError={() => setError("浏览器无法播放成片，请检查视频编码。")}
+        />
+      ) : (
+        <p role="status">正在读取任务视频…</p>
+      )}
+      <footer>原始输出 · 不包含本机草稿的修改</footer>
+    </dialog>
+  );
+}
+
+type Job = {
+  key: string;
+  single: boolean;
+  outputOnly: boolean;
+  modified: number;
+};
 export function Jobs({
   disabled,
   current,
   drafts,
   open,
+  review,
 }: {
+  review: (target: Output) => void;
   disabled: boolean;
   current: string;
   drafts: Awaited<ReturnType<typeof load>>["drafts"];
@@ -112,6 +198,10 @@ export function Jobs({
     } finally {
       setBusy(false);
     }
+  }
+  function output(key: string) {
+    dialog.current?.close();
+    review({ name: key, scope });
   }
   async function select(key: string) {
     setBusy(true);
@@ -249,25 +339,42 @@ export function Jobs({
                 >
                   打开
                 </button>
+                <button
+                  type="button"
+                  disabled={!path || busy}
+                  onClick={() => output(path)}
+                >
+                  成片
+                </button>
               </form>
             )}
             {status && <p role="status">{status}</p>}
             {jobs.map((j) => (
-              <button
-                key={j.key}
-                disabled={busy || current === jobKey(scope, j.key)}
-                onClick={() => select(j.key)}
-              >
-                <span title={j.key}>{j.key.split("/").at(-1)}</span>
-                <small>
-                  {current === jobKey(scope, j.key)
-                    ? "当前"
-                    : j.single
-                      ? "单镜"
-                      : "分镜"}{" "}
-                  · {new Date(j.modified).toLocaleDateString()}
-                </small>
-              </button>
+              <div className="jobRow" key={j.key}>
+                <button
+                  disabled={busy || current === jobKey(scope, j.key)}
+                  onClick={() => (j.outputOnly ? output(j.key) : select(j.key))}
+                >
+                  <span title={j.key}>{j.key.split("/").at(-1)}</span>
+                  <small>
+                    {current === jobKey(scope, j.key)
+                      ? "当前"
+                      : j.outputOnly
+                        ? "合成"
+                        : j.single
+                          ? "单镜"
+                          : "分镜"}{" "}
+                    · {new Date(j.modified).toLocaleDateString()}
+                  </small>
+                </button>
+                <button
+                  disabled={busy}
+                  aria-label={`查看成片 ${j.key}`}
+                  onClick={() => output(j.key)}
+                >
+                  成片
+                </button>
+              </div>
             ))}
           </>
         )}

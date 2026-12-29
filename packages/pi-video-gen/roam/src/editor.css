@@ -227,3 +227,37 @@ header .right .jobs small { display: inline; flex: none; margin-left: 8px; font-
 header .right .jobs .draftRow span small { display: block; margin: 3px 0 0; }
 .jobs .draftRow button { flex: none; }
 .jobs .deleteDraft { color: light-dark(#ae2323, #ff9999); }
+
+.jobs .jobRow > button:first-child { flex: 1; min-width: 0; justify-content: space-between; }
+.jobs .jobRow > button:last-child { color: var(--text); background: var(--raised); flex: none; }
+.stage > div { position: relative; }
+.stage .viewOutput {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: #111b;
+  color: white;
+  border: 1px solid #fff4;
+  border-radius: 20px;
+}
+.stage .viewOutput:hover { background: #111e; }
+.outputReview {
+  width: min(960px, 94vw);
+  max-height: 92dvh;
+  padding: 0;
+  border: var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+}
+.outputReview::backdrop { background: #000a; }
+.outputReview header, .outputReview footer, .outputReview p { padding: 12px 16px; }
+.outputReview header { display: flex; align-items: center; gap: 12px; height: auto; }
+.outputReview header strong { white-space: nowrap; }
+.outputReview header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outputReview video { display: block; background: black; width: 100%; max-height: 68dvh; }
+.outputReview span, .outputReview footer { color: var(--muted); font-size: 12px; }
+.edit .track { gap: 0; }

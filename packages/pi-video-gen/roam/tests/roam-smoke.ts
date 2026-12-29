@@ -37,13 +37,22 @@ try {
   await editor.getByLabel('导入候选版本').setInputFiles(clip);
   await editor.locator('aside video.still').waitFor();
   await editor.getByLabel('上移', { exact: true }).nth(1).click();
+  const clipSeconds = Number(
+    execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', clip],
+      { encoding: 'utf8', timeout: 10000 },
+    ),
+  );
+  assert(clipSeconds >= 2 && clipSeconds <= 6, 'Use a 2–6 second video fixture');
+  const frames = 360 + Math.round(clipSeconds * 30);
   await click('审片');
   await click('下一帧');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F2 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F2 / ${frames}`);
   await p.keyboard.press('Shift+ArrowRight');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F32 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F32 / ${frames}`);
   await p.keyboard.press('ArrowLeft');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F31 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F31 / ${frames}`);
   await editor.getByLabel('导入旁白').setInputFiles('assets/shore.wav');
   await editor.getByText('对齐播放头').waitFor();
   await click('保存到本机');
@@ -53,11 +62,15 @@ try {
   assert.equal(await editor.locator('html').getAttribute('data-theme'), 'dark');
   await click('播放镜头 4');
   await editor.getByText('对齐播放头').waitFor();
-  await editor.locator('code').filter({ hasText: '00:13.' }).waitFor();
+  // Anchor the match to the playhead. The total duration follows in the same element.
+  const advanced = editor.locator('.transport code').filter({ hasText: /^00:13\./ });
+  await advanced.waitFor();
   await click('暂停');
   await editor.getByLabel('预览引擎').selectOption('Remotion');
+  await editor.locator('.track button').nth(3).click();
+  await editor.getByText(`F361 / ${frames}`, { exact: true }).waitFor();
   await click('播放');
-  await editor.locator('code').filter({ hasText: '00:14.' }).waitFor();
+  await advanced.waitFor();
   await click('暂停');
   const download = p.waitForEvent('download');
   await click('下载合成包');
@@ -98,12 +111,52 @@ try {
           { timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
         );
         const samples = new Float32Array(pcm.buffer, pcm.byteOffset, pcm.length / 4);
-        assert.ok(Math.abs(samples.length / 96000 - 16) < 0.1);
+        assert.ok(Math.abs(samples.length / 96000 - frames / 30) < 0.1);
         return 10 * Math.log10(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
       };
       const delta = level(result.finalVideoPath) - level(join(cwd, 'media/mix.wav'));
       assert.ok(Math.abs(delta) < 1, `Audio level changed by ${delta} dB`);
-      assert.ok(Math.abs(result.durationSec - 16) < 0.1);
+      assert.ok(Math.abs(result.durationSec - frames / 30) < 0.1);
+      // A measured segment fits its source. Stretch a copy to exercise the exported loop flag.
+      const loopPath = '.video-gen/loop/timeline-input.json';
+      await mkdir(join(cwd, '.video-gen/loop'));
+      const segment = { ...spec.segments[3], durationSec: clipSeconds + 1 };
+      await writeFile(
+        join(cwd, loopPath),
+        JSON.stringify({
+          output: { ...spec.output, resolution: '640x360' },
+          segments: [segment],
+        }),
+      );
+      const repeated = await runTimeline({
+        cwd,
+        timelineSpecPath: loopPath,
+        settings: {},
+        activeJobs: new ActiveJobs(cwd),
+        signal: AbortSignal.timeout(60000),
+      });
+      const tail = execFileSync(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-ss',
+          String(clipSeconds + 0.5),
+          '-i',
+          repeated.finalVideoPath,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=1:1',
+          '-pix_fmt',
+          'rgb24',
+          '-f',
+          'rawvideo',
+          '-',
+        ],
+        { timeout: 10000 },
+      );
+      assert.equal(tail.length, 3, 'expected a decoded frame beyond the source duration');
       console.log(`Composed ${result.durationSec}s; audio change ${delta.toFixed(2)} dB`);
     } finally {
       await rm(cwd, { recursive: true, force: true });

@@ -18,24 +18,44 @@ async function directory(api: Access, folder: string, name: string, ctx: Context
 }
 export class ShotIntegrityError extends Error {}
 class SkipJob extends Error {}
+class MissingRecord extends SkipJob {}
 async function json(api: Access, folder: string, name: string, ctx: Context) {
   const e = await child(api, folder, name, ctx);
-  if (!e) throw new SkipJob();
+  if (!e) throw new MissingRecord();
   if (e.kind !== 'file' || e.size > mib) throw Error('任务记录不可用');
   const content = await api.read({ path: e.path }, ctx);
   if (content.kind !== 'text') throw Error('任务记录不可用');
   return { value: JSON.parse(content.text), modified: e.modified };
 }
 async function inspect(api: Access, folder: string, key: string, ctx: Context) {
-  const { value: m, modified } = await json(api, folder, 'manifest.json', ctx);
-  const single = m?.kind === 'single';
-  if (
-    m?.state !== 'done' ||
-    (single ? key !== `single/${m.jobId}` : m.kind !== 'render') ||
-    m.jobId !== key.split('/').at(-1)
-  )
-    throw new SkipJob();
-  return { single, modified, states: m.shots };
+  // Project engines publish their own completion record after renaming the MP4.
+  // Never fall through to another manifest when an existing job is unfinished.
+  for (const engine of ['', 'hyperframes', 'remotion']) {
+    const name = engine ? `${engine}-manifest.json` : 'manifest.json';
+    const record = await json(api, folder, name, ctx).catch((error) => {
+      if (!(error instanceof MissingRecord)) throw error;
+    });
+    if (!record) continue;
+    const { value: m, modified } = record;
+    if (engine) {
+      if (m?.kind !== engine) throw new SkipJob();
+    } else if (
+      m?.state !== 'done' ||
+      !['single', 'render', 'compose', 'timeline'].includes(m.kind) ||
+      (m.kind === 'single' && key !== `single/${m.jobId}`) ||
+      m.jobId !== key.split('/').at(-1)
+    )
+      throw new SkipJob();
+    const single = m.kind === 'single';
+    return {
+      single,
+      outputOnly: !single && m.kind !== 'render',
+      modified,
+      states: m.shots,
+      finalHash: m.finalVideoHash as unknown,
+    };
+  }
+  throw new SkipJob();
 }
 type Folder = { name: string; kind: string; modified: number };
 export async function listJobs(
@@ -45,7 +65,7 @@ export async function listJobs(
   listing: (path: string) => Promise<{ rows: readonly Folder[]; moreAfter: boolean }>,
 ) {
   const root = await child(api, folder, '.video-gen', ctx);
-  const jobs: { key: string; modified: number; single: boolean }[] = [];
+  const jobs: { key: string; modified: number; single: boolean; outputOnly: boolean }[] = [];
   let partial = false;
   if (!root) return { jobs, partial };
   if (root.kind !== 'directory') throw Error('任务目录不可用');
@@ -64,8 +84,8 @@ export async function listJobs(
           try {
             const dir = await directory(api, parent.path, entry.name, ctx);
             const key = parent === root ? entry.name : `single/${entry.name}`;
-            const { modified, single } = await inspect(api, dir, key, ctx);
-            jobs.push({ key, modified, single });
+            const { modified, single, outputOnly } = await inspect(api, dir, key, ctx);
+            jobs.push({ key, modified, single, outputOnly });
           } catch (error) {
             ctx.abortSignal?.throwIfAborted();
             if (!(error instanceof SkipJob)) partial = true;
@@ -76,7 +96,7 @@ export async function listJobs(
   }
   return { jobs: jobs.sort((a, b) => b.modified - a.modified), partial };
 }
-export async function readJob(api: Access, folder: string, key: string, ctx: Context) {
+async function jobDirectory(api: Access, folder: string, key: string, ctx: Context) {
   const parts = key.split('/');
   const name = parts.at(-1)!;
   if (
@@ -90,7 +110,11 @@ export async function readJob(api: Access, folder: string, key: string, ctx: Con
     throw Error('无效任务');
   let dir = await directory(api, folder, '.video-gen', ctx);
   for (const part of parts) dir = await directory(api, dir, part, ctx);
-  const { states, single } = await inspect(api, dir, key, ctx);
+  return { dir, name, ...(await inspect(api, dir, key, ctx)) };
+}
+export async function readJob(api: Access, folder: string, key: string, ctx: Context) {
+  const { dir, name, states, single, outputOnly } = await jobDirectory(api, folder, key, ctx);
+  if (outputOnly) throw new ShotIntegrityError('此任务仅支持查看成片。');
   if (single) return { dir, shots: [name], single, hashes: undefined };
   const { value } = await json(api, dir, 'render-input.json', ctx);
   const shots: string[] = Array.isArray(value?.shots)
@@ -121,39 +145,72 @@ export async function clips(api: Access, folder: string, key: string, ctx: Conte
   const result: File[] = [];
   for (const shot of shots) {
     const path = single ? base : await directory(api, base, shot, ctx);
-    const e = await child(api, path, 'video.mp4', ctx);
-    if (e?.kind !== 'file' || !e.size || e.size > 64 * mib || total + e.size > 256 * mib)
-      throw Error('镜头缺失或超过大小限制');
-    total += e.size;
-    const { url } = await api.download({ path: e.path, lasts: 'once' }, ctx);
-    const response = await fetch(url, { signal: ctx.abortSignal, redirect: 'error' });
-    if (!response.ok || !response.body) throw Error('无法读取镜头');
-    const reader = response.body.getReader();
-    const bytes = new Uint8Array(e.size);
-    let offset = 0;
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        bytes.set(value, offset);
-        offset += value.length;
-      }
-    } finally {
-      await reader.cancel();
-    }
-    if (offset !== bytes.length) throw Error('镜头文件已变化');
-    const expected = hashes?.get(shot);
-    if (expected !== undefined) {
-      if (!crypto.subtle) throw new ShotIntegrityError('校验镜头需要 HTTPS 或本机连接');
-      const digest = await crypto.subtle.digest('SHA-256', bytes);
-      ctx.abortSignal?.throwIfAborted();
-      const actual = Array.from(new Uint8Array(digest), (byte) =>
-        byte.toString(16).padStart(2, '0'),
-      ).join('');
-      if (actual !== expected)
-        throw new ShotIntegrityError(`镜头 ${shot} 与渲染记录不符，请恢复原始视频后重试。`);
-    }
-    result.push(new File([bytes], shot, { type: 'video/mp4' }));
+    const file = await readVideo(
+      api,
+      path,
+      'video.mp4',
+      ctx,
+      Math.min(64 * mib, 256 * mib - total),
+      hashes?.get(shot),
+      shot,
+    );
+    total += file.size;
+    result.push(file);
   }
   return result;
+}
+
+export async function renderedVideo(api: Access, folder: string, key: string, ctx: Context) {
+  const { dir, single, finalHash, outputOnly } = await jobDirectory(api, folder, key, ctx);
+  if (single) return readVideo(api, dir, 'video.mp4', ctx, 64 * mib, undefined);
+  if (typeof finalHash !== 'string' || !/^[a-f0-9]{64}$/.test(finalHash))
+    throw new ShotIntegrityError('没有有效的成片校验记录，无法验证视频。');
+  const assembled = !outputOnly && (await json(api, dir, 'render-input.json', ctx)).value?.assembly;
+  const base = assembled ? await directory(api, dir, 'assembly', ctx) : dir;
+  return readVideo(api, base, 'final_video.mp4', ctx, 256 * mib, finalHash);
+}
+
+async function readVideo(
+  api: Access,
+  path: string,
+  name: string,
+  ctx: Context,
+  limit: number,
+  expected: unknown,
+  shot?: string,
+) {
+  const label = shot ? `镜头 ${shot}` : '成片';
+  const e = await child(api, path, name, ctx);
+  if (e?.kind !== 'file' || !Number.isSafeInteger(e.size) || e.size <= 0 || e.size > limit)
+    throw new ShotIntegrityError(`${label}缺失或超过大小限制`);
+  const { url } = await api.download({ path: e.path, lasts: 'once' }, ctx);
+  const response = await fetch(url, { signal: ctx.abortSignal, redirect: 'error' });
+  if (!response.ok || !response.body) throw Error('无法读取视频');
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(e.size);
+  let offset = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.length > bytes.length - offset) throw Error('视频文件已变化');
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  if (offset !== bytes.length) throw Error('视频文件已变化');
+
+  if (expected !== undefined) {
+    if (!crypto.subtle) throw new ShotIntegrityError('校验视频需要 HTTPS 或本机连接');
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    ctx.abortSignal?.throwIfAborted();
+    const actual = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    if (actual !== expected)
+      throw new ShotIntegrityError(`${label} 校验失败，与渲染记录不符，请恢复原始视频后重试。`);
+  }
+  return new File([bytes], shot ?? name, { type: 'video/mp4' });
 }

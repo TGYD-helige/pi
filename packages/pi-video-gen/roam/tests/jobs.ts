@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clips, listJobs, readJob } from '../host/jobs.ts';
+import { clips, listJobs, readJob, renderedVideo } from '../host/jobs.ts';
 
 const entries = new Map<string, string | null>([
   ['/work/.video-gen', null],
@@ -44,7 +44,7 @@ const files = {
           entry: {
             path,
             kind: entries.get(path) === null ? 'directory' : 'file',
-            size: name === 'video.mp4' ? size : 10,
+            size: name.endsWith('.mp4') ? size : 10,
             modified: 1,
           },
         }
@@ -154,3 +154,56 @@ entries.set(
   }),
 );
 await assert.rejects(clips(files, '/work', 'campaign/demo', ctx), /缺少本地视频校验记录/);
+
+// The final can be reviewed even when source clips are missing or no longer editable.
+const demo = `${root}/campaign/demo`;
+const manifest = (finalVideoHash?: string) =>
+  JSON.stringify({
+    kind: 'render',
+    jobId: 'demo',
+    state: 'done',
+    finalVideoHash,
+    finalVideoPath: '/unrelated/secret.mp4',
+  });
+entries.set(`${demo}/manifest.json`, manifest(expected));
+entries.set(`${demo}/final_video.mp4`, 'output');
+assert.equal((await renderedVideo(files, '/work', 'campaign/demo', ctx)).size, 10);
+entries.set(`${demo}/render-input.json`, JSON.stringify({ assembly: { type: 'timeline' } }));
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx));
+entries.set(`${demo}/assembly`, null);
+entries.set(`${demo}/assembly/final_video.mp4`, 'output');
+assert.equal((await renderedVideo(files, '/work', 'campaign/demo', ctx)).size, 10);
+entries.set(`${demo}/manifest.json`, manifest('0'.repeat(64)));
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /校验/);
+entries.set(`${demo}/manifest.json`, manifest());
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /校验/);
+assert.equal((await renderedVideo(files, '/work', 'single/clip', ctx)).size, 10);
+await assert.rejects(renderedVideo(files, '/work', '../demo', ctx));
+await assert.rejects(renderedVideo(files, '/work', 'busy', ctx));
+
+for (const kind of ['compose', 'timeline', 'remotion', 'hyperframes']) {
+  const dir = `${root}/${kind}`;
+  const project = kind === 'remotion' || kind === 'hyperframes';
+  entries.set(dir, null);
+  entries.set(
+    `${dir}/${project ? `${kind}-` : ''}manifest.json`,
+    JSON.stringify({
+      kind,
+      ...(!project && { jobId: kind, state: 'done' }),
+      finalVideoHash: expected,
+    }),
+  );
+  entries.set(`${dir}/final_video.mp4`, 'video');
+  assert.equal((await renderedVideo(files, '/work', kind, ctx)).size, 10);
+  await assert.rejects(readJob(files, '/work', kind, ctx));
+}
+
+entries.set(`${demo}/manifest.json`, manifest(expected));
+const beforeOversize = downloads;
+size = 256 * 1024 ** 2 + 1;
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /大小限制/);
+assert.equal(downloads, beforeOversize);
+size = 10;
+entries.set(`${demo}/assembly/final_video.mp4`, null);
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx));
+assert.equal(downloads, beforeOversize);

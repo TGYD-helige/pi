@@ -1,3 +1,4 @@
+import { fps, shotAt, totalFrames, type Span } from "./timing";
 import { createElement, useLayoutEffect, useRef, useState } from "react";
 import { HyperframesPlayer } from "@hyperframes/player";
 import runtime from "@hyperframes/core/runtime?raw";
@@ -16,7 +17,7 @@ import {
 } from "remotion";
 
 type FilmProps = {
-  shots: { url: string; title: string; video?: boolean }[];
+  shots: (Span & { url: string; title: string; video?: boolean })[];
   title?: string;
 };
 
@@ -32,9 +33,6 @@ type PreviewProps = FilmProps & {
   onSeeking: (seeking: boolean) => void;
 };
 
-const fps = 30;
-const seconds = 4;
-const frames = fps * seconds;
 const fill = {
   display: "block",
   width: "100%",
@@ -50,15 +48,15 @@ const styles = `
 `;
 
 function Film({ shots, title }: FilmProps) {
-  const progress = (useCurrentFrame() % frames) / frames;
+  const frame = useCurrentFrame();
   return (
     <AbsoluteFill style={{ overflow: "hidden" }}>
       <style>{styles}</style>
       {shots.map((shot, i) => (
         <Sequence
           key={i}
-          from={i * frames}
-          durationInFrames={frames}
+          from={shot.start}
+          durationInFrames={shot.frames}
           premountFor={fps}
         >
           {shot.video ? (
@@ -75,7 +73,7 @@ function Film({ shots, title }: FilmProps) {
               className="roam-media"
               src={shot.url}
               alt={shot.title}
-              style={{ transform: `scale(${1 + 0.09 * progress})` }}
+              style={{ transform: `scale(${1 + 0.09 * (frame - shot.start) / shot.frames})` }}
             />
           )}
           {i === 0 && title && <div className="roam-title">{title}</div>}
@@ -104,17 +102,17 @@ const libraries = [gsap, runtime]
   .join("");
 
 function composition({ shots, title }: FilmProps) {
-  const duration = shots.length * seconds;
+  const duration = totalFrames(shots) / fps;
   const clips = shots
-    .map(({ url, video }, i) => {
-      const attrs = `id="shot-${i}" class="clip roam-media" data-start="${i * seconds}" data-duration="${seconds}" data-track-index="0" src="${escapeHtml(url)}"`;
+    .map(({ url, video, start, frames }, i) => {
+      const attrs = `id="shot-${i}" class="clip roam-media" data-start="${start / fps}" data-duration="${frames / fps}" data-track-index="0" src="${escapeHtml(url)}"`;
       return video
         ? `<video muted playsinline loop ${attrs}></video>`
         : `<img ${attrs}>`;
     })
     .join("");
   const heading = title
-    ? `<div id="title" class="clip roam-title" data-start="0" data-duration="${seconds}" data-track-index="1">${escapeHtml(title)}</div>`
+    ? `<div id="title" class="clip roam-title" data-start="0" data-duration="${shots[0].frames / fps}" data-track-index="1">${escapeHtml(title)}</div>`
     : "";
   return `<!doctype html><style>body{margin:0;overflow:hidden}main{position:relative;width:1920px;height:1080px;overflow:hidden}${styles}</style>
     <main data-composition-id="roam" data-width="1920" data-height="1080" data-duration="${duration}">${clips}${heading}</main>
@@ -123,7 +121,7 @@ function composition({ shots, title }: FilmProps) {
       const tl = gsap.timeline({paused:true});
       tl.to({}, {duration:${duration}}, 0);
       document.querySelectorAll('img.roam-media').forEach(image => {
-        tl.to(image, {scale:1.09, ease:'none', duration:${seconds}}, Number(image.dataset.start));
+        tl.to(image, {scale:1.09, ease:'none', duration:Number(image.dataset.duration)}, Number(image.dataset.start));
       });
       window.__timelines = {roam:tl};
     </script>`;
@@ -152,7 +150,7 @@ function Playback({
   }, [playing]);
   const [ready, setReady] = useState(false);
   const [waiting, setWaiting] = useState(false);
-  const duration = shots.length * seconds;
+  const duration = totalFrames(shots) / fps;
   // Preview keys this instance by media and title; progress renders can pass fresh shot arrays.
   const [html] = useState(() =>
     engine === "HyperFrames" ? composition({ shots, title }) : "",
@@ -282,9 +280,9 @@ function Playback({
     reported.current = null;
     const frame = Math.max(
       0,
-      Math.min(duration * fps - 1, Math.round(time * fps)),
+      Math.min(totalFrames(shots) - 1, Math.round(time * fps)),
     );
-    const index = Math.floor(frame / frames);
+    const index = shotAt(shots, frame);
     const video = shots[index].video;
     // A replacement player can report its timeline position before the clip decodes.
     onSeeking(true);
@@ -388,7 +386,7 @@ function Playback({
         compositionWidth={1920}
         compositionHeight={1080}
         fps={fps}
-        durationInFrames={duration * fps}
+        durationInFrames={totalFrames(shots)}
         controls={false}
         clickToPlay={false}
         doubleClickToFullscreen={false}
@@ -411,7 +409,7 @@ function Session(props: PreviewProps) {
     onPlaying(false);
   }, [failure, props.onReady, onPlaying]);
   if (!failure) return <Playback {...props} onFailure={setFailure} />;
-  const shot = shots[Math.min(shots.length - 1, Math.floor(time / seconds))];
+  const shot = shots[shotAt(shots, Math.round(time * fps))];
   const style = { ...fill, objectFit: "contain" } as const;
   return (
     <div style={{ position: "relative", height: "100%" }}>
