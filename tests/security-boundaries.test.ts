@@ -20,8 +20,13 @@ describe('security-sensitive workflows', () => {
   );
 
   it('installs a pinned, checksum-verified Multica release', () => {
-    const workflow = read('.github/workflows/integration.yml');
-
+    for (const name of ['integration', 'roam-integration']) {
+      const yaml = read(`.github/workflows/${name}.yml`);
+      expect(yaml).toContain('.github/scripts/install-multica.sh');
+      expect(yaml).not.toContain('multica/main/scripts/install.sh');
+      expect(yaml).not.toContain('if ! command -v multica');
+    }
+    const workflow = read('.github/scripts/install-multica.sh');
     expect(workflow).not.toContain('multica/main/scripts/install.sh');
     expect(workflow).not.toContain('if ! command -v multica');
     expect(workflow).toContain('multica-cli-0.4.15-linux-amd64.tar.gz');

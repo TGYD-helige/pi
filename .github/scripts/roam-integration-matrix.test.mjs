@@ -1,0 +1,153 @@
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+import { packagesToPack, selectRoam } from './roam-integration-matrix.mjs';
+import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
+
+test('every plugin has a case, including those outside the CLI matrix', () => {
+  const all = selectRoam(['packages/shared/roam/extension/hooks.ts']);
+  assert.deepEqual(all, extensionPackageNames);
+  const related = {
+    'pi-memory': ['pi-memory', 'pi-task-scheduler'],
+    'pi-memory-mem0': ['pi-memory', 'pi-memory-mem0', 'pi-security'],
+    'pi-security': ['pi-memory-mem0', 'pi-security', 'pi-task-scheduler'],
+  };
+  assert.deepEqual(selectRoam(['.github/workflows/roam-integration.yml']), all);
+  for (const id of all) {
+    const picked = selectRoam(['packages/' + id + '/package.json']);
+    assert.deepEqual(picked, related[id] ?? [id]);
+  }
+});
+test('filter docs, deduplicate packages and select the owners of changed tests', () => {
+  assert.deepEqual(
+    selectRoam(['README.md', 'packages/shared/README.md', 'packages/pi-goal/README.md']),
+    [],
+  );
+  assert.deepEqual(
+    selectRoam([
+      'packages/pi-image-gen/src/index.ts',
+      'packages/pi-image-gen/src/roam.ts',
+      'tests/roam-telemetry.check.mjs',
+    ]),
+    ['pi-image-gen', 'pi-telemetry'],
+  );
+  assert.deepEqual(selectRoam(['tests/roam-media.check.mjs']), ['pi-image-gen', 'pi-video-gen']);
+  assert.deepEqual(selectRoam(['packages/pi-lark/skills/a/SKILL.md']), ['pi-lark']);
+  assert.deepEqual(selectRoam(['pnpm-lock.yaml']), extensionPackageNames);
+  assert.deepEqual(selectRoam([], 'pi-goal'), ['pi-goal']);
+  assert.throws(() => selectRoam([], 'unknown'));
+});
+
+test('Roam owns its gateway tests and packs only the cases and their fixtures', () => {
+  assert.deepEqual(selectRoam(['.github/workflows/ci.yml', '.github/workflows/integration.yml']), []);
+  assert(selectRoam(['tests/roam-live.check.mjs']).includes('pi-telemetry'));
+  assert.deepEqual(selectRoam(['tests/roam-local.mjs']), extensionPackageNames);
+  assert.deepEqual(packagesToPack(['pi-goal']), ['@amaster.ai/pi-goal', '@amaster.ai/pi-telemetry']);
+  assert.deepEqual(packagesToPack(['pi-security']), [
+    '@amaster.ai/pi-security',
+    '@amaster.ai/pi-telemetry',
+    '@amaster.ai/pi-memory-mem0',
+  ]);
+});
+
+test('only Roam Integration expands the selected plugins into separate checks', () => {
+  const read = (name) => readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+  const roam = read('roam-integration');
+  assert.match(roam, /name: Extension E2E \(\$\{\{ matrix\.extension \}\}/);
+  assert.match(roam, /include: \$\{\{ fromJSON\(needs\.detect-extension-matrix\.outputs\.jobs\) \}\}/);
+  assert.match(roam, /fail-fast: false/);
+  assert.match(roam, /needs\.extension-tool-matrix\.result == 'success'/);
+  assert.doesNotMatch(read('ci'), /roam-integration\.yml|matrix\.extension/);
+});
+
+test('gateway checks preserve spaces in the model argument', async () => {
+  const { toolArguments } = await import('../../tests/roam-live.check.mjs');
+  const parse = (code) => toolArguments(code, 'tools.image');
+  assert.deepEqual(parse("return await tools.image({ prompt: 'a solid red square' });"), {
+    prompt: 'a solid red square',
+  });
+  assert.equal(
+    parse('return await tools.image({"prompt":"a  solid red square"})').prompt,
+    'a  solid red square',
+  );
+  assert.throws(() => parse('return await tools.other({})'));
+  assert.throws(() => parse('return await tools.image({prompt:run()})'));
+  assert.throws(() => parse('return await tools.image({}); other({})'));
+});
+
+test('Roam runs the CLI tasks and prompts except browser sessions, and each local check once', async () => {
+  const { fullMatrix } = await import('./integration-matrix.mjs');
+  const { roamJobs } = await import('./roam-integration-matrix.mjs');
+  const jobs = roamJobs(extensionPackageNames);
+  assert.deepEqual(
+    jobs.filter((row) => row.local).map((row) => row.extension),
+    extensionPackageNames,
+  );
+  const tasks = jobs.filter((row) => row.live).map(({ local, live, ...row }) => row);
+  const expected = fullMatrix.filter((row) => row.scenario !== 'session');
+  assert.equal(tasks.length, expected.length);
+  for (const task of expected) assert(tasks.some((row) => JSON.stringify(row) === JSON.stringify(task)));
+  assert.equal(roamJobs(['pi-web-access']).length, 3);
+  assert(packagesToPack(['pi-channels']).includes('@amaster.ai/pi-telemetry'));
+});
+
+test('both integrations gate the runtime, approval, smoke, and matrix and configure Phoenix', () => {
+  for (const file of ['integration', 'roam-integration']) {
+    const workflow = readFileSync(new URL('../workflows/' + file + '.yml', import.meta.url), 'utf8');
+    for (const name of [
+      'Detect extension E2E matrix',
+      'Pi runtime integration',
+      'Pi runtime smoke (Stage B)',
+      'Approve secret-backed Integration',
+    ])
+      assert(workflow.includes('name: ' + name));
+    assert.match(
+      workflow,
+      /integration-approval:\s+name: Approve secret-backed Integration\s+needs: pi-runtime/,
+    );
+    assert.match(workflow, /pi-runtime-smoke:[\s\S]*?needs: integration-approval/);
+    assert.match(workflow, /needs\.pi-runtime-smoke\.result == 'success'/);
+    assert.match(workflow, /needs\.extension-tool-matrix\.result == 'success'/);
+    for (const key of ['PHOENIX_API_KEY', 'PHOENIX_COLLECTOR_ENDPOINT'])
+      assert(workflow.split(key + ': ${{ secrets.' + key + ' }}').length >= 3);
+    assert(workflow.includes("vars.PHOENIX_PROJECT_NAME || 'github-pi'"));
+  }
+});
+
+test('Roam smoke only accepts READY and Phoenix requires one span per invocation', async () => {
+  const { checkSmoke, checkSpans } = await import('../../tests/roam-live.check.mjs');
+  checkSmoke('READY');
+  assert.throws(() => checkSmoke('NOT READY'));
+  const bash = { name: 'bash', attributes: { 'tool.name': 'bash' } };
+  assert(!checkSpans([bash], ['bash', 'bash']));
+  assert(checkSpans([bash, { ...bash }], ['bash', 'bash']));
+  assert.throws(() => checkSpans([{ ...bash, name: 'bash probe' }], [], 'probe'));
+  for (const key of ['input.value', 'output.value'])
+    assert.throws(() => checkSpans([{ ...bash, attributes: { [key]: 'other' } }], [], 'probe'));
+});
+
+test('Roam finds a Phoenix trace beyond the newest page', async () => {
+  const { verifyPhoenix } = await import('../../tests/roam-live.check.mjs');
+  const { mock } = await import('node:test');
+  const cursors = [];
+  const get = mock.method(globalThis, 'fetch', async (url) => {
+    cursors.push(url.searchParams.get('cursor'));
+    if (cursors.length === 1) return Response.json({ data: [], next_cursor: 'older' });
+    return Response.json({
+      data: [
+        {
+          name: 'chat-turn',
+          status_code: 'OK',
+          context: { trace_id: 'found' },
+          attributes: { 'session.id': 'roam-test', 'user.id': 'case', 'llm.model_name': 'test' },
+        },
+      ],
+    });
+  });
+  try {
+    await verifyPhoenix('case', { PHOENIX_COLLECTOR_ENDPOINT: 'https://example.test' }, 'start', []);
+    assert.deepEqual(cursors, [null, 'older']);
+  } finally {
+    get.mock.restore();
+  }
+});

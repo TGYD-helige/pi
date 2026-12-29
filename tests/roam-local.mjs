@@ -24,6 +24,21 @@ import { pathToFileURL } from 'node:url';
 
 const scenario = process.argv[4];
 switch (scenario) {
+  case 'load':
+    await loadPackedPlugins();
+    break;
+  case 'live': {
+    const id = process.argv[5];
+    const { liveCase, prepareLive } = await import('./roam-live.check.mjs');
+    const env = { ...process.env };
+    await withPackedPlugin(
+      id,
+      (runtime) => liveCase(id, env, runtime, callTool),
+      {},
+      (dirs) => prepareLive(id, env, dirs),
+    );
+    break;
+  }
   case 'attachments':
     await withPackedPlugin('pi-attachments', checkAttachments);
     break;
@@ -41,10 +56,13 @@ switch (scenario) {
     await checkFeishu();
     break;
   default:
-    throw Error('Unknown local Roam scenario: ' + scenario);
+    await withPackedPlugin(scenario, async (runtime) => {
+      const { checkExtension } = await import('./roam-extensions.check.mjs');
+      await checkExtension(scenario, runtime, callTool, checkCli);
+    });
 }
 
-async function withPackedPlugin(name, check, env = {}) {
+async function withPackedPlugin(name, check, env = {}, prepareLive) {
   const sdk = realpathSync(process.argv[2]);
   const api = (path) => import(pathToFileURL(join(sdk, 'dist', path + '.js')).href);
   const home = realpathSync(mkdtempSync(join(tmpdir(), name + '-roam-')));
@@ -54,8 +72,9 @@ async function withPackedPlugin(name, check, env = {}) {
   const work = join(home, 'work');
   const plugin = join(home, 'plugin');
   for (const key of Object.keys(process.env)) {
-    if (!['PATH', 'TMPDIR', 'LANG', 'TMP', 'TEMP', 'SystemRoot'].includes(key))
+    if (!['PATH', 'TMPDIR', 'LANG', 'TMP', 'TEMP', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT'].includes(key.toUpperCase())) {
       delete process.env[key];
+    }
   }
   Object.assign(process.env, {
     HOME: home,
@@ -65,14 +84,27 @@ async function withPackedPlugin(name, check, env = {}) {
     ...env,
   });
   for (const dir of [agent, work, plugin]) mkdirSync(dir, { recursive: true });
+  if (scenario === name) {
+    const { prepare } = await import('./roam-extensions.check.mjs');
+    prepare(name, home, agent);
+  }
   execFileSync('tar', ['-xzf', process.argv[3], '-C', plugin, '--strip-components=1']);
+  const plugins = [plugin];
+  if (prepareLive) {
+    await prepareLive({ agent, home, work });
+    if (name !== 'pi-telemetry') {
+      const telemetry = join(home, 'pi-telemetry');
+      mkdirSync(telemetry);
+      execFileSync('tar', ['-xzf', process.argv[7], '-C', telemetry, '--strip-components=1']);
+      plugins.push(telemetry);
+    }
+  }
   await api('src/api/v1/testing-register');
   const { BACKGROUND_CONTEXT: ctx, until } = await api('src/api/v1/index');
   const { ThisDevice } = await api('plugins/environments/contract');
   const { OneThing } = await api('src/api/v1/server');
-  const { testServer, testHarness, TEST_MODEL_PROVIDER, ids, within } =
-    await api('src/api/v1/testing');
-  const server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, ctx);
+  const { testServer, testHarness, TEST_MODEL_PROVIDER, ids, within } = await api('src/api/v1/testing');
+  const server = await testServer({ plugins: [...plugins, TEST_MODEL_PROVIDER] }, ctx);
   cleanup.defer(() => server.close(ctx));
   const machine = await server.host.root(
     async (c) =>
@@ -83,11 +115,13 @@ async function withPackedPlugin(name, check, env = {}) {
       ),
     ctx,
   );
+  if (prepareLive && (name === 'pi-goal' || name === 'pi-telemetry'))
+    plugins.push(join(sdk, 'plugins/tools'));
   const harness = await testHarness(
     server,
     {
       plugins: [
-        plugin,
+        ...plugins,
         join(sdk, 'plugins/environments'),
         join(sdk, 'plugins/providers'),
         join(sdk, 'plugins/mentions'),
@@ -102,7 +136,7 @@ async function withPackedPlugin(name, check, env = {}) {
     async (c) => (await harness.host.registry(SessionSettings, c)).value.model,
     ctx,
   );
-  await check({ api, agent, work, machine, plugin, harness, ctx, provider, model });
+  await check({ api, agent, work, machine, plugin, harness, ctx, provider, model, home });
 }
 
 async function callTool({ api, harness, ctx }, namespace, name, args) {
@@ -257,9 +291,7 @@ async function checkCli(name, toolName, plugin, agent, verify) {
   const deps = join(import.meta.dirname, '../packages', name, 'node_modules');
   symlinkSync(deps, join(plugin, 'node_modules'), 'junction');
   const { default: extension } = await import(pathToFileURL(join(plugin, 'dist/index.js')));
-  const ai = await import(
-    pathToFileURL(join(deps, '@earendil-works/pi-ai/dist/providers/faux.js'))
-  );
+  const ai = await import('../packages/shared/node_modules/@earendil-works/pi-ai/dist/providers/faux.js');
   const { ModelRuntime, createAgentSession, DefaultResourceLoader, SessionManager } = await import(
     pathToFileURL(join(deps, '@earendil-works/pi-coding-agent/dist/index.js'))
   );
@@ -298,9 +330,10 @@ async function checkCli(name, toolName, plugin, agent, verify) {
       const event = events.pop();
       assert.equal(event.toolName, toolName);
       assert.equal(event.isError, isError);
-      return event.result.structuredContent ?? event.result.details;
-    });
+      return event.result.structuredContent ?? event.result.details ?? event.result.content;
+    }, { session, scripted });
   } finally {
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'exit' });
     session.dispose();
     await modelRuntime.dispose();
   }
@@ -924,4 +957,40 @@ async function checkFeishu() {
         await new Promise((resolve) => gateway.close(resolve));
       }
     });
+}
+
+// Load the actual packed plugins together, before any credentials are available.
+async function loadPackedPlugins() {
+  const sdk = realpathSync(process.argv[2]);
+  const packs = realpathSync(process.argv[3]);
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'pi-roam-load-')));
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  Object.assign(process.env, {
+    HOME: home,
+    USERPROFILE: home,
+    PI_AGENT_HOME: join(home, '.pi/agent'),
+    PI_CODING_AGENT_DIR: join(home, '.pi/agent'),
+  });
+  const plugins = [];
+  for (const archive of readdirSync(packs)) {
+    if (
+      !archive.endsWith('.tgz') ||
+      archive.startsWith('amaster.ai-pi-shared-') ||
+      archive.startsWith('amaster.ai-pi-storage-')
+    )
+      continue;
+    const folder = join(home, archive.slice(0, -4));
+    mkdirSync(folder);
+    execFileSync('tar', ['-xzf', join(packs, archive), '-C', folder, '--strip-components=1']);
+    plugins.push(folder);
+  }
+  assert(plugins.length);
+  const api = (path) => import(pathToFileURL(join(sdk, 'dist/src/api/v1', path + '.js')).href);
+  await api('testing-register');
+  const { BACKGROUND_CONTEXT: ctx } = await api('index');
+  const { testServer } = await api('testing');
+  const server = await testServer({ plugins }, ctx);
+  await server.close(ctx);
+  console.log('Loaded', plugins.length, 'packed plugins in Roam');
 }
