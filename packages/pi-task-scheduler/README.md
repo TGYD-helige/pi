@@ -19,7 +19,7 @@ The default file store requires no database service.
 
 For database-backed storage (multi-tenant, Prisma), use `@amaster.ai/pi-storage/scheduler/db` which implements the same interfaces with `DbScheduledTaskStore` and `RedisSchedulerLock`.
 
-The JSON store serializes edits across processes with a separate file lock. Each edit reads the latest task list under the lock and replaces the file atomically. The active scheduler watches the file for changes to task schedules, including edits made by standby processes. Existing task files and backups need no migration. Restart all writers together when upgrading so they use the same locking protocol.
+The JSON store serializes edits across processes using a local SQLite transaction on a `.mutex.sqlite` sidecar. Task data stays in JSON. Use Node 24 or newer with built-in SQLite enabled, or the standalone Bun CLI. The operating system releases the lock when a process exits. Leave the sidecar in place while any process uses the store. Each edit reads the latest task list under the lock and replaces the file atomically. The active scheduler watches the file for changes to task schedules, including edits made by standby processes. Existing task files and backups need no migration. Restart all writers together when upgrading so they use the same locking protocol.
 
 Only the lock holder runs tasks. A scheduler that cannot acquire the lock stays on standby and retries every `lockHeartbeatMs` (default 10 seconds), so it takes over when the holder stops. A holder that fails to renew its lock stops running tasks and returns to standby.
 

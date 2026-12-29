@@ -28,7 +28,11 @@ export async function readJsonFile<T>(filePath: string, fallback: T): Promise<T>
   }
 }
 
-export async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
+export async function writeJsonFile(
+  filePath: string,
+  value: unknown,
+  signal?: AbortSignal,
+): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
   const backupPath = jsonBackupPath(filePath);
@@ -36,6 +40,7 @@ export async function writeJsonFile(filePath: string, value: unknown): Promise<v
   try {
     await copyFile(filePath, backupCandidate);
     await readJsonFileStrict<unknown>(backupCandidate);
+    signal?.throwIfAborted();
     await rename(backupCandidate, backupPath);
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -47,7 +52,8 @@ export async function writeJsonFile(filePath: string, value: unknown): Promise<v
     );
   }
   try {
-    await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, signal });
+    signal?.throwIfAborted();
     await rename(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() =>

@@ -183,7 +183,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
             ? { timeoutMs: params.timeoutMs as number }
             : {}),
         };
-        const task = await scheduler.create(input);
+        const task = await scheduler.create(input, _signal);
         return textResult(JSON.stringify(formatTaskSummary(task), null, 2), {
           task: { ...formatTaskSummary(task), prompt: task.prompt },
         });
@@ -284,7 +284,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
           });
           Object.assign(update, definition);
         }
-        const task = await scheduler.update(taskId, update, sessionScope(ctx));
+        const task = await scheduler.update(taskId, update, sessionScope(ctx), _signal);
         if (!task) {
           return errorResult(`Task not found: ${taskId}`);
         }
@@ -309,7 +309,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
         ctx,
       ): Promise<FeatureToolResult> {
         const taskId = params.taskId as string;
-        const deleted = await scheduler.delete(taskId, sessionScope(ctx));
+        const deleted = await scheduler.delete(taskId, sessionScope(ctx), _signal);
         return deleted
           ? textResult(`Deleted task: ${taskId}`, { taskId, deleted: true })
           : errorResult(`Task not found: ${taskId}`);
@@ -331,7 +331,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
         ctx,
       ): Promise<FeatureToolResult> {
         const taskId = params.taskId as string;
-        const task = await scheduler.runNow(taskId, sessionScope(ctx));
+        const task = await scheduler.runNow(taskId, sessionScope(ctx), _signal);
         if (!task) {
           return errorResult(`Task not found: ${taskId}`);
         }

@@ -364,6 +364,179 @@ describe('task scheduler', () => {
     await scheduler.stop();
   });
 
+  it('ignores superseded timers and snapshots, including edits during a failed read', async () => {
+    await withFakeClock(async (now) => {
+      const { store, runner, owner, writer, notify } = watchedSchedulers();
+      await owner.start();
+      try {
+        const task = await owner.create({
+          type: 'once',
+          schedule: new Date(now + 1000).toISOString(),
+          intervalSeconds: 0,
+          sessionId: 'a',
+          prompt: 'x',
+          model,
+          enabled: true,
+          toolPolicyProfile: 'default',
+        });
+        const later = new Date(now + 60000).toISOString();
+        await writer.update(task.id, { schedule: later });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(runner).not.toHaveBeenCalled();
+        let resolve!: (rows: ScheduledTask[]) => void;
+        vi.spyOn(store, 'list').mockReturnValueOnce(
+          new Promise((done) => {
+            resolve = done;
+          }),
+        );
+        notify();
+        await owner.update(task.id, { schedule: new Date(now + 30000).toISOString() });
+        resolve([task]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await owner.get(task.id)).toMatchObject({ enabled: true });
+        expect((await owner.status()).scheduledTimerCount).toBe(1);
+        let reject!: (error: Error) => void;
+        vi.spyOn(store, 'list').mockReturnValueOnce(
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+        );
+        notify();
+        await writer.update(task.id, { enabled: false });
+        notify();
+        reject(Error('transient read failure'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await owner.status()).scheduledTimerCount).toBe(0);
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('uses the advertised interval deadline after an external edit and delayed save', async () => {
+    await withFakeClock(async (now) => {
+      const { runner, owner, writer, notify } = watchedSchedulers();
+      await owner.start();
+      try {
+        const task = await owner.create({
+          type: 'interval',
+          schedule: '10s',
+          intervalSeconds: 10,
+          sessionId: 'a',
+          prompt: 'x',
+          model,
+          enabled: true,
+          toolPolicyProfile: 'default',
+        });
+        await vi.advanceTimersByTimeAsync(5000);
+        const edited = await writer.update(task.id, { prompt: 'new' });
+        await vi.advanceTimersByTimeAsync(1000);
+        notify();
+        await vi.advanceTimersByTimeAsync(Date.parse(edited!.nextRunAt!) - Date.now() - 1);
+        expect(runner).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(runner).toHaveBeenCalledOnce();
+        expect(Date.now()).toBe(now + 15000);
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('marks a replacement one-shot as missed when the original is still running', async () => {
+    await withFakeClock(async (now) => {
+      const { runner, owner, writer, notify } = watchedSchedulers();
+      let release!: () => void;
+      runner.mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            release = done;
+          }),
+      );
+      await owner.start();
+      try {
+        const task = await owner.create({
+          type: 'once',
+          schedule: new Date(now + 60000).toISOString(),
+          intervalSeconds: 0,
+          sessionId: 'a',
+          prompt: 'x',
+          model,
+          enabled: true,
+          toolPolicyProfile: 'default',
+        });
+        await owner.runNow(task.id);
+        await vi.advanceTimersByTimeAsync(0);
+        await writer.update(task.id, { schedule: new Date(now + 1000).toISOString() });
+        notify();
+        await vi.advanceTimersByTimeAsync(1100);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runner).toHaveBeenCalledOnce();
+        expect(await owner.get(task.id)).toMatchObject({
+          enabled: false,
+          lastStatus: 'error',
+          lastError: expect.stringContaining('in the past'),
+        });
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('ignores interval metadata when triggering a one-shot', async () => {
+    await withFakeClock(async (now) => {
+      const { runner, owner, store } = watchedSchedulers();
+      await owner.start();
+      try {
+        const task = await owner.create({
+          type: 'once',
+          schedule: new Date(now + 1000).toISOString(),
+          intervalSeconds: 1,
+          sessionId: 'a',
+          prompt: 'x',
+          model,
+          enabled: true,
+          toolPolicyProfile: 'default',
+        });
+        await store.update(task.id, { ...task, intervalSeconds: 5 });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(runner).toHaveBeenCalledOnce();
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('does not dispatch when the owner stops during the start hook', async () => {
+    const store = new MemoryScheduledTaskStore();
+    const runner = vi.fn(async () => {});
+    const scheduler = new PersistentTaskScheduler({
+      store,
+      runner,
+      lock: new MemorySchedulerLock(),
+      hooks: {
+        onTaskStarted: async () => {
+          await scheduler.stop();
+        },
+      },
+    });
+    await scheduler.start();
+    const task = await scheduler.create({
+      type: 'interval',
+      schedule: '1h',
+      intervalSeconds: 3600,
+      sessionId: 'a',
+      prompt: 'x',
+      model,
+      enabled: true,
+      toolPolicyProfile: 'default',
+    });
+    await scheduler.runNow(task.id);
+    await waitFor(async () => !(await scheduler.status()).runningTaskIds.length);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   // Node's timer limit: a longer delay fires after 1 ms.
   const maxTimerDelayMs = 2_147_483_647;
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
@@ -464,6 +637,24 @@ describe('task scheduler', () => {
     });
   });
 });
+
+function watchedSchedulers() {
+  let notify!: () => void;
+  const store = Object.assign(new MemoryScheduledTaskStore(), {
+    watch(listener: () => void) {
+      notify = listener;
+      return () => {};
+    },
+  });
+  const runner = vi.fn(async () => {});
+  const owner = new PersistentTaskScheduler({ store, runner, lock: new MemorySchedulerLock() });
+  const writer = new PersistentTaskScheduler({
+    store,
+    runner,
+    lock: new MemorySchedulerLock(),
+  });
+  return { store, runner, owner, writer, notify: () => notify() };
+}
 
 class MemoryScheduledTaskStore implements ScheduledTaskStore {
   readonly tasks = new Map<string, ScheduledTask>();

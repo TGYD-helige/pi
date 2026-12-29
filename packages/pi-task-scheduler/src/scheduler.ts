@@ -115,29 +115,43 @@ export interface TaskScheduler {
   get(taskId: string, scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined>;
   status(): Promise<TaskSchedulerStatus>;
   isActive(): boolean;
-  create(input: ScheduledTaskCreateInput): Promise<ScheduledTask>;
+  create(input: ScheduledTaskCreateInput, signal?: AbortSignal): Promise<ScheduledTask>;
   update(
     taskId: string,
     input: ScheduledTaskUpdate,
     scope?: TaskSchedulerScope,
+    signal?: AbortSignal,
   ): Promise<ScheduledTask | undefined>;
-  delete(taskId: string, scope?: TaskSchedulerScope): Promise<boolean>;
-  runNow(taskId: string, scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined>;
+  delete(taskId: string, scope?: TaskSchedulerScope, signal?: AbortSignal): Promise<boolean>;
+  runNow(
+    taskId: string,
+    scope?: TaskSchedulerScope,
+    signal?: AbortSignal,
+  ): Promise<ScheduledTask | undefined>;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
 
+export type TaskChange = (current: ScheduledTask) => ScheduledTask | undefined;
+
 export interface ScheduledTaskStore {
+  /** Apply a change to the latest scoped task under the store's write lock. */
+  modify?(
+    id: string,
+    scope: TaskSchedulerScope,
+    change: TaskChange,
+    signal?: AbortSignal,
+  ): Promise<ScheduledTask | undefined>;
   watch?(listener: () => void): () => void;
   list(scope?: TaskSchedulerScope): Promise<ScheduledTask[]>;
   get(taskId: string, scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined>;
-  create(task: ScheduledTask): Promise<ScheduledTask>;
+  create(task: ScheduledTask, signal?: AbortSignal): Promise<ScheduledTask>;
   update(
     taskId: string,
     task: ScheduledTask,
     scope?: TaskSchedulerScope,
   ): Promise<ScheduledTask | undefined>;
-  delete(taskId: string, scope?: TaskSchedulerScope): Promise<boolean>;
+  delete(taskId: string, scope?: TaskSchedulerScope, signal?: AbortSignal): Promise<boolean>;
 }
 
 export interface SchedulerLock {
@@ -189,14 +203,63 @@ export type PersistentTaskSchedulerOptions = {
 // Node runs a timer whose delay is over this at once, so a longer wait is held in steps.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+function applyTaskUpdate(existing: ScheduledTask, input: ScheduledTaskUpdate) {
+  const {
+    name: inputName,
+    description: inputDescription,
+    workspaceDir: inputWorkspaceDir,
+    ...inputRest
+  } = input;
+  const nextTask: ScheduledTask = {
+    ...existing,
+    ...inputRest,
+    updatedAt: new Date().toISOString(),
+  };
+  if (Object.hasOwn(input, 'description') && input.description === undefined) {
+    delete nextTask.description;
+  } else if (inputDescription !== undefined) {
+    nextTask.description = inputDescription;
+  }
+  if (Object.hasOwn(input, 'name') && input.name === undefined) {
+    delete nextTask.name;
+  } else if (inputName !== undefined) {
+    nextTask.name = inputName;
+  }
+  if (Object.hasOwn(input, 'workspaceDir') && input.workspaceDir === undefined) {
+    delete nextTask.workspaceDir;
+  } else if (inputWorkspaceDir !== undefined) {
+    nextTask.workspaceDir = inputWorkspaceDir;
+  }
+  if (input.enabled !== undefined && input.enabled !== existing.enabled) {
+    nextTask.runHistory = appendTaskHistory(
+      existing.runHistory,
+      input.enabled
+        ? createTaskHistoryEntry('resumed', 'Task resumed')
+        : createTaskHistoryEntry('paused', 'Task paused'),
+    );
+  }
+  const task = withNextRun(nextTask);
+  if (input.enabled !== false && existing.lastStatus === 'error' && existing.lastError) {
+    delete task.lastError;
+  }
+  return task;
+}
+
 function scheduleKey(task: ScheduledTask) {
-  return JSON.stringify([task.type, task.schedule, task.intervalSeconds]);
+  return JSON.stringify([
+    task.type,
+    task.schedule,
+    task.type === 'interval' ? task.intervalSeconds : null,
+    task.type === 'interval' ? task.nextRunAt : null,
+  ]);
 }
 
 export class PersistentTaskScheduler implements TaskScheduler {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly crons = new Map<string, Cron>();
   private readonly runningTaskIds = new Set<string>();
+  private revision = 0;
+  private generation = 0;
   private active = false;
   private unwatch: (() => void) | undefined;
   private readonly schedules = new Map<string, string>();
@@ -247,7 +310,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     return this.active;
   }
 
-  async create(input: ScheduledTaskCreateInput): Promise<ScheduledTask> {
+  async create(input: ScheduledTaskCreateInput, signal?: AbortSignal): Promise<ScheduledTask> {
     if (!matchesScheduledTaskScope(input, this.scope)) {
       throw new Error('Scheduled task is outside this scheduler scope.');
     }
@@ -261,82 +324,63 @@ export class PersistentTaskScheduler implements TaskScheduler {
       runHistory:
         input.enabled === false ? [createTaskHistoryEntry('paused', 'Created paused')] : [],
     });
-    const created = await this.options.store.create(task);
+    const created = await this.options.store.create(task, signal);
     if (this.active) {
       this.schedule(created);
     }
     return created;
   }
 
+  private async modify(id: string, change: TaskChange, scope = this.scope, signal?: AbortSignal) {
+    const { store } = this.options;
+    if (store.modify) return store.modify(id, scope, change, signal);
+    const current = await store.get(id, scope);
+    signal?.throwIfAborted();
+    const updated = current && change(current);
+    return updated ? store.update(id, updated, scope) : undefined;
+  }
+
   async update(
     taskId: string,
     input: ScheduledTaskUpdate,
     scope: TaskSchedulerScope = {},
+    signal?: AbortSignal,
   ): Promise<ScheduledTask | undefined> {
-    const effectiveScope = this.applyScope(scope);
-    const existing = await this.options.store.get(taskId, effectiveScope);
-    if (!existing) {
-      return undefined;
-    }
-    const {
-      name: inputName,
-      description: inputDescription,
-      workspaceDir: inputWorkspaceDir,
-      ...inputRest
-    } = input;
-    const nextTask: ScheduledTask = {
-      ...existing,
-      ...inputRest,
-      updatedAt: new Date().toISOString(),
-    };
-    if (Object.hasOwn(input, 'description') && input.description === undefined) {
-      delete nextTask.description;
-    } else if (inputDescription !== undefined) {
-      nextTask.description = inputDescription;
-    }
-    if (Object.hasOwn(input, 'name') && input.name === undefined) {
-      delete nextTask.name;
-    } else if (inputName !== undefined) {
-      nextTask.name = inputName;
-    }
-    if (Object.hasOwn(input, 'workspaceDir') && input.workspaceDir === undefined) {
-      delete nextTask.workspaceDir;
-    } else if (inputWorkspaceDir !== undefined) {
-      nextTask.workspaceDir = inputWorkspaceDir;
-    }
-    if (input.enabled !== undefined && input.enabled !== existing.enabled) {
-      nextTask.runHistory = appendTaskHistory(
-        existing.runHistory,
-        input.enabled
-          ? createTaskHistoryEntry('resumed', 'Task resumed')
-          : createTaskHistoryEntry('paused', 'Task paused'),
-      );
-    }
-    const task = withNextRun(nextTask);
-    if (input.enabled !== false && existing.lastStatus === 'error' && existing.lastError) {
-      delete task.lastError;
-    }
-    const updated = await this.options.store.update(taskId, task, effectiveScope);
+    const updated = await this.modify(
+      taskId,
+      (existing) => applyTaskUpdate(existing, input),
+      this.applyScope(scope),
+      signal,
+    );
     if (this.active && updated) {
       this.schedule(updated);
     }
     return updated;
   }
 
-  async delete(taskId: string, scope: TaskSchedulerScope = {}): Promise<boolean> {
-    const deleted = await this.options.store.delete(taskId, this.applyScope(scope));
+  async delete(
+    taskId: string,
+    scope: TaskSchedulerScope = {},
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const deleted = await this.options.store.delete(taskId, this.applyScope(scope), signal);
     if (deleted) {
       this.unschedule(taskId);
     }
     return deleted;
   }
 
-  async runNow(taskId: string, scope: TaskSchedulerScope = {}): Promise<ScheduledTask | undefined> {
+  async runNow(
+    taskId: string,
+    scope: TaskSchedulerScope = {},
+    signal?: AbortSignal,
+  ): Promise<ScheduledTask | undefined> {
     const task = await this.options.store.get(taskId, this.applyScope(scope));
     if (!task) {
       return undefined;
     }
-    void this.execute(taskId);
+    signal?.throwIfAborted();
+    void this.execute(taskId, undefined, signal);
     return task;
   }
 
@@ -355,15 +399,26 @@ export class PersistentTaskScheduler implements TaskScheduler {
       this.watchStore();
       const tasks = await this.options.store.list(this.scope);
       for (const task of tasks) {
-        if (task.lastStatus === 'running') {
+        if (
+          task.lastStatus !== 'running' &&
+          (!task.enabled || (task.nextRunAt && Date.parse(task.nextRunAt) > Date.now()))
+        ) {
+          this.schedule(task);
+          continue;
+        }
+        const refreshed = await this.modify(task.id, (current) => {
+          if (current.lastStatus !== 'running') {
+            const next = withNextRun(current);
+            return next.nextRunAt !== current.nextRunAt ? next : undefined;
+          }
           const fixedAt = new Date().toISOString();
-          const fixedTask = withNextRun({
-            ...task,
+          return withNextRun({
+            ...current,
             lastStatus: 'error' as const,
             lastError: 'Process was interrupted while task was running',
             runHistory: updateTaskHistoryEntry(
-              task.runHistory,
-              findLastRunningEntryId(task.runHistory),
+              current.runHistory,
+              findLastRunningEntryId(current.runHistory),
               {
                 status: 'error',
                 message: 'Process was interrupted while task was running',
@@ -371,17 +426,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
             ),
             updatedAt: fixedAt,
           });
-          await this.options.store.update(task.id, fixedTask, this.scope);
-          this.schedule(fixedTask);
-        } else {
-          const refreshed = withNextRun(task);
-          if (refreshed.nextRunAt !== task.nextRunAt) {
-            await this.options.store.update(task.id, refreshed, this.scope);
-            this.schedule(refreshed);
-          } else {
-            this.schedule(task);
-          }
-        }
+        });
+        const latest = refreshed ?? (await this.options.store.get(task.id, this.scope));
+        if (latest) this.schedule(latest);
       }
       await this.emitSchedulerStarted();
     } catch (error) {
@@ -408,6 +455,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     this.timers.clear();
     this.crons.clear();
     this.active = false;
+    this.generation++;
     if (this.lockHeartbeat) {
       clearInterval(this.lockHeartbeat);
       this.lockHeartbeat = undefined;
@@ -425,11 +473,16 @@ export class PersistentTaskScheduler implements TaskScheduler {
       pending = true;
       if (running) return;
       running = true;
-      try {
-        do {
-          pending = false;
+      do {
+        pending = false;
+        const revision = this.revision;
+        try {
           const tasks = await store.list(this.scope);
-          if (!this.active || this.unwatch !== unsubscribe) return;
+          if (!this.active || this.unwatch !== unsubscribe) break;
+          if (revision !== this.revision || pending) {
+            pending = true;
+            continue;
+          }
           const removed = new Set(this.schedules.keys());
           for (const task of tasks) {
             if (!task.enabled) continue;
@@ -437,12 +490,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
             if (this.schedules.get(task.id) !== scheduleKey(task)) this.schedule(task);
           }
           for (const id of removed) this.unschedule(id);
-        } while (pending);
-      } catch (error) {
-        logSchedulerError('Refresh scheduled tasks', error);
-      } finally {
-        running = false;
-      }
+        } catch (error) {
+          logSchedulerError('Refresh scheduled tasks', error);
+        }
+      } while (pending);
+      running = false;
     };
     const unsubscribe = store.watch(reconcile);
     this.unwatch = unsubscribe;
@@ -457,15 +509,14 @@ export class PersistentTaskScheduler implements TaskScheduler {
     if (task.type === 'cron') {
       try {
         const cron = new Cron(scheduleExpressionForCroner(task.schedule), { unref: true }, () => {
-          void this.execute(task.id);
+          void this.execute(task.id, task);
         });
         this.crons.set(task.id, cron);
-        void this.refreshNextRun(task.id, cron.nextRun()?.toISOString(), task);
       } catch (error) {
         void this.markScheduleError(
-          task.id,
+          task,
           error instanceof Error ? error.message : String(error),
-        );
+        ).catch((error) => logSchedulerError('Save schedule error', error));
       }
       return;
     }
@@ -473,32 +524,26 @@ export class PersistentTaskScheduler implements TaskScheduler {
       const target = new Date(task.schedule);
       const delayMs = target.getTime() - Date.now();
       if (!Number.isFinite(delayMs) || delayMs <= 0) {
-        void this.markScheduleError(task.id, `Scheduled time ${task.schedule} is in the past`);
+        void this.markScheduleError(task, `Scheduled time ${task.schedule} is in the past`).catch(
+          (error) => logSchedulerError('Save schedule error', error),
+        );
         return;
       }
       this.setTimerAt(task.id, target.getTime(), () => {
-        void this.execute(task.id);
+        void this.execute(task.id, task);
       });
-      void this.refreshNextRun(task.id, target.toISOString(), task);
       return;
     }
     const intervalMs = task.intervalSeconds * 1000;
-    if (intervalMs > MAX_TIMER_DELAY_MS) {
-      const runAt = (at: number): void => {
-        this.setTimerAt(task.id, at, () => {
-          runAt(Date.now() + intervalMs);
-          void this.execute(task.id);
-        });
-      };
-      runAt(Date.now() + intervalMs);
-    } else {
-      const timer = setInterval(() => {
-        void this.execute(task.id);
-      }, intervalMs);
-      timer.unref();
-      this.timers.set(task.id, timer);
-    }
-    void this.refreshNextRun(task.id, new Date(Date.now() + intervalMs).toISOString(), task);
+    // Start at the persisted deadline even when notification or lock acquisition was delayed.
+    const at = task.nextRunAt ? Date.parse(task.nextRunAt) : Date.now() + intervalMs;
+    const runAt = (due: number): void => {
+      this.setTimerAt(task.id, due, () => {
+        runAt(Date.now() + intervalMs);
+        void this.execute(task.id, task);
+      });
+    };
+    runAt(at);
   }
 
   private setTimerAt(taskId: string, at: number, onDue: () => void): void {
@@ -507,7 +552,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
       () => {
         if (this.timers.get(taskId) !== timer) return;
         this.timers.delete(taskId);
-        if (delayMs > MAX_TIMER_DELAY_MS) {
+        if (delayMs > MAX_TIMER_DELAY_MS || Date.now() < at) {
           this.setTimerAt(taskId, at, onDue);
         } else {
           onDue();
@@ -519,36 +564,76 @@ export class PersistentTaskScheduler implements TaskScheduler {
     this.timers.set(taskId, timer);
   }
 
-  private async execute(taskId: string): Promise<void> {
-    if (!this.active || this.runningTaskIds.has(taskId)) {
+  private async execute(
+    taskId: string,
+    scheduled?: ScheduledTask,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.active) return;
+    if (this.runningTaskIds.has(taskId)) {
+      // A replacement one-shot can expire during an earlier run. Reconcile it on completion.
+      if (scheduled?.type === 'once') this.schedules.delete(taskId);
       return;
     }
     // Pin before the first read so a due timer and runNow cannot both dispatch.
     this.runningTaskIds.add(taskId);
     try {
-      await this.runTask(taskId);
+      await this.runTask(taskId, scheduled, signal);
     } catch {
       console.error('[pi-task-scheduler] Task state could not be read or persisted.');
     } finally {
       this.runningTaskIds.delete(taskId);
+      if (this.active && !this.schedules.has(taskId) && this.options.store.watch) {
+        try {
+          const current = await this.options.store.get(taskId, this.scope);
+          if (
+            this.active &&
+            current?.enabled &&
+            current.type === 'once' &&
+            !this.schedules.has(taskId)
+          )
+            this.schedule(current);
+        } catch (error) {
+          logSchedulerError('Refresh one-shot task', error);
+        }
+      }
     }
   }
 
-  private async runTask(taskId: string): Promise<void> {
-    const task = await this.options.store.get(taskId, this.scope);
-    if (!this.active || !task?.enabled) return;
+  private async runTask(taskId: string, scheduled?: ScheduledTask, signal?: AbortSignal) {
+    const generation = this.generation;
     const startedAt = new Date().toISOString();
     const runningEntry = createTaskHistoryEntry('running', 'Run started', {
       createdAt: startedAt,
       sessionId: createScheduledTaskRunSessionId(),
     });
-    const runningTask: ScheduledTask = {
-      ...task,
-      lastStatus: 'running',
-      runHistory: appendTaskHistory(task.runHistory, runningEntry),
-      updatedAt: startedAt,
-    };
-    await this.options.store.update(taskId, runningTask, this.scope);
+    const task = await this.modify(
+      taskId,
+      (current) => {
+        if (!this.active || this.generation !== generation || !current.enabled) return;
+        if (
+          scheduled &&
+          (scheduled.type !== current.type ||
+            scheduled.schedule !== current.schedule ||
+            (current.type === 'interval' &&
+              scheduled.intervalSeconds !== current.intervalSeconds) ||
+            (this.options.store.watch &&
+              current.type === 'interval' &&
+              current.nextRunAt &&
+              Date.parse(current.nextRunAt) > Date.now()))
+        )
+          return;
+        return {
+          ...current,
+          lastStatus: 'running',
+          runHistory: appendTaskHistory(current.runHistory, runningEntry),
+          updatedAt: startedAt,
+        };
+      },
+      this.scope,
+      signal,
+    );
+    if (!task || !this.active || this.generation !== generation) return;
     const run: ScheduledTaskRunContext = {
       historyEntryId: runningEntry.id,
       sessionId: runningEntry.sessionId ?? task.sessionId,
@@ -558,31 +643,38 @@ export class PersistentTaskScheduler implements TaskScheduler {
       this.options.hooks?.onTaskStarted?.({ task, run, timestamp: startedAt }),
     );
     try {
+      if (!this.active || this.generation !== generation) return;
+      signal?.throwIfAborted();
       await this.options.runner(task, run);
-      const latest = (await this.options.store.get(taskId, this.scope)) ?? runningTask;
       const completedAt = new Date().toISOString();
-      const updated = withNextRun({
-        ...latest,
-        enabled: latest.type === 'once' ? false : latest.enabled,
-        lastRunAt: completedAt,
-        lastStatus: 'success',
-        runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
-          status: 'success',
-          message: 'Run completed',
-        }),
-        runCount: latest.runCount + 1,
-        updatedAt: completedAt,
+      const stored = await this.modify(taskId, (latest) => {
+        if (
+          latest.lastStatus !== 'running' ||
+          findLastRunningEntryId(latest.runHistory) !== runningEntry.id
+        )
+          return;
+        const updated = {
+          ...latest,
+          enabled:
+            latest.type === 'once' && task.schedule === latest.schedule ? false : latest.enabled,
+          lastRunAt: completedAt,
+          lastStatus: 'success' as const,
+          runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
+            status: 'success',
+            message: 'Run completed',
+          }),
+          runCount: latest.runCount + 1,
+          updatedAt: completedAt,
+        };
+        delete updated.lastError;
+        return scheduleKey(latest) === scheduleKey(task) ? withNextRun(updated) : updated;
       });
-      delete updated.lastError;
-      const stored = (await this.options.store.update(taskId, updated, this.scope)) ?? updated;
-      if (updated.type === 'once') {
-        this.unschedule(taskId);
-      }
+      if (!stored) return;
+      if (!stored.enabled && generation === this.generation) this.unschedule(taskId);
       await this.emitHook(() =>
         this.options.hooks?.onTaskCompleted?.({ task: stored, run, timestamp: completedAt }),
       );
     } catch (error) {
-      const latest = (await this.options.store.get(taskId, this.scope)) ?? runningTask;
       const failedAt = new Date().toISOString();
       const failure = describeToolError(
         'Scheduled task execution',
@@ -593,17 +685,25 @@ export class PersistentTaskScheduler implements TaskScheduler {
       console.error(
         `[pi-task-scheduler] task execution failed (category=${failure.errorCategory})`,
       );
-      const updated = withNextRun({
-        ...latest,
-        lastStatus: 'error',
-        lastError: message,
-        runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
-          status: 'error',
-          message,
-        }),
-        updatedAt: failedAt,
+      const stored = await this.modify(taskId, (latest) => {
+        if (
+          latest.lastStatus !== 'running' ||
+          findLastRunningEntryId(latest.runHistory) !== runningEntry.id
+        )
+          return;
+        const updated = {
+          ...latest,
+          lastStatus: 'error' as const,
+          lastError: message,
+          runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
+            status: 'error',
+            message,
+          }),
+          updatedAt: failedAt,
+        };
+        return scheduleKey(latest) === scheduleKey(task) ? withNextRun(updated) : updated;
       });
-      const stored = (await this.options.store.update(taskId, updated, this.scope)) ?? updated;
+      if (!stored) return;
       await this.emitHook(() =>
         this.options.hooks?.onTaskFailed?.({
           task: stored,
@@ -616,6 +716,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   }
 
   private unschedule(taskId: string): void {
+    this.revision++;
     this.schedules.delete(taskId);
     const timer = this.timers.get(taskId);
     if (timer) {
@@ -629,40 +730,29 @@ export class PersistentTaskScheduler implements TaskScheduler {
     }
   }
 
-  private async refreshNextRun(
-    taskId: string,
-    nextRunAt: string | undefined,
-    knownTask?: ScheduledTask,
-  ): Promise<void> {
-    if (this.options.store.watch && knownTask?.nextRunAt) return;
-    const task = knownTask ?? (await this.options.store.get(taskId, this.scope));
-    if (!task || nextRunAt === task.nextRunAt) {
-      return;
-    }
-    const updated = { ...task, updatedAt: new Date().toISOString() };
-    if (nextRunAt) {
-      updated.nextRunAt = nextRunAt;
-    } else {
+  private async markScheduleError(expected: ScheduledTask, error: string): Promise<void> {
+    const taskId = expected.id;
+    const generation = this.generation;
+    const stored = await this.modify(taskId, (task) => {
+      if (
+        generation !== this.generation ||
+        !this.active ||
+        !task.enabled ||
+        scheduleKey(task) !== scheduleKey(expected)
+      )
+        return;
+      const updated = {
+        ...task,
+        enabled: false,
+        lastStatus: 'error' as const,
+        lastError: error,
+        runHistory: appendTaskHistory(task.runHistory, createTaskHistoryEntry('error', error)),
+        updatedAt: new Date().toISOString(),
+      };
       delete updated.nextRunAt;
-    }
-    await this.options.store.update(taskId, updated, this.scope);
-  }
-
-  private async markScheduleError(taskId: string, error: string): Promise<void> {
-    const task = await this.options.store.get(taskId, this.scope);
-    if (!task) {
-      return;
-    }
-    const updated = {
-      ...task,
-      enabled: false,
-      lastStatus: 'error' as const,
-      lastError: error,
-      runHistory: appendTaskHistory(task.runHistory, createTaskHistoryEntry('error', error)),
-      updatedAt: new Date().toISOString(),
-    };
-    delete updated.nextRunAt;
-    const stored = (await this.options.store.update(taskId, updated, this.scope)) ?? updated;
+      return updated;
+    });
+    if (!stored) return;
     await this.emitHook(() =>
       this.options.hooks?.onTaskFailed?.({
         task: stored,
