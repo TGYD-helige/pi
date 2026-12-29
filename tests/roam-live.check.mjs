@@ -178,33 +178,55 @@ export function toolArguments(code, target) {
   return JSON5.parse(match[2] || '{}');
 }
 
-function validateCall(task, tool, call, index, prompt) {
+// Roam folds callback failures into model_error. Never log the raw detail:
+// it may contain gateway bodies, prompts or assertion diffs with tool arguments.
+function gatewayFailure(detail, statusCode) {
+  if (Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600) return 'HTTP ' + statusCode;
+  const text = typeof detail === 'string' ? detail.slice(0, 512) : '';
+  const status = /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d\d)\b/i.exec(text);
+  if (status) return 'HTTP ' + status[1];
+  const code = /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)\b/.exec(text);
+  if (code) return code[1];
+  if (/timed? ?out|deadline exceeded/i.test(text)) return 'timeout';
+  if (/rate[ _-]?limit/i.test(text)) return 'rate limited';
+  if (/aborted/i.test(text)) return 'aborted';
+  return 'no safe gateway detail';
+}
+
+function validateCall(task, tool, call, index, prompt, check) {
   if (tool === 'bash') {
     const commands = prompt.match(
       /(?:echo ci-langfuse-probe[\w-]* (?:parent|redacted)|bash \.github\/scripts\/telemetry-subagent\.sh(?: hierarchy)?)/g,
     );
-    assert.equal(call.name, tool);
-    assert(call.arguments.command === commands?.[index] && commands?.[index], 'Unexpected bash command');
+    check(call.name === tool, 'expected direct ' + tool + ' call');
+    check(call.arguments?.command === commands?.[index] && commands?.[index], 'Unexpected bash command');
     call.arguments = { command: commands[index] };
     return;
   }
   if (tool === 'write') {
-    assert.equal(call.name, tool);
-    assert.equal(call.arguments.path, '/tmp/pi-goal-ci.txt');
-    assert.equal(call.arguments.content.trim(), task.assert_pattern);
+    check(call.name === tool, 'expected direct ' + tool + ' call');
+    check(call.arguments?.path === '/tmp/pi-goal-ci.txt', 'unexpected write path');
+    check(call.arguments.content?.trim?.() === task.assert_pattern, 'unexpected write content');
     return;
   }
-  assert.equal(call.name, 'codemode');
+  check(call.name === 'codemode', 'expected a codemode call');
   const target = 'tools.' + task.extension.replaceAll('-', '_') + '__tools__' + tool;
-  const code = call.arguments.code;
-  const args = toolArguments(code, target);
+  let args;
+  try {
+    args = toolArguments(call.arguments?.code, target);
+  } catch (error) {
+    check(false, error instanceof SyntaxError ? 'invalid JSON arguments' : 'expected a single call to ' + target);
+  }
   if (tool === 'image_generate' || task.provider === 'dashscope') {
     const field = tool === 'image_generate' ? 'prompt' : 'query';
-    assert.deepEqual(args, { [field]: task.prompt.split("'")[1] });
+    check(Object.hasOwn(args, field), 'missing ' + field);
+    check(Object.keys(args).length === 1, 'unexpected extra arguments alongside ' + field);
+    check(args[field] === task.prompt.split("'")[1], 'unexpected ' + field + ' value');
   } else {
     if (tool === 'browser_navigate_page')
-      assert.equal(args.url?.replace(/\/$/, ''), 'https://example.com');
-    if (tool === 'web_fetch') assert.equal(args.url?.replace(/\/$/, ''), 'https://docs.firecrawl.dev');
+      check(args.url?.replace?.(/\/$/, '') === 'https://example.com', 'unexpected navigation URL');
+    if (tool === 'web_fetch')
+      check(args.url?.replace?.(/\/$/, '') === 'https://docs.firecrawl.dev', 'unexpected fetch URL');
   }
   call.arguments = { code: 'return await ' + target + '(' + JSON.stringify(args) + ')' };
 }
@@ -301,33 +323,54 @@ export async function liveCase(id, env, runtime, callTool) {
         command('return await tools.pi_goal__tools__goal(' + JSON.stringify({ args: prompt }) + ')'),
       );
     }
-    const request = (input, options) =>
-      completeModelRequest(
+    let step = 'tool discovery';
+    let failure;
+    let httpStatus;
+    function check(condition, message) {
+      if (condition) return;
+      failure = message;
+      assert.fail(message);
+    }
+    const request = async (input, options, label) => {
+      step = label;
+      failure = undefined;
+      httpStatus = undefined;
+      const answer = await completeModelRequest(
         models,
         models.getModel('integration', model),
         input,
         {
           signal: AbortSignal.any([AbortSignal.timeout(90000), options.signal].filter(Boolean)),
           onPayload: options.onPayload,
-          onResponse: options.onResponse,
+          onResponse(response, responseModel) {
+            httpStatus = response.status;
+            return options.onResponse?.(response, responseModel);
+          },
           ...(smoke ? { reasoning: 'xhigh' } : {}),
         },
         {},
       );
+      if (answer.stopReason === 'error' || answer.stopReason === 'aborted')
+        failure = 'gateway ' + answer.stopReason + ': ' + gatewayFailure(answer.errorMessage, httpStatus);
+      return answer;
+    };
     let finalText;
     for (let i = 0; i <= expected.length; i++) {
-      if (expected[i - 1] === 'web_fetch') replies.push(request);
+      if (expected[i - 1] === 'web_fetch')
+        replies.push((input, options) => request(input, options, 'web_fetch summary'));
       replies.push(async (input, options) => {
         const tool = expected[i];
-
+        step = tool || 'final response';
+        failure = undefined;
+        httpStatus = undefined;
         const last = input.messages.at(-1);
         if (!direct && i === 0)
-          assert(
+          check(
             last.content.some((part) => part.text?.includes('tools.' + namespace + '__' + tool + '(')),
             'Missing ' + tool,
           );
         if (i > 0 || !direct)
-          assert(last.role === 'toolResult' && !last.isError, 'Missing or failed Work tool result');
+          check(last.role === 'toolResult' && !last.isError, 'Missing or failed Work tool result');
         const instruction = direct
           ? 'Use the requested direct tool.'
           : 'Use codemode for exactly one call per step. The code must be return await tools.' +
@@ -352,14 +395,17 @@ export async function liveCase(id, env, runtime, callTool) {
               : 'All steps complete. Reply in plain text without tool calls.',
           },
           options,
+          step,
         );
+        const expectedStop = tool ? 'toolUse' : 'stop';
+        const stop = ['stop', 'toolUse', 'length', 'pending', 'deferred'].includes(answer.stopReason)
+          ? answer.stopReason : 'unknown';
+        check(answer.stopReason === expectedStop, failure || 'expected ' + expectedStop + ', got ' + stop);
         if (tool) {
-          assert.equal(answer.stopReason, 'toolUse', 'Expected ' + tool);
           const calls = answer.content.filter((part) => part.type === 'toolCall');
-          assert.equal(calls.length, 1);
-          validateCall(task, tool, calls[0], i, prompt);
+          check(calls.length === 1, `expected 1 tool call, got ${calls.length}`);
+          validateCall(task, tool, calls[0], i, prompt, check);
         } else {
-          assert.equal(answer.stopReason, 'stop');
           finalText = answer.content
             .filter((p) => p.type === 'text')
             .map((p) => p.text)
@@ -374,7 +420,7 @@ export async function liveCase(id, env, runtime, callTool) {
     let evaluated = false;
     if (id === 'pi-goal')
       replies.push(async (input, options) => {
-        const evaluation = await request(input, options);
+        const evaluation = await request(input, options, 'goal evaluation');
         evaluation.responseModel ??= evaluation.model;
         evaluated = evaluation.stopReason === 'stop';
         return evaluation;
@@ -385,7 +431,8 @@ export async function liveCase(id, env, runtime, callTool) {
     assert.equal(
       done.status,
       'done',
-      id + ' ' + variant + ' failed before the final response: ' + done.reason,
+      [id, variant, step].filter(Boolean).join(' ') + ': ' + done.reason + ' — ' +
+        (failure || gatewayFailure(done.detail, httpStatus)),
     );
     const { durable } = await harness.harness(ctx);
     await (await durable.root(ctx)).waitForIdle(ctx);
