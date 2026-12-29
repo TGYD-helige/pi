@@ -76,7 +76,10 @@ describe('interrupt flow', () => {
   beforeEach(() => {
     handlers.clear();
     exported = [];
-    vi.mocked(loadConfigFromFile).mockReturnValue({ includePayloads: true });
+    vi.mocked(loadConfigFromFile).mockReturnValue({
+      includePayloads: true,
+      includeLlmStream: true,
+    });
     telemetryExtension(mockPi as any);
   });
 
@@ -94,8 +97,41 @@ describe('interrupt flow', () => {
     });
   }
 
+  it.each([
+    {},
+    { includePayloads: true },
+    { includeLlmStream: false, includePayloads: true },
+  ])('keeps generations and first-token timing without stream spans for %j', async (settings) => {
+    vi.mocked(loadConfigFromFile).mockReturnValueOnce(settings);
+    await fireEvent('session_start', {});
+    recordExports();
+    await fireEvent('turn_start', { timestamp: Date.now() });
+    await fireEvent('before_provider_request', { payload: {} });
+    await fireEvent('after_provider_response', { status: 429 });
+    await fireEvent('before_provider_request', { payload: {} });
+    const inspect = vi.fn(() => 'frame');
+    const frame = {
+      type: 'text_delta',
+      delta: 'hello',
+      get extra() {
+        return inspect();
+      },
+    };
+    await fireEvent('message_update', { assistantMessageEvent: frame });
+    await fireEvent('provider_stream_event', { data: frame });
+    expect(inspect).not.toHaveBeenCalled();
+    await fireEvent('message_end', { message: assistantMessage('hello') });
+    const generations = exported.filter((span) => span.name.startsWith('llm-generation'));
+    expect(generations).toHaveLength(2);
+    expect(generations[1]!.attributes['langfuse.observation.completion_start_time']).toBeDefined();
+    expect(exported.some((span) => span.name === 'llm-stream')).toBe(false);
+  });
+
   it('retains one empty stream child per redacted generation, including failed attempts', async () => {
-    vi.mocked(loadConfigFromFile).mockReturnValueOnce({ includePayloads: false });
+    vi.mocked(loadConfigFromFile).mockReturnValueOnce({
+      includePayloads: false,
+      includeLlmStream: true,
+    });
     await fireEvent('session_start', {});
     recordExports();
     await fireEvent('turn_start', { timestamp: Date.now() });

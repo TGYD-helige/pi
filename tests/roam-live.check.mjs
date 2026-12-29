@@ -38,6 +38,7 @@ export function prepareLive(id, env, { agent, home, work }) {
   const telemetry = {
     serviceName: 'pi-roam-ci',
     userId: userId(id),
+    includeLlmStream: true,
     includePayloads: variant !== 'redacted',
     phoenix: { enabled: true, endpoint, apiKey: key, projectName, flushAt: 1 },
   };
