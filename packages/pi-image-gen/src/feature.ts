@@ -73,7 +73,7 @@ export function describeImageSettings(settings: ImageGenSettings, registry?: Ima
           return `  - ${p.id} ${tags.join(' ')}`;
         })
       : [
-          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY)',
+          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY / LOOPLING_API_KEY)',
         ]),
     '',
     'Built-in models:',
@@ -213,12 +213,12 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
           n: Type.Optional(
             Type.Number({
               minimum: 1,
-              // Advisory only: the documented ceiling goes in the description,
+              // Advisory only: the suggested count goes in the description,
               // not a schema `maximum` — a private deployment may legitimately
               // differ from the cloud docs, and the provider's error is the
               // backstop. The no-contract fallback keeps the original wording.
               description: model
-                ? `Number of images. Default 1 (integer; the active model documents up to ${model.nMax}).`
+                ? `Number of images. Default 1 (integer; we recommend up to ${model.nMax}).`
                 : 'Number of images. Default 1 (integer).',
             }),
           ),

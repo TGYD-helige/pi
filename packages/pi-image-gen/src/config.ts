@@ -175,15 +175,22 @@ export function resolveConfiguredImage(
   const providerKey = slash > 0 ? requested.slice(0, slash) : '';
   const remoteId = requested.slice(slash + 1);
   if (providerKey && remoteId) {
-    if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
-      const provider = buildBuiltInProvider(providerKey, settings);
-      if (provider) return { provider, remoteId, requestedId: requested };
-    }
+    // Existing custom Loopling prefixes predate the built-in route.
     const custom = settings.customProviders?.[providerKey];
-    if (custom && !isBuiltInProviderId(providerKey)) {
+    if (custom && (!isBuiltInProviderId(providerKey) || providerKey === 'loopling')) {
       const provider = buildCustomProvider(providerKey, custom);
       if (provider) return { provider, remoteId, requestedId: requested };
       return { error: 'Invalid custom image provider configuration.' };
+    }
+    if (isBuiltInProviderId(providerKey) && settings.providers?.[providerKey]) {
+      const provider = buildBuiltInProvider(providerKey, settings);
+      if (provider) {
+        const resolved: ResolvedModel = { provider, remoteId, requestedId: requested };
+        // loopling's registry ids carry the prefix themselves: keep their contract.
+        const capabilities = findBuiltInModel(requested)?.capabilities;
+        if (capabilities) resolved.capabilities = capabilities;
+        return resolved;
+      }
     }
   }
   return { providerKey, remoteId };
@@ -230,9 +237,15 @@ export function resolveModel(
     // catch-all customProvider can still pick this up.
   }
 
+  let missingKeyRoute: ResolvedModel | undefined;
   if (remoteId && isBuiltInProviderId(providerKey)) {
     const provider = buildBuiltInProvider(providerKey, settings);
-    if (provider) return { provider, remoteId, requestedId: requested };
+    if (provider) {
+      const route = { provider, remoteId, requestedId: requested };
+      if (providerKey !== 'loopling' || provider.apiKey) return route;
+      // Preserve the full prefixed id for a previously configured gateway.
+      missingKeyRoute = route;
+    }
   }
 
   for (const [name, raw] of Object.entries(settings.customProviders ?? {})) {
@@ -247,6 +260,7 @@ export function resolveModel(
     }
   }
 
+  if (missingKeyRoute) return missingKeyRoute;
   return { error: unknownModelError(requested, settings) };
 }
 
@@ -289,7 +303,14 @@ export type ConfiguredProvider = ResolvedProvider & {
 
 export function listConfiguredProviders(settings: ImageGenSettings): ConfiguredProvider[] {
   const out: ConfiguredProvider[] = [];
-  for (const id of ['openai', 'gemini', 'dashscope', 'openrouter', 'ark'] as BuiltInProviderId[]) {
+  for (const id of [
+    'openai',
+    'gemini',
+    'dashscope',
+    'openrouter',
+    'ark',
+    'loopling',
+  ] as BuiltInProviderId[]) {
     const provider = buildBuiltInProvider(id, settings);
     if (provider?.apiKey) out.push({ ...provider, catchAll: false, modelCount: 0 });
   }
@@ -309,6 +330,7 @@ function isBuiltInProviderId(value: string): value is BuiltInProviderId {
     value === 'gemini' ||
     value === 'dashscope' ||
     value === 'openrouter' ||
-    value === 'ark'
+    value === 'ark' ||
+    value === 'loopling'
   );
 }

@@ -145,13 +145,14 @@ describe('piImageGenExtension', () => {
     expect(tools.has('image_generate')).toBe(true);
   });
 
-  it('/image-gen list includes ARK_API_KEY when no provider is configured', async () => {
+  it('/image-gen list includes ARK_API_KEY and LOOPLING_API_KEY when no provider is configured', async () => {
     for (const name of [
       'OPENAI_API_KEY',
       'GEMINI_API_KEY',
       'DASHSCOPE_API_KEY',
       'OPENROUTER_API_KEY',
       'ARK_API_KEY',
+      'LOOPLING_API_KEY',
     ]) {
       vi.stubEnv(name, undefined);
     }
@@ -159,7 +160,7 @@ describe('piImageGenExtension', () => {
       const { commands } = setup();
       const notify = vi.fn();
       await commands.get('image-gen')?.handler('', { cwd: '/tmp', ui: { notify } });
-      expect(String(notify.mock.calls[0]?.[0])).toContain('ARK_API_KEY');
+      expect(String(notify.mock.calls[0]?.[0])).toContain('ARK_API_KEY / LOOPLING_API_KEY');
     } finally {
       vi.unstubAllEnvs();
     }
@@ -242,13 +243,28 @@ describe('resolveImageToolCapabilities', () => {
     expect(c.quality).toBeNull();
   });
 
-  it('omits quality for gemini, dashscope, and ark built-ins', () => {
+  it('omits quality for gemini, dashscope, ark, and loopling built-ins', () => {
     vi.stubEnv('GEMINI_API_KEY', 'gem-test');
     vi.stubEnv('DASHSCOPE_API_KEY', 'ds-test');
     vi.stubEnv('ARK_API_KEY', 'ark-test');
+    vi.stubEnv('LOOPLING_API_KEY', 'lpl-test');
     expect(resolveImageToolCapabilities({ defaultModel: 'nano-banana' }).quality).toBeNull();
     expect(resolveImageToolCapabilities({ defaultModel: 'qwen-image-2.0' }).quality).toBeNull();
     expect(resolveImageToolCapabilities({ defaultModel: 'seedream' }).quality).toBeNull();
+    expect(
+      resolveImageToolCapabilities({ defaultModel: 'loopling/seedream-5.5' }).quality,
+    ).toBeNull();
+  });
+
+  it('presents the Loopling count as a recommendation', () => {
+    vi.stubEnv('LOOPLING_API_KEY', 'lpl-test');
+    const caps = resolveImageToolCapabilities({ defaultModel: 'loopling/seedream-5.5' });
+    const props = buildImageToolParameters(caps).properties as Record<
+      string,
+      { description?: string }
+    >;
+    expect(props.n?.description).toContain('recommend');
+    expect(props.n?.description).toContain('up to 4');
   });
 
   it('omits quality for a CUSTOM openai-compatible provider (vocab unknown, e.g. DALL·E 3)', () => {

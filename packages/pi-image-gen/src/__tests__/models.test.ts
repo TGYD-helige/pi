@@ -39,6 +39,24 @@ describe('BUILT_IN_MODELS registry', () => {
     expect(entry?.capabilities).toBeUndefined();
   });
 
+  it('registers loopling models under their own prefix, apart from the vendors', () => {
+    for (const [id, tiers, references] of [
+      ['nano-banana-3', ['1K', '2K'], 14],
+      ['seedream-5.5', ['1.5K', '2K', '3K'], 10],
+      ['seedream-5.0-pro', ['1.5K', '2K'], 10],
+      ['seedream-5.0-flash', ['1.5K', '2K'], 10],
+      ['seedream-5.0-lite', ['2K', '4K'], 6],
+      ['seedream-4.5', ['2K', '4K'], 6],
+    ] as const) {
+      const entry = findBuiltInModel(`loopling/${id}`);
+      expect(entry?.provider, id).toBe('loopling');
+      expect(entry?.remoteId, id).toBe(id);
+      expect(entry?.capabilities?.sizeRange?.tiers, id).toEqual(tiers);
+      expect(entry?.capabilities?.maxReferenceImages, id).toBe(references);
+      expect(findBuiltInModel(id)?.provider, id).not.toBe('loopling');
+    }
+  });
+
   it('has unique ids and no alias collisions across the id/alias namespace', () => {
     const seen = new Map<string, string>();
     for (const entry of BUILT_IN_MODELS) {
