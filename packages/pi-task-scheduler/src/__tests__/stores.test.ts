@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PersistentTaskScheduler,
   type ScheduledTask,
@@ -11,7 +11,7 @@ import {
 } from '../index.js';
 import { FileSchedulerLock, JsonScheduledTaskStore } from '../stores.js';
 
-const TEST_DIR = path.join(tmpdir(), 'pi-task-scheduler-test');
+const TEST_DIR = mkdtempSync(path.join(tmpdir(), 'pi-task-scheduler-stores-'));
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -59,6 +59,34 @@ describe('JsonScheduledTaskStore', () => {
 
   afterEach(() => {
     rmSync(TEST_DIR, { recursive: true, force: true });
+  });
+
+  it('keeps changes from independent writers and updates the active timers', async () => {
+    const owner = new JsonScheduledTaskStore(filePath);
+    const other = new JsonScheduledTaskStore(filePath);
+    const scheduler = new PersistentTaskScheduler({
+      store: owner,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    await scheduler.start();
+    try {
+      await other.create(makeTask({ id: 'external' }));
+      await owner.create(makeTask({ id: 'local' }));
+      await Promise.all([owner.create(makeTask({ id: 'a' })), other.create(makeTask({ id: 'b' }))]);
+      const fresh = new JsonScheduledTaskStore(filePath);
+      expect((await fresh.list()).map((t) => t.id).sort()).toEqual(['a', 'b', 'external', 'local']);
+      await vi.waitFor(async () => expect((await scheduler.status()).scheduledTimerCount).toBe(4), {
+        timeout: 3000,
+      });
+      await other.delete('external');
+      await other.update('local', makeTask({ id: 'local', enabled: false }));
+      await vi.waitFor(async () => expect((await scheduler.status()).scheduledTimerCount).toBe(2), {
+        timeout: 3000,
+      });
+    } finally {
+      await scheduler.stop();
+    }
   });
 
   it('creates and lists tasks', async () => {
@@ -169,6 +197,13 @@ describe('FileSchedulerLock', () => {
     lock.release();
     expect(lock.isAcquired()).toBe(false);
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('keeps a single execution owner within the same process', () => {
+    const owner = new FileSchedulerLock(lockPath);
+    expect(owner.acquire()).toBe(true);
+    expect(new FileSchedulerLock(lockPath).acquire()).toBe(false);
+    owner.release();
   });
 
   it('allows re-acquire by same process', () => {

@@ -738,6 +738,16 @@ describe('image_generate execution and sanitized errors', () => {
     tmpDirs.length = 0;
   });
 
+  it('rejects unsupported quality before dispatch even when invoked without host validation', async () => {
+    globalThis.fetch = async () => pngResponse();
+    const result = await runExecute(makeProject({ defaultModel: 'gpt-image-2' }), {
+      prompt: 'sea',
+      quality: 'bogus',
+    });
+    expect(result.content[0]?.text).toContain('Unsupported quality');
+    expect(safeFetchMock).not.toHaveBeenCalled();
+  });
+
   it('allows image_generate when the image-gen skill was not read', async () => {
     const cwd = makeProject({ defaultModel: 'gpt-image-2' });
     const fetchMock = vi.fn(async () => pngResponse());

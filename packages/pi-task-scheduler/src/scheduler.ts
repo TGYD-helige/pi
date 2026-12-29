@@ -128,6 +128,7 @@ export interface TaskScheduler {
 }
 
 export interface ScheduledTaskStore {
+  watch?(listener: () => void): () => void;
   list(scope?: TaskSchedulerScope): Promise<ScheduledTask[]>;
   get(taskId: string, scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined>;
   create(task: ScheduledTask): Promise<ScheduledTask>;
@@ -188,11 +189,17 @@ export type PersistentTaskSchedulerOptions = {
 // Node runs a timer whose delay is over this at once, so a longer wait is held in steps.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+function scheduleKey(task: ScheduledTask) {
+  return JSON.stringify([task.type, task.schedule, task.intervalSeconds]);
+}
+
 export class PersistentTaskScheduler implements TaskScheduler {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly crons = new Map<string, Cron>();
   private readonly runningTaskIds = new Set<string>();
   private active = false;
+  private unwatch: (() => void) | undefined;
+  private readonly schedules = new Map<string, string>();
   private lockHeartbeat: NodeJS.Timeout | undefined;
   private standbyTimer: NodeJS.Timeout | undefined;
   private readonly scope: TaskSchedulerScope;
@@ -345,6 +352,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     try {
       this.active = true;
       this.startLockHeartbeat();
+      this.watchStore();
       const tasks = await this.options.store.list(this.scope);
       for (const task of tasks) {
         if (task.lastStatus === 'running') {
@@ -394,6 +402,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
     for (const cron of this.crons.values()) {
       cron.stop();
     }
+    this.unwatch?.();
+    this.unwatch = undefined;
+    this.schedules.clear();
     this.timers.clear();
     this.crons.clear();
     this.active = false;
@@ -405,11 +416,44 @@ export class PersistentTaskScheduler implements TaskScheduler {
     await this.emitSchedulerStopped();
   }
 
+  private watchStore() {
+    const store = this.options.store;
+    if (!store.watch) return;
+    let running = false;
+    let pending = false;
+    const reconcile = async () => {
+      pending = true;
+      if (running) return;
+      running = true;
+      try {
+        do {
+          pending = false;
+          const tasks = await store.list(this.scope);
+          if (!this.active || this.unwatch !== unsubscribe) return;
+          const removed = new Set(this.schedules.keys());
+          for (const task of tasks) {
+            if (!task.enabled) continue;
+            removed.delete(task.id);
+            if (this.schedules.get(task.id) !== scheduleKey(task)) this.schedule(task);
+          }
+          for (const id of removed) this.unschedule(id);
+        } while (pending);
+      } catch (error) {
+        logSchedulerError('Refresh scheduled tasks', error);
+      } finally {
+        running = false;
+      }
+    };
+    const unsubscribe = store.watch(reconcile);
+    this.unwatch = unsubscribe;
+  }
+
   private schedule(task: ScheduledTask): void {
     this.unschedule(task.id);
     if (!this.active || !task.enabled) {
       return;
     }
+    this.schedules.set(task.id, scheduleKey(task));
     if (task.type === 'cron') {
       try {
         const cron = new Cron(scheduleExpressionForCroner(task.schedule), { unref: true }, () => {
@@ -572,6 +616,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   }
 
   private unschedule(taskId: string): void {
+    this.schedules.delete(taskId);
     const timer = this.timers.get(taskId);
     if (timer) {
       clearTimeout(timer);
@@ -589,6 +634,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     nextRunAt: string | undefined,
     knownTask?: ScheduledTask,
   ): Promise<void> {
+    if (this.options.store.watch && knownTask?.nextRunAt) return;
     const task = knownTask ?? (await this.options.store.get(taskId, this.scope));
     if (!task || nextRunAt === task.nextRunAt) {
       return;

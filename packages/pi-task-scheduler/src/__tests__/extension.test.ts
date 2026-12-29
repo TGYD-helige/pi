@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   PersistentTaskScheduler,
   type ScheduledTask,
@@ -122,6 +125,16 @@ async function setupExtension(
   return { pi, ctx };
 }
 
+async function setupFileExtension() {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pi-task-scheduler-extension-'));
+  const { pi, ctx } = await setupExtension({ dataDir });
+  onTestFinished(async () => {
+    for (const handler of pi.eventHandlers.session_shutdown ?? []) await handler({}, ctx);
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  return { pi, ctx };
+}
+
 describe('extension — default file storage mode', () => {
   it('reports safe startup failures and releases the lock', async () => {
     const store = new MemStore();
@@ -135,7 +148,7 @@ describe('extension — default file storage mode', () => {
   });
 
   it('registers all tools and commands on session_start', async () => {
-    const { pi } = await setupExtension({ dataDir: '/tmp/pi-test-ext' });
+    const { pi } = await setupFileExtension();
 
     expect(pi.tools.has('scheduler_create')).toBe(true);
     expect(pi.tools.has('scheduler_list')).toBe(true);
@@ -148,15 +161,12 @@ describe('extension — default file storage mode', () => {
   });
 
   it('sets status to active when scheduler starts', async () => {
-    const { ctx } = await setupExtension({ dataDir: '/tmp/pi-test-ext' });
+    const { ctx } = await setupFileExtension();
 
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('pi-scheduler', 'scheduler: active');
   });
 
   it('keeps concurrent session files independent', async () => {
-    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
     const dataDir = await mkdtemp(join(tmpdir(), 'pi-task-scheduler-sessions-'));
     const started: Array<Awaited<ReturnType<typeof setupExtension>>> = [];
 
@@ -232,7 +242,7 @@ describe('extension — default file storage mode', () => {
   });
 
   it('scheduler_list returns empty when no tasks', async () => {
-    const { pi } = await setupExtension({ dataDir: '/tmp/pi-test-ext' });
+    const { pi } = await setupFileExtension();
 
     const tool = pi.tools.get('scheduler_list')!;
     const result = (await tool.execute('id', {}, undefined, undefined, createMockCtx())) as any;

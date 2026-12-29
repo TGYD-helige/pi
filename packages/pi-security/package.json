@@ -13,6 +13,10 @@
       "types": "./dist/extension.d.ts",
       "default": "./dist/extension.js"
     },
+    "./authorization": {
+      "types": "./dist/authorization.d.ts",
+      "default": "./dist/authorization.js"
+    },
     "./extension": {
       "types": "./dist/extension.d.ts",
       "default": "./dist/extension.js"
@@ -27,6 +31,9 @@
     "preview.png",
     "README.md"
   ],
+  "roamDependencies": {
+    "commandPolicies": ["pi-memory", "pi-memory-mem0", "pi-task-scheduler", "pi-teamwork"]
+  },
   "chord": {
     "plugins": ["dist/roam"]
   },

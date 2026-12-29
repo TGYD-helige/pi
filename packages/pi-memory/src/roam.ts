@@ -1,9 +1,9 @@
 import { join } from 'node:path';
+import { authorizeBackgroundToolCall } from '@amaster.ai/pi-security/authorization';
 import type { FeatureContext, RoamProfile, WorkHost } from '@amaster.ai/pi-shared';
 import { loadPiSettingsAsync, resolveConfigDir, resolveHome } from '@amaster.ai/pi-shared/settings';
 import type { Agent } from '@earendil-works/pi-agent-core';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { authorizePiToolCall, resolvePiSecurityConfig } from '../../pi-security/src/feature.js';
 import { type RunDreamOptions, runDream, sessionEntriesToTurns } from './dream.js';
 import { type PiMemoryExtensionConfig, registerFeature as register } from './feature.js';
 
@@ -13,7 +13,6 @@ export const profile = {
   history: 'turns',
   compaction: true,
   persist: true,
-  commandPolicies: ['pi-memory'],
   trackWrites: ['memory_add', 'memory_replace', 'memory_remove'],
   sessionFiles: true,
 } satisfies RoamProfile;
@@ -37,13 +36,10 @@ function backgroundPolicy(
         reason: '[tool_call_blocked] Background memory operation is disabled.',
       };
     }
-    const blocked = await authorizePiToolCall(
+    return authorizeBackgroundToolCall(
       { toolCallId: toolCall.id, toolName: toolCall.name, input: args as Record<string, unknown> },
-      { ...ctx, signal, hasUI: false },
-      { settingsBacked: true, config: resolvePiSecurityConfig(), auditLog: [], grants: [] },
+      { ...ctx, signal },
     );
-    signal.throwIfAborted();
-    return blocked;
   };
 }
 

@@ -10,6 +10,7 @@ import {
   describeImageSettings,
   markdownImageUrl,
   resolveImageToolCapabilities,
+  validateImageToolInput,
 } from '../src/feature.js';
 import { generateImage } from '../src/generate.js';
 import { imageOutput, imageToolFailure } from '../src/tool-output.js';
@@ -124,23 +125,9 @@ export async function main(params: GenerateImageParams | { command: string }, st
       return;
     }
     if (!params.prompt.trim()) throw new ImageGenError('Prompt must not be empty.', 'empty prompt');
-    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
     const caps = resolveImageToolCapabilities(settings, registry);
-    const fields = buildImageToolParameters(caps).properties;
-    for (const [key, value] of Object.entries(params)) {
-      if (!Object.hasOwn(fields, key))
-        throw new ImageGenError(
-          `The active image model does not support ${key}. No request was sent.`,
-          'unsupported image option',
-        );
-      const field = fields[key]!;
-      const choices = 'enum' in field ? field.enum : undefined;
-      if (Array.isArray(choices) && !choices.includes(value))
-        throw new ImageGenError(
-          `Unsupported ${key} for the active image model. No request was sent.`,
-          'unsupported image option',
-        );
-    }
+    validateImageToolInput(params, buildImageToolParameters(caps));
+    const target = await outputDirectory(cwd, params.outputDir, settings.outputDir);
     const result = imageOutput(
       await generateImage({ ...params, outputDir: target }, { cwd, settings, signal, registry }),
     );

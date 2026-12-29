@@ -21,6 +21,7 @@ import {
   runFfmpegCommand,
 } from './ffmpeg.js';
 import { readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
+import { aspectRatioError, durationError } from './generate-contract.js';
 import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import { readJobSpec, renderRecoveryPath } from './jobs/spec.js';
 import {
@@ -460,12 +461,8 @@ export async function runRender(
       );
     }
   }
-  if (spec.aspectRatio && caps && !caps.aspectRatios.includes(spec.aspectRatio)) {
-    throw new VideoGenError(
-      `aspectRatio must be one of ${caps.aspectRatios.join(', ')} for ${resolved?.entry.id} (got ${spec.aspectRatio}).`,
-      'render: bad ratio',
-    );
-  }
+  const ratioError = resolved && aspectRatioError(resolved.entry, spec.aspectRatio);
+  if (ratioError) throw new VideoGenError(ratioError, 'render: bad ratio');
   for (const shot of generated) {
     const referenceError = referenceAssetPreflightError({
       providerStyle: resolved!.provider.style,
@@ -480,12 +477,9 @@ export async function runRender(
       throw new VideoGenError(`Shot "${shot.id}": ${referenceError}`, 'render: invalid references');
     }
     const d = shot.durationSec ?? resolved!.entry.defaultDurationSec;
-    if (d < caps!.durations[0] || d > caps!.durations[1]) {
-      throw new VideoGenError(
-        `Shot "${shot.id}" durationSec ${d}s is outside ${caps!.durations[0]}-${caps!.durations[1]}s for ${resolved!.entry.id}.`,
-        'render: bad duration',
-      );
-    }
+    // Only enforce the range until the manifest tells us which shots were submitted.
+    const error = durationError(resolved!.entry, d, 'range', shot.id);
+    if (error) throw new VideoGenError(error, 'render: bad duration');
   }
   if (opts.requireWorkspaceMedia) {
     for (const [id, path] of Object.entries(assemblySources(spec, cwd))) {
@@ -577,17 +571,13 @@ export async function runRender(
     for (const shot of generated) {
       const state = manifest?.shots[shot.id];
       const duration = shot.durationSec ?? resolved!.entry.defaultDurationSec;
-      if (
-        caps!.durationValues &&
-        !caps!.durationValues.includes(duration) &&
-        !state?.handle &&
-        state?.state !== 'done'
-      ) {
-        throw new VideoGenError(
-          `Shot "${shot.id}" durationSec must be one of ${caps!.durationValues.join(', ')}s for ${resolved!.entry.id}.`,
-          'render: bad duration',
-        );
-      }
+      const error = durationError(
+        resolved!.entry,
+        duration,
+        state?.handle || state?.state === 'done' ? 'resume' : 'new',
+        shot.id,
+      );
+      if (error) throw new VideoGenError(error, 'render: bad duration');
     }
     if (manifest) {
       const expectedShotIds = spec.shots.map((shot) => shot.id);

@@ -1,5 +1,14 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  unwatchFile,
+  watchFile,
+  writeFileSync,
+} from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { readJsonFile, writeJsonFile } from './json-file.js';
 import {
   matchesScheduledTaskScope,
@@ -11,27 +20,26 @@ import {
 } from './scheduler.js';
 
 export class JsonScheduledTaskStore implements ScheduledTaskStore {
-  private loaded = false;
-  private readonly tasks = new Map<string, ScheduledTask>();
   private writeTail: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly filePath: string) {}
 
   async list(scope: TaskSchedulerScope = {}): Promise<ScheduledTask[]> {
-    await this.load();
-    return Array.from(this.tasks.values()).filter((task) => matchesScheduledTaskScope(task, scope));
+    const tasks = await this.load();
+    return Array.from(tasks.values()).filter((task) => matchesScheduledTaskScope(task, scope));
   }
 
   async get(taskId: string, scope: TaskSchedulerScope = {}): Promise<ScheduledTask | undefined> {
-    await this.load();
-    const task = this.tasks.get(taskId);
+    const tasks = await this.load();
+    const task = tasks.get(taskId);
     return task && matchesScheduledTaskScope(task, scope) ? task : undefined;
   }
 
   async create(task: ScheduledTask): Promise<ScheduledTask> {
     const normalized = normalizeScheduledTask(task);
-    await this.updateState(() => {
-      this.tasks.set(normalized.id, normalized);
+    await this.updateState((tasks) => {
+      tasks.set(normalized.id, normalized);
+      return true;
     });
     return normalized;
   }
@@ -42,12 +50,12 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
     scope: TaskSchedulerScope = {},
   ): Promise<ScheduledTask | undefined> {
     const normalized = normalizeScheduledTask(task);
-    const updated = await this.updateState(() => {
-      const existing = this.tasks.get(taskId);
+    const updated = await this.updateState((tasks) => {
+      const existing = tasks.get(taskId);
       if (!existing || !matchesScheduledTaskScope(existing, scope)) {
         return false;
       }
-      this.tasks.set(taskId, normalized);
+      tasks.set(taskId, normalized);
       return true;
     });
     if (!updated) {
@@ -57,41 +65,53 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
   }
 
   async delete(taskId: string, scope: TaskSchedulerScope = {}): Promise<boolean> {
-    return await this.updateState(() => {
-      const existing = this.tasks.get(taskId);
+    return await this.updateState((tasks) => {
+      const existing = tasks.get(taskId);
       if (!existing || !matchesScheduledTaskScope(existing, scope)) {
         return false;
       }
-      return this.tasks.delete(taskId);
+      return tasks.delete(taskId);
     });
   }
 
-  private async load(): Promise<void> {
-    if (this.loaded) {
-      return;
-    }
-    const tasks = await readJsonFile<ScheduledTask[]>(this.filePath, []);
-    this.tasks.clear();
-    for (const rawTask of tasks) {
-      const task = normalizeScheduledTask(rawTask);
-      this.tasks.set(task.id, task);
-    }
-    this.loaded = true;
+  watch(listener: () => void): () => void {
+    watchFile(this.filePath, { persistent: false, interval: 250 }, listener);
+    return () => unwatchFile(this.filePath, listener);
   }
 
-  private async save(): Promise<void> {
-    await writeJsonFile(this.filePath, Array.from(this.tasks.values()));
+  private async load() {
+    const rows = await readJsonFile<ScheduledTask[]>(this.filePath, []);
+    if (!Array.isArray(rows)) throw new Error('Expected a scheduled task array');
+    return new Map(
+      rows.map((row) => {
+        const task = normalizeScheduledTask(row);
+        if (task.enabled && row.nextRunAt && Number.isFinite(Date.parse(row.nextRunAt))) {
+          task.nextRunAt = row.nextRunAt;
+        }
+        return [task.id, task] as const;
+      }),
+    );
   }
 
-  private async updateState<T>(mutator: () => T): Promise<T> {
+  private updateState(mutator: (tasks: Map<string, ScheduledTask>) => boolean): Promise<boolean> {
     const pending = this.writeTail.then(async () => {
-      await this.load();
-      const result = mutator();
-      await this.save();
-      return result;
+      await mkdir(path.dirname(this.filePath), { recursive: true });
+      // Standby processes can edit tasks without owning the execution lock.
+      const release = await lockfile.lock(this.filePath, {
+        realpath: false,
+        retries: { retries: 60, minTimeout: 10, maxTimeout: 200, randomize: true },
+      });
+      try {
+        const tasks = await this.load();
+        const result = mutator(tasks);
+        if (result) await writeJsonFile(this.filePath, Array.from(tasks.values()));
+        return result;
+      } finally {
+        await release();
+      }
     });
     this.writeTail = pending.catch(() => undefined);
-    return await pending;
+    return pending;
   }
 }
 
@@ -102,25 +122,27 @@ export class FileSchedulerLock implements SchedulerLock {
 
   acquire(): boolean {
     mkdirSync(path.dirname(this.path), { recursive: true });
-    const holder = this.holderPid();
-    if (holder && holder !== process.pid) {
-      return false;
+    // Serialize stale PID removal and creation. Status reads never remove a live claim.
+    let release: () => void;
+    try {
+      release = lockfile.lockSync(this.path, { realpath: false });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED') return false;
+      throw error;
     }
     try {
-      unlinkSync(this.path);
-    } catch {
-      // Lock did not exist or was already removed between checks.
-    }
-    try {
-      writeFileSync(this.path, String(process.pid), { flag: 'wx' });
+      const holder = this.holderPid();
+      if (holder) return holder === process.pid && this.acquired;
+      try {
+        unlinkSync(this.path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      writeFileSync(this.path, String(process.pid), { flag: 'wx', mode: 0o600 });
       this.acquired = true;
       return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        this.acquired = false;
-        return false;
-      }
-      throw error;
+    } finally {
+      release();
     }
   }
 
@@ -149,9 +171,9 @@ export class FileSchedulerLock implements SchedulerLock {
       if (Number.isInteger(pid) && pid > 0 && isProcessAlive(pid)) {
         return pid;
       }
-      unlinkSync(this.path);
       return undefined;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return undefined;
     }
   }
@@ -161,7 +183,7 @@ function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }

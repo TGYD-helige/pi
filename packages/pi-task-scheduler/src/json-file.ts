@@ -47,7 +47,7 @@ export async function writeJsonFile(filePath: string, value: unknown): Promise<v
     );
   }
   try {
-    await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`);
+    await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
     await rename(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() =>

@@ -5,7 +5,10 @@ import type { ScheduledTask } from '@amaster.ai/pi-task-scheduler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JsonScheduledTaskStore } from '../scheduler-json.js';
 
-vi.mock('@amaster.ai/pi-task-scheduler', () => import('../../../pi-task-scheduler/src/index.js'));
+vi.mock(
+  '@amaster.ai/pi-task-scheduler/stores',
+  () => import('../../../pi-task-scheduler/src/stores.js'),
+);
 
 const TEST_DIR = path.join(tmpdir(), 'pi-storage-scheduler-json-test');
 const filePath = path.join(TEST_DIR, 'tasks.json');

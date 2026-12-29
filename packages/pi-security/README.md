@@ -125,6 +125,10 @@ The extension refreshes inline settings and file policies asynchronously for eac
 
 Configuration refresh has one 5-second deadline covering queue waits, settings, policies, and trust-triggered reloads, and accepts caller cancellation. Concurrent callers with the same authority scope admitted before a read starts share that fresh read, each with independent cancellation and deadline. Callers arriving after the read starts require a new refresh. Native filesystem operations that cannot be stopped remain tracked until they settle; subsequent reads wait within their own budget, preventing repeated stalled I/O without caching authorization snapshots. Timeout or cancellation blocks execution, removes waiting listeners, and prevents late reads from publishing configuration or starting further I/O.
 
+## Background authorization
+
+Use `authorizeBackgroundToolCall(event, context)` from `@amaster.ai/pi-security/authorization` for unattended tools. Supply a feature context with an abort signal covering the operation. Each call reads current policy without foreground approvals or session grants. A blocked result prevents execution, including when the decision requires confirmation. Abort or failure must also stop the call.
+
 ## Pi Roam
 
 On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-security`, then run `pi-roam apply`. To install without Pi CLI, run:

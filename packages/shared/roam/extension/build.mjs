@@ -62,6 +62,9 @@ export async function buildRoamExtension(root) {
   const sdk = resolve(root, 'node_modules/@earendil-works/pi-coding-agent/dist/core');
   const entry = resolve(root, 'src/roam.ts');
   const profile = readProfile(entry, await readFile(entry, 'utf8'));
+  const { commandPolicies, producers } = manifest.roamDependencies ?? {};
+  if (commandPolicies) profile.commandPolicies = commandPolicies;
+  if (producers) profile.producers = producers;
   const external = profile.external ?? [];
   // Only authorization and write tracking need command mappings.
   const policies = profile.commandPolicies ?? [];
