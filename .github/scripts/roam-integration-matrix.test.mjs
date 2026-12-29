@@ -151,3 +151,88 @@ test('Roam finds a Phoenix trace beyond the newest page', async () => {
     get.mock.restore();
   }
 });
+
+test('Roam reports the failed live step without printing private model or tool data', async () => {
+  const { liveCase } = await import('../../tests/roam-live.check.mjs');
+  const { mock } = await import('node:test');
+  const { ModelRuntime } = await import('../../packages/pi-goal/node_modules/@earendil-works/pi-coding-agent/dist/index.js');
+  const create = mock.method(ModelRuntime, 'create', async () => ({
+    registerProvider() {},
+    getModel() { return {}; },
+    dispose() {},
+    streamSimple(_model, _input, options) {
+      if (answer.status) options.onResponse({ status: answer.status });
+      if (answer instanceof Error) throw answer;
+      return { result: async () => answer };
+    },
+  }));
+  let answer;
+  let replies;
+  const runtime = {
+    api: async () => ({ fauxAssistantMessage: () => ({}), fauxToolCall: () => ({}) }),
+    harness: {
+      respond(steps) { replies = steps; },
+      async ask() {
+        try {
+          const text = 'tools.pi_memory__tools__memory_add( tools.pi_image_gen__tools__image_generate(';
+          await replies[1]({ messages: [{ role: 'toolResult', content: [{ text }] }] }, {});
+        } catch (error) {
+          return { status: 'unanswered', reason: 'model_error', detail: error.message };
+        }
+        throw Error('Expected the gateway step to fail');
+      },
+    },
+  };
+  try {
+    const call = (code) => ({ type: 'toolCall', name: 'codemode', arguments: { code } });
+    for (const [reply, expected] of [
+      [new Error('ECONNRESET private-token'), /ECONNRESET/],
+      [new Error('private-token'), /no safe gateway detail/],
+      [{ stopReason: 'error', status: 503, errorMessage: 'private-token' }, /HTTP 503/],
+      [{ stopReason: 'error', errorMessage: '429 private-token\n::error::injected' }, /HTTP 429/],
+      [{ stopReason: 'stop', content: [{ text: 'private-token' }] }, /expected toolUse.*got stop/],
+      [{ stopReason: 'toolUse', content: [] }, /expected 1 tool call.*got 0/],
+      [{ stopReason: 'toolUse', content: [call(undefined)] }, /missing codemode code/],
+      [{ stopReason: 'toolUse', content: [call('tools.other({secret:"private-token"})')] }, /wrong target.*tools.pi_memory__tools__memory_add/],
+      [{ stopReason: 'toolUse', content: [call('const privateToken = "private-token"; return tools.pi_memory__tools__memory_add({})')] }, /expected a single literal call.*target present/],
+      [{ stopReason: 'toolUse', content: [call('tools.pi_memory__tools__memory_add({key:private-token})')] }, /invalid JSON arguments/],
+    ]) {
+      answer = reply;
+      await assert.rejects(liveCase('pi-memory', {}, runtime), (error) => {
+        assert.match(error.message, /pi-memory.*memory_add.*model_error/);
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /private-token|injected/);
+        return true;
+      });
+    }
+    answer = {
+      stopReason: 'toolUse',
+      content: [call('tools.pi_image_gen__tools__image_generate({prompt:"private-token",n:2})')],
+    };
+    await assert.rejects(liveCase('pi-image-gen', {}, runtime), (error) => {
+      assert.match(error.message, /image_generate.*unexpected extra arguments alongside prompt/);
+      assert.doesNotMatch(error.message, /private-token/);
+      return true;
+    });
+    // Reproduce the nested request independently of a live Firecrawl account.
+    const { fullMatrix } = await import('./integration-matrix.mjs');
+    fullMatrix.push({ extension: 'pi-fixture', tools: 'web_fetch', prompt: 'test' });
+    try {
+      answer = { stopReason: 'error', status: 503, errorMessage: 'private-token' };
+      runtime.harness.ask = async () => {
+        await replies[2]({}, {});
+        try {
+          await replies[3]({ messages: [{ role: 'toolResult', isError: true }] }, {});
+        } catch (error) {
+          return { status: 'unanswered', reason: 'model_error', detail: error.message };
+        }
+        throw Error('Expected failed summary result');
+      };
+      await assert.rejects(liveCase('pi-fixture', {}, runtime), /web_fetch summary.*HTTP 503/);
+    } finally {
+      fullMatrix.pop();
+    }
+  } finally {
+    create.mock.restore();
+  }
+});
