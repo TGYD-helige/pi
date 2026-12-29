@@ -26,7 +26,7 @@ The extension hooks into the following Pi lifecycle events:
 | `turn_start` | Begin the root or subagent span on the first turn |
 | `before_provider_request` | Begin an LLM generation span and record model input |
 | `after_provider_response` | Mark failed provider responses |
-| `provider_stream_event` / `message_update` | Record raw provider frames when supported, falling back to normalized stream events beneath the active LLM generation |
+| `provider_stream_event` / `message_update` | Measure first-token timing and optionally record raw provider frames when supported, falling back to normalized stream events beneath the active LLM generation |
 | `agent_end` | Store the latest result; complete immediately on legacy Pi |
 | `agent_before_settle` | Record the final run outcome when available |
 | `agent_settled` | Complete the root or subagent span and schedule one background flush after retries and queued continuations finish; record cancellation from `aborted` when available |
@@ -59,6 +59,7 @@ Configuration is read from the `"pi-telemetry"` section of, in increasing priori
     "serviceName": "my-service",
     "serviceVersion": "1.0.0",
     "includePayloads": true,
+    "includeLlmStream": false,
     "maxAttributeBytes": 1000000,
     "previewBytes": 256000,
     "mediaUploadEnabled": false,
@@ -98,6 +99,7 @@ Configuration is read from the `"pi-telemetry"` section of, in increasing priori
 |-------|------|---------|-------------|
 | `serviceName` | `string` | `"pi-server"` | Service name for traces |
 | `serviceVersion` | `string` | — | Service version for traces |
+| `includeLlmStream` | `boolean` | `false` | Export an `llm-stream` child per generation. Frame capture also requires `includePayloads: true`. |
 | `includePayloads` | `boolean` | `false` | Include chat payloads, tool args and model I/O |
 | `maxAttributeBytes` | `number` | `1000000` | Maximum UTF-8 bytes per exported attribute; integer of at least 128 bytes |
 | `previewBytes` | `number` | `256000` | Maximum UTF-8 bytes of the JSON prefix retained when a structured attribute exceeds `maxAttributeBytes`; positive integer |
@@ -195,7 +197,7 @@ Runtime events omit user prompts, assistant responses, tool arguments, tool outp
 
 ## Observation details
 
-Generation input/output use readable conversation roles, structured thinking blocks and tool calls when available. Readable observations retain up to 100 tool definitions within a 500 KB tool budget and 750 KB total payload budget; oversized collections carry an explicit omission marker. Display tool definitions are flattened to Langfuse ChatML `name`/`parameters` form across Chat Completions, Responses, Anthropic and Gemini; original provider schemas remain in raw request inspection. Generation input is derived from the provider request captured at `before_provider_request`, preserving system/developer roles, message ordering and tool declarations for Chat Completions, Anthropic, Responses and Gemini payloads. Unrecognized payload formats fall back to the captured `context_with_system` transcript, or the system prompt getter and active tool registry on older runtimes. Each child `llm-stream` pairs the original provider request in its Input with captured streaming events in its Output, including empty streams for attempts that fail before any frames arrive. The original request also remains in generation metadata as `rawInput` for compatibility and convenient inspection alongside the readable input; this intentionally duplicates the request when payload export is enabled. The original assembled output remains in `rawOutput`. Payload suppression, credential masking and application redaction apply to both observations. Later extensions can still alter a request after the telemetry hook. Response model, requested model, API, response ID and stop reason are recorded separately. Tool executions use Langfuse's `TOOL` observation type. The instrumentation scope records the installed package version.
+Generation input/output use readable conversation roles, structured thinking blocks and tool calls when available. Readable observations retain up to 100 tool definitions within a 500 KB tool budget and 750 KB total payload budget; oversized collections carry an explicit omission marker. Display tool definitions are flattened to Langfuse ChatML `name`/`parameters` form across Chat Completions, Responses, Anthropic and Gemini; original provider schemas remain in raw request inspection. Generation input is derived from the provider request captured at `before_provider_request`, preserving system/developer roles, message ordering and tool declarations for Chat Completions, Anthropic, Responses and Gemini payloads. Unrecognized payload formats fall back to the captured `context_with_system` transcript, or the system prompt getter and active tool registry on older runtimes. When enabled, each `llm-stream` child pairs the original provider request in its Input with captured streaming events in its Output, including empty streams for attempts that fail before any frames arrive. The original request also remains in generation metadata as `rawInput` for compatibility and convenient inspection alongside the readable input; this intentionally duplicates the request when payload export is enabled. The original assembled output remains in `rawOutput`. Payload suppression, credential masking and application redaction apply to both observations. Later extensions can still alter a request after the telemetry hook. Response model, requested model, API, response ID and stop reason are recorded separately. Tool executions use Langfuse's `TOOL` observation type. The instrumentation scope records the installed package version.
 
 With `includePayloads: true`, each generation's Metadata contains `requestHeaders` and `responseHeaders` from Pi's `before_provider_headers` and `after_provider_response` events, including HTTP failure responses. Header names containing auth, cookie, key, token, secret, password, credential or signature are masked; configured credential masking, field redaction and `redactEvent` also apply. Capture retains at most 64 headers and 16 KB per direction, with values limited to 2048 characters and explicit omission/truncation markers. These are snapshots of the runtime-provided headers: later extensions or the HTTP SDK may add or change headers after the hook. Older runtimes without these events omit these fields. No request headers are modified.
 
@@ -220,7 +222,7 @@ Images require both payload and media switches. Prompt and tool images use valid
 
 All configured Langfuse credentials, Phoenix API keys, and sensitive OTLP header values, including those for disabled destinations, and Langfuse key patterns are masked before every destination, including error messages and raw stream inputs. This is credential masking, not general PII removal. The default remains no conversation/tool payload export, and `redactEvent` remains available for application-specific policies.
 
-When export is disabled, event handlers skip telemetry processing. Disabled startup also skips history scans and any runtime fallback import. With `includePayloads: false`, each generation retains an empty `llm-stream` child for timing and hierarchy, while the extension skips context projection and model/tool payload capture while preserving usage, errors, model attribution, and first-token timing. Stream capture bounds each frame during traversal by the remaining 1 MB budget, 10,000 values and 32 nesting levels, then stops converting subsequent frames once truncated. Markers and array formatting count toward the capture budget.
+When export is disabled, event handlers skip telemetry processing. Disabled startup also skips history scans and any runtime fallback import. With export enabled, Pi CLI and Roam record `llm-generation` by default and skip stream frame capture. To restore the previous behavior after upgrading, set `includeLlmStream: true`. With `includePayloads: false`, this adds an empty child for timing only. Generation usage, errors, model attribution and first-token timing are independent of the stream setting. Stream capture bounds each frame during traversal by the remaining 1 MB budget, 10,000 values and 32 nesting levels, then stops converting subsequent frames once truncated. Markers and array formatting count toward the capture budget.
 
 ## Context and auxiliary calls for extension authors
 
