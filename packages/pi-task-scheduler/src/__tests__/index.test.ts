@@ -641,14 +641,23 @@ describe('task scheduler', () => {
       });
       await vi.advanceTimersByTimeAsync(1000);
       const controller = new AbortController();
-      const cancelled = writer.update(task.id, { prompt: 'cancelled' }, {}, controller.signal);
+      const aborted = vi.fn();
+      const cancelled = [
+        writer.update(task.id, { prompt: 'cancelled' }, {}, controller.signal),
+        writer.delete(task.id, {}, controller.signal),
+      ].map((operation) => operation.catch(aborted));
       controller.abort();
-      const rejected = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      const rejectedBeforeRelease = aborted.mock.calls.length;
       await owner.runNow(task.id);
       await vi.advanceTimersByTimeAsync(0);
+      const dispatchedBeforeRelease = runner.mock.calls.length;
       release();
       await vi.advanceTimersByTimeAsync(0);
-      await rejected;
+      await Promise.all(cancelled);
+      expect(rejectedBeforeRelease).toBe(2);
+      expect(aborted.mock.calls).toEqual([[controller.signal.reason], [controller.signal.reason]]);
+      expect(dispatchedBeforeRelease).toBe(1);
       expect((await owner.get(task.id))?.prompt).toBe(task.prompt);
       expect(runner).toHaveBeenCalledTimes(2);
       expect(await owner.get(task.id)).toMatchObject({

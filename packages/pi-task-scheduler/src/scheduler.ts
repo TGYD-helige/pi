@@ -260,21 +260,31 @@ const fallbackWrites = new WeakMap<ScheduledTaskStore, Map<string, Promise<unkno
 async function serializeFallback<T>(
   store: ScheduledTaskStore,
   id: string,
+  signal: AbortSignal | undefined,
   write: () => Promise<T>,
 ): Promise<T> {
+  signal?.throwIfAborted();
   let writes = fallbackWrites.get(store);
   if (!writes) {
     writes = new Map();
     fallbackWrites.set(store, writes);
   }
   const previous = writes.get(id) ?? Promise.resolve();
-  const pending = previous.then(write, write);
-  writes.set(id, pending);
-  try {
-    return await pending;
-  } finally {
-    if (writes.get(id) === pending) writes.delete(id);
-  }
+  // Only the caller can leave early. Its queue slot must still wait for the previous write.
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    const start = () => {
+      signal?.removeEventListener('abort', abort);
+      signal?.throwIfAborted();
+      return write();
+    };
+    const pending = previous.then(start, start).finally(() => {
+      if (writes.get(id) === pending) writes.delete(id);
+    });
+    writes.set(id, pending);
+    pending.then(resolve, reject);
+  });
 }
 
 const UNKNOWN_RESULT = 'Run result could not be saved. Check the outcome before retrying.';
@@ -369,8 +379,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private async modify(id: string, change: TaskChange, scope = this.scope, signal?: AbortSignal) {
     const { store } = this.options;
     if (store.modify) return store.modify(id, scope, change, signal);
-    return serializeFallback(store, id, async () => {
-      signal?.throwIfAborted();
+    return serializeFallback(store, id, signal, async () => {
       const current = await store.get(id, scope);
       signal?.throwIfAborted();
       const updated = current && change(current);
@@ -406,7 +415,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
       signal?.throwIfAborted();
       return store.delete(taskId, this.applyScope(scope), signal);
     };
-    const deleted = await (store.modify ? remove() : serializeFallback(store, taskId, remove));
+    const deleted = await (store.modify
+      ? remove()
+      : serializeFallback(store, taskId, signal, remove));
     if (deleted) {
       this.unschedule(taskId);
     }
