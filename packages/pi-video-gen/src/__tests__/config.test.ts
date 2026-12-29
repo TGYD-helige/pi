@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -582,6 +582,31 @@ describe('resolveModel', () => {
     expect(resolved?.entry.defaultResolution).toBe('768P');
     expect(resolved?.entry.defaultAspectRatio).toBe('16:9');
     expect(resolved?.entry.defaultDurationSec).toBe(5);
+  });
+
+  it('resolves the README HaryAI entry by alias, past the built-in Ark route', () => {
+    const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf-8');
+    const block = readme.split('```jsonc').find((part) => part.includes('"haryai": {'))!;
+    const settings = JSON.parse(block.split('```')[0]!)['pi-video-gen'];
+    for (const [alias, id, resolutions] of [
+      [undefined, 'doubao-seedance-2-6-flash-261215', ['480p', '720p', '1080p']],
+      ['haryai-seedance-2.5-flash', 'doubao-seedance-2-5-flash-261115', ['480p', '720p']],
+    ] as const) {
+      const resolved = resolveModel(settings, alias);
+      expect(resolved?.remoteId).toBe(id);
+      expect(resolved?.provider).toMatchObject({
+        style: 'ark',
+        baseUrl: 'https://api.haryai.com/api/v3',
+      });
+      expect(resolved?.entry.capabilities).toMatchObject({
+        resolutions,
+        nativeAudio: true,
+        supportsFirstLastFrame: true,
+      });
+    }
+    expect(resolveModel(settings, 'doubao-seedance-2-5-flash-261115')?.provider.baseUrl).toBe(
+      'https://ark.cn-beijing.volces.com/api/v3',
+    );
   });
 
   it('explicit custom capabilities/defaults override the inherited ones per field', () => {
