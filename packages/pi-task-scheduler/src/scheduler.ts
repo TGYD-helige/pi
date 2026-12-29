@@ -263,6 +263,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly crons = new Map<string, Cron>();
   private readonly runs = new Map<string, ActiveRun>();
+  private readonly recoveryTimers = new Map<string, NodeJS.Timeout>();
   private revision = 0;
   private generation = 0;
   private active = false;
@@ -306,7 +307,13 @@ export class PersistentTaskScheduler implements TaskScheduler {
   }
 
   hasPendingWork(): boolean {
-    return !this.active || this.timers.size > 0 || this.crons.size > 0 || this.runs.size > 0;
+    return (
+      !this.active ||
+      this.timers.size > 0 ||
+      this.crons.size > 0 ||
+      this.runs.size > 0 ||
+      this.recoveryTimers.size > 0
+    );
   }
 
   isActive(): boolean {
@@ -399,7 +406,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     try {
       this.active = true;
       this.startLockHeartbeat();
-      this.watchStore();
+      const resumeWatch = this.watchStore();
       const tasks = await this.options.store.list(this.scope);
       for (const task of tasks) {
         if (
@@ -433,6 +440,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
         const latest = refreshed ?? (await this.options.store.get(task.id, this.scope));
         if (latest) this.schedule(latest);
       }
+      resumeWatch?.();
       await this.emitSchedulerStarted();
     } catch (error) {
       try {
@@ -449,6 +457,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
     }
+    for (const retry of this.recoveryTimers.values()) clearTimeout(retry);
+    this.recoveryTimers.clear();
     for (const cron of this.crons.values()) {
       cron.stop();
     }
@@ -470,7 +480,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private watchStore() {
     const store = this.options.store;
     if (!store.watch) return;
-    let running = false;
+    // Subscribe before listing to catch concurrent edits, but don't dispatch during recovery.
+    let running = true;
     let pending = false;
     const reconcile = async () => {
       pending = true;
@@ -501,6 +512,10 @@ export class PersistentTaskScheduler implements TaskScheduler {
     };
     const unsubscribe = store.watch(reconcile);
     this.unwatch = unsubscribe;
+    return () => {
+      running = false;
+      if (pending && this.unwatch === unsubscribe) void reconcile();
+    };
   }
 
   private schedule(task: ScheduledTask): void {
@@ -642,6 +657,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
       signal,
     );
     if (!task || !this.active || this.generation !== generation) return;
+    const retry = this.recoveryTimers.get(taskId);
+    if (retry) {
+      clearTimeout(retry);
+      this.recoveryTimers.delete(taskId);
+    }
     active.task = task;
     const run: ScheduledTaskRunContext = {
       historyEntryId: runningEntry.id,
@@ -684,7 +704,6 @@ export class PersistentTaskScheduler implements TaskScheduler {
         this.options.hooks?.onTaskCompleted?.({ task: stored, run, timestamp: completedAt }),
       );
     } catch (error) {
-      const failedAt = new Date().toISOString();
       const failure = describeToolError(
         'Scheduled task execution',
         error,
@@ -694,34 +713,94 @@ export class PersistentTaskScheduler implements TaskScheduler {
       console.error(
         `[pi-task-scheduler] task execution failed (category=${failure.errorCategory})`,
       );
-      const stored = await this.modify(taskId, (latest) => {
+      try {
+        await this.recordFailure(task, run, message);
+      } catch (writeError) {
         if (
-          latest.lastStatus !== 'running' ||
-          findLastRunningEntryId(latest.runHistory) !== runningEntry.id
+          !this.active ||
+          generation !== this.generation ||
+          task.type !== 'once' ||
+          Date.parse(task.schedule) > Date.now()
         )
-          return;
-        const updated = {
-          ...latest,
-          lastStatus: 'error' as const,
-          lastError: message,
-          runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
-            status: 'error',
-            message,
-          }),
-          updatedAt: failedAt,
-        };
-        return scheduleKey(latest) === scheduleKey(task) ? withNextRun(updated) : updated;
-      });
-      if (!stored) return;
-      await this.emitHook(() =>
-        this.options.hooks?.onTaskFailed?.({
-          task: stored,
-          run,
-          timestamp: failedAt,
-          error: message,
-        }),
-      );
+          throw writeError;
+        await this.recoverExpiredRun(task, run);
+      }
     }
+  }
+
+  private async recoverExpiredRun(
+    task: ScheduledTask,
+    run: ScheduledTaskRunContext,
+    delayMs = 1000,
+  ) {
+    const generation = this.generation;
+    const pending = this.recoveryTimers.get(task.id);
+    try {
+      await this.recordFailure(
+        task,
+        run,
+        'Run result could not be saved. Check the outcome before retrying.',
+        true,
+      );
+    } catch (error) {
+      logSchedulerError('Recover expired run', error);
+      // A failed write produces no file notification. Retry only the status write,
+      // independently of any replacement schedule. The run ID guards each write.
+      if (
+        this.active &&
+        generation === this.generation &&
+        this.recoveryTimers.get(task.id) === pending
+      ) {
+        const timer = setTimeout(() => {
+          void this.recoverExpiredRun(task, run, Math.min(60000, delayMs * 2));
+        }, delayMs);
+        timer.unref();
+        this.recoveryTimers.set(task.id, timer);
+      }
+    } finally {
+      if (pending && this.recoveryTimers.get(task.id) === pending)
+        this.recoveryTimers.delete(task.id);
+    }
+  }
+
+  private async recordFailure(
+    task: ScheduledTask,
+    run: ScheduledTaskRunContext,
+    message: string,
+    recovering = false,
+  ) {
+    const generation = this.generation;
+    const failedAt = new Date().toISOString();
+    const stored = await this.modify(task.id, (latest) => {
+      if (
+        (recovering && (!this.active || generation !== this.generation)) ||
+        latest.lastStatus !== 'running' ||
+        findLastRunningEntryId(latest.runHistory) !== run.historyEntryId
+      )
+        return;
+      const updated = {
+        ...latest,
+        lastStatus: 'error' as const,
+        lastError: message,
+        runHistory: updateTaskHistoryEntry(latest.runHistory, run.historyEntryId, {
+          status: 'error',
+          message,
+        }),
+        updatedAt: failedAt,
+      };
+      if (scheduleKey(latest) !== scheduleKey(task)) return updated;
+      if (recovering) updated.enabled = false;
+      return withNextRun(updated);
+    });
+    if (!stored) return;
+    await this.emitHook(() =>
+      this.options.hooks?.onTaskFailed?.({
+        task: stored,
+        run,
+        timestamp: failedAt,
+        error: message,
+      }),
+    );
   }
 
   private unschedule(taskId: string): void {
@@ -1021,14 +1100,12 @@ export function appendTaskHistory(
 ): ScheduledTaskRunHistoryEntry[] {
   const entries = [...(history ?? []), entry];
   // The running entry also identifies which completion may update this task.
-  if (
-    entries.length > 25 &&
-    entries[0]?.status === 'running' &&
-    (entry.status === 'paused' || entry.status === 'resumed')
-  ) {
-    return [entries[0], ...entries.slice(-24)];
+  const recent = entries.slice(-25);
+  if (entries.length > 25 && (entry.status === 'paused' || entry.status === 'resumed')) {
+    const active = entries.findLast((item) => item.status === 'running');
+    if (active && !recent.includes(active)) return [active, ...entries.slice(-24)];
   }
-  return entries.slice(-25);
+  return recent;
 }
 
 export function updateTaskHistoryEntry(
@@ -1043,14 +1120,7 @@ export function updateTaskHistoryEntry(
 }
 
 function findLastRunningEntryId(history: ScheduledTaskRunHistoryEntry[] | undefined): string {
-  const entries = history ?? [];
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.status === 'running') {
-      return entry.id;
-    }
-  }
-  return '';
+  return history?.findLast((entry) => entry.status === 'running')?.id ?? '';
 }
 
 export function createScheduledTaskRunSessionId(): string {

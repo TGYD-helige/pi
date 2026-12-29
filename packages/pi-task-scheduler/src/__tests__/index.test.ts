@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appendTaskHistory,
+  createTaskHistoryEntry,
   matchesScheduledTaskScope,
   PersistentTaskScheduler,
   resolveScheduledTaskDefinition,
@@ -364,6 +366,46 @@ describe('task scheduler', () => {
     await scheduler.stop();
   });
 
+  it('queues file changes until startup recovery completes', async () => {
+    await withFakeClock(async () => {
+      const { owner, writer, store, notify, runner } = watchedSchedulers();
+      const input = {
+        type: 'interval' as const,
+        schedule: '10s',
+        intervalSeconds: 10,
+        sessionId: 'a',
+        prompt: 'existing',
+        model,
+        enabled: true,
+        toolPolicyProfile: 'default',
+      };
+      const original = await writer.create(input);
+      await vi.advanceTimersByTimeAsync(11000);
+      let release!: (rows: ScheduledTask[]) => void;
+      vi.spyOn(store, 'list').mockReturnValueOnce(
+        new Promise((done) => {
+          release = done;
+        }),
+      );
+      const starting = owner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await writer.create({ ...input, prompt: 'new' });
+      notify();
+      await vi.advanceTimersByTimeAsync(5);
+      const earlyRuns = runner.mock.calls.length;
+      release([original]);
+      await starting;
+      try {
+        expect(earlyRuns).toBe(0);
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(runner).toHaveBeenCalledTimes(2);
+        expect(await owner.get(original.id)).toMatchObject({ lastStatus: 'success', runCount: 1 });
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
   it('ignores superseded timers and snapshots, including edits during a failed read', async () => {
     await withFakeClock(async (now) => {
       const { store, runner, owner, writer, notify } = watchedSchedulers();
@@ -458,12 +500,78 @@ describe('task scheduler', () => {
     });
   });
 
+  it('keeps the newest running entry when an orphan precedes it', () => {
+    const active = createTaskHistoryEntry('running');
+    let entries = [createTaskHistoryEntry('running'), active];
+    for (let i = 0; i < 26; i++) {
+      entries = appendTaskHistory(entries, createTaskHistoryEntry(i % 2 ? 'resumed' : 'paused'));
+    }
+    expect(entries).toHaveLength(25);
+    expect(entries.filter((entry) => entry.status === 'running')).toEqual([active]);
+  });
+
   it('keeps a manual run through its own deadline and a watcher refresh', async () => {
     await withPendingOneShot('success', async ({ notify, finish }) => {
       await vi.advanceTimersByTimeAsync(60000);
       notify();
       await vi.advanceTimersByTimeAsync(0);
       expect(await finish()).toMatchObject({ enabled: false, lastStatus: 'success', runCount: 1 });
+    });
+  });
+
+  it.each([
+    2, 3, 4,
+  ])('recovers an expired claim without file changes after %i failed writes', async (failures) => {
+    await withPendingOneShot('success', async ({ store, task, finish, runner }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      const update = vi.spyOn(store, 'update');
+      for (let i = 0; i < failures; i++)
+        update.mockRejectedValueOnce(new Error('storage unavailable'));
+      const initial = await finish();
+      if (failures === 2) expect(initial?.lastStatus).toBe('error');
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(runner).toHaveBeenCalledOnce();
+      const stored = await store.get(task.id);
+      expect(stored).toMatchObject({ enabled: false, lastStatus: 'error', runCount: 0 });
+      expect(stored?.runHistory?.some((entry) => entry.status === 'running')).toBe(false);
+    });
+  });
+
+  it('preserves a replacement schedule while retrying a failed status write', async () => {
+    await withPendingOneShot('success', async ({ store, writer, task, finish, notify, runner }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      const update = vi.spyOn(store, 'update');
+      for (let i = 0; i < 3; i++) update.mockRejectedValueOnce(new Error('storage unavailable'));
+      await finish();
+      const later = new Date(Date.now() + 5000).toISOString();
+      await writer.update(task.id, { schedule: later });
+      notify();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await store.get(task.id)).toMatchObject({
+        enabled: true,
+        schedule: later,
+        lastStatus: 'error',
+      });
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect(await store.get(task.id)).toMatchObject({
+        enabled: false,
+        lastStatus: 'success',
+        runCount: 1,
+      });
+    });
+  });
+
+  it('cancels pending result recovery on shutdown', async () => {
+    await withPendingOneShot('success', async ({ owner, store, finish }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      const update = vi.spyOn(store, 'update').mockRejectedValue(new Error('storage unavailable'));
+      await finish();
+      expect(owner.hasPendingWork()).toBe(true);
+      await owner.stop();
+      update.mockClear();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(update).not.toHaveBeenCalled();
     });
   });
 
@@ -640,6 +748,9 @@ describe('task scheduler', () => {
 async function withPendingOneShot(
   result: 'success' | 'error',
   test: (fixture: {
+    owner: PersistentTaskScheduler;
+    store: MemoryScheduledTaskStore;
+    runner: ReturnType<typeof watchedSchedulers>['runner'];
     writer: PersistentTaskScheduler;
     task: ScheduledTask;
     notify: () => void;
@@ -647,7 +758,7 @@ async function withPendingOneShot(
   }) => Promise<void>,
 ) {
   await withFakeClock(async (now) => {
-    const { runner, owner, writer, notify } = watchedSchedulers();
+    const { runner, owner, writer, notify, store } = watchedSchedulers();
     let release!: () => void;
     runner.mockImplementationOnce(async () => {
       await new Promise<void>((done) => {
@@ -670,6 +781,9 @@ async function withPendingOneShot(
       await owner.runNow(task.id);
       await vi.advanceTimersByTimeAsync(0);
       await test({
+        owner,
+        runner,
+        store,
         writer,
         task,
         notify,
