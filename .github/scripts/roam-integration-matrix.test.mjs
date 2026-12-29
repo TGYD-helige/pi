@@ -186,12 +186,14 @@ test('Roam reports the failed live step without printing private model or tool d
     dispose() {},
     streamSimple(_model, input, options) {
       systemPrompt = input.systemPrompt;
+      toolDescription = input.messages?.[0]?.toolsAdded?.[0]?.description;
       if (answer.status) options.onResponse({ status: answer.status });
       if (answer instanceof Error) throw answer;
       return { result: async () => answer };
     },
   }));
   let systemPrompt;
+  let toolDescription;
   let answer;
   let replies;
   const runtime = {
@@ -205,7 +207,8 @@ test('Roam reports the failed live step without printing private model or tool d
             'tools.pi_image_gen__tools__image_generate(',
             'tools.pi_web_access__tools__web_search(',
           ].join(' ');
-          await replies[1]({ messages: [{ role: 'toolResult', content: [{ text }] }] }, {});
+          const system = { role: 'system', toolsAdded: [{ name: 'codemode', description: 'Run JavaScript' }] };
+          await replies[1]({ messages: [system, { role: 'toolResult', content: [{ text }] }] }, {});
         } catch (error) {
           return { status: 'unanswered', reason: 'model_error', detail: error.message };
         }
@@ -235,6 +238,8 @@ test('Roam reports the failed live step without printing private model or tool d
         return true;
       });
     }
+    assert.match(toolDescription, /return await tools\.pi_memory__tools__memory_add\(/);
+    assert.doesNotMatch(toolDescription, /memory_read/);
     answer = {
       stopReason: 'toolUse',
       content: [call('tools.pi_image_gen__tools__image_generate({prompt:"private-token",n:2})')],
