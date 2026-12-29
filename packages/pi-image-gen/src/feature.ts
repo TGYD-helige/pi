@@ -7,7 +7,9 @@ import {
   referenceImageDescription,
 } from './capabilities.js';
 import { listConfiguredProviders, listKnownModelIds, resolveModel } from './config.js';
+import { PROVIDER_IDS } from './models.js';
 import type { ImageRegistry } from './pi-model.js';
+import { PROVIDERS } from './registry.js';
 import type {
   ApiStyle,
   ImageGenResult,
@@ -72,9 +74,7 @@ export function describeImageSettings(settings: ImageGenSettings, registry?: Ima
             tags.push(`(${p.modelCount} model${p.modelCount === 1 ? '' : 's'})`);
           return `  - ${p.id} ${tags.join(' ')}`;
         })
-      : [
-          '  (none — set OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENROUTER_API_KEY / ARK_API_KEY / LOOPLING_API_KEY)',
-        ]),
+      : [`  (none — set ${PROVIDER_IDS.map((id) => PROVIDERS[id].envVar).join(' / ')})`]),
     '',
     'Built-in models:',
     ...listKnownModelIds().map((m) => `  - ${m}`),

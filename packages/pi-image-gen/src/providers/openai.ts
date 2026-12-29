@@ -14,7 +14,9 @@ import {
 } from '../image-input.js';
 import type {
   GenerateImageParams,
+  ImageModelCapabilities,
   ImageProviderAdapter,
+  ProviderModel,
   RawImageResult,
   ResolvedImageInput,
   ResolvedProvider,
@@ -42,7 +44,7 @@ export function bearerHeaders(provider: ResolvedProvider): Record<string, string
  * OpenRouter is NOT OpenAI-compatible for images — it uses POST /api/v1/images
  * (no `/generations` suffix). See providers/openrouter.ts.
  */
-export const openaiAdapter: ImageProviderAdapter = {
+export const adapter: ImageProviderAdapter = {
   async generate(
     provider: ResolvedProvider,
     remoteModelId: string,
@@ -197,3 +199,59 @@ export async function parseImagesResponse(
   }
   return out;
 }
+
+export const label = 'OpenAI';
+export const baseUrl = 'https://api.openai.com/v1';
+export const api = 'openai';
+export const envVar = 'OPENAI_API_KEY';
+export const listOrder = 0;
+
+// Shared raster size and reference-image limits for GPT Image 2 / 2.5 / 2.6.
+const GPT_IMAGE_CAPABILITIES: ImageModelCapabilities = {
+  sizeRange: {
+    separator: 'x',
+    allowAuto: true,
+    minArea: 655_360,
+    maxArea: 8_294_400,
+    minRatio: 1 / 3,
+    maxRatio: 3,
+    divisibleBy: 16,
+    maxEdge: 3840,
+  },
+  nMax: 10,
+  maxReferenceImages: 16,
+  inputFormats: ['PNG', 'WEBP', 'JPEG'],
+  inputMaxBytes: 50 * 1024 * 1024,
+};
+
+export const models: ProviderModel[] = [
+  // OpenAI image generation. GPT Image 2.6 (2026-11-04) is the current line —
+  // flare is the default tier, sunburst the precision tier; both share
+  // gpt-image-2's raster size limits. All accept arbitrary WxH beyond the
+  // standard sizes: both edges divisible by 16, ratio ≤ 3:1, total pixels
+  // 655,360–8,294,400, longest edge ≤ 3840; "auto" lets the model pick.
+  // Reference images: png/webp/jpg, ≤ 50MB each, up to 16. gpt-image-2 itself
+  // is still fully supported with no announced shutdown.
+  {
+    id: 'gpt-image-2.6-flare',
+    aliases: ['gpt-image-2.6'], // the generic 2.6 id points at the default tier
+    capabilities: GPT_IMAGE_CAPABILITIES,
+  },
+  {
+    id: 'gpt-image-2.6-sunburst',
+    capabilities: GPT_IMAGE_CAPABILITIES,
+  },
+  {
+    id: 'gpt-image-2.5-flare',
+    aliases: ['gpt-image-2.5'], // the generic 2.5 id points at the default tier
+    capabilities: GPT_IMAGE_CAPABILITIES,
+  },
+  {
+    id: 'gpt-image-2.5-sunburst',
+    capabilities: GPT_IMAGE_CAPABILITIES,
+  },
+  {
+    id: 'gpt-image-2',
+    capabilities: GPT_IMAGE_CAPABILITIES,
+  },
+];

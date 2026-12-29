@@ -10,6 +10,7 @@ import { MAX_GENERATED_IMAGES } from '../image-input.js';
 import type {
   GenerateImageParams,
   ImageProviderAdapter,
+  ProviderModel,
   RawImageResult,
   ResolvedImageInput,
   ResolvedProvider,
@@ -23,7 +24,7 @@ import { withDefaultPath } from '../url.js';
  *   Header: x-goog-api-key
  * Response: candidates[].content.parts[].inline_data (base64).
  */
-export const geminiAdapter: ImageProviderAdapter = {
+export const adapter: ImageProviderAdapter = {
   async generate(
     provider: ResolvedProvider,
     remoteModelId: string,
@@ -138,3 +139,109 @@ export const geminiAdapter: ImageProviderAdapter = {
     return out;
   },
 };
+
+export const label = 'Google Gemini';
+export const baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+export const api = 'gemini';
+export const envVar = 'GEMINI_API_KEY';
+export const listOrder = 1;
+
+const GEMINI_INPUT_FORMATS = ['PNG', 'JPEG', 'WEBP', 'HEIC', 'HEIF'];
+// Gemini aspect-ratio vocabularies per https://ai.google.dev/gemini-api/docs/image-generation
+// (2026-09): the classic 10, and the 3.1 set adding extreme ratios.
+const GEMINI_ASPECTS_10 = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const GEMINI_ASPECTS_14 = [
+  '1:1',
+  '1:4',
+  '1:8',
+  '2:3',
+  '3:2',
+  '3:4',
+  '4:1',
+  '4:3',
+  '4:5',
+  '5:4',
+  '8:1',
+  '9:16',
+  '16:9',
+  '21:9',
+];
+
+const GEMINI_BASE_CAPABILITIES = {
+  nMax: 8,
+  maxReferenceImages: 14,
+  inputFormats: GEMINI_INPUT_FORMATS,
+  inputMaxBytes: 100 * 1024 * 1024,
+};
+
+export const models: ProviderModel[] = [
+  // Google Gemini "Nano Banana" image generation. Gemini has no pixel-size
+  // knob — output shape is aspectRatio + imageSize tier (uppercase "K").
+  // Per https://ai.google.dev/gemini-api/docs/image-generation:
+  //   Nano Banana 3        → gemini-nano-banana-3
+  //   Nano Banana Pro      → gemini-3-pro-image
+  //   Nano Banana 2.1      → gemini-nano-banana-2.1
+  //   Nano Banana 2        → gemini-3.1-flash-image
+  //   Nano Banana 2 Lite   → gemini-3.1-flash-lite-image
+  //   Nano Banana          → gemini-2.5-flash-image (shutdown date:
+  //     2027-03-15; retained for compatible gateways)
+  // Input formats PNG/JPEG/WEBP/HEIC/HEIF; inline requests cap at 100MB total
+  // (raised from 20MB in 2026-01).
+  {
+    id: 'gemini-nano-banana-3',
+    aliases: ['nano-banana-3'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      aspectRatios: GEMINI_ASPECTS_14,
+      imageSizes: ['1K', '2K', '4K', '8K'],
+    },
+  },
+  {
+    id: 'gemini-3-pro-image',
+    aliases: ['nano-banana-pro'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      aspectRatios: GEMINI_ASPECTS_10,
+      imageSizes: ['1K', '2K', '4K'],
+    },
+  },
+  {
+    id: 'gemini-nano-banana-2.1',
+    aliases: ['nano-banana-2.1'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      aspectRatios: GEMINI_ASPECTS_14,
+      imageSizes: ['1K', '2K', '4K'],
+    },
+  },
+  {
+    id: 'gemini-3.1-flash-image',
+    aliases: ['nano-banana-2'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      aspectRatios: GEMINI_ASPECTS_14,
+      // The only Nano Banana model with a sub-1K tier: "512px" (aka 0.5K).
+      imageSizes: ['512px', '1K', '2K', '4K'],
+    },
+  },
+  {
+    id: 'gemini-3.1-flash-lite-image',
+    aliases: ['nano-banana-2-lite'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      // Lite does not support the extreme 1:4/4:1/1:8/8:1 ratios.
+      aspectRatios: GEMINI_ASPECTS_10,
+      imageSizes: ['1K'], // fixed at 1K — the schema hides imageSize entirely
+    },
+  },
+  {
+    id: 'gemini-2.5-flash-image',
+    aliases: ['nano-banana'],
+    capabilities: {
+      ...GEMINI_BASE_CAPABILITIES,
+      // No imageSize knob — fixed 1024px output. Works best with ≤ 3 inputs.
+      aspectRatios: GEMINI_ASPECTS_10,
+      maxReferenceImages: 3,
+    },
+  },
+];

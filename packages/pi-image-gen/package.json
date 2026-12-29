@@ -51,7 +51,7 @@
     "directory": "packages/pi-image-gen"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "node scripts/generate-providers.mjs && tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run src",
     "prepack": "tsc -b --force && node roam/build.mjs"

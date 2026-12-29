@@ -1,7 +1,7 @@
-export type ApiStyle = 'openai' | 'gemini' | 'dashscope' | 'openrouter' | 'ark';
+import type * as providers from './registry.generated.js';
 
-/** Built-in provider id: one per ApiStyle, plus loopling, which speaks `openai`. */
-export type BuiltInProviderId = ApiStyle | 'loopling';
+export type BuiltInProviderId = keyof typeof providers;
+export type ApiStyle = (typeof providers)[BuiltInProviderId]['api'];
 
 /** A user-defined image-generation provider. */
 export type CustomImageProvider = {
@@ -200,7 +200,7 @@ export type ImageModelCapabilities = {
    * model has no tier knob at all (gemini-2.5-flash-image is fixed at 1024px).
    */
   imageSizes?: string[];
-  /** Max images per request via `n`. 1 = the model has no count knob; `n` is hidden. */
+  /** Suggested upper bound for `n`. 1 = the model has no count knob; `n` is hidden. */
   nMax: number;
   /** Max reference images per request. */
   maxReferenceImages: number;
@@ -214,6 +214,20 @@ export type ImageModelCapabilities = {
    * it is a provider recommendation, never hard-validated.
    */
   inputDimAdvice?: string;
+};
+
+export type ProviderModel = {
+  id: string;
+  aliases?: string[];
+  /** Remote model id sent to the provider (defaults to id). */
+  remoteId?: string;
+  /**
+   * The model's capability contract — drives the tool schema (which params
+   * exist, their enums/patterns) and pre-flight validation before any paid
+   * call. Entries with verified limits declare one; custom models may inherit
+   * it by id (see config.ts).
+   */
+  capabilities?: ImageModelCapabilities;
 };
 
 /** Adapter interface implemented by each api shape. */

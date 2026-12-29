@@ -9,6 +9,7 @@ import {
   SafeToolError,
   ValidationError,
 } from '@amaster.ai/pi-shared';
+import { isBuiltInProviderId, PROVIDERS } from './registry.js';
 import type { ResolvedProvider } from './types.js';
 
 /**
@@ -408,7 +409,9 @@ export function cancelledError(what: string): ImageGenError {
  */
 function providerLocator(provider: ResolvedProvider): string {
   if (provider.builtIn) {
-    const envVar = BUILT_IN_ENV_VAR[provider.id] ?? `${provider.id.toUpperCase()}_API_KEY`;
+    const envVar = isBuiltInProviderId(provider.id)
+      ? PROVIDERS[provider.id].envVar
+      : `${provider.id.toUpperCase()}_API_KEY`;
     return `the ${envVar} env var (or pi-image-gen.providers.${provider.id}.apiKey in settings.json)`;
   }
   return `pi-image-gen.customProviders.${provider.id}.apiKey in settings.json`;
@@ -420,12 +423,3 @@ function providerBaseUrlLocator(provider: ResolvedProvider): string {
   }
   return `pi-image-gen.customProviders.${provider.id}.baseUrl`;
 }
-
-const BUILT_IN_ENV_VAR: Record<string, string> = {
-  openai: 'OPENAI_API_KEY',
-  gemini: 'GEMINI_API_KEY',
-  dashscope: 'DASHSCOPE_API_KEY',
-  openrouter: 'OPENROUTER_API_KEY',
-  ark: 'ARK_API_KEY',
-  loopling: 'LOOPLING_API_KEY',
-};

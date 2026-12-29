@@ -3,6 +3,7 @@ import { toDataUri } from '../image-input.js';
 import type {
   GenerateImageParams,
   ImageProviderAdapter,
+  ProviderModel,
   RawImageResult,
   ResolvedImageInput,
   ResolvedProvider,
@@ -22,7 +23,7 @@ import { bearerHeaders, parseImagesResponse } from './openai.js';
  *
  * Docs: https://www.volcengine.com/docs/82379/1824121
  */
-export const arkAdapter: ImageProviderAdapter = {
+export const adapter: ImageProviderAdapter = {
   async generate(
     provider: ResolvedProvider,
     remoteModelId: string,
@@ -68,3 +69,144 @@ export const arkAdapter: ImageProviderAdapter = {
     return parseImagesResponse(res, url, provider);
   },
 };
+
+export const label = 'Volcengine Ark';
+export const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
+export const api = 'ark';
+export const envVar = 'ARK_API_KEY';
+export const listOrder = 4;
+
+const SEEDREAM_INPUT_FORMATS = ['JPEG', 'PNG', 'WEBP', 'BMP', 'TIFF', 'GIF', 'HEIC', 'HEIF'];
+const SEEDREAM_DIM_ADVICE =
+  'reference images: each dimension > 14 px, aspect ratio 1/16–16, total pixels ≤ 6000x6000';
+
+export const models: ProviderModel[] = [
+  // ByteDance Seedream via Volcengine Ark. `size` takes EITHER a tier token
+  // (model-specific list) OR an explicit "<w>x<h>" pixel string — never mix
+  // forms. The `seedream` alias points at the latest stable Seedream release.
+  // Docs: https://www.volcengine.com/docs/82379/1824121
+  //
+  // Registry note (2026-08): the current docs list 5.0 pro as -260628 (the
+  // older -260128 id no longer appears) and treat doubao-seedream-5-0-260128
+  // and doubao-seedream-5-0-lite-260128 as the SAME model — hence the merged
+  // entry below. The retired ids stay as aliases so existing configs resolve.
+  // Keep the original gateway ID usable alongside the official Ark model ID.
+  { id: 'seedream-5.5' },
+  {
+    id: 'doubao-seedream-5-5-261028',
+    capabilities: {
+      sizeRange: {
+        separator: 'x',
+        tiers: ['1K', '1.5K', '2K'],
+        minArea: 921_600,
+        maxArea: 4_624_220,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1,
+      maxReferenceImages: 10,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+  {
+    id: 'doubao-seedream-5-0-pro-260628',
+    aliases: ['seedream-5-pro', 'doubao-seedream-5-0-pro-260128'],
+    capabilities: {
+      // 5.0 pro accepts 1K/1.5K/2K tiers; pixel range 1280x720–2048x2048-class.
+      sizeRange: {
+        separator: 'x',
+        tiers: ['1K', '1.5K', '2K'],
+        minArea: 921_600,
+        maxArea: 4_624_220,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1, // no count knob — sequential_image_generation is not exposed
+      maxReferenceImages: 10,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+  {
+    id: 'doubao-seedream-5-0-flash-260915',
+    aliases: ['seedream-5-flash'],
+    capabilities: {
+      // 5.0 flash accepts 1K/1.5K/2K tiers; pixel range 1280x720–2048x2048-class.
+      sizeRange: {
+        separator: 'x',
+        tiers: ['1K', '1.5K', '2K'],
+        minArea: 921_600,
+        maxArea: 4_624_220,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1, // no count knob — sequential_image_generation is not exposed
+      maxReferenceImages: 10,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+  {
+    id: 'doubao-seedream-5-0-260128',
+    aliases: ['seedream-5', 'seedream', 'doubao-seedream-5-0-lite-260128', 'seedream-5-lite'],
+    capabilities: {
+      // 5.0 (lite): 2K floor — 1K pixel sizes fail with InvalidParameter.
+      sizeRange: {
+        separator: 'x',
+        tiers: ['2K', '3K', '4K'],
+        minArea: 3_686_400,
+        maxArea: 16_777_216,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1,
+      maxReferenceImages: 14,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+  {
+    id: 'doubao-seedream-4-5-251128',
+    aliases: ['seedream-4-5'],
+    capabilities: {
+      sizeRange: {
+        separator: 'x',
+        tiers: ['2K', '4K'],
+        minArea: 3_686_400,
+        maxArea: 16_777_216,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1,
+      maxReferenceImages: 14,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+  {
+    id: 'doubao-seedream-4-0-250828',
+    aliases: ['seedream-4'],
+    capabilities: {
+      // 4.0 is the only Seedream that still accepts 1K-class pixel sizes.
+      sizeRange: {
+        separator: 'x',
+        tiers: ['1K', '2K', '4K'],
+        minArea: 921_600,
+        maxArea: 16_777_216,
+        minRatio: 1 / 16,
+        maxRatio: 16,
+      },
+      nMax: 1,
+      maxReferenceImages: 14,
+      inputFormats: SEEDREAM_INPUT_FORMATS,
+      inputMaxBytes: 30 * 1024 * 1024,
+      inputDimAdvice: SEEDREAM_DIM_ADVICE,
+    },
+  },
+];

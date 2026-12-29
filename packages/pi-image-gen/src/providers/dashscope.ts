@@ -10,7 +10,9 @@ import {
 import { classifyImageOutput, MAX_GENERATED_IMAGES, toDataUri } from '../image-input.js';
 import type {
   GenerateImageParams,
+  ImageModelCapabilities,
   ImageProviderAdapter,
+  ProviderModel,
   RawImageResult,
   ResolvedImageInput,
   ResolvedProvider,
@@ -39,7 +41,7 @@ function normalizeDashScopeSize(size: string): string {
   return match ? `${match[1]}*${match[2]}` : trimmed;
 }
 
-export const dashscopeAdapter: ImageProviderAdapter = {
+export const adapter: ImageProviderAdapter = {
   async generate(
     provider: ResolvedProvider,
     remoteModelId: string,
@@ -136,3 +138,93 @@ export const dashscopeAdapter: ImageProviderAdapter = {
     return out;
   },
 };
+
+export const label = 'Alibaba DashScope';
+export const baseUrl = 'https://dashscope.aliyuncs.com/api/v1';
+export const api = 'dashscope';
+export const envVar = 'DASHSCOPE_API_KEY';
+export const listOrder = 2;
+
+const QWEN_INPUT_FORMATS = ['JPG', 'JPEG', 'PNG', 'BMP', 'TIFF', 'WEBP', 'GIF'];
+const QWEN3_SIZE_RANGE: NonNullable<ImageModelCapabilities['sizeRange']> = {
+  // 3.0 adds a hard 1:8–8:1 aspect-ratio cap; size omitted = model picks.
+  separator: '*',
+  minArea: 512 * 512,
+  maxArea: 2048 * 2048,
+  minRatio: 1 / 8,
+  maxRatio: 8,
+};
+
+export const models: ProviderModel[] = [
+  // Alibaba Qwen-Image series via DashScope (sync multimodal-generation).
+  // Size is "<width>*<height>" (asterisk, NOT "x"); total pixels must stay
+  // between 512*512 and 2048*2048. Reference images: JPG/JPEG/PNG/BMP/TIFF/
+  // WEBP/GIF, ≤ 10MB each, up to 3. Output is always PNG.
+  {
+    id: 'qwen-image-3.0-pro',
+    capabilities: {
+      sizeRange: QWEN3_SIZE_RANGE,
+      nMax: 6,
+      maxReferenceImages: 3,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 2048 px',
+    },
+  },
+  {
+    id: 'qwen-image-3.0',
+    capabilities: {
+      sizeRange: QWEN3_SIZE_RANGE,
+      nMax: 6,
+      maxReferenceImages: 3,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 2048 px',
+    },
+  },
+  {
+    id: 'qwen-image-2.1-pro',
+    capabilities: {
+      sizeRange: QWEN3_SIZE_RANGE,
+      nMax: 6,
+      maxReferenceImages: 10,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 2048 px',
+    },
+  },
+  {
+    id: 'qwen-image-2.1-turbo',
+    capabilities: {
+      sizeRange: QWEN3_SIZE_RANGE,
+      nMax: 6,
+      maxReferenceImages: 10,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 2048 px',
+    },
+  },
+  {
+    id: 'qwen-image-2.0-pro',
+    capabilities: {
+      // No aspect-ratio cap is documented for the 2.0 series (unlike 3.0).
+      sizeRange: { separator: '*', minArea: 512 * 512, maxArea: 2048 * 2048 },
+      nMax: 6,
+      maxReferenceImages: 3,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 3072 px',
+    },
+  },
+  {
+    id: 'qwen-image-2.0',
+    capabilities: {
+      sizeRange: { separator: '*', minArea: 512 * 512, maxArea: 2048 * 2048 },
+      nMax: 6,
+      maxReferenceImages: 3,
+      inputFormats: QWEN_INPUT_FORMATS,
+      inputMaxBytes: 10 * 1024 * 1024,
+      inputDimAdvice: 'reference images work best with both dimensions between 384 and 3072 px',
+    },
+  },
+];
