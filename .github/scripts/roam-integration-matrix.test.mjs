@@ -192,7 +192,10 @@ test('Roam reports the failed live step without printing private model or tool d
       [{ stopReason: 'error', errorMessage: '429 private-token\n::error::injected' }, /HTTP 429/],
       [{ stopReason: 'stop', content: [{ text: 'private-token' }] }, /expected toolUse.*got stop/],
       [{ stopReason: 'toolUse', content: [] }, /expected 1 tool call.*got 0/],
-      [{ stopReason: 'toolUse', content: [call('tools.other("private-token")')] }, /single call to tools.pi_memory__tools__memory_add/],
+      [{ stopReason: 'toolUse', content: [call(undefined)] }, /missing codemode code/],
+      [{ stopReason: 'toolUse', content: [call('tools.other({secret:"private-token"})')] }, /wrong target.*tools.pi_memory__tools__memory_add/],
+      [{ stopReason: 'toolUse', content: [call('const privateToken = "private-token"; return tools.pi_memory__tools__memory_add({})')] }, /expected a single literal call.*target present/],
+      [{ stopReason: 'toolUse', content: [call('tools.pi_memory__tools__memory_add({key:private-token})')] }, /invalid JSON arguments/],
     ]) {
       answer = reply;
       await assert.rejects(liveCase('pi-memory', {}, runtime), (error) => {

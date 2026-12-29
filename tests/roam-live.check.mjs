@@ -172,10 +172,19 @@ function expectedTools(task) {
   }
 }
 // Only the requested literal call is accepted. Never evaluate the model's script.
-export function toolArguments(code, target) {
+export function toolArguments(code, target, check = assert) {
+  check(typeof code === 'string' && code.trim(), 'missing codemode code');
   const match = /^\s*(?:return\s+)?(?:await\s+)?([\w.]+)\s*\(\s*(\{[\s\S]*\})?\s*\)\s*;?\s*$/.exec(code);
-  assert(match?.[1] === target, 'Expected a single call to ' + target);
-  return JSON5.parse(match[2] || '{}');
+  if (!match) {
+    const presence = code.includes(target) ? 'target present' : 'target absent';
+    check(false, 'expected a single literal call to ' + target + ' (' + presence + ')');
+  }
+  check(match[1] === target, 'wrong target, expected ' + target);
+  try {
+    return JSON5.parse(match[2] || '{}');
+  } catch {
+    check(false, 'invalid JSON arguments for ' + target);
+  }
 }
 
 // Roam folds callback failures into model_error. Never log the raw detail:
@@ -211,12 +220,7 @@ function validateCall(task, tool, call, index, prompt, check) {
   }
   check(call.name === 'codemode', 'expected a codemode call');
   const target = 'tools.' + task.extension.replaceAll('-', '_') + '__tools__' + tool;
-  let args;
-  try {
-    args = toolArguments(call.arguments?.code, target);
-  } catch (error) {
-    check(false, error instanceof SyntaxError ? 'invalid JSON arguments' : 'expected a single call to ' + target);
-  }
+  const args = toolArguments(call.arguments?.code, target, check);
   if (tool === 'image_generate' || task.provider === 'dashscope') {
     const field = tool === 'image_generate' ? 'prompt' : 'query';
     check(Object.hasOwn(args, field), 'missing ' + field);
