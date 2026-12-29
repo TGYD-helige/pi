@@ -1,5 +1,6 @@
 import type { Viewport, XYPosition } from '@xyflow/react';
 import type { SavedMix } from './Audio';
+import { fps } from './timing';
 export type Engine = 'HyperFrames' | 'Remotion';
 export type Theme = 'light' | 'dark' | 'system';
 export type Reference = { id: string; kind: '角色' | '场景' | '道具'; name: string; src: string };
@@ -23,6 +24,7 @@ export type Project = {
   view?: View;
   mix?: SavedMix;
   files: Map<string, Blob>;
+  videoFrames?: Map<string, number>;
 };
 const samples = import.meta.glob<string>('../assets/*.jpg', {
   eager: true,
@@ -38,6 +40,19 @@ const sampleIds = new Map(
   Object.entries(samples).map(([name, src]) => [src, name.split('/').pop()!.slice(0, -4)]),
 );
 const files = new Map<string, Blob>();
+const lengths = new WeakMap<Blob, number>();
+
+export function timeline(shots: Shot[]) {
+  let start = 0;
+  return shots.map((s) => {
+    const url = s.pics[s.take];
+    const file = files.get(url);
+    const frames = (file && lengths.get(file)) ?? 4 * fps;
+    const span = { url, title: s.title, video: isVideo(url), start, frames };
+    start += frames;
+    return span;
+  });
+}
 export function isVideo(src: string) {
   return files.get(src)?.type.startsWith('video/') ?? false;
 }
@@ -55,18 +70,22 @@ export function removeUnused(shots: Shot[], references: Reference[]) {
       files.delete(key);
     }
 }
-function checkVideo(src: string, signal?: AbortSignal) {
+function checkVideo(src: string, file: Blob, signal?: AbortSignal) {
   return new Promise<void>((ok, fail) => {
     const video = document.createElement('video');
     const timer = setTimeout(() => finish(false), 10000);
     function finish(pass: boolean) {
       signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
+      const duration = video.duration;
       video.onloadeddata = video.onerror = null;
       video.removeAttribute('src');
       video.load();
-      if (pass) ok();
-      else fail(Error('浏览器无法解码镜头，请检查视频文件。'));
+      if (pass && duration > 3600) return fail(Error('单段视频最长 1 小时。'));
+      if (pass && Number.isFinite(duration) && duration > 0) {
+        lengths.set(file, Math.max(1, Math.round(duration * fps)));
+        ok();
+      } else fail(Error('浏览器无法解码镜头，请检查视频文件。'));
     }
     const abort = () => finish(false);
     signal?.addEventListener('abort', abort, { once: true });
@@ -86,7 +105,7 @@ export async function importFile(f: File) {
     throw Error('单个素材限 64 MB，项目画面素材共限 256 MB');
   const src = URL.createObjectURL(f);
   try {
-    if (f.type.startsWith('video/')) await checkVideo(src);
+    if (f.type.startsWith('video/')) await checkVideo(src, f);
     else {
       const image = new Image();
       const timer = setTimeout(() => image.removeAttribute('src'), 10000);
@@ -99,8 +118,9 @@ export async function importFile(f: File) {
     }
     files.set(src, f);
     return src;
-  } catch {
+  } catch (error) {
     URL.revokeObjectURL(src);
+    if (f.type.startsWith('video/')) throw error;
     throw Error('浏览器无法解码此素材，请换用其他格式。');
   }
 }
@@ -142,15 +162,6 @@ export async function load(
     project = stored && !('deleted' in stored) ? stored : undefined;
     if (!project && job && retrieve) {
       const clips = await retrieve();
-      for (const clip of clips) {
-        signal?.throwIfAborted();
-        const url = URL.createObjectURL(clip);
-        try {
-          await checkVideo(url, signal);
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      }
       project = {
         revision,
         title: name.split('/').at(-1)!.slice(0, 28),
@@ -171,6 +182,23 @@ export async function load(
     }
     signal?.throwIfAborted();
     if (project) {
+      // Reuse measured lengths on reload. Older drafts have only the media blobs.
+      for (const [key, clip] of project.files) {
+        if (!clip.type.startsWith('video/')) continue;
+        const saved = project.videoFrames?.get(key);
+        if (saved && Number.isSafeInteger(saved) && saved > 0 && saved <= 3600 * fps) {
+          lengths.set(clip, saved);
+          continue;
+        }
+        signal?.throwIfAborted();
+        const src = URL.createObjectURL(clip);
+        try {
+          await checkVideo(src, clip, signal);
+        } finally {
+          URL.revokeObjectURL(src);
+        }
+      }
+      signal?.throwIfAborted();
       const urls = new Map(Array.from(project.files, ([old, f]) => [old, addFile(f)]));
       const resolve = (pic: string) => urls.get(pic) ?? url(Number(pic));
       project.shots.forEach((shot, i) => {
@@ -237,10 +265,13 @@ export async function load(
   }
   function save(data: Omit<Project, 'revision' | 'files'>) {
     const assets = new Map<string, Blob>();
+    const videoFrames = new Map<string, number>();
     function encode(p: string) {
       const file = files.get(p);
       if (file) {
         assets.set(p, file);
+        const frames = lengths.get(file);
+        if (frames) videoFrames.set(p, frames);
         return p;
       }
       const sample = sampleIds.get(p);
@@ -268,7 +299,10 @@ export async function load(
         try {
           nextRevision = (r.result?.revision ?? 0) + 1;
           if (r.result?.deleted) store.delete(deletedKey);
-          store.put({ ...data, references, revision: nextRevision, shots, files: assets }, key);
+          store.put(
+            { ...data, references, revision: nextRevision, shots, videoFrames, files: assets },
+            key,
+          );
         } catch {
           tx.abort();
         }
@@ -278,6 +312,7 @@ export async function load(
   return {
     job,
     jobName: name,
+    scope,
     project,
     save,
     snapshotCheck,

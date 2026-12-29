@@ -1,4 +1,5 @@
-import { Jobs } from "./Jobs";
+import { fps, shotAt, totalFrames } from "./timing";
+import { Jobs, OutputReview, type Output } from "./Jobs";
 import React, { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -63,6 +64,7 @@ import {
   url,
   importFile,
   isVideo,
+  timeline,
   removeUnused,
   type Reference,
   type View,
@@ -73,7 +75,7 @@ import {
 import { useMix, useSound, unlock, SoundTile, Mixer } from "./Audio";
 import "./editor.css";
 const pad = (n: number) => String(n).padStart(2, "0"),
-  stamp = (t: number) => `00:${pad(Math.floor(t))}.${Math.floor(t * 10) % 10}`;
+  stamp = (t: number) => `${pad(Math.floor(t / 60))}:${pad(Math.floor(t) % 60)}.${Math.floor(t * 10) % 10}`;
 const initial: Shot[] = [
   {
     title: "日落等浪",
@@ -302,7 +304,7 @@ function Tile({ id }: { id: string }) {
               label={s ? "播放镜头 " + (i + 1) : "播放全片"}
               onClick={() => screen(s ? i : 0)}
             />
-            <time>00:{s ? "04" : pad(shots.length * 4)}</time>
+            <time>{stamp(totalFrames(timeline(s ? [s] : shots)) / fps)}</time>
             {s && (
               <Btn
                 className="versions nodrag"
@@ -645,7 +647,7 @@ function Takes({ i }: { i: number }) {
         ))}
       </div>
       <div className="row">
-        <small>4 秒 · 视频静音截取或循环</small>
+        <small>{stamp(totalFrames(timeline([s])) / fps)} · 素材预览静音</small>
         <Btn
           label="移除当前版本"
           disabled={busy || s.pics.length === 1}
@@ -687,14 +689,15 @@ function Takes({ i }: { i: number }) {
   );
 }
 function Sheet() {
-  let { shots, move, idx, choose, screen, append } = useEditor();
+  const { shots, move, idx, choose, screen, append } = useEditor();
+  const spans = timeline(shots);
   return (
     <div className="sheet">
       <article>
         <h2>
           分镜表{" "}
           <small>
-            {pad(shots.length)} 镜头 / {shots.length * 4} 秒
+            {pad(shots.length)} 镜头 / {stamp(totalFrames(spans) / fps)}
           </small>
           <Btn
             icon={Plus}
@@ -736,7 +739,7 @@ function Sheet() {
               </button>
               <p>{s.note}</p>
               <small>
-                00:{pad(i * 4)} — 00:{pad(i * 4 + 4)}　 /　V{s.take + 1}
+                {stamp(spans[i].start / fps)} — {stamp((spans[i].start + spans[i].frames) / fps)}　 /　V{s.take + 1}
               </small>
             </div>
             <div>
@@ -770,11 +773,15 @@ const inPane = location.hash.endsWith("&pane");
 
 function Screening({
   jobName,
+  review,
+  reviewing,
   start,
   auto,
   compact,
 }: {
   jobName: string;
+  review: () => void;
+  reviewing: boolean;
   start: number;
   auto: boolean;
   compact: boolean;
@@ -789,29 +796,21 @@ function Screening({
       exporting,
       download,
     } = useEditor(),
-    seconds = shots.length * 4,
-    fps = 30,
+    movie = React.useMemo(() => timeline(shots), [shots]),
+    frames = totalFrames(movie),
+    seconds = frames / fps,
     [t, time] = useState(start),
     [playing, play] = useState(auto),
     [running, setRunning] = useState(false),
     [fallback, setFallback] = useState(false),
     [ready, setReady] = useState(false),
     [seeking, setSeeking] = useState(false),
-    movie = React.useMemo(
-      () =>
-        shots.map((s) => ({
-          title: s.title,
-          url: s.pics[s.take],
-          video: isVideo(s.pics[s.take]),
-        })),
-      [shots],
-    ),
     stage = useRef<HTMLDivElement>(null),
-    frame = Math.min(Math.round(t * fps), seconds * fps - 1),
-    at = Math.floor(frame / (fps * 4)),
+    frame = Math.min(Math.round(t * fps), frames - 1),
+    at = shotAt(movie, frame),
     jump = (v: number) => {
       play(false);
-      const target = Math.min(Math.round(v * fps), seconds * fps - 1) / fps;
+      const target = Math.min(Math.round(v * fps), frames - 1) / fps;
       if (target === t) {
         if (!seeking) setSeeking(false);
         return;
@@ -820,12 +819,15 @@ function Screening({
       time(target);
     };
   function step(delta: number) {
-    const last = seconds * fps - 1;
+    const last = frames - 1;
     const next = Math.max(0, Math.min(last, frame + delta));
     if (next === frame) play(false);
     else jump(next / fps);
   }
-  useSound(mix.tracks, t, playing && running, seconds);
+  useEffect(() => {
+    if (reviewing) play(false);
+  }, [reviewing]);
+  useSound(mix.tracks, t, playing && running && !reviewing, seconds);
   function togglePlayback() {
     if (fallback) return;
     if (!playing) {
@@ -882,13 +884,18 @@ function Screening({
     <div className="review" ref={stage}>
       <div className="stage">
         <div>
+          {jobName && (
+            <button className="viewOutput" onClick={review} aria-label="查看任务成片">
+              {fallback ? "预览失败 · 查看成片" : "分镜预览 · 查看成片"} <ArrowRight size={14} />
+            </button>
+          )}
           <Preview
             key={engine}
             title={title}
             engine={engine}
             shots={movie}
             time={t}
-            playing={playing && !seeking}
+            playing={playing && !seeking && !reviewing}
             onTime={time}
             onReady={setReady}
             onSeeking={setSeeking}
@@ -910,14 +917,14 @@ function Screening({
             className="frameCount"
             title="方向键逐帧，Shift + 方向键跳转 1 秒"
           >
-            F{frame + 1} / {seconds * fps}
+            F{frame + 1} / {frames}
           </small>
         </code>
         <div>
           <Btn
             icon={SkipBack}
             label="上一镜"
-            onClick={() => jump(Math.max(0, at - 1) * 4)}
+            onClick={() => jump(movie[Math.max(0, at - 1)].start / fps)}
           />
           <Btn
             icon={StepBack}
@@ -935,13 +942,13 @@ function Screening({
           <Btn
             icon={StepForward}
             label="下一帧"
-            disabled={frame === seconds * fps - 1}
+            disabled={frame === frames - 1}
             onClick={() => step(1)}
           />
           <Btn
             icon={SkipForward}
             label="下一镜"
-            onClick={() => jump(Math.min(shots.length - 1, at + 1) * 4)}
+            onClick={() => jump(movie[Math.min(shots.length - 1, at + 1)].start / fps)}
           />
         </div>
         <section className="outputActions">
@@ -1021,12 +1028,11 @@ function Screening({
             <button
               key={i}
               className={at === i ? "chosen" : ""}
-              onClick={() => jump(i * 4)}
-              style={
-                isVideo(s.pics[s.take])
-                  ? {}
-                  : { backgroundImage: `url(${s.pics[s.take]})` }
-              }
+              onClick={() => jump(movie[i].start / fps)}
+              style={{
+                flex: movie[i].frames,
+                backgroundImage: movie[i].video ? undefined : `url(${movie[i].url})`,
+              }}
             >
               {isVideo(s.pics[s.take]) && <Media src={s.pics[s.take]} />}
               <span>
@@ -1035,7 +1041,7 @@ function Screening({
             </button>
           ))}
         </div>
-        <Mixer seconds={seconds} mix={mix} jump={jump} time={t} />
+        <Mixer count={shots.length} seconds={seconds} mix={mix} jump={jump} time={t} />
       </div>
     </div>
   );
@@ -1081,12 +1087,14 @@ function App({
   drafts,
   job,
   jobName,
+  scope,
   project,
   save,
   snapshotCheck,
 }: Awaited<ReturnType<typeof load>>) {
   useEffect(() => close, [close]);
   const mix = useMix(project?.mix);
+  const [output, review] = useState<Output | null>(null);
   const [compact, setCompact] = useState(inPane),
     [mode, setMode] = useState(inPane ? 2 : 0),
     [references, setReferences] = useState<Reference[]>(
@@ -1258,7 +1266,7 @@ function App({
   function screen(i: number, auto = true) {
     if (auto) unlock();
     go(2);
-    cue([i * 4, auto]);
+    cue([timeline(shots)[i].start / fps, auto]);
   }
   function move(i: number, j: number) {
     const next = [...shots];
@@ -1391,6 +1399,7 @@ function App({
               current={job}
               disabled={saving || importing !== null || exporting || mix.pending}
               open={openProject}
+              review={review}
             />
           )}
           <ThemeButton />
@@ -1449,11 +1458,14 @@ function App({
         ) : (
           <Screening
             jobName={jobName}
+            review={() => review({ name: jobName, scope })}
+            reviewing={!!output}
             start={start[0]}
             auto={start[1]}
             compact={compact}
           />
         )}
+        {output && <OutputReview target={output} close={() => review(null)} />}
       </main>
     </Context.Provider>
   );

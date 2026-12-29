@@ -37,13 +37,21 @@ try {
   await editor.getByLabel('导入候选版本').setInputFiles(clip);
   await editor.locator('aside video.still').waitFor();
   await editor.getByLabel('上移', { exact: true }).nth(1).click();
+  const clipSeconds = Number(
+    execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', clip],
+      { encoding: 'utf8', timeout: 10000 },
+    ),
+  );
+  const frames = 360 + Math.round(clipSeconds * 30);
   await click('审片');
   await click('下一帧');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F2 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F2 / ${frames}`);
   await p.keyboard.press('Shift+ArrowRight');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F32 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F32 / ${frames}`);
   await p.keyboard.press('ArrowLeft');
-  assert.equal(await editor.locator('.frameCount').innerText(), 'F31 / 480');
+  assert.equal(await editor.locator('.frameCount').innerText(), `F31 / ${frames}`);
   await editor.getByLabel('导入旁白').setInputFiles('assets/shore.wav');
   await editor.getByText('对齐播放头').waitFor();
   await click('保存到本机');
@@ -98,12 +106,12 @@ try {
           { timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
         );
         const samples = new Float32Array(pcm.buffer, pcm.byteOffset, pcm.length / 4);
-        assert.ok(Math.abs(samples.length / 96000 - 16) < 0.1);
+        assert.ok(Math.abs(samples.length / 96000 - frames / 30) < 0.1);
         return 10 * Math.log10(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
       };
       const delta = level(result.finalVideoPath) - level(join(cwd, 'media/mix.wav'));
       assert.ok(Math.abs(delta) < 1, `Audio level changed by ${delta} dB`);
-      assert.ok(Math.abs(result.durationSec - 16) < 0.1);
+      assert.ok(Math.abs(result.durationSec - frames / 30) < 0.1);
       console.log(`Composed ${result.durationSec}s; audio change ${delta.toFixed(2)} dB`);
     } finally {
       await rm(cwd, { recursive: true, force: true });
