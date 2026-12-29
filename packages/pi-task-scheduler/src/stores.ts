@@ -1,11 +1,4 @@
-import {
-  mkdirSync,
-  readFileSync,
-  unlinkSync,
-  unwatchFile,
-  watchFile,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, stat, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -112,8 +105,29 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
   }
 
   watch(listener: () => void): () => void {
-    watchFile(this.filePath, { persistent: false, interval: 250 }, listener);
-    return () => unwatchFile(this.filePath, listener);
+    let previous: string | undefined;
+    let checking = false;
+    let stopped = false;
+    const timer = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      stat(this.filePath, (error, info) => {
+        checking = false;
+        if (stopped) return;
+        // Compare identity as well as timestamps because writers replace the file.
+        const current = error
+          ? error.code
+          : [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+        if (current === previous) return;
+        previous = current;
+        listener();
+      });
+    }, 250);
+    timer.unref();
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }
 
   private async load() {

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,6 +68,35 @@ describe('JsonScheduledTaskStore', () => {
 
   afterEach(() => {
     rmSync(TEST_DIR, { recursive: true, force: true });
+  });
+
+  it('observes replacement and deletion and stops notifying after unsubscribe', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const changed = vi.fn();
+    const stop = store.watch(changed);
+    try {
+      writeFileSync(filePath, '[]');
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      writeFileSync(`${filePath}.tmp`, '[]');
+      renameSync(`${filePath}.tmp`, filePath);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      rmSync(filePath);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    } finally {
+      stop();
+    }
+    changed.mockClear();
+    const other = vi.fn();
+    const unsubscribe = store.watch(other);
+    try {
+      writeFileSync(filePath, '[]');
+      await vi.waitFor(() => expect(other).toHaveBeenCalled());
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('keeps changes from independent writers and updates the active timers', async () => {
