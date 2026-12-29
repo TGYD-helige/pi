@@ -83,10 +83,12 @@ test('fork status writes stay in the approved master job and use each suite resu
   assert.ok(report.includes('SHA: ${{ needs.approve.outputs.sha }}'));
   assert.match(report, /group: integration-status-.*needs.approve.outputs.sha.*\s+queue: max/);
   const dispatch = { id: 84, run_number: 4, run_attempt: 2, display_title: 'Review fork PR #42 at reviewed' };
-  const publish = (latest) => execFileSync('bash', ['-ec', `
+  const publish = (latest, approval = 'success') => execFileSync('bash', ['-ec', `
     gh() {
       case "$*" in
         *workflow_dispatch*) echo "$RUNS" ;;
+        *runs/86/attempts/1/jobs*) echo '[{"jobs":[]}]' ;;
+        *runs/85/attempts/1/jobs*|*runs/84/attempts/3/jobs*) echo "$APPROVAL" ;;
         *statuses/*) echo "$*" ;;
         *) exit 2 ;;
       esac
@@ -94,16 +96,23 @@ test('fork status writes stay in the approved master job and use each suite resu
   ` + report.split('        run: |\n')[1]], {
     encoding: 'utf8', env: {
       PATH: process.env.PATH, SHA: 'reviewed', PR: '42', GITHUB_REPOSITORY: 'org/pi',
-      GITHUB_RUN_ID: '84', GITHUB_RUN_ATTEMPT: '2', CLI: 'success', Roam: 'skipped',
+      GITHUB_RUN_ID: '84', GITHUB_RUN_NUMBER: '4', GITHUB_RUN_ATTEMPT: '2', CLI: 'success', Roam: 'skipped',
+      APPROVAL: JSON.stringify([{ jobs: [
+        { name: 'Approve secret-backed fork integration', conclusion: approval },
+      ] }]),
       RUNS: [
         { workflow_runs: [{ ...dispatch, id: 88, run_number: 8, display_title: 'Review fork PR #43 at another' }] },
-        { workflow_runs: [latest] },
+        // An even newer dispatch waiting for a runner cannot hide an approved one.
+        { workflow_runs: [{ ...dispatch, id: 86, run_number: 6, run_attempt: 1 }, latest, dispatch] },
       ].map((page) => JSON.stringify(page)).join('\n'),
     },
   });
   assert.equal(publish({ ...dispatch, run_attempt: 3 }), '');
-  assert.equal(publish({ ...dispatch, id: 85, run_number: 5 }), '');
+  const newer = { ...dispatch, id: 85, run_number: 5, run_attempt: 1 };
+  assert.equal(publish(newer), '');
   const output = publish(dispatch);
+  for (const approval of [null, 'failure', 'cancelled', 'skipped'])
+    assert.equal(publish(newer, approval), output);
   assert.match(output, /statuses\/reviewed .*context=CLI integration gate .*state=success/);
   assert.match(output, /statuses\/reviewed .*context=Roam integration gate .*state=failure/);
 });

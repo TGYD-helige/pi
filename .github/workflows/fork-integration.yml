@@ -79,11 +79,17 @@ jobs:
           Roam: ${{ needs.roam.result }}
         run: |
           # Dispatch runs use master's SHA. Match the reviewed revision in the run name.
-          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-integration.yml/runs?event=workflow_dispatch&branch=master&per_page=100" |
-            jq -ner --arg title "Review fork PR #$PR at $SHA" '
-              [inputs.workflow_runs[] | select(.display_title == $title)] |
-              max_by(.run_number) | select(.) | "\(.id):\(.run_attempt)"')
-          [[ "$latest" == "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" ]] || exit 0
+          newer=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-integration.yml/runs?event=workflow_dispatch&branch=master&per_page=100" |
+            jq -nr --arg title "Review fork PR #$PR at $SHA" --argjson current "[$GITHUB_RUN_NUMBER,$GITHUB_RUN_ATTEMPT]" '
+              inputs.workflow_runs[] | select(.display_title == $title and [.run_number, .run_attempt] > $current) |
+              "\(.id)/attempts/\(.run_attempt)"')
+          # A pending or rejected dispatch cannot publish either gate.
+          for run in $newer; do
+            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
+            if jq -e 'any(.[].jobs[]; .name == "Approve secret-backed fork integration" and .conclusion == "success")' <<< "$jobs" >/dev/null; then
+              exit 0
+            fi
+          done
           for host in CLI Roam; do
             state=failure
             if [[ "${!host}" == success ]]; then state=success; fi
