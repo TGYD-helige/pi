@@ -397,6 +397,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
           return remove();
         }));
     if (deleted) {
+      this.cancelResultRecovery(taskId);
       this.unschedule(taskId);
     }
     return deleted;
@@ -695,11 +696,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
       signal,
     );
     if (!task || !this.active || this.generation !== generation) return;
-    const retry = this.recoveryTimers.get(taskId);
-    if (retry) {
-      clearTimeout(retry);
-      this.recoveryTimers.delete(taskId);
-    }
+    this.cancelResultRecovery(taskId);
     active.task = task;
     const run: ScheduledTaskRunContext = {
       historyEntryId: runningEntry.id,
@@ -730,6 +727,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
         await this.recoverRunResult(task, run);
       }
     }
+  }
+
+  private cancelResultRecovery(taskId: string): void {
+    clearTimeout(this.recoveryTimers.get(taskId));
+    this.recoveryTimers.delete(taskId);
   }
 
   private async recoverRunResult(

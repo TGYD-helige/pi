@@ -915,6 +915,18 @@ describe('task scheduler', () => {
     });
   });
 
+  it('clears pending result recovery only after a successful delete', async () => {
+    await withPendingOneShot('success', async ({ owner, store, task, finish }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      vi.spyOn(store, 'update').mockRejectedValue(new Error('storage unavailable'));
+      await finish();
+      expect(await owner.delete(task.id, { sessionId: 'other' })).toBe(false);
+      expect(owner.hasPendingWork()).toBe(true);
+      expect(await owner.delete(task.id)).toBe(true);
+      expect(owner.hasPendingWork()).toBe(false);
+    });
+  });
+
   it('cancels pending result recovery on shutdown', async () => {
     await withPendingOneShot('success', async ({ owner, store, finish }) => {
       await vi.advanceTimersByTimeAsync(60000);
