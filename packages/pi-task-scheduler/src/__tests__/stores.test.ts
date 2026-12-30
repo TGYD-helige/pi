@@ -173,6 +173,28 @@ describe('JsonScheduledTaskStore', () => {
     }
   });
 
+  it('resolves a partial tool edit against the schedule at write time', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const { id } = await store.create(makeTask());
+    const scheduler = new PersistentTaskScheduler({
+      store,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    const update = createSchedulerTools(scheduler).find((t) => t.name === 'scheduler_update')!;
+    const ctx = { sessionManager: { getSessionId: () => 'test-session' } } as never;
+    const change = scheduler.update(id, { schedule: '30m', intervalSeconds: 1800 });
+    const edit = update.execute(
+      'update',
+      { taskId: id, type: 'interval' },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await Promise.all([change, edit]);
+    expect(await store.get(id)).toMatchObject({ schedule: '30m', intervalSeconds: 1800 });
+  });
+
   it('never applies canceled tool edits queued behind another writer', async () => {
     const store = new JsonScheduledTaskStore(filePath);
     const { id } = await store.create(makeTask());
@@ -192,8 +214,14 @@ describe('JsonScheduledTaskStore', () => {
       undefined,
       ctx,
     );
+    const order: string[] = [];
+    const preceding = first.then(() => order.push('write'));
+    const cancelled = expect(edit)
+      .rejects.toMatchObject({ name: 'AbortError' })
+      .then(() => order.push('abort'));
     ctrl.abort();
-    await Promise.all([first, expect(edit).rejects.toMatchObject({ name: 'AbortError' })]);
+    await Promise.all([preceding, cancelled]);
+    expect(order).toEqual(['abort', 'write']);
     expect((await store.get(id))?.enabled).toBe(true);
   });
 

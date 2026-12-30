@@ -522,6 +522,70 @@ describe('task scheduler', () => {
     });
   });
 
+  it.each([1, 2])('keeps the armed deadline across %i slow fallback writes', async (slowWrites) => {
+    await withFakeClock(async (now) => {
+      const { owner, store, runner, notify } = watchedSchedulers(async () => {
+        if (slowWrites === 2 && runner.mock.calls.length === 1)
+          await new Promise((resolve) => setTimeout(resolve, 5200));
+      });
+      const save = store.update.bind(store);
+      let remaining = slowWrites;
+      vi.spyOn(store, 'update').mockImplementation(async (...args) => {
+        if (remaining && args[1].lastStatus === 'success') {
+          remaining--;
+          await new Promise((resolve) => setTimeout(resolve, 5100));
+        }
+        const saved = await save(...args);
+        notify();
+        return saved;
+      });
+      await owner.start();
+      try {
+        const task = await owner.create(fiveSecondInterval);
+        const next = slowWrites === 1 ? 15000 : 20000;
+        await vi.advanceTimersByTimeAsync(next - 4500);
+        notify();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await store.get(task.id))?.nextRunAt).toBe(new Date(now + next).toISOString());
+        await vi.advanceTimersByTimeAsync(4500);
+        expect(runner).toHaveBeenCalledTimes(2);
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('does not write a late interval correction after shutdown', async () => {
+    await withFakeClock(async () => {
+      const { owner, store } = watchedSchedulers();
+      const save = store.update.bind(store);
+      const get = store.get.bind(store);
+      let release!: () => void;
+      const update = vi.spyOn(store, 'update').mockImplementation(async (...args) => {
+        if (args[1].lastStatus === 'success') {
+          await new Promise((resolve) => setTimeout(resolve, 5100));
+          const saved = await save(...args);
+          vi.spyOn(store, 'get').mockImplementationOnce(async (...read) => {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            return get(...read);
+          });
+          return saved;
+        }
+        return save(...args);
+      });
+      await owner.start();
+      await owner.create(fiveSecondInterval);
+      await vi.advanceTimersByTimeAsync(10100);
+      await owner.stop();
+      update.mockClear();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
+
   it('advances the stored deadline on every tick without a file watcher', async () => {
     await withFakeClock(async (now) => {
       const owner = new PersistentTaskScheduler({
@@ -1089,7 +1153,7 @@ async function withPendingOneShot(
   });
 }
 
-function watchedSchedulers() {
+function watchedSchedulers(onTaskCompleted = async () => {}) {
   let notify!: () => void;
   const store = Object.assign(new MemoryScheduledTaskStore(), {
     watch(listener: () => void) {
@@ -1098,7 +1162,12 @@ function watchedSchedulers() {
     },
   });
   const runner = vi.fn(async () => {});
-  const owner = new PersistentTaskScheduler({ store, runner, lock: new MemorySchedulerLock() });
+  const owner = new PersistentTaskScheduler({
+    store,
+    runner,
+    lock: new MemorySchedulerLock(),
+    hooks: { onTaskCompleted },
+  });
   const writer = new PersistentTaskScheduler({
     store,
     runner,

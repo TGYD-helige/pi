@@ -12,6 +12,7 @@ import {
   type TaskChange,
   type TaskSchedulerScope,
 } from './scheduler.js';
+import { serializeWrite } from './write-queue.js';
 
 // Use SQLite only for OS-backed exclusion. A crash releases the transaction
 // without needing a competing writer to decide when a lock is stale.
@@ -48,8 +49,6 @@ async function writeLock(file: string, signal: AbortSignal) {
 }
 
 export class JsonScheduledTaskStore implements ScheduledTaskStore {
-  private writeTail: Promise<unknown> = Promise.resolve();
-
   constructor(private readonly filePath: string) {}
 
   async list(scope: TaskSchedulerScope = {}): Promise<ScheduledTask[]> {
@@ -153,8 +152,8 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
   ): Promise<T> {
     const timeout = AbortSignal.timeout(12000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
-    const pending = this.writeTail.then(async () => {
-      signal.throwIfAborted();
+    return serializeWrite(this, this.filePath, signal, async (beginWrite) => {
+      beginWrite();
       await mkdir(path.dirname(this.filePath), { recursive: true });
       // Standby processes can edit tasks without owning the execution lock.
       const lock = await writeLock(this.filePath, signal);
@@ -168,8 +167,6 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
         lock.close();
       }
     });
-    this.writeTail = pending.catch(() => undefined);
-    return pending;
   }
 }
 

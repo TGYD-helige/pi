@@ -9,6 +9,7 @@ import {
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
+  PersistentTaskScheduler,
   resolveScheduledTaskDefinition,
   type ScheduledTask,
   type ScheduledTaskCreateInput,
@@ -275,7 +276,11 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
           ...(description !== undefined ? { description } : {}),
           ...(enabled !== undefined ? { enabled } : {}),
         };
-        if (type !== undefined || schedule !== undefined) {
+        if (scheduler instanceof PersistentTaskScheduler) {
+          if (type !== undefined) update.type = type;
+          if (schedule !== undefined) update.schedule = schedule;
+        } else if (type !== undefined || schedule !== undefined) {
+          // Injected schedulers expect a fully resolved definition.
           const existing = await scheduler.get(taskId, sessionScope(ctx));
           if (!existing) return errorResult(`Task not found: ${taskId}`);
           const definition = resolveScheduledTaskDefinition({

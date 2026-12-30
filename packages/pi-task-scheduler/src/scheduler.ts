@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describeToolError } from '@amaster.ai/pi-shared';
 import { Cron } from 'croner';
+import { serializeWrite } from './write-queue.js';
 
 export type ScheduledTaskType = 'cron' | 'once' | 'interval';
 export type ScheduledTaskStatus = 'success' | 'error' | 'running';
@@ -215,6 +216,12 @@ function applyTaskUpdate(existing: ScheduledTask, input: ScheduledTaskUpdate) {
     ...inputRest,
     updatedAt: new Date().toISOString(),
   };
+  if (
+    input.intervalSeconds === undefined &&
+    (input.type !== undefined || input.schedule !== undefined)
+  ) {
+    Object.assign(nextTask, resolveScheduledTaskDefinition(nextTask));
+  }
   if (Object.hasOwn(input, 'description') && input.description === undefined) {
     delete nextTask.description;
   } else if (inputDescription !== undefined) {
@@ -254,45 +261,6 @@ function scheduleKey(task: ScheduledTask) {
   ]);
 }
 
-// Stores without atomic modify can only coordinate callers sharing this instance.
-const fallbackWrites = new WeakMap<ScheduledTaskStore, Map<string, Promise<unknown>>>();
-
-async function serializeFallback<T>(
-  store: ScheduledTaskStore,
-  id: string,
-  signal: AbortSignal | undefined,
-  operation: (beginWrite: () => void) => Promise<T>,
-): Promise<T> {
-  signal?.throwIfAborted();
-  let writes = fallbackWrites.get(store);
-  if (!writes) {
-    writes = new Map();
-    fallbackWrites.set(store, writes);
-  }
-  const previous = writes.get(id) ?? Promise.resolve();
-  // Only the caller can leave early. Its queue slot must still wait for the previous write.
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal?.reason);
-    signal?.addEventListener('abort', abort, { once: true });
-    const stopListening = () => signal?.removeEventListener('abort', abort);
-    const beginWrite = () => {
-      signal?.throwIfAborted();
-      // Once the store starts writing, only its result can tell us what happened.
-      stopListening();
-    };
-    const start = () => {
-      signal?.throwIfAborted();
-      return operation(beginWrite);
-    };
-    const pending = previous.then(start, start).finally(() => {
-      stopListening();
-      if (writes.get(id) === pending) writes.delete(id);
-    });
-    writes.set(id, pending);
-    pending.then(resolve, reject);
-  });
-}
-
 const UNKNOWN_RESULT = 'Run result could not be saved. Check the outcome before retrying.';
 
 interface ActiveRun {
@@ -306,7 +274,8 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly recoveryTimers = new Map<string, NodeJS.Timeout>();
   private revision = 0;
-  private generation = 0;
+  private generation = new AbortController();
+  private readonly pendingDeadlines = new Map<string, string>();
   private active = false;
   private unwatch: (() => void) | undefined;
   private readonly schedules = new Map<string, string>();
@@ -385,7 +354,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   private async modify(id: string, change: TaskChange, scope = this.scope, signal?: AbortSignal) {
     const { store } = this.options;
     if (store.modify) return store.modify(id, scope, change, signal);
-    return serializeFallback(store, id, signal, async (beginWrite) => {
+    return serializeWrite(store, id, signal, async (beginWrite) => {
       const current = await store.get(id, scope);
       signal?.throwIfAborted();
       const updated = current && change(current);
@@ -423,7 +392,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const remove = () => store.delete(taskId, this.applyScope(scope), signal);
     const deleted = await (store.modify
       ? remove()
-      : serializeFallback(store, taskId, signal, (beginWrite) => {
+      : serializeWrite(store, taskId, signal, (beginWrite) => {
           beginWrite();
           return remove();
         }));
@@ -522,7 +491,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
     this.timers.clear();
     this.crons.clear();
     this.active = false;
-    this.generation++;
+    this.pendingDeadlines.clear();
+    this.generation.abort();
+    this.generation = new AbortController();
     if (this.lockHeartbeat) {
       clearInterval(this.lockHeartbeat);
       this.lockHeartbeat = undefined;
@@ -555,7 +526,9 @@ export class PersistentTaskScheduler implements TaskScheduler {
           for (const task of tasks) {
             if (!task.enabled) continue;
             removed.delete(task.id);
-            if (this.schedules.get(task.id) !== scheduleKey(task)) this.schedule(task);
+            const key = scheduleKey(task);
+            if (this.schedules.get(task.id) !== key && this.pendingDeadlines.get(task.id) !== key)
+              this.schedule(task);
           }
           for (const id of removed) this.unschedule(id);
         } catch (error) {
@@ -797,9 +770,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
   ) {
     const generation = this.generation;
     const timestamp = new Date().toISOString();
-    const key = scheduleKey(task);
-    let nextKey: string | undefined;
-    const stored = await this.modify(task.id, (latest) => {
+    const stored = await this.saveRunState(task, (latest) => {
       if (
         (recovering && (!this.active || generation !== this.generation)) ||
         latest.lastStatus !== 'running' ||
@@ -822,19 +793,11 @@ export class PersistentTaskScheduler implements TaskScheduler {
         delete updated.lastError;
       } else updated.lastError = error;
 
-      // A concurrent edit owns its new deadline. Otherwise report the timer already
-      // armed at dispatch, never a new interval measured from completion.
-      if (scheduleKey(latest) !== key) return updated;
-      if (task.type === 'interval' && updated.enabled) {
-        // A manual run can see a new schedule before the watcher replaces its timer.
-        if (this.schedules.get(task.id) !== key) return updated;
-        const timer = this.timers.get(task.id);
-        if (timer) {
-          updated.nextRunAt = new Date(timer.at).toISOString();
-          nextKey = scheduleKey(updated);
-        }
+      if (
+        scheduleKey(latest) !== scheduleKey(task) ||
+        (task.type === 'interval' && updated.enabled)
+      )
         return updated;
-      }
       if (
         task.type === 'once' &&
         (error === undefined || (recovering && Date.parse(task.schedule) <= Date.now()))
@@ -843,20 +806,77 @@ export class PersistentTaskScheduler implements TaskScheduler {
       return withNextRun(updated);
     });
     if (!stored) return;
-    if (generation === this.generation) {
-      if (!stored.enabled) this.unschedule(task.id);
-      // A delayed notification for our own write must not re-arm an elapsed deadline.
-      else if (nextKey && this.schedules.get(task.id) === key) {
-        this.schedules.set(task.id, nextKey);
-        this.revision++;
-      }
-    }
+    if (!stored.enabled && generation === this.generation) this.unschedule(task.id);
     const event = { task: stored, run, timestamp };
     await this.emitHook(() =>
       error === undefined
         ? this.options.hooks?.onTaskCompleted?.(event)
         : this.options.hooks?.onTaskFailed?.({ ...event, error }),
     );
+  }
+
+  private async saveRunState(task: ScheduledTask, change: TaskChange, signal?: AbortSignal) {
+    const { id } = task;
+    const generation = this.generation;
+    const key = scheduleKey(task);
+    let pending: string | undefined;
+    const apply = (latest: ScheduledTask) => {
+      const updated = change(latest);
+      const timer = this.timers.get(id);
+      if (
+        !updated?.enabled ||
+        updated.type !== 'interval' ||
+        !timer ||
+        this.schedules.get(id) !== key ||
+        scheduleKey(latest) !== key
+      )
+        return updated;
+      // A store can notify watchers before its write promise resolves.
+      updated.nextRunAt = new Date(timer.at).toISOString();
+      pending = scheduleKey(updated);
+      this.pendingDeadlines.set(id, pending);
+      return updated;
+    };
+    try {
+      const stored = await this.modify(id, apply, this.scope, signal);
+      if (
+        !stored ||
+        !pending ||
+        generation !== this.generation ||
+        this.schedules.get(id) !== key ||
+        scheduleKey(stored) !== pending
+      )
+        return stored;
+      this.schedules.set(id, pending);
+      this.revision++;
+      // A tick can pass during a fallback write. Correct only the deadline,
+      // leaving the timer and the next run free to proceed.
+      const timer = this.timers.get(id);
+      if (
+        !this.options.store.modify &&
+        timer &&
+        stored.nextRunAt &&
+        timer.at > Date.parse(stored.nextRunAt)
+      ) {
+        const deadline = signal ?? AbortSignal.any([generation.signal, AbortSignal.timeout(12000)]);
+        const refresh = (latest: ScheduledTask) => {
+          if (
+            !latest.enabled ||
+            latest.lastStatus === 'running' ||
+            this.schedules.get(id) !== pending ||
+            scheduleKey(latest) !== pending
+          )
+            return;
+          return { ...latest };
+        };
+        void this.saveRunState(stored, refresh, deadline).catch((error) => {
+          if (!generation.signal.aborted) logSchedulerError('Refresh interval deadline', error);
+        });
+      }
+      return stored;
+    } finally {
+      if (pending && this.pendingDeadlines.get(id) === pending) this.pendingDeadlines.delete(id);
+    }
   }
 
   private unschedule(taskId: string): void {
