@@ -94,6 +94,30 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     expect(safeFetchMock).not.toHaveBeenCalled();
   });
 
+  it('drops size for a model with no documented sizes, in generations and edits', async () => {
+    const noSize = { defaultModel: 'martllm/qwen/qwen-image-2-1' };
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      imagesResponse([{ b64_json: PNG_BYTES.toString('base64') }]),
+    );
+    await generateImage(
+      { prompt: 'a paper boat', size: '1024x1024' },
+      { cwd, settings: noSize, fetchImpl },
+    );
+    const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
+    expect(body).not.toHaveProperty('size');
+    expect(body).toMatchObject({ model: 'qwen/qwen-image-2-1', response_format: 'b64_json' });
+
+    const ref = join(cwd, 'ref.png');
+    writeFileSync(ref, PNG_BYTES);
+    await generateImage(
+      { prompt: 'make the boat red', image: [ref], size: '1024x1024' },
+      { cwd, settings: noSize, fetchImpl },
+    );
+    const form = fetchImpl.mock.calls[1]![1]?.body as FormData;
+    expect(form.get('model')).toBe('qwen/qwen-image-2-1');
+    expect(form.has('size')).toBe(false);
+  });
+
   it.each([
     [1, 'image'],
     [3, 'image[]'],

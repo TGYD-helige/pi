@@ -25,8 +25,11 @@ export const preserveCustomRoutes = true;
  */
 export const adapter: ImageProviderAdapter = {
   async generate(provider, remoteModelId, params, fetchImpl, signal, inputs) {
+    // A model with no documented sizes takes no `size`: drop it from every request,
+    // tool-driven or a direct generateImage call.
+    const keepSize = !NO_SIZE.has(remoteModelId);
     const asB64: typeof fetch = (url, init) =>
-      fetchImpl(url, init?.body == null ? init : { ...init, body: withB64(init.body) });
+      fetchImpl(url, init?.body == null ? init : { ...init, body: withB64(init.body, keepSize) });
     const results = await openaiAdapter.generate(
       provider,
       remoteModelId,
@@ -39,13 +42,19 @@ export const adapter: ImageProviderAdapter = {
   },
 };
 
-function withB64(body: BodyInit): BodyInit {
+function withB64(body: BodyInit, keepSize: boolean): BodyInit {
   if (body instanceof FormData) {
     body.set('response_format', 'b64_json');
+    if (!keepSize) body.delete('size');
     return body;
   }
   if (typeof body === 'string') {
-    return JSON.stringify({ ...JSON.parse(body), response_format: 'b64_json' });
+    const { size, ...rest } = JSON.parse(body);
+    return JSON.stringify({
+      ...rest,
+      ...(keepSize && size !== undefined && { size }),
+      response_format: 'b64_json',
+    });
   }
   return body;
 }
@@ -87,6 +96,8 @@ const MARTLLM_MODELS: [string, string[] | undefined, number][] = [
   ['qwen/qwen-image-2-1', undefined, 10],
   ['x-ai/grok-imagine-image-2-0', undefined, 5],
 ];
+
+const NO_SIZE = new Set(MARTLLM_MODELS.filter(([, sizes]) => !sizes).map(([id]) => id));
 
 export const models: ProviderModel[] = MARTLLM_MODELS.map(
   ([id, sizes, maxReferenceImages]): ProviderModel => ({
