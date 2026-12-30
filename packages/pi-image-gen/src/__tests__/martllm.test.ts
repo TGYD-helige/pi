@@ -161,6 +161,20 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     ).rejects.toThrow('MartLLM rejected the API key (HTTP 401)');
   });
 
+  it('names the failed download when an artifact body breaks after the headers', async () => {
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('socket hang up'));
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (url) =>
+      String(url) === ARTIFACT ? new Response(broken) : imagesResponse([{ url: ARTIFACT }]),
+    );
+    await expect(
+      generateImage({ prompt: 'a paper boat' }, { cwd, settings, fetchImpl }),
+    ).rejects.toThrow(/download(ing)? generated image/i);
+  });
+
   it('names MARTLLM_API_KEY when no key is set', async () => {
     vi.stubEnv('MARTLLM_API_KEY', undefined);
     await expect(

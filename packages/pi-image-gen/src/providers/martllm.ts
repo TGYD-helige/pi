@@ -1,4 +1,6 @@
-import { throwHttpError } from '../errors.js';
+import { readResponseBytes } from '@amaster.ai/pi-shared';
+import { describeDownloadError, throwHttpError } from '../errors.js';
+import { MAX_IMAGE_BYTES } from '../image-input.js';
 import type {
   ImageProviderAdapter,
   ProviderModel,
@@ -58,13 +60,21 @@ async function inline(
   const origin = new URL(provider.baseUrl).origin;
   const link = new URL(result.data.url, origin);
   if (link.origin !== origin || !link.pathname.startsWith('/v1/media/artifacts/')) return result;
-  const res = await fetchImpl(link.href, {
-    headers: bearerHeaders(provider),
-    signal: signal ?? null,
-  });
+  let res: Response;
+  try {
+    res = await fetchImpl(link.href, { headers: bearerHeaders(provider), signal: signal ?? null });
+  } catch (error) {
+    throw describeDownloadError('generated image', link.href, { rejected: error });
+  }
   if (!res.ok) await throwHttpError(res, provider);
-  const bytes = Buffer.from(await res.arrayBuffer()).toString('base64');
-  return { ...result, data: { kind: 'base64', bytes } };
+  // Same bounded body read as the shared downloader, before any base64 copy is made.
+  let buf: Uint8Array;
+  try {
+    buf = await readResponseBytes(res, MAX_IMAGE_BYTES);
+  } catch (error) {
+    throw describeDownloadError('generated image', link.href, { rejected: error });
+  }
+  return { ...result, data: { kind: 'base64', bytes: Buffer.from(buf).toString('base64') } };
 }
 
 // https://martllm.com/docs/media: inline pictures under 10 MB, 40 MB per request.
