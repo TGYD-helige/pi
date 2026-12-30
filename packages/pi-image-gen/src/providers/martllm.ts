@@ -104,7 +104,7 @@ export const models: ProviderModel[] = MARTLLM_MODELS.map(
     id: `martllm/${id}`,
     remoteId: id,
     capabilities: {
-      ...(sizes && { sizes }),
+      ...(sizes ? { sizes } : { noSize: true }),
       nMax: 10,
       maxReferenceImages,
       inputFormats: ['PNG', 'JPEG', 'WEBP'],

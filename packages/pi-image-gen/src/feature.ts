@@ -168,7 +168,8 @@ function supportsVariants(caps: ImageToolCapabilities): boolean {
  * honors, with the documented values as ADVICE in enums and descriptions:
  * - `size` carries the model's documented form and limits in its description
  *   (never a schema pattern — the provider validates; private deployments may
- *   diverge from the cloud docs) and is hidden for Gemini-style models;
+ *   diverge from the cloud docs) and is hidden for Gemini-style models and
+ *   models whose contract says `noSize`;
  * - `aspectRatio` / `imageSize` appear only for models that honor them
  *   (imageSize only when more than one tier exists);
  * - `n` carries the documented ceiling in its description (no `maximum`) and
@@ -181,7 +182,7 @@ export function buildImageToolParameters(caps: ImageToolCapabilities): Type.TObj
   const model = caps.model;
   const aspectRatios = model && hasAspectRatioKnob(model) ? model.aspectRatios : undefined;
   const tieredImageSizes = model && hasImageSizeKnob(model) ? model.imageSizes : undefined;
-  const showSize = !aspectRatios;
+  const showSize = !aspectRatios && !model?.noSize;
   const sizeText =
     caps.api === 'pi'
       ? 'Resolution supported by the Pi image model, e.g. 1K or 2K.'

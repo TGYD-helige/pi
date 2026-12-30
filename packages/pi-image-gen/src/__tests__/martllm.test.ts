@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveModel } from '../config.js';
+import { buildImageToolParameters } from '../feature.js';
 import { generateImage } from '../generate.js';
 import { findBuiltInModel } from '../models.js';
 
@@ -116,6 +117,23 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     const form = fetchImpl.mock.calls[1]![1]?.body as FormData;
     expect(form.get('model')).toBe('qwen/qwen-image-2-1');
     expect(form.has('size')).toBe(false);
+  });
+
+  it('hides size from the tool schema for a model with no documented sizes', () => {
+    const props = (id: string) =>
+      buildImageToolParameters({
+        api: 'openai',
+        quality: null,
+        model: findBuiltInModel(`martllm/${id}`)?.capabilities ?? null,
+      }).properties;
+    for (const id of [
+      'qwen/qwen-image-2-1',
+      'bytedance/seedream-5-0-flash',
+      'x-ai/grok-imagine-image-2-0',
+    ]) {
+      expect(props(id), id).not.toHaveProperty('size');
+    }
+    expect(props('google/nano-banana-3')).toHaveProperty('size');
   });
 
   it.each([

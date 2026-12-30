@@ -197,6 +197,11 @@ export type ImageModelCapabilities = {
    */
   aspectRatios?: string[];
   /**
+   * The model takes no `size` at all (no pixel size, no aspect ratio): the
+   * schema hides `size` instead of falling back to the generic size hint.
+   */
+  noSize?: boolean;
+  /**
    * Gemini-style `imageSize` tiers (e.g. ["1K","2K","4K"]). A single entry
    * means a fixed tier — the param is hidden from the schema. Absent means the
    * model has no tier knob at all (gemini-2.5-flash-image is fixed at 1024px).
