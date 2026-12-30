@@ -55,6 +55,48 @@ test('PR runners use read-only checkouts and reserve live credentials for truste
   assert.match(workflow, /PI_INTEGRATION_\* secrets are required for Stage C/);
 });
 
+test('a successful offline CLI run queues one review for the exact open fork head', async () => {
+  const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
+  const job = workflow.split('  request-fork-review:\n')[1];
+  assert.ok(job, 'missing automatic fork review');
+  assert.match(job, /workflow_run\.event == 'pull_request'/);
+  assert.match(job, /workflow_run\.path == '\.github\/workflows\/integration\.yml'/);
+  assert.match(job, /workflow_run\.conclusion == 'success'/);
+  assert.match(job, /workflow_run\.head_repository\.full_name != github\.repository/);
+  assert.doesNotMatch(job, /statuses: write|secrets\.|actions\/checkout|download-artifact/);
+  // Fork workflow_run payloads can have an empty pull_requests array, as in #428.
+  const sha = 'a'.repeat(40);
+  const head = { repo: { full_name: 'fork/pi' }, ref: 'feat/images', sha };
+  const pr = { number: 428, state: 'open', draft: false, head, base: { ref: 'master' } };
+  const queue = (current = pr, runs = []) => execFileSync('bash', ['-eo', 'pipefail', '-c', `
+    gh() {
+      case "$*" in
+        *pulls*"head=fork:feat/images"*) echo "$PULLS" ;;
+        *fork-integration.yml/runs*) echo "$RUNS" ;;
+        "workflow run "*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+  ` + job.split('        run: |\n')[1]], {
+    encoding: 'utf8', env: {
+      PATH: process.env.PATH, GITHUB_REPOSITORY: 'org/pi', FORK: head.repo.full_name, BRANCH: head.ref, SHA: sha,
+      PULLS: JSON.stringify([current]), RUNS: [{ workflow_runs: [] }, { workflow_runs: runs }].map((page) => JSON.stringify(page)).join('\n'),
+    },
+  });
+  const expected = 'workflow run fork-integration.yml --repo org/pi --ref master -f pr=428 -f sha=' + sha + '\n';
+  assert.equal(queue(), expected);
+  assert.equal(queue({ ...pr, state: 'closed' }), '');
+  assert.equal(queue({ ...pr, draft: true }), '');
+  assert.equal(queue({ ...pr, base: { ref: 'other' } }), '');
+  for (const changes of [{ sha: 'b'.repeat(40) }, { ref: 'other' }, { repo: { full_name: 'fork/other' } }])
+    assert.equal(queue({ ...pr, head: { ...head, ...changes } }), '');
+  const previous = { id: 84, display_title: 'Review fork PR #428 at ' + sha, status: 'waiting' };
+  assert.equal(queue(pr, [previous]), '');
+  assert.equal(queue(pr, [{ ...previous, status: 'completed', conclusion: 'success' }]), '');
+  assert.equal(queue(pr, [{ ...previous, status: 'completed', conclusion: 'failure' }]), expected);
+  assert.equal(queue(pr, [{ ...previous, display_title: 'Review fork PR #428 at old' }]), expected);
+});
+
 test('reviewed fork dispatch accepts only the exact open PR revision', async (t) => {
   const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
   const script = workflow.split('        run: |\n')[1].split('\n\n')[0];
@@ -132,7 +174,7 @@ test('only a completed same-repo run for the current PR head can report its own 
   assert.match(workflow, /workflow_run:/);
   assert.match(workflow, /group: integration-status-.*workflow_run.head_sha.*\s+queue: max/);
   assert.doesNotMatch(workflow, /actions\/checkout|workflow_call|download-artifact/);
-  const script = workflow.split('        run: |\n')[1];
+  const script = workflow.split('  request-fork-review:')[0].split('        run: |\n')[1];
   const sha = 'a'.repeat(40);
   const repo = { full_name: 'owner/pi' };
   const run = {
