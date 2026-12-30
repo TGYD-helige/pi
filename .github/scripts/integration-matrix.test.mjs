@@ -562,10 +562,10 @@ test('threads the integration model through generated configs and skill evaluati
     assert.ok(source.includes("vars.PI_INTEGRATION_MODEL || secrets.PI_INTEGRATION_MODEL || 'deepseek-v4-flash'"));
   }
   assert.doesNotMatch(workflow, /--model deepseek-v4-flash|"model": "deepseek-v4-flash"/);
-  const documents = [...workflow.matchAll(/cat > "\$PI_CODING_AGENT_DIR\/(models|settings)\.json" <<EOF\n([\s\S]*?)\n          EOF/g)];
+  const documents = [...workflow.matchAll(/(cat|jq '[^']+') > "\$PI_CODING_AGENT_DIR\/(models|settings)\.json" <<EOF\n([\s\S]*?)\n          EOF/g)];
   assert.equal(documents.length, 4);
-  for (const model of ['deepseek-v4-flash', 'glm-5.3-flash', 'custom-model']) {
-    const configs = documents.map(([, kind, body]) => [kind, JSON.parse(execFileSync('bash', ['-c', `cat <<EOF\n${body}\nEOF`], {
+  for (const model of ['deepseek-flash', 'deepseek-v4-flash', 'glm-5.3-flash', 'custom-model']) {
+    const configs = documents.map(([, command, kind, body]) => [kind, JSON.parse(execFileSync('bash', ['-c', `${command} <<EOF\n${body}\nEOF`], {
       encoding: 'utf8', env: { PATH: process.env.PATH, PI_INTEGRATION_MODEL: model, WEB_ACCESS_SETTINGS: '{}', IMAGE_GEN_MODEL: 'image-model', INCLUDE_PAYLOADS_JSON: 'true', RUNNER_TEMP: '/tmp/pi-integration-config-test' },
     }))]);
     for (const [, config] of configs.filter(([kind]) => kind === 'models')) {
@@ -574,6 +574,8 @@ test('threads the integration model through generated configs and skill evaluati
     }
     const settings = configs.filter(([kind]) => kind === 'settings')[1][1];
     const visionModels = configs.filter(([kind]) => kind === 'models')[1][1].providers['deepseek-integration'].models;
+    assert.equal(visionModels.filter((entry) => entry.id === model).length, 1);
+    assert.equal(visionModels.find((entry) => entry.id === 'deepseek-flash').maxTokens, 131072);
     assert.deepEqual(visionModels.find((entry) => entry.id === 'deepseek-flash').input, ['text', 'image']);
     assert.equal(settings['pi-goal'].model.model, model);
     assert.equal(settings['pi-memory-mem0'].oss.llm.config.model, model);
