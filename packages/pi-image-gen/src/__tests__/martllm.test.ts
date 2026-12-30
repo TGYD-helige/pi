@@ -215,7 +215,21 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     const [url, init] = fetchImpl.mock.calls[1]!;
     expect(url).toBe(ARTIFACT);
     expect(init?.headers).toMatchObject({ authorization: 'Bearer mart_test' });
+    expect(init?.redirect).toBe('error');
     expect(readFileSync(result.images[0]!.path)).toEqual(PNG_BYTES);
+    expect(safeFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a redirected artifact link instead of following it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url) !== ARTIFACT) return imagesResponse([{ url: ARTIFACT }]);
+      // fetch with redirect: 'error' rejects on a 3xx, as Node's undici does.
+      if (init?.redirect === 'error') throw new TypeError('fetch failed');
+      return new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } });
+    });
+    await expect(
+      generateImage({ prompt: 'a paper boat' }, { cwd, settings, fetchImpl }),
+    ).rejects.toThrow(/generated image/i);
     expect(safeFetchMock).not.toHaveBeenCalled();
   });
 

@@ -75,7 +75,13 @@ async function inline(
   if (link.origin !== origin || !link.pathname.startsWith('/v1/media/artifacts/')) return result;
   let res: Response;
   try {
-    res = await fetchImpl(link.href, { headers: bearerHeaders(provider), signal: signal ?? null });
+    // MartLLM serves artifacts directly (HTTP 200, no redirect). Refuse any redirect, so the
+    // key and the download never follow a link to a host the origin check above did not see.
+    res = await fetchImpl(link.href, {
+      headers: bearerHeaders(provider),
+      redirect: 'error',
+      signal: signal ?? null,
+    });
   } catch (error) {
     throw describeDownloadError('generated image', link.href, { rejected: error });
   }
