@@ -14,6 +14,7 @@ import {
   formatCommandSummary,
   formatToolResultText,
   resolveImageToolCapabilities,
+  validateImageToolInput,
 } from './feature.js';
 import { generateImage } from './generate.js';
 import * as mediaTools from './media-tools.js';
@@ -57,6 +58,7 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
   // otherwise have to reason about.
   const registerImageTool = (registry: ImageRegistry): void => {
     const caps = resolveImageToolCapabilities(settings, registry);
+    const parameters = buildImageToolParameters(caps);
     registerTool({
       name: mediaTools.image_generate.name,
       outputSchema: imageOutputSchema,
@@ -68,11 +70,12 @@ export default function piImageGenExtension(pi: ExtensionAPI): void {
         ? 'Generate raster images from text only.'
         : 'Generate or edit raster images (photos, illustrations, textures, mockups). Not for icons/logos/diagrams that should be repo-native SVG/CSS/canvas.',
       promptGuidelines: buildImageGuidelines(caps),
-      parameters: buildImageToolParameters(caps) as never,
+      parameters: parameters as never,
       async execute(_toolCallId: string, rawParams: unknown, signal, _onUpdate, ctx) {
         const params = rawParams as GenerateImageParams;
         const cwd = ctx?.cwd ?? sessionCwd;
         try {
+          validateImageToolInput(params, parameters);
           const result = imageOutput(await runGenerate(params, cwd, ctx?.modelRegistry, signal));
           return {
             content: [{ type: 'text' as const, text: formatToolResultText(result) }],

@@ -155,6 +155,13 @@ async function callTool({ api, harness, ctx }, namespace, name, args) {
 }
 
 async function checkVideo(runtime) {
+  writeFileSync(join(runtime.agent, 'settings.json'), JSON.stringify({
+    'pi-video-gen': { defaultModel: 'veo-3.1', providers: { openrouter: { apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1' } } },
+  }));
+  const invalid = { prompt: { visuals: 'sea', action: 'waves' }, durationSec: 4 };
+  const rejected = await callTool(runtime, 'pi_video_gen', 'video_generate', invalid);
+  assert.match(JSON.stringify(rejected), /style.*required/);
+
   const models = await callTool(runtime, 'pi_video_gen', 'video_gen', { args: 'models' });
   assert.match(models.message, /Registered models:/);
   const caps = await callTool(runtime, 'pi_video_gen', 'video_capabilities', {});
@@ -168,6 +175,7 @@ async function checkVideo(runtime) {
     async (_, call) => {
       const cli = await call({});
       assert.equal(cli.totalModels, caps.totalModels);
+      assert.match(JSON.stringify(await call(invalid, true, 'video_generate')), /style.*required/);
     },
   );
   console.log('Verified packed CLI and Roam video capabilities and Roam command');
@@ -320,15 +328,15 @@ async function checkCli(name, toolName, plugin, agent, verify) {
     session.subscribe((e) => {
       if (e.type === 'tool_execution_end') events.push(e);
     });
-    await verify(cwd, async (args, isError = false) => {
+    await verify(cwd, async (args, isError = false, target = toolName) => {
       scripted.setResponses([
-        ai.fauxAssistantMessage(ai.fauxToolCall(toolName, args), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage(ai.fauxToolCall(target, args), { stopReason: 'toolUse' }),
         ai.fauxAssistantMessage('ok'),
       ]);
       await session.prompt('test');
       assert.equal(events.length, 1);
       const event = events.pop();
-      assert.equal(event.toolName, toolName);
+      assert.equal(event.toolName, target);
       assert.equal(event.isError, isError);
       return event.result.structuredContent ?? event.result.details ?? event.result.content;
     }, { session, scripted });

@@ -45,6 +45,9 @@
       "default": "./package.json"
     }
   },
+  "roamDependencies": {
+    "commandPolicies": ["pi-memory"]
+  },
   "chord": {
     "plugins": ["dist/roam"]
   },
@@ -98,6 +101,7 @@
     }
   },
   "devDependencies": {
+    "@amaster.ai/pi-security": "workspace:*",
     "@earendil-works/pi-agent-core": "1.12.0",
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",

@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PersistentTaskScheduler,
   type ScheduledTask,
@@ -10,8 +18,9 @@ import {
   type TaskSchedulerScope,
 } from '../index.js';
 import { FileSchedulerLock, JsonScheduledTaskStore } from '../stores.js';
+import { createSchedulerTools } from '../tools.js';
 
-const TEST_DIR = path.join(tmpdir(), 'pi-task-scheduler-test');
+const TEST_DIR = mkdtempSync(path.join(tmpdir(), 'pi-task-scheduler-stores-'));
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -59,6 +68,161 @@ describe('JsonScheduledTaskStore', () => {
 
   afterEach(() => {
     rmSync(TEST_DIR, { recursive: true, force: true });
+  });
+
+  it('observes replacement and deletion and stops notifying after unsubscribe', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const changed = vi.fn();
+    const stop = store.watch(changed);
+    try {
+      writeFileSync(filePath, '[]');
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      writeFileSync(`${filePath}.tmp`, '[]');
+      renameSync(`${filePath}.tmp`, filePath);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      rmSync(filePath);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    } finally {
+      stop();
+    }
+    changed.mockClear();
+    const other = vi.fn();
+    const unsubscribe = store.watch(other);
+    try {
+      writeFileSync(filePath, '[]');
+      await vi.waitFor(() => expect(other).toHaveBeenCalled());
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps changes from independent writers and updates the active timers', async () => {
+    const owner = new JsonScheduledTaskStore(filePath);
+    const other = new JsonScheduledTaskStore(filePath);
+    const scheduler = new PersistentTaskScheduler({
+      store: owner,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    await scheduler.start();
+    try {
+      await other.create(makeTask({ id: 'external' }));
+      await owner.create(makeTask({ id: 'local' }));
+      await Promise.all([owner.create(makeTask({ id: 'a' })), other.create(makeTask({ id: 'b' }))]);
+      const fresh = new JsonScheduledTaskStore(filePath);
+      expect((await fresh.list()).map((t) => t.id).sort()).toEqual(['a', 'b', 'external', 'local']);
+      await vi.waitFor(async () => expect((await scheduler.status()).scheduledTimerCount).toBe(4), {
+        timeout: 3000,
+      });
+      await other.delete('external');
+      await other.update('local', makeTask({ id: 'local', enabled: false }));
+      await vi.waitFor(async () => expect((await scheduler.status()).scheduledTimerCount).toBe(2), {
+        timeout: 3000,
+      });
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('merges concurrent edits to the same task under the write lock', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const { id } = await store.create(makeTask());
+    const writer = () =>
+      new PersistentTaskScheduler({
+        store: new JsonScheduledTaskStore(filePath),
+        lock: new FileSchedulerLock(`${filePath}.owner`),
+        runner: async () => {},
+      });
+    await Promise.all([
+      writer().update(id, { enabled: false }),
+      writer().update(id, { name: 'new' }),
+    ]);
+    expect(await store.get(id)).toMatchObject({
+      name: 'new',
+      enabled: false,
+      runHistory: [{ status: 'paused' }],
+    });
+  });
+
+  it('persists one stable deadline for legacy intervals without a next run', async () => {
+    writeFileSync(
+      filePath,
+      JSON.stringify([
+        makeTask({ id: 'legacy' }),
+        makeTask({ id: 'invalid', nextRunAt: 'unknown' }),
+      ]),
+    );
+    const store = new JsonScheduledTaskStore(filePath);
+    const scheduler = new PersistentTaskScheduler({
+      store,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    await scheduler.start();
+    try {
+      const saved = JSON.parse(readFileSync(filePath, 'utf8')) as ScheduledTask[];
+      for (const row of saved) {
+        expect(Date.parse(row.nextRunAt!)).toBeGreaterThan(Date.now());
+        expect((await store.get(row.id))?.nextRunAt).toBe(row.nextRunAt);
+      }
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('resolves a partial tool edit against the schedule at write time', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const { id } = await store.create(makeTask());
+    const scheduler = new PersistentTaskScheduler({
+      store,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    const update = createSchedulerTools(scheduler).find((t) => t.name === 'scheduler_update')!;
+    const ctx = { sessionManager: { getSessionId: () => 'test-session' } } as never;
+    const change = scheduler.update(id, { schedule: '30m', intervalSeconds: 1800 });
+    const edit = update.execute(
+      'update',
+      { taskId: id, type: 'interval' },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await Promise.all([change, edit]);
+    expect(await store.get(id)).toMatchObject({ schedule: '30m', intervalSeconds: 1800 });
+  });
+
+  it('never applies canceled tool edits queued behind another writer', async () => {
+    const store = new JsonScheduledTaskStore(filePath);
+    const { id } = await store.create(makeTask());
+    const scheduler = new PersistentTaskScheduler({
+      store,
+      lock: new FileSchedulerLock(`${filePath}.owner`),
+      runner: async () => {},
+    });
+    const update = createSchedulerTools(scheduler).find((t) => t.name === 'scheduler_update')!;
+    const ctrl = new AbortController();
+    const ctx = { sessionManager: { getSessionId: () => 'test-session' } } as never;
+    const first = store.create(makeTask({ id: 'second' }));
+    const edit = update.execute(
+      'update',
+      { taskId: id, enabled: false },
+      ctrl.signal,
+      undefined,
+      ctx,
+    );
+    const order: string[] = [];
+    const preceding = first.then(() => order.push('write'));
+    const cancelled = expect(edit)
+      .rejects.toMatchObject({ name: 'AbortError' })
+      .then(() => order.push('abort'));
+    ctrl.abort();
+    await Promise.all([preceding, cancelled]);
+    expect(order).toEqual(['abort', 'write']);
+    expect((await store.get(id))?.enabled).toBe(true);
   });
 
   it('creates and lists tasks', async () => {
@@ -171,6 +335,13 @@ describe('FileSchedulerLock', () => {
     expect(existsSync(lockPath)).toBe(false);
   });
 
+  it('keeps a single execution owner within the same process', () => {
+    const owner = new FileSchedulerLock(lockPath);
+    expect(owner.acquire()).toBe(true);
+    expect(new FileSchedulerLock(lockPath).acquire()).toBe(false);
+    owner.release();
+  });
+
   it('allows re-acquire by same process', () => {
     const lock = new FileSchedulerLock(lockPath);
 
@@ -186,6 +357,13 @@ describe('FileSchedulerLock', () => {
     const lock = new FileSchedulerLock(lockPath);
     expect(lock.acquire()).toBe(false);
     expect(lock.isAcquired()).toBe(false);
+  });
+
+  it('recovers an out-of-range PID', () => {
+    writeFileSync(lockPath, '2147483648');
+    const lock = new FileSchedulerLock(lockPath);
+    expect(lock.acquire()).toBe(true);
+    lock.release();
   });
 
   it('cleans up stale lock from dead process', () => {

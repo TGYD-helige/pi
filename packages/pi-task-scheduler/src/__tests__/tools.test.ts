@@ -155,7 +155,12 @@ describe('createSchedulerTools', () => {
       .find((t) => t.name === 'scheduler_update')!
       .execute('update', { taskId: 't1', enabled: false }, undefined, undefined, ctx);
     expect(update.structuredContent).toHaveProperty('task.enabled', false);
-    expect(scheduler.update).toHaveBeenCalledWith('t1', { enabled: false }, { sessionId: 's1' });
+    expect(scheduler.update).toHaveBeenCalledWith(
+      't1',
+      { enabled: false },
+      { sessionId: 's1' },
+      undefined,
+    );
     const missing = await tools
       .find((t) => t.name === 'scheduler_get')!
       .execute('get', { taskId: 'absent' }, undefined, undefined, ctx);

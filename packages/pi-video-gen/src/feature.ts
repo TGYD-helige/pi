@@ -33,6 +33,7 @@ import {
   resolveGplFfmpeg,
 } from './ffmpeg.js';
 import { type FrameFormat, readApprovedFrame, writeFrameSnapshot } from './frame-input.js';
+import { aspectRatioError, durationError, type GenerateToolParams } from './generate-contract.js';
 import { acquireSubmission, cancelTask, collectTask, submitTask } from './jobs/remote-task.js';
 import { recoveryPathParts, renderRecoveryPath } from './jobs/spec.js';
 import {
@@ -69,12 +70,10 @@ import { CancelledError, cachedClipBytes, RateLimiter, type SubmissionLimiter } 
 import { hasCjkFont } from './text-layer.js';
 import { runTimeline } from './timeline-render.js';
 import type {
-  FilmPrompt,
   GenerateVideoParams,
   ReferenceAsset,
   RemoteTaskHandle,
   ResolvedProvider,
-  ShotPrompt,
   VideoGenSettings,
   VideoProviderAdapter,
 } from './types.js';
@@ -196,18 +195,7 @@ function adoptionHint(jobId: string): string {
 }
 
 /** Tool-facing params (LLM names) — mapped explicitly to the internal shape. */
-export type GenerateToolParams = FilmPrompt & {
-  /** Required for a fresh generation; unused on resume (jobId). */
-  prompt?: ShotPrompt | undefined;
-  firstFrame?: string | undefined;
-  firstFrameSha256?: string | undefined;
-  lastFrame?: string | undefined;
-  referenceImages?: string[] | undefined;
-  referenceAssets?: ReferenceAsset[] | undefined;
-  durationSec?: number | undefined;
-  aspectRatio?: string | undefined;
-  jobId?: string | undefined;
-};
+export type { GenerateToolParams } from './generate-contract.js';
 
 type VideoContext = Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'> & {
   requireWorkspaceMedia?: boolean;
@@ -318,41 +306,10 @@ export function createVideoRuntime(
         `The active model (${resolved.entry.id}) does not support last-frame interpolation. Remove lastFrame, or switch models (/video-gen models).`,
       );
     }
-    if (
-      toolParams.durationSec != null &&
-      (!Number.isInteger(toolParams.durationSec) ||
-        toolParams.durationSec < caps.durations[0] ||
-        toolParams.durationSec > caps.durations[1])
-    ) {
-      if (!Number.isInteger(toolParams.durationSec)) {
-        return errResult(
-          `durationSec must be a whole number of seconds (${caps.durations[0]}-${caps.durations[1]} for ${resolved.entry.id}) — got ${toolParams.durationSec}.`,
-        );
-      }
-      return errResult(
-        `durationSec must be ${caps.durations[0]}-${caps.durations[1]}s for ${resolved.entry.id} (got ${toolParams.durationSec}).`,
-      );
-    }
-    if (
-      !toolParams.jobId &&
-      toolParams.durationSec != null &&
-      caps.durationValues &&
-      !caps.durationValues.includes(toolParams.durationSec)
-    ) {
-      return errResult(
-        `durationSec must be one of ${caps.durationValues.join(', ')}s for ${resolved.entry.id}.`,
-      );
-    }
-    // Reject empty-string ratio before the truthy capability check — "" would
-    // skip the check yet survive `??` into the fingerprint and paid request.
-    if (toolParams.aspectRatio !== undefined && toolParams.aspectRatio.trim() === '') {
-      return errResult('aspectRatio must be a non-empty string when passed (e.g. "16:9").');
-    }
-    if (toolParams.aspectRatio && !caps.aspectRatios.includes(toolParams.aspectRatio)) {
-      return errResult(
-        `aspectRatio must be one of ${caps.aspectRatios.join(', ')} for ${resolved.entry.id} (got ${toolParams.aspectRatio}).`,
-      );
-    }
+    const invalid =
+      durationError(resolved.entry, toolParams.durationSec, toolParams.jobId ? 'resume' : 'new') ??
+      aspectRatioError(resolved.entry, toolParams.aspectRatio);
+    if (invalid) return errResult(invalid);
     const referenceError = referenceAssetPreflightError({
       providerStyle: resolved.provider.style,
       modelId: resolved.entry.id,

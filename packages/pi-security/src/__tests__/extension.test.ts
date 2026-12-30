@@ -15,6 +15,32 @@ import piSecurityExtension, {
 } from '../extension.js';
 
 describe('pi security extension', () => {
+  it('blocks a background approval without using a foreground approval callback', async () => {
+    const { authorizeBackgroundToolCall } = await import('../authorization.js');
+    const home = await mkdtemp(join(tmpdir(), 'pi-security-background-'));
+    vi.stubEnv('PI_AGENT_HOME', home);
+    vi.stubEnv('PI_CODING_AGENT_DIR', home);
+    try {
+      const requestApproval = vi.fn(() => 'session' as const);
+      const ctx = {
+        ...createContext({ cwd: home }),
+        requestApproval,
+        signal: AbortSignal.timeout(5000),
+      };
+      const event = {
+        toolCallId: 'background',
+        toolName: 'write',
+        input: { path: 'file', content: 'data' },
+      };
+      await expect(authorizeBackgroundToolCall(event, ctx)).resolves.toMatchObject({ block: true });
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(ctx.ui.select).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('resolves conservative extension defaults', () => {
     expect(resolvePiSecurityConfig()).toEqual({
       enabled: true,

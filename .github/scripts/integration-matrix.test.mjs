@@ -381,6 +381,29 @@ test('can isolate manual Browserless session runs while preserving the shared ap
   }
 });
 
+test('checks generated image files even when the event stream contains diagnostics', async () => {
+  const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
+  const assertion = workflow.slice(workflow.indexOf('          # Image generation may'), workflow.indexOf('          # pi-goal: prove'))
+    .replaceAll('${{ matrix.extension }}', 'pi-image-gen');
+  const home = await mkdtemp(tmpdir() + '/pi-image-gen-ci-');
+  try {
+    const path = home + '/result.png';
+    writeFileSync(path, 'fixture');
+    const run = (file, isError) => {
+      const event = JSON.stringify({ type: 'tool_execution_end', toolName: 'image_generate', isError, result: { details: { images: [{ path: file }] } } });
+      return execFileSync('bash', ['-ec', assertion], { encoding: 'utf8', stdio: 'pipe', env: {
+        PATH: process.env.PATH, RUNNER_TEMP: home, GITHUB_WORKSPACE: home,
+        output: `[pi-telemetry] export failed\n${event}`, EVENTS_JSON: event,
+      } });
+    };
+    assert.match(run(path, false), /Verified 1 image file/);
+    assert.throws(() => run(path, true));
+    assert.throws(() => run(home + '/missing.png', false));
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
 test('checks screenshot tool results even when stderr diagnostics are mixed into the event stream', async () => {
   const workflow = await readFile(new URL('../workflows/integration.yml', import.meta.url), 'utf8');
   const scenario = fullMatrix.find(({ extension, scenario }) => extension === 'pi-browser-use' && scenario === 'screenshot');

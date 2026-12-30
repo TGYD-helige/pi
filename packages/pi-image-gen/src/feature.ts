@@ -7,11 +7,13 @@ import {
   referenceImageDescription,
 } from './capabilities.js';
 import { listConfiguredProviders, listKnownModelIds, resolveModel } from './config.js';
+import { ImageGenError } from './errors.js';
 import { PROVIDER_IDS } from './models.js';
 import type { ImageRegistry } from './pi-model.js';
 import { PROVIDERS } from './registry.js';
 import type {
   ApiStyle,
+  GenerateImageParams,
   ImageGenResult,
   ImageGenSettings,
   ImageModelCapabilities,
@@ -419,4 +421,23 @@ export function altFromPath(absolutePath: string): string {
   const stem = dot > 0 ? base.slice(0, dot) : base;
   // Escape `]` so the markdown link doesn't break if the filename has one.
   return stem.replace(/\]/g, '\\]') || 'image';
+}
+
+// The Work catalog spans multiple machines. Validate against the selected model's CLI schema.
+export function validateImageToolInput(params: GenerateImageParams, schema: Type.TObject) {
+  const fields = schema.properties;
+  for (const [key, value] of Object.entries(params)) {
+    if (!Object.hasOwn(fields, key))
+      throw new ImageGenError(
+        `The active image model does not support ${key}. No request was sent.`,
+        'unsupported image option',
+      );
+    const field = fields[key]!;
+    const choices = 'enum' in field ? field.enum : undefined;
+    if (Array.isArray(choices) && !choices.includes(value))
+      throw new ImageGenError(
+        `Unsupported ${key} for the active image model. No request was sent.`,
+        'unsupported image option',
+      );
+  }
 }

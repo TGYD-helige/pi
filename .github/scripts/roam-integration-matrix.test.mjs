@@ -5,6 +5,17 @@ import { fullMatrix, selectIntegrationMatrix } from './integration-matrix.mjs';
 import { packagesToPack, roamJobs, selectRoam } from './roam-integration-matrix.mjs';
 import { extensionPackageNames } from '../../tests/fixtures/extension-packages.ts';
 
+test('selects consumers of bundled policy and authorization code', () => {
+  for (const name of ['pi-teamwork', 'pi-task-scheduler', 'pi-memory', 'pi-memory-mem0']) {
+    const selected = selectRoam([`packages/${name}/src/command-policy.ts`]);
+    assert(selected.includes('pi-security'));
+    assert(packagesToPack(selected).includes('@amaster.ai/pi-security'));
+  }
+  assert(selectRoam(['packages/pi-security/src/feature.ts']).includes('pi-memory'));
+  assert(selectRoam(['packages/pi-goal/src/roam.ts']).includes('pi-telemetry'));
+  assert.deepEqual(selectRoam(['packages/pi-teamwork/src/feature.ts']), ['pi-teamwork']);
+});
+
 test('provider build changes in #421 select the same four media cases on both hosts', () => {
   const files = [
     '.github/scripts/build-typescript.mjs',
@@ -35,7 +46,7 @@ test('every plugin has a case, including those outside the CLI matrix', () => {
   const related = {
     'pi-memory': ['pi-memory', 'pi-task-scheduler'],
     'pi-memory-mem0': ['pi-memory', 'pi-memory-mem0', 'pi-security'],
-    'pi-security': ['pi-memory-mem0', 'pi-security', 'pi-task-scheduler'],
+    'pi-security': ['pi-memory', 'pi-memory-mem0', 'pi-security', 'pi-task-scheduler'],
   };
   assert.deepEqual(selectRoam(['.github/workflows/roam-integration.yml']), all);
   assert.deepEqual(selectRoam(['.github/scripts/roam-e2e.mjs']), all);

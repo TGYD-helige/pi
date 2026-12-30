@@ -12,12 +12,14 @@ Pi loads `dist/index.js` from the package manifest. The package root and `@amast
 
 ## Storage
 
-The package ships with a built-in file-based storage (default, zero external dependencies):
+The default file store requires no database service.
 
 - `JsonScheduledTaskStore` — persists tasks to a JSON file with atomic writes
 - `FileSchedulerLock` — PID-based file lock for single-owner execution
 
-For database-backed storage (multi-tenant, Prisma), use `@amaster.ai/pi-storage/scheduler` which implements the same interfaces with `DbScheduledTaskStore` and `RedisSchedulerLock`.
+For database-backed storage (multi-tenant, Prisma), use `@amaster.ai/pi-storage/scheduler/db` which implements the same interfaces with `DbScheduledTaskStore` and `RedisSchedulerLock`.
+
+The JSON store serializes edits across processes using a local SQLite transaction on a `.mutex.sqlite` sidecar. Task data stays in JSON. Use Node 24 or newer with built-in SQLite enabled, or the standalone Bun CLI. The operating system releases the lock when a process exits. Leave the sidecar in place while any process uses the store. Each edit reads the latest task list under the lock and replaces the file atomically. The active scheduler watches the file for changes to task schedules, including edits made by standby processes. Existing task files and backups need no migration. Restart all writers together when upgrading so they use the same locking protocol.
 
 Only the lock holder runs tasks. A scheduler that cannot acquire the lock stays on standby and retries every `lockHeartbeatMs` (default 10 seconds), so it takes over when the holder stops. A holder that fails to renew its lock stops running tasks and returns to standby.
 

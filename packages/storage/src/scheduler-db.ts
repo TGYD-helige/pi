@@ -132,16 +132,27 @@ export class DbScheduledTaskStore implements ScheduledTaskStore {
       runCount: Number(row.runCount ?? 0),
       ...(row.lastStatus ? { lastStatus: row.lastStatus } : {}),
       ...(row.lastError ? { lastError: row.lastError } : {}),
-      runHistory: await this.listRunHistory(row.id),
+      runHistory: await this.listRunHistory(row.id, row.lastStatus === 'running'),
     });
   }
 
-  private async listRunHistory(taskId: string): Promise<ScheduledTaskRunHistoryEntry[]> {
+  private async listRunHistory(
+    taskId: string,
+    running: boolean,
+  ): Promise<ScheduledTaskRunHistoryEntry[]> {
     const rows = await this.prisma.piAgentTaskRun.findMany({
       where: { taskId },
       orderBy: { createdAt: 'desc' },
       take: 25,
     });
+    // Completion checks the active run ID, even after 25 newer pause/resume events.
+    if (running && rows.length === 25 && !rows.some((row) => row.status === 'running')) {
+      const active = await this.prisma.piAgentTaskRun.findFirst({
+        where: { taskId, status: 'running' },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (active) rows[rows.length - 1] = active;
+    }
     return rows.map(taskRunHistoryFromPrisma).reverse();
   }
 

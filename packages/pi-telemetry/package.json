@@ -50,6 +50,9 @@
     "preview-observability.png",
     "README.md"
   ],
+  "roamDependencies": {
+    "producers": ["pi-channels", "pi-goal", "pi-memory", "pi-web-access"]
+  },
   "chord": {
     "plugins": ["dist/roam"]
   },

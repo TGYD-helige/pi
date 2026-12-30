@@ -185,7 +185,7 @@ export function registerFeature(
             ctx.ui.notify('Usage: /cron run <task-id>', host.commandFailureLevel);
             break;
           }
-          const task = await scheduler.runNow(rest, scope);
+          const task = await scheduler.runNow(rest, scope, ctx.signal);
           if (!task) {
             ctx.ui.notify(`Task not found: ${rest}`, 'error');
             break;
@@ -199,7 +199,7 @@ export function registerFeature(
             ctx.ui.notify('Usage: /cron enable <task-id>', host.commandFailureLevel);
             break;
           }
-          const task = await scheduler.update(rest, { enabled: true }, scope);
+          const task = await scheduler.update(rest, { enabled: true }, scope, ctx.signal);
           if (!task) {
             ctx.ui.notify(`Task not found: ${rest}`, 'error');
             break;
@@ -213,7 +213,7 @@ export function registerFeature(
             ctx.ui.notify('Usage: /cron disable <task-id>', host.commandFailureLevel);
             break;
           }
-          const task = await scheduler.update(rest, { enabled: false }, scope);
+          const task = await scheduler.update(rest, { enabled: false }, scope, ctx.signal);
           if (!task) {
             ctx.ui.notify(`Task not found: ${rest}`, 'error');
             break;
@@ -227,7 +227,7 @@ export function registerFeature(
             ctx.ui.notify('Usage: /cron delete <task-id>', host.commandFailureLevel);
             break;
           }
-          const deleted = await scheduler.delete(rest, scope);
+          const deleted = await scheduler.delete(rest, scope, ctx.signal);
           ctx.ui.notify(
             deleted ? `Deleted: ${rest}` : `Task not found: ${rest}`,
             deleted ? 'info' : 'error',
