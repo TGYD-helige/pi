@@ -145,7 +145,7 @@ describe('piImageGenExtension', () => {
     expect(tools.has('image_generate')).toBe(true);
   });
 
-  it('/image-gen list includes ARK_API_KEY and LOOPLING_API_KEY when no provider is configured', async () => {
+  it('/image-gen list includes ARK_API_KEY, LOOPLING_API_KEY and MARTLLM_API_KEY when no provider is configured', async () => {
     for (const name of [
       'OPENAI_API_KEY',
       'GEMINI_API_KEY',
@@ -153,6 +153,7 @@ describe('piImageGenExtension', () => {
       'OPENROUTER_API_KEY',
       'ARK_API_KEY',
       'LOOPLING_API_KEY',
+      'MARTLLM_API_KEY',
     ]) {
       vi.stubEnv(name, undefined);
     }
@@ -160,7 +161,9 @@ describe('piImageGenExtension', () => {
       const { commands } = setup();
       const notify = vi.fn();
       await commands.get('image-gen')?.handler('', { cwd: '/tmp', ui: { notify } });
-      expect(String(notify.mock.calls[0]?.[0])).toContain('ARK_API_KEY / LOOPLING_API_KEY');
+      expect(String(notify.mock.calls[0]?.[0])).toContain(
+        'ARK_API_KEY / LOOPLING_API_KEY / MARTLLM_API_KEY',
+      );
     } finally {
       vi.unstubAllEnvs();
     }
