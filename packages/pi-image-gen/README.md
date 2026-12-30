@@ -276,7 +276,7 @@ Each custom provider declares:
 | `headers`  | no       | Extra headers merged into every request.                                             |
 | `models`   | no       | Optional model id/alias list. Omit to make this a **catch-all** — the provider will accept any unknown model id (passed through as the remote id). Provide a list only when you want aliases or want to route specific ids elsewhere. Each entry is a string or `{ id, alias?, name?, capabilities? }`. |
 
-A custom model whose `id` names a built-in model **inherits that model's capability contract** (size form, `n` ceiling, reference-image rules) so the tool schema stays accurate when you route a known model through your own gateway. Declare `capabilities` on the entry to override individual fields; anything undeclared falls back to the built-in entry, then to a conservative generic contract. Catch-all routes and unknown ids get no contract — the schema stays fully generic, as before.
+A custom model whose `id` names a built-in model **inherits that model's capability contract** (size form, `n` ceiling, reference-image rules) so the tool schema stays accurate when you route a known model through your own gateway. Declare `capabilities` on the entry to override individual fields; anything undeclared falls back to the built-in entry, then to a conservative generic contract. Use `capabilities: { "sizes": [] }` to hide `size` and omit it from generation and edit requests. A nonempty `sizes` list or a `sizeRange` overrides inherited sizing. Catch-all routes and unknown ids get no contract — the schema stays fully generic, as before.
 
 ```json
 {
@@ -401,7 +401,7 @@ Returns the absolute file path(s) of saved images. Files land in `outputDir` (de
   - **Seedream** (`doubao-seedream-*`): a tier token from the model's list (`1K`/`1.5K`/`2K`/`3K`/`4K`) **or** an explicit `"<w>x<h>"` within the model's pixel window (2K floor on 5.0/4.5).
   - **gpt-image** (`gpt-image-2.6-*`, `gpt-image-2.5-*`, `gpt-image-2`): `"auto"` or `"<w>x<h>"` — arbitrary sizes allowed (both edges divisible by 16, ratio ≤ 3:1, 655,360–8,294,400 px, longest edge ≤ 3840), beyond the standard `1024x1024`/`1536x1024`/`1024x1536`.
   - **loopling** (`loopling/*`): a tier token from the model's list **or** `"<w>x<h>"`, made at the model's nearest tier and ratio.
-  - **MartLLM** (`martllm/*`): a size from the model's documented list (`martllm/google/nano-banana-3`). The other registered models take no size, so the tool hides `size` for them and the adapter leaves it out of the request.
+  - **MartLLM** (`martllm/*`): a size from the model's documented list (`martllm/google/nano-banana-3`). The other registered models take no size, so the tool hides `size` for them and the plugin omits it before calling the adapter.
   - Omit `size` to use the model's own default (qwen-image-3.0 auto-picks from the prompt).
 - `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`512px`/`1K`/`2K`/`4K`/`8K`, model-dependent; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
 - `n` suggests up to 6 images for Qwen and 10 for GPT Image. For Loopling, this package recommends up to 4 to keep base64 responses within its size budget. Loopling may accept more. The parameter is **hidden for Seedream on Ark** — that API has no count parameter, so `n` would be silently dropped.

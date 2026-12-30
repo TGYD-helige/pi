@@ -7,7 +7,7 @@ import type {
   RawImageResult,
   ResolvedProvider,
 } from '../types.js';
-import { adapter as openaiAdapter, bearerHeaders } from './openai.js';
+import { bearerHeaders, adapter as openaiAdapter } from './openai.js';
 
 export const label = 'MartLLM';
 export const baseUrl = 'https://api.martllm.com/v1';
@@ -25,36 +25,40 @@ export const preserveCustomRoutes = true;
  */
 export const adapter: ImageProviderAdapter = {
   async generate(provider, remoteModelId, params, fetchImpl, signal, inputs) {
-    // A model with no documented sizes takes no `size`: drop it from every request,
-    // tool-driven or a direct generateImage call.
-    const keepSize = !NO_SIZE.has(remoteModelId);
+    const batch = new AbortController();
+    const requestSignal = AbortSignal.any([
+      ...(signal ? [signal] : []),
+      AbortSignal.timeout(300_000),
+      batch.signal,
+    ]);
     const asB64: typeof fetch = (url, init) =>
-      fetchImpl(url, init?.body == null ? init : { ...init, body: withB64(init.body, keepSize) });
+      fetchImpl(url, init?.body == null ? init : { ...init, body: withB64(init.body) });
     const results = await openaiAdapter.generate(
       provider,
       remoteModelId,
       params,
       asB64,
-      signal,
+      requestSignal,
       inputs,
     );
-    return Promise.all(results.map((result) => inline(result, provider, fetchImpl, signal)));
+    try {
+      return await Promise.all(
+        results.map((result) => inline(result, provider, fetchImpl, requestSignal)),
+      );
+    } catch (error) {
+      batch.abort();
+      throw error;
+    }
   },
 };
 
-function withB64(body: BodyInit, keepSize: boolean): BodyInit {
+function withB64(body: NonNullable<RequestInit['body']>) {
   if (body instanceof FormData) {
     body.set('response_format', 'b64_json');
-    if (!keepSize) body.delete('size');
     return body;
   }
   if (typeof body === 'string') {
-    const { size, ...rest } = JSON.parse(body);
-    return JSON.stringify({
-      ...rest,
-      ...(keepSize && size !== undefined && { size }),
-      response_format: 'b64_json',
-    });
+    return JSON.stringify({ ...JSON.parse(body), response_format: 'b64_json' });
   }
   return body;
 }
@@ -89,22 +93,20 @@ async function inline(
 // https://martllm.com/docs/media: inline pictures under 10 MB, 40 MB per request.
 // https://api.martllm.com/v1/models/<id>: size enum, n maximum, input_images maxItems.
 /** MartLLM image models: id, documented sizes (none = no size knob), reference images. */
-const MARTLLM_MODELS: [string, string[] | undefined, number][] = [
+const MARTLLM_MODELS: [string, string[], number][] = [
   // A request with pictures is made by google/nano-banana-3-edit (14 pictures).
   ['google/nano-banana-3', ['1024x1024', '1024x768', '768x1024', '1536x1024', '1024x1536'], 14],
-  ['bytedance/seedream-5-0-flash', undefined, 10],
-  ['qwen/qwen-image-2-1', undefined, 10],
-  ['x-ai/grok-imagine-image-2-0', undefined, 5],
+  ['bytedance/seedream-5-0-flash', [], 10],
+  ['qwen/qwen-image-2-1', [], 10],
+  ['x-ai/grok-imagine-image-2-0', [], 5],
 ];
-
-const NO_SIZE = new Set(MARTLLM_MODELS.filter(([, sizes]) => !sizes).map(([id]) => id));
 
 export const models: ProviderModel[] = MARTLLM_MODELS.map(
   ([id, sizes, maxReferenceImages]): ProviderModel => ({
     id: `martllm/${id}`,
     remoteId: id,
     capabilities: {
-      ...(sizes ? { sizes } : { noSize: true }),
+      sizes,
       nMax: 10,
       maxReferenceImages,
       inputFormats: ['PNG', 'JPEG', 'WEBP'],

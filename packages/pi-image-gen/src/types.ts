@@ -169,7 +169,8 @@ export type ResolvedModel = {
 export type ImageModelCapabilities = {
   /**
    * Discrete allowed `size` values (DALL·E-style fixed lists). Mutually
-   * exclusive with `sizeRange`; when present, `size` is a string enum.
+   * exclusive with `sizeRange`. An empty list disables `size`. Omit the field
+   * to leave the supported sizes unspecified.
    */
   sizes?: string[];
   /** Range-based `size` validation for "<width><sep><height>" pixel strings. */
@@ -196,11 +197,6 @@ export type ImageModelCapabilities = {
    * pixel-size knob: the schema hides `size` and exposes `aspectRatio` instead.
    */
   aspectRatios?: string[];
-  /**
-   * The model takes no `size` at all (no pixel size, no aspect ratio): the
-   * schema hides `size` instead of falling back to the generic size hint.
-   */
-  noSize?: boolean;
   /**
    * Gemini-style `imageSize` tiers (e.g. ["1K","2K","4K"]). A single entry
    * means a fixed tier — the param is hidden from the schema. Absent means the

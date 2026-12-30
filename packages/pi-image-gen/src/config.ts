@@ -67,11 +67,11 @@ function inheritCapabilities(
   if (!builtIn && !explicit) return undefined;
   const merged: ImageModelCapabilities = { ...GENERIC_CAPABILITIES, ...builtIn };
   if (explicit) {
-    for (const [key, value] of Object.entries(sanitizeCapabilities(explicit, owner))) {
-      if (value !== undefined) {
-        (merged as Record<string, unknown>)[key] = value;
-      }
-    }
+    const overrides = sanitizeCapabilities(explicit, owner);
+    // A custom sizing contract replaces the inherited one, including an empty list.
+    if (overrides.sizeRange) delete merged.sizes;
+    if (overrides.sizes) delete merged.sizeRange;
+    Object.assign(merged, overrides);
   }
   return merged;
 }

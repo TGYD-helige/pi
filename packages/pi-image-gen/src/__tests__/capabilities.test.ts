@@ -144,18 +144,6 @@ describe('sanitizeCapabilities', () => {
     }
   });
 
-  it('keeps a boolean noSize and drops any other value', () => {
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      expect(sanitizeCapabilities({ noSize: true }, 'test')).toEqual({ noSize: true });
-      expect(sanitizeCapabilities({ noSize: 'yes' } as never, 'test')).toEqual({});
-      const logged = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
-      expect(logged).toContain('capabilities.noSize');
-    } finally {
-      errSpy.mockRestore();
-    }
-  });
-
   it('validates sizeRange shape and passes a valid one through', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

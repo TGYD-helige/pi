@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveModel } from '../config.js';
-import { buildImageToolParameters } from '../feature.js';
+import { buildImageToolParameters, resolveImageToolCapabilities } from '../feature.js';
 import { generateImage } from '../generate.js';
 import { findBuiltInModel } from '../models.js';
 
@@ -95,28 +95,72 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     expect(safeFetchMock).not.toHaveBeenCalled();
   });
 
-  it('drops size for a model with no documented sizes, in generations and edits', async () => {
-    const noSize = { defaultModel: 'martllm/qwen/qwen-image-2-1' };
+  it.each([
+    { defaultModel: 'martllm/qwen/qwen-image-2-1' },
+    {
+      defaultModel: 'custom-image',
+      customProviders: {
+        gateway: {
+          api: 'openai' as const,
+          baseUrl: 'https://custom.example/v1',
+          apiKey: 'custom',
+          models: [{ id: 'custom-image', capabilities: { sizes: [] } }],
+        },
+      },
+    },
+  ])('omits size for $defaultModel in generations and edits', async (config) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       imagesResponse([{ b64_json: PNG_BYTES.toString('base64') }]),
     );
     await generateImage(
       { prompt: 'a paper boat', size: '1024x1024' },
-      { cwd, settings: noSize, fetchImpl },
+      { cwd, settings: config, fetchImpl },
     );
     const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
     expect(body).not.toHaveProperty('size');
-    expect(body).toMatchObject({ model: 'qwen/qwen-image-2-1', response_format: 'b64_json' });
+    const model = config.defaultModel.replace(/^martllm\//, '');
+    expect(body.model).toBe(model);
 
     const ref = join(cwd, 'ref.png');
     writeFileSync(ref, PNG_BYTES);
     await generateImage(
       { prompt: 'make the boat red', image: [ref], size: '1024x1024' },
-      { cwd, settings: noSize, fetchImpl },
+      { cwd, settings: config, fetchImpl },
     );
     const form = fetchImpl.mock.calls[1]![1]?.body as FormData;
-    expect(form.get('model')).toBe('qwen/qwen-image-2-1');
+    expect(form.get('model')).toBe(model);
     expect(form.has('size')).toBe(false);
+    expect(
+      buildImageToolParameters(resolveImageToolCapabilities(config)).properties,
+    ).not.toHaveProperty('size');
+  });
+
+  it.each([
+    { sizes: ['1024x1024'] },
+    { sizeRange: { separator: 'x' as const, minArea: 1, maxArea: 4194304 } },
+  ])('honors explicit custom sizing over an inherited empty list (%j)', async (capabilities) => {
+    const id = 'martllm/qwen/qwen-image-2-1';
+    const custom = {
+      defaultModel: id,
+      customProviders: {
+        martllm: {
+          api: 'openai' as const,
+          baseUrl: 'https://custom.example/v1',
+          apiKey: 'custom',
+          models: [{ id, capabilities }],
+        },
+      },
+    };
+    const schema = buildImageToolParameters(resolveImageToolCapabilities(custom));
+    expect(schema.properties).toHaveProperty('size');
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      imagesResponse([{ b64_json: PNG_BYTES.toString('base64') }]),
+    );
+    await generateImage(
+      { prompt: 'boat', size: '1024x1024' },
+      { cwd, settings: custom, fetchImpl },
+    );
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body)).size).toBe('1024x1024');
   });
 
   it('hides size from the tool schema for a model with no documented sizes', () => {
@@ -217,6 +261,25 @@ describe('MartLLM provider (OpenAI Images API)', () => {
     ).rejects.toThrow(/download(ing)? generated image/i);
   });
 
+  it('cancels outstanding artifact downloads when another download fails', async () => {
+    const second = ARTIFACT.replace(/0$/, '1');
+    let pending: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url) === ARTIFACT) return new Response(null, { status: 500 });
+      if (String(url) === second) {
+        pending = init?.signal;
+        return new Promise<Response>((_, reject) => {
+          pending?.addEventListener('abort', () => reject(pending?.reason), { once: true });
+        });
+      }
+      return imagesResponse([{ url: ARTIFACT }, { url: second }]);
+    });
+    await expect(
+      generateImage({ prompt: 'boat', n: 2 }, { cwd, settings, fetchImpl }),
+    ).rejects.toThrow(/500/);
+    expect(pending?.aborted).toBe(true);
+  });
+
   it('names MARTLLM_API_KEY when no key is set', async () => {
     vi.stubEnv('MARTLLM_API_KEY', undefined);
     await expect(
@@ -234,9 +297,9 @@ describe('MartLLM provider (OpenAI Images API)', () => {
   it('registers the documented limits under its own prefix', () => {
     for (const [id, sizes, references] of [
       ['google/nano-banana-3', 5, 14],
-      ['bytedance/seedream-5-0-flash', undefined, 10],
-      ['qwen/qwen-image-2-1', undefined, 10],
-      ['x-ai/grok-imagine-image-2-0', undefined, 5],
+      ['bytedance/seedream-5-0-flash', 0, 10],
+      ['qwen/qwen-image-2-1', 0, 10],
+      ['x-ai/grok-imagine-image-2-0', 0, 5],
     ] as const) {
       const entry = findBuiltInModel(`martllm/${id}`);
       expect(entry?.provider, id).toBe('martllm');
