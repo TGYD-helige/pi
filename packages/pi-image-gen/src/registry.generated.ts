@@ -3,5 +3,6 @@ export * as ark from './providers/ark.js';
 export * as dashscope from './providers/dashscope.js';
 export * as gemini from './providers/gemini.js';
 export * as loopling from './providers/loopling.js';
+export * as martllm from './providers/martllm.js';
 export * as openai from './providers/openai.js';
 export * as openrouter from './providers/openrouter.js';

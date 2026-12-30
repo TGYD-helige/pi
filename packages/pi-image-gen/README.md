@@ -12,6 +12,7 @@ Pi extension that adds an `image_generate` tool. Supported providers:
 | Volcengine Ark (ByteDance Seedream) | `doubao-seedream-5-5-261028` (official Ark ID), `seedream-5.5` (gateway ID), `doubao-seedream-5-0-pro-260628` (alias `seedream-5-pro`, retired id `doubao-seedream-5-0-pro-260128` still resolves), `doubao-seedream-5-0-flash-260915` (alias `seedream-5-flash`), `doubao-seedream-5-0-260128` (aliases `seedream-5`, `seedream`; the same model also answers to `doubao-seedream-5-0-lite-260128` / `seedream-5-lite`), `doubao-seedream-4-5-251128` (alias `seedream-4-5`), `doubao-seedream-4-0-250828` (alias `seedream-4`) | `ARK_API_KEY`         |
 | OpenRouter                     | any (use `openrouter/<vendor>/<id>`)          | `OPENROUTER_API_KEY`  |
 | loopling                       | `loopling/` + `nano-banana-3`, `seedream-5.5`, `seedream-5.0-pro`, `seedream-5.0-flash`, `seedream-5.0-lite`, `seedream-4.5` | `LOOPLING_API_KEY`    |
+| MartLLM                        | `martllm/` + `google/nano-banana-3`, `bytedance/seedream-5-0-flash`, `qwen/qwen-image-2-1`, `x-ai/grok-imagine-image-2-0`, or any other MartLLM image id | `MARTLLM_API_KEY`     |
 | Custom providers               | whatever you declare in settings              | (your choice, via `$VAR`) |
 
 Upstream API docs (handy when debugging gateway behavior or adding new models):
@@ -24,8 +25,11 @@ Upstream API docs (handy when debugging gateway behavior or adding new models):
 - Volcengine Ark Seedream — [volcengine.com/docs/82379/1824121](https://www.volcengine.com/docs/82379/1824121)
 - OpenRouter image API — [openrouter.ai/docs/api/api-reference/images/create-images](https://openrouter.ai/docs/api/api-reference/images/create-images)
 - loopling images — [loopling.ai/developers/docs/images](https://loopling.ai/developers/docs/images)
+- MartLLM images — [martllm.com/docs/media](https://martllm.com/docs/media?ref=agent:pi) (each model's options: `GET https://api.martllm.com/v1/models/<id>`; keys: [martllm.com](https://martllm.com/signup?ref=agent:pi&next=/dashboard/keys))
 
 > Existing `customProviders.loopling` routes take precedence over the built-in `loopling/` prefix, even with a built-in key configured. Rename the custom provider to use both routes.
+
+> Existing `customProviders.martllm` routes take precedence over the built-in `martllm/` prefix, even with a built-in key configured. Rename the custom provider to use both routes.
 
 > For direct Ark access, set `defaultModel` to `doubao-seedream-5-5-261028`. The original `seedream-5.5` ID remains available for gateways that serve it. The official entry validates 1K, 1.5K, or 2K and up to 10 references against the [Ark API contract](https://docs.volcengine.com/docs/ark/image-generation-tutorial?lang=zh).
 
@@ -272,7 +276,7 @@ Each custom provider declares:
 | `headers`  | no       | Extra headers merged into every request.                                             |
 | `models`   | no       | Optional model id/alias list. Omit to make this a **catch-all** — the provider will accept any unknown model id (passed through as the remote id). Provide a list only when you want aliases or want to route specific ids elsewhere. Each entry is a string or `{ id, alias?, name?, capabilities? }`. |
 
-A custom model whose `id` names a built-in model **inherits that model's capability contract** (size form, `n` ceiling, reference-image rules) so the tool schema stays accurate when you route a known model through your own gateway. Declare `capabilities` on the entry to override individual fields; anything undeclared falls back to the built-in entry, then to a conservative generic contract. Catch-all routes and unknown ids get no contract — the schema stays fully generic, as before.
+A custom model whose `id` names a built-in model **inherits that model's capability contract** (size form, `n` ceiling, reference-image rules) so the tool schema stays accurate when you route a known model through your own gateway. Declare `capabilities` on the entry to override individual fields; anything undeclared falls back to the built-in entry, then to a conservative generic contract. Use `capabilities: { "sizes": [] }` to hide `size` and omit it from generation and edit requests. A nonempty `sizes` list or a `sizeRange` overrides inherited sizing. Catch-all routes and unknown ids get no contract — the schema stays fully generic, as before.
 
 ```json
 {
@@ -397,6 +401,7 @@ Returns the absolute file path(s) of saved images. Files land in `outputDir` (de
   - **Seedream** (`doubao-seedream-*`): a tier token from the model's list (`1K`/`1.5K`/`2K`/`3K`/`4K`) **or** an explicit `"<w>x<h>"` within the model's pixel window (2K floor on 5.0/4.5).
   - **gpt-image** (`gpt-image-2.6-*`, `gpt-image-2.5-*`, `gpt-image-2`): `"auto"` or `"<w>x<h>"` — arbitrary sizes allowed (both edges divisible by 16, ratio ≤ 3:1, 655,360–8,294,400 px, longest edge ≤ 3840), beyond the standard `1024x1024`/`1536x1024`/`1024x1536`.
   - **loopling** (`loopling/*`): a tier token from the model's list **or** `"<w>x<h>"`, made at the model's nearest tier and ratio.
+  - **MartLLM** (`martllm/*`): a size from the model's documented list (`martllm/google/nano-banana-3`). The other registered models take no size, so the tool hides `size` for them and the plugin omits it before calling the adapter.
   - Omit `size` to use the model's own default (qwen-image-3.0 auto-picks from the prompt).
 - `aspectRatio` / `imageSize` replace `size` for **Gemini** models (they have no pixel-size knob): `aspectRatio` is an enum from the model's vocabulary (10–14 values), `imageSize` an enum of the model's tiers (`512px`/`1K`/`2K`/`4K`/`8K`, model-dependent; hidden when the model is fixed at one tier, as `gemini-3.1-flash-lite-image` and `gemini-2.5-flash-image` are).
 - `n` suggests up to 6 images for Qwen and 10 for GPT Image. For Loopling, this package recommends up to 4 to keep base64 responses within its size budget. Loopling may accept more. The parameter is **hidden for Seedream on Ark** — that API has no count parameter, so `n` would be silently dropped.
@@ -459,6 +464,7 @@ Provider behavior:
 | DashScope (`qwen-image-3.0-pro`, `qwen-image-3.0`, `qwen-image-2.0-pro`, `qwen-image-2.0`) | `image` parts in `messages[].content`. Up to 3 images. |
 | OpenRouter | `POST /api/v1/images` with `input_references` JSON. Supports multi-image. |
 | loopling | `POST /v1/images/edits` (multipart). Supports multi-image. |
+| MartLLM | `POST /v1/images/edits` (multipart), answered as `b64_json`. Supports multi-image; pictures sent to `google/nano-banana-3` are made by its edit version. |
 
 There is intentionally no `model` parameter on the tool — the active model is fixed by `pi-image-gen.defaultModel` in settings.
 

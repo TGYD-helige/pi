@@ -44,7 +44,7 @@ function formatRatio(value: number): string {
  * stated as advice ("documented…"); the provider remains the authority.
  */
 export function capabilitySizeDescription(caps: ImageModelCapabilities): string | null {
-  if (hasAspectRatioKnob(caps)) return null;
+  if (hasAspectRatioKnob(caps) || caps.sizes?.length === 0) return null;
   if (caps.sizes) {
     return `Image size. Documented values: ${caps.sizes.join(', ')}. Omit to use the model default.`;
   }

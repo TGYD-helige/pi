@@ -169,7 +169,8 @@ export type ResolvedModel = {
 export type ImageModelCapabilities = {
   /**
    * Discrete allowed `size` values (DALL·E-style fixed lists). Mutually
-   * exclusive with `sizeRange`; when present, `size` is a string enum.
+   * exclusive with `sizeRange`. An empty list disables `size`. Omit the field
+   * to leave the supported sizes unspecified.
    */
   sizes?: string[];
   /** Range-based `size` validation for "<width><sep><height>" pixel strings. */

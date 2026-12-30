@@ -196,6 +196,10 @@ async function requestImages(
   // schema-description advice, and the provider's error is the backstop.
   if (resolved.capabilities) {
     validateGenerateParams(params, resolved.capabilities, resolved.requestedId);
+    if (resolved.capabilities.sizes?.length === 0 && params.size !== undefined) {
+      params = { ...params };
+      delete params.size;
+    }
   }
 
   const { api, id, builtIn } = resolved.provider;
