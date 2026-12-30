@@ -55,6 +55,53 @@ test('PR runners use read-only checkouts and reserve live credentials for truste
   assert.match(workflow, /PI_INTEGRATION_\* secrets are required for Stage C/);
 });
 
+test('a successful offline CLI run queues one review for the exact open fork head', async () => {
+  const workflow = await readFile(new URL('../workflows/integration-result.yml', import.meta.url), 'utf8');
+  const job = workflow.split('  request-fork-review:\n')[1];
+  assert.ok(job, 'missing automatic fork review');
+  assert.match(job, /workflow_run\.event == 'pull_request'/);
+  assert.match(job, /workflow_run\.path == '\.github\/workflows\/integration\.yml'/);
+  assert.match(job, /workflow_run\.conclusion == 'success'/);
+  assert.match(job, /workflow_run\.head_repository\.full_name != github\.repository/);
+  assert.doesNotMatch(job, /statuses: write|secrets\.|actions\/checkout|download-artifact/);
+  // Fork workflow_run payloads can have an empty pull_requests array, as in #428.
+  const sha = 'a'.repeat(40);
+  const head = { repo: { full_name: 'fork/pi' }, ref: 'feat/images', sha };
+  const pr = { number: 428, state: 'open', draft: false, head, base: { ref: 'master' } };
+  const queue = (current = pr, runs = []) => execFileSync('bash', ['-eo', 'pipefail', '-c', `
+    gh() {
+      case "$*" in
+        *pulls*"head=fork:feat/images"*) echo "$PULLS" ;;
+        *fork-integration.yml/runs*) echo "$RUNS" ;;
+        "workflow run "*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+  ` + job.split('        run: |\n')[1]], {
+    encoding: 'utf8', env: {
+      PATH: process.env.PATH, GITHUB_REPOSITORY: 'org/pi', FORK: head.repo.full_name, BRANCH: head.ref, SHA: sha,
+      PULLS: JSON.stringify([current]), RUNS: [{ workflow_runs: [] }, { workflow_runs: runs }].map((page) => JSON.stringify(page)).join('\n'),
+    },
+  });
+  const expected = 'workflow run fork-integration.yml --repo org/pi --ref master -f pr=428 -f sha=' + sha + '\n';
+  assert.equal(queue(), expected);
+  assert.equal(queue({ ...pr, state: 'closed' }), '');
+  assert.equal(queue({ ...pr, draft: true }), '');
+  assert.equal(queue({ ...pr, base: { ref: 'other' } }), '');
+  for (const changes of [{ sha: 'b'.repeat(40) }, { ref: 'other' }, { repo: { full_name: 'fork/other' } }])
+    assert.equal(queue({ ...pr, head: { ...head, ...changes } }), '');
+  const previous = { id: 84, run_number: 4, display_title: 'Review fork PR #428 at ' + sha, status: 'waiting' };
+  assert.equal(queue(pr, [previous]), '');
+  const passed = { ...previous, status: 'completed', conclusion: 'success' };
+  const failed = { ...passed, id: 85, run_number: 5, conclusion: 'failure' };
+  assert.equal(queue(pr, [passed]), '');
+  assert.equal(queue(pr, [failed]), expected);
+  assert.equal(queue(pr, [failed, passed]), expected);
+  assert.equal(queue(pr, [failed, previous]), '');
+  assert.equal(queue(pr, [failed, { ...passed, id: 86, run_number: 6 }]), '');
+  assert.equal(queue(pr, [{ ...previous, display_title: 'Review fork PR #428 at old' }]), expected);
+});
+
 test('reviewed fork dispatch accepts only the exact open PR revision', async (t) => {
   const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
   const script = workflow.split('        run: |\n')[1].split('\n\n')[0];
@@ -132,7 +179,7 @@ test('only a completed same-repo run for the current PR head can report its own 
   assert.match(workflow, /workflow_run:/);
   assert.match(workflow, /group: integration-status-.*workflow_run.head_sha.*\s+queue: max/);
   assert.doesNotMatch(workflow, /actions\/checkout|workflow_call|download-artifact/);
-  const script = workflow.split('        run: |\n')[1];
+  const script = workflow.split('  request-fork-review:')[0].split('        run: |\n')[1];
   const sha = 'a'.repeat(40);
   const repo = { full_name: 'owner/pi' };
   const run = {
@@ -515,10 +562,10 @@ test('threads the integration model through generated configs and skill evaluati
     assert.ok(source.includes("vars.PI_INTEGRATION_MODEL || secrets.PI_INTEGRATION_MODEL || 'deepseek-v4-flash'"));
   }
   assert.doesNotMatch(workflow, /--model deepseek-v4-flash|"model": "deepseek-v4-flash"/);
-  const documents = [...workflow.matchAll(/cat > "\$PI_CODING_AGENT_DIR\/(models|settings)\.json" <<EOF\n([\s\S]*?)\n          EOF/g)];
+  const documents = [...workflow.matchAll(/(cat|jq '[^']+') > "\$PI_CODING_AGENT_DIR\/(models|settings)\.json" <<EOF\n([\s\S]*?)\n          EOF/g)];
   assert.equal(documents.length, 4);
-  for (const model of ['deepseek-v4-flash', 'glm-5.3-flash', 'custom-model']) {
-    const configs = documents.map(([, kind, body]) => [kind, JSON.parse(execFileSync('bash', ['-c', `cat <<EOF\n${body}\nEOF`], {
+  for (const model of ['deepseek-flash', 'deepseek-v4-flash', 'glm-5.3-flash', 'custom-model']) {
+    const configs = documents.map(([, command, kind, body]) => [kind, JSON.parse(execFileSync('bash', ['-c', `${command} <<EOF\n${body}\nEOF`], {
       encoding: 'utf8', env: { PATH: process.env.PATH, PI_INTEGRATION_MODEL: model, WEB_ACCESS_SETTINGS: '{}', IMAGE_GEN_MODEL: 'image-model', INCLUDE_PAYLOADS_JSON: 'true', RUNNER_TEMP: '/tmp/pi-integration-config-test' },
     }))]);
     for (const [, config] of configs.filter(([kind]) => kind === 'models')) {
@@ -527,6 +574,8 @@ test('threads the integration model through generated configs and skill evaluati
     }
     const settings = configs.filter(([kind]) => kind === 'settings')[1][1];
     const visionModels = configs.filter(([kind]) => kind === 'models')[1][1].providers['deepseek-integration'].models;
+    assert.equal(visionModels.filter((entry) => entry.id === model).length, 1);
+    assert.equal(visionModels.find((entry) => entry.id === 'deepseek-flash').maxTokens, 131072);
     assert.deepEqual(visionModels.find((entry) => entry.id === 'deepseek-flash').input, ['text', 'image']);
     assert.equal(settings['pi-goal'].model.model, model);
     assert.equal(settings['pi-memory-mem0'].oss.llm.config.model, model);
