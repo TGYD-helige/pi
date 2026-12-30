@@ -873,7 +873,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     };
 
     const { stored, missedTick } = await persist(change);
-    if (missedTick && !this.options.store.modify) {
+    if (missedTick) {
       // Only repair the deadline. Keep the next claim free to supersede a slow write.
       const { signal } = this.generation;
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);

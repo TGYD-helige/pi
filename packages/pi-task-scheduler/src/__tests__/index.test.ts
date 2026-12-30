@@ -570,12 +570,25 @@ describe('task scheduler', () => {
     });
   });
 
-  it.each([1, 2])('keeps the armed deadline across %i slow fallback writes', async (slowWrites) => {
+  it.each([
+    ['fallback', 1],
+    ['fallback', 2],
+    ['atomic', 1],
+    ['atomic', 2],
+  ] as const)('keeps cadence with %s, %i slow writes', async (mode, slowWrites) => {
     await withFakeClock(async (now) => {
       const { owner, store, runner, notify } = watchedSchedulers(async () => {
         if (slowWrites === 2 && runner.mock.calls.length === 1)
           await new Promise((resolve) => setTimeout(resolve, 5200));
       });
+      if (mode === 'atomic') {
+        const modify: ScheduledTaskStore['modify'] = async (id, scope, change) => {
+          const current = await store.get(id, scope);
+          const next = current && change(current);
+          return next && store.update(id, next, scope);
+        };
+        Object.assign(store, { modify });
+      }
       const save = store.update.bind(store);
       let remaining = slowWrites;
       vi.spyOn(store, 'update').mockImplementation(async (...args) => {
