@@ -90,10 +90,15 @@ test('a successful offline CLI run queues one review for the exact open fork hea
   assert.equal(queue({ ...pr, base: { ref: 'other' } }), '');
   for (const changes of [{ sha: 'b'.repeat(40) }, { ref: 'other' }, { repo: { full_name: 'fork/other' } }])
     assert.equal(queue({ ...pr, head: { ...head, ...changes } }), '');
-  const previous = { id: 84, display_title: 'Review fork PR #428 at ' + sha, status: 'waiting' };
+  const previous = { id: 84, run_number: 4, display_title: 'Review fork PR #428 at ' + sha, status: 'waiting' };
   assert.equal(queue(pr, [previous]), '');
-  assert.equal(queue(pr, [{ ...previous, status: 'completed', conclusion: 'success' }]), '');
-  assert.equal(queue(pr, [{ ...previous, status: 'completed', conclusion: 'failure' }]), expected);
+  const passed = { ...previous, status: 'completed', conclusion: 'success' };
+  const failed = { ...passed, id: 85, run_number: 5, conclusion: 'failure' };
+  assert.equal(queue(pr, [passed]), '');
+  assert.equal(queue(pr, [failed]), expected);
+  assert.equal(queue(pr, [failed, passed]), expected);
+  assert.equal(queue(pr, [failed, previous]), '');
+  assert.equal(queue(pr, [failed, { ...passed, id: 86, run_number: 6 }]), '');
   assert.equal(queue(pr, [{ ...previous, display_title: 'Review fork PR #428 at old' }]), expected);
 });
 

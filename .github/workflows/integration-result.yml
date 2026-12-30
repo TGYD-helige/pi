@@ -92,9 +92,10 @@ jobs:
               .[] | select(.state == "open" and .draft == false and (.base.ref == "master" or .base.ref == "main") and
                 .head.repo.full_name == $fork and .head.ref == $branch and .head.sha == $sha) | .number')
           [[ "$pr" =~ ^[0-9]+$ ]] || exit 0
-          # A rerun may retry a failed review, but must not duplicate an active or successful one.
+          # Never duplicate an active review. An older success must not mask a newer failure.
           existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-integration.yml/runs?event=workflow_dispatch&branch=master&per_page=100" |
             jq -nr --arg title "Review fork PR #$pr at $SHA" '
-              inputs.workflow_runs[] | select(.display_title == $title and (.status != "completed" or .conclusion == "success")) | .id')
-          [[ -z "$existing" ]] || exit 0
+              [inputs.workflow_runs[] | select(.display_title == $title) | {run_number, run_attempt, status, conclusion}] |
+              any(.status != "completed") or (max_by(.run_number, .run_attempt).conclusion == "success")')
+          [[ "$existing" == false ]] || exit 0
           gh workflow run fork-integration.yml --repo "$GITHUB_REPOSITORY" --ref master -f pr="$pr" -f sha="$SHA"
