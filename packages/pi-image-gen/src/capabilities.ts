@@ -166,6 +166,10 @@ export function sanitizeCapabilities(
         if (stringArray(value)) clean.imageSizes = value;
         else drop(key, value, 'an array of size tiers');
         break;
+      case 'noSize':
+        if (typeof value === 'boolean') clean.noSize = value;
+        else drop(key, value, 'a boolean');
+        break;
       case 'inputDimAdvice':
         if (typeof value === 'string' && value.length > 0) clean.inputDimAdvice = value;
         else drop(key, value, 'a non-empty string');
