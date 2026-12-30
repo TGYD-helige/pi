@@ -9,7 +9,6 @@ import {
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
-  PersistentTaskScheduler,
   resolveScheduledTaskDefinition,
   type ScheduledTask,
   type ScheduledTaskCreateInput,
@@ -276,7 +275,7 @@ export function createSchedulerTools(scheduler: TaskScheduler): FeatureTool[] {
           ...(description !== undefined ? { description } : {}),
           ...(enabled !== undefined ? { enabled } : {}),
         };
-        if (scheduler instanceof PersistentTaskScheduler) {
+        if (scheduler.acceptsPartialSchedule) {
           if (type !== undefined) update.type = type;
           if (schedule !== undefined) update.schedule = schedule;
         } else if (type !== undefined || schedule !== undefined) {

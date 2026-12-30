@@ -406,6 +406,54 @@ describe('task scheduler', () => {
     });
   });
 
+  it('retries one failed refresh without another file change and stops on shutdown', async () => {
+    await withFakeClock(async () => {
+      const { owner, writer, store, notify, runner } = watchedSchedulers();
+      await owner.start();
+      try {
+        await writer.create(fiveSecondInterval);
+        const list = vi.spyOn(store, 'list').mockRejectedValueOnce(new Error('transient'));
+        notify();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(owner.hasPendingWork()).toBe(true);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(runner).toHaveBeenCalledOnce();
+        list.mockRejectedValueOnce(new Error('transient'));
+        notify();
+        await vi.advanceTimersByTimeAsync(0);
+        await owner.stop();
+        list.mockClear();
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(list).not.toHaveBeenCalled();
+      } finally {
+        await owner.stop();
+      }
+    });
+  });
+
+  it('aborts an in-flight refresh read on shutdown', async () => {
+    const { owner, store, notify } = watchedSchedulers();
+    await owner.start();
+    const aborted = vi.fn();
+    vi.spyOn(store, 'list').mockImplementationOnce(async (_scope, signal?: AbortSignal) => {
+      if (signal)
+        await new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborted();
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      return [];
+    });
+    notify();
+    await owner.stop();
+    expect(aborted).toHaveBeenCalledOnce();
+  });
+
   it('ignores superseded timers and snapshots, including edits during a failed read', async () => {
     await withFakeClock(async (now) => {
       const { store, runner, owner, writer, notify } = watchedSchedulers();
@@ -923,6 +971,46 @@ describe('task scheduler', () => {
       expect(await owner.delete(task.id, { sessionId: 'other' })).toBe(false);
       expect(owner.hasPendingWork()).toBe(true);
       expect(await owner.delete(task.id)).toBe(true);
+      expect(owner.hasPendingWork()).toBe(false);
+    });
+  });
+
+  it('does not restart recovery when its first write fails after external deletion', async () => {
+    await withPendingOneShot('success', async ({ owner, store, task, notify, finish }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      let rejectWrite!: (error: Error) => void;
+      vi.spyOn(store, 'update')
+        .mockRejectedValueOnce(new Error('storage unavailable'))
+        .mockRejectedValueOnce(new Error('storage unavailable'))
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              rejectWrite = reject;
+            }),
+        );
+      await finish();
+      await store.delete(task.id);
+      notify();
+      await vi.advanceTimersByTimeAsync(0);
+      rejectWrite(new Error('late failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(owner.hasPendingWork()).toBe(false);
+    });
+  });
+
+  it('retains recovery on external pause and drops it on external deletion', async () => {
+    await withPendingOneShot('success', async ({ owner, writer, store, task, notify, finish }) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      const update = vi.spyOn(store, 'update').mockRejectedValue(new Error('storage unavailable'));
+      await finish();
+      update.mockRestore();
+      await writer.update(task.id, { enabled: false });
+      notify();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(owner.hasPendingWork()).toBe(true);
+      await writer.delete(task.id);
+      notify();
+      await vi.advanceTimersByTimeAsync(0);
       expect(owner.hasPendingWork()).toBe(false);
     });
   });

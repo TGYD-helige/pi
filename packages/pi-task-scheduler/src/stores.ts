@@ -51,8 +51,8 @@ async function writeLock(file: string, signal: AbortSignal) {
 export class JsonScheduledTaskStore implements ScheduledTaskStore {
   constructor(private readonly filePath: string) {}
 
-  async list(scope: TaskSchedulerScope = {}): Promise<ScheduledTask[]> {
-    const tasks = await this.load();
+  async list(scope: TaskSchedulerScope = {}, signal?: AbortSignal): Promise<ScheduledTask[]> {
+    const tasks = await this.load(signal);
     return Array.from(tasks.values()).filter((task) => matchesScheduledTaskScope(task, scope));
   }
 
@@ -129,8 +129,8 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
     };
   }
 
-  private async load() {
-    const rows = await readJsonFile<ScheduledTask[]>(this.filePath, []);
+  private async load(signal?: AbortSignal) {
+    const rows = await readJsonFile<ScheduledTask[]>(this.filePath, [], signal);
     if (!Array.isArray(rows)) throw new Error('Expected a scheduled task array');
     return new Map(
       rows.map((row) => {
@@ -153,15 +153,17 @@ export class JsonScheduledTaskStore implements ScheduledTaskStore {
     const timeout = AbortSignal.timeout(12000);
     const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
     return serializeWrite(this, this.filePath, signal, async (beginWrite) => {
-      beginWrite();
       await mkdir(path.dirname(this.filePath), { recursive: true });
       // Standby processes can edit tasks without owning the execution lock.
       const lock = await writeLock(this.filePath, signal);
       try {
-        const tasks = await this.load();
+        const tasks = await this.load(signal);
         signal.throwIfAborted();
         const result = mutator(tasks);
-        if (result) await writeJsonFile(this.filePath, Array.from(tasks.values()), signal);
+        if (result) {
+          beginWrite();
+          await writeJsonFile(this.filePath, Array.from(tasks.values()), signal);
+        }
         return result;
       } finally {
         lock.close();
