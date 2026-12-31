@@ -12,7 +12,9 @@ export type SessionRefusalCode =
   | 'session_cleanup_partial'
   | 'stale_page_state'
   | 'reconnect_exhausted'
-  | 'browser_launch_backoff';
+  | 'browser_launch_backoff'
+  | 'browser_profile_busy'
+  | 'browser_preparation_blocked';
 
 export async function sessionToolResult(
   action: unknown,
