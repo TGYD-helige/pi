@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -111,9 +112,10 @@ class MemLock implements SchedulerLock {
 async function setupExtension(
   injectedConfig?: Record<string, unknown>,
   sessionId = 'test-session-1',
+  events?: EventEmitter,
 ) {
   const { default: taskSchedulerExtension } = await import('../extension.js');
-  const pi = createMockPi();
+  const pi = { ...createMockPi(), events };
   const ctx = createMockCtx('/tmp', sessionId);
 
   taskSchedulerExtension(pi as any, injectedConfig as any);
@@ -879,5 +881,54 @@ describe('extension — /cron command subcommands', () => {
     };
     const completions = cmd.getArgumentCompletions!('');
     expect(completions).toHaveLength(7);
+  });
+});
+
+describe('extension — configuration over pi.events', () => {
+  it('uses the scheduler another extension provides and leaves its lifecycle alone', async () => {
+    const scheduler = new PersistentTaskScheduler({
+      store: new MemStore(),
+      lock: new MemLock(),
+      runner: async () => {},
+    });
+    const start = vi.spyOn(scheduler, 'start');
+    const stop = vi.spyOn(scheduler, 'stop');
+    const events = new EventEmitter();
+    const asked = vi.fn();
+    events.on('pi-task-scheduler:configure', (request) => {
+      asked({ version: request.version, sessionId: request.sessionId });
+      request.use({ scheduler });
+    });
+
+    const { pi, ctx } = await setupExtension({ store: new MemStore() }, 'session-a', events);
+    await pi.tools
+      .get('scheduler_create')!
+      .execute(
+        'c1',
+        { type: 'interval', schedule: '1h', prompt: 'provided' },
+        undefined,
+        undefined,
+        ctx,
+      );
+    for (const handler of pi.eventHandlers.session_shutdown ?? []) await handler({}, ctx);
+
+    expect(asked).toHaveBeenCalledExactlyOnceWith({ version: 1, sessionId: 'session-a' });
+    expect(await scheduler.list()).toEqual([expect.objectContaining({ prompt: 'provided' })]);
+    expect(start).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('starts its own scheduler when no extension answers', async () => {
+    const lock = new MemLock();
+    const { pi, ctx } = await setupExtension(
+      { store: new MemStore(), lock },
+      'session-a',
+      new EventEmitter(),
+    );
+
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('pi-scheduler', 'scheduler: active');
+    expect(lock.isAcquired()).toBe(true);
+    for (const handler of pi.eventHandlers.session_shutdown ?? []) await handler({}, ctx);
+    expect(lock.isAcquired()).toBe(false);
   });
 });

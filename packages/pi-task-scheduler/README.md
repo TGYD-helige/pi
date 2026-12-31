@@ -93,6 +93,8 @@ Project `.pi/settings.json` values are loaded only after project trust is accept
 }
 ```
 
+Another extension can provide `dataDir`, `store`, `lock` or `scheduler` for a session: when `pi-task-scheduler:configure` is emitted on `pi.events` at `session_start`, call its `use(config)` synchronously. The event carries `version` and `sessionId`. Provided values take precedence over settings, and a provided `scheduler` is neither started nor stopped here. Without a listener nothing changes.
+
 ### Mode 2: Dependency import (host-controlled)
 
 When the host process owns the scheduler instance (e.g. backed by a database), it bypasses the extension and registers tools directly using `createSchedulerTools`:
