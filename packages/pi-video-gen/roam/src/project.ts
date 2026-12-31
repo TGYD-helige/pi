@@ -1,5 +1,6 @@
 import type { Viewport, XYPosition } from '@xyflow/react';
 import type { SavedMix } from './Audio';
+import { words, workspace as workspaceKey } from './locale';
 import { fps } from './timing';
 export type Engine = 'HyperFrames' | 'Remotion';
 export type Theme = 'light' | 'dark' | 'system';
@@ -33,7 +34,7 @@ const samples = import.meta.glob<string>('../assets/*.jpg', {
 });
 export function url(i: number) {
   const src = samples[`../assets/${i}.jpg`];
-  if (!src) throw Error('找不到样片素材');
+  if (!src) throw Error(words.sampleMissing);
   return src;
 }
 const sampleIds = new Map(
@@ -85,11 +86,11 @@ function checkVideo(src: string, file: Blob, signal?: AbortSignal) {
       video.onloadeddata = video.onerror = null;
       video.removeAttribute('src');
       video.load();
-      if (pass && duration > 3600) return fail(Error('单段视频最长 1 小时。'));
+      if (pass && duration > 3600) return fail(Error(words.clipLimit));
       if (pass && Number.isFinite(duration) && duration > 0) {
         lengths.set(file, Math.max(1, Math.round(duration * fps)));
         ok();
-      } else fail(Error('浏览器无法解码镜头，请检查视频文件。'));
+      } else fail(Error(words.clipDecode));
     }
     const abort = () => finish(false);
     signal?.addEventListener('abort', abort, { once: true });
@@ -101,12 +102,12 @@ function checkVideo(src: string, file: Blob, signal?: AbortSignal) {
 }
 export async function importFile(f: File) {
   if (!['video/mp4', 'video/webm', 'image/png', 'image/jpeg', 'image/webp'].includes(f.type))
-    throw Error('请使用 JPG、PNG、WebP、MP4 或 WebM');
+    throw Error(words.mediaTypes);
   if (
     f.size > 64 * 1024 ** 2 ||
     Array.from(files.values()).reduce((n, b) => n + b.size, f.size) > 256 * 1024 ** 2
   )
-    throw Error('单个素材限 64 MB，项目画面素材共限 256 MB');
+    throw Error(words.mediaLimit);
   const src = URL.createObjectURL(f);
   try {
     if (f.type.startsWith('video/')) await checkVideo(src, f);
@@ -125,11 +126,11 @@ export async function importFile(f: File) {
   } catch (error) {
     URL.revokeObjectURL(src);
     if (f.type.startsWith('video/')) throw error;
-    throw Error('浏览器无法解码此素材，请换用其他格式。');
+    throw Error(words.mediaDecode);
   }
 }
 // The session is itself a Roam workspace. Both views share the original draft key.
-const workspace = location.hash.slice(1).replace(/&pane$/, '') || 'local';
+const workspace = workspaceKey || 'local';
 export function jobKey(scope: string, name: string) {
   return name ? JSON.stringify([scope, name]) : '';
 }
@@ -234,20 +235,20 @@ export async function load(
     });
   }
   async function prepareDelete(target: string) {
-    if (!target || target === job) throw Error('请先切换到其他任务');
+    if (!target || target === job) throw Error(words.switchJob);
     const draftKey = [workspace, target];
     const expected = await readRevision(draftKey);
-    if (!expected) throw Error('草稿已被删除，请重新打开任务列表');
+    if (!expected) throw Error(words.draftGone);
     return () =>
       new Promise<void>((ok, fail) => {
         const tx = db.transaction('projects', 'readwrite');
         const store = tx.objectStore('projects');
         const r = store.get(draftKey);
         tx.oncomplete = () => ok();
-        tx.onabort = () => fail(Error('删除失败，请重新打开任务列表'));
+        tx.onabort = () => fail(Error(words.deleteFailed));
         r.onsuccess = () => {
           if (r.result?.revision !== expected) {
-            fail(Error('草稿已变化，请重新确认删除'));
+            fail(Error(words.draftChanged));
             tx.abort();
             return;
           }
@@ -283,7 +284,7 @@ export async function load(
         return p;
       }
       const sample = sampleIds.get(p);
-      if (sample === undefined) throw Error('素材已失效，未覆盖原存档。请重新导入素材。');
+      if (sample === undefined) throw Error(words.mediaGone);
       return sample;
     }
     const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
@@ -293,14 +294,14 @@ export async function load(
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
         r = store.get(record);
-      tx.onabort = () => fail(Error('无法写入本地存储，请检查可用空间'));
+      tx.onabort = () => fail(Error(words.writeFailed));
       tx.oncomplete = () => {
         revision = nextRevision;
         ok();
       };
       r.onsuccess = () => {
         if ((r.result?.revision ?? 0) !== revision) {
-          fail(Error('其他窗口已保存，请重新打开工程后再编辑'));
+          fail(Error(words.staleDraft));
           tx.abort();
           return;
         }

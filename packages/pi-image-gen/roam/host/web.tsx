@@ -33,27 +33,11 @@ import {
   useNearestDefaults,
 } from '@earendil-works/pi-roam/v1/web/sessions';
 import type { Location } from '@earendil-works/pi-roam/v1/harness';
-import { list, download, upload, reference, creation } from './images.ts';
+import { list, download, upload, referencePath } from './images.ts';
 import { ImagePane } from './contract.web.ts';
 import { Editor, studio, Tools, names } from './plugin.ts';
-const messages = studio.messages({
-  en: {
-    note: 'Use the generation provider on the session machine. Charges may apply.',
-    hidden: 'Generation is disabled here.',
-    settings: 'List models and reload settings',
-    generate: 'Generate images',
-    title: 'Image Studio',
-    preview: 'Image preview',
-  },
-  'zh-Hans': {
-    note: '使用会话机器配置的生成服务，可能产生费用。',
-    hidden: '此处已禁用生成。',
-    settings: '列出模型和重新加载设置',
-    generate: '生成图片',
-    title: '图片工作台',
-    preview: '图片预览',
-  },
-});
+import { messages } from './messages.ts';
+
 const read = [] as const;
 // Multiple conversations can stay mounted. Never insert into a different draft.
 const drafts = new Map<string, Pick<ComposerButtonProps, 'insert' | 'focus'>>();
@@ -196,6 +180,10 @@ function WorkspaceFrame({
   place?: Location | null;
 }) {
   const host = useHost();
+  const language = useMessages(messages);
+  // The translator reads the current language. Keep the editor and file bridge mounted across language changes.
+  const [{ t, locale }] = useState(language);
+  const editorLocale = encodeURIComponent(locale ?? 'en');
   const source = useHeld(
     Files,
     workspace && place ? { workspace, machine: place.machine } : undefined,
@@ -217,14 +205,14 @@ function WorkspaceFrame({
     api.open({}, ctx).then(
       (value) => {
         if (!controller.signal.aborted)
-          setUrl(value + '#' + encodeURIComponent(scope) + (draftKey ? '&pane' : ''));
+          setUrl(value + '#' + encodeURIComponent(scope) + '&locale=' + editorLocale + (draftKey ? '&pane' : ''));
       },
       () => {
         if (!controller.signal.aborted) setUrl('error');
       },
     );
     return () => controller.abort();
-  }, [api, scope, !!files, draftKey]);
+  }, [api, scope, !!files, draftKey, editorLocale]);
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
@@ -239,7 +227,7 @@ function WorkspaceFrame({
       const port = event.ports[0];
       if (!port) return;
       if (!workspace || !files || !place || busy || event.data.scope !== scope) {
-        port.postMessage({ error: '请刷新工作台后重试' });
+        port.postMessage({ error: t('refreshStudio') });
         port.close();
         return;
       }
@@ -276,7 +264,9 @@ function WorkspaceFrame({
             if (digest !== item.digest) throw Error('Image changed');
           }
           const stem = 'studio-' + crypto.randomUUID();
-          const text = action === 'new' ? creation(stem) : reference(item.name, action, stem, item.digest);
+          const text = action === 'new'
+            ? t('createDraft', stem)
+            : t('referenceDraft', action, referencePath(item.name, action, item.digest), stem, item.digest);
           signal.throwIfAborted();
           const draft = draftKey && drafts.get(draftKey);
           if (draftKey && !draft) throw Error('Missing composer');
@@ -292,8 +282,8 @@ function WorkspaceFrame({
         port.postMessage({
           error:
             action === 'import'
-              ? '导入结果未确认，请刷新检查'
-              : '操作失败，请检查工作目录权限并刷新图片',
+              ? t('importUnknown')
+              : t('operationFailed'),
         });
       } finally {
         busy = false;
@@ -305,15 +295,15 @@ function WorkspaceFrame({
       controller.abort();
       window.removeEventListener('message', receive);
     };
-  }, [host, files, workspace, scope, draftKey, url]);
-  if (!workspace || !place) return <p>请在已选择工作目录的项目或会话中打开图片工作台。</p>;
-  if (source.kind === 'loading' || held.kind === 'loading') return <p>正在加载图片工作台…</p>;
+  }, [host, files, workspace, scope, draftKey, url, t]);
+  if (!workspace || !place) return <p>{t('needFolder')}</p>;
+  if (source.kind === 'loading' || held.kind === 'loading') return <p>{t('loading')}</p>;
   if (!files || !api || url === 'error')
-    return <p>无法打开图片工作台，请检查所有者身份和目录权限。</p>;
+    return <p>{t('unavailable')}</p>;
   return url ? (
     <iframe
       ref={ref}
-      title={draftKey ? '图片预览' : '图片工作台'}
+      title={t(draftKey ? "preview" : "title")}
       src={url}
       allowFullScreen
       style={{

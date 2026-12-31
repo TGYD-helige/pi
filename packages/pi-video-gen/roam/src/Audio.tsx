@@ -1,3 +1,4 @@
+import { words } from "./locale";
 import {
   useEffect,
   useLayoutEffect,
@@ -26,22 +27,22 @@ const decodeRate = 24000;
 const sizeLimit = 16 * 1024 * 1024;
 const defaults = [
   {
-    label: "配乐",
-    name: "潮汐 · 电钢琴",
+    label: words.music,
+    name: words.piano,
     src: tide,
     level: 65,
     color: "#90c4fb",
     Icon: Music2,
   },
   {
-    label: "环境",
-    name: "海浪 · 合成",
+    label: words.ambience,
+    name: words.waves,
     src: shore,
     level: 36,
     color: "#6cd9bc",
     Icon: Waves,
   },
-  { label: "旁白", name: "", level: 90, color: "#efbd8e", Icon: Mic },
+  { label: words.voice, name: "", level: 90, color: "#efbd8e", Icon: Mic },
 ];
 
 type Controls = { level: number; muted: boolean; offset: number };
@@ -88,7 +89,7 @@ class AudioLimitError extends Error {}
 function checkDuration(duration: number) {
   if (!Number.isFinite(duration) || duration <= 0 || duration > importSeconds)
     throw new AudioLimitError(
-      `请使用时长明确且不超过 ${importSeconds} 秒的音频。`,
+      words.audioDuration(importSeconds),
     );
 }
 
@@ -123,7 +124,7 @@ async function decode(data: ArrayBuffer, signal: AbortSignal) {
     signal.throwIfAborted();
     checkDuration(buffer.duration);
     if (buffer.numberOfChannels > 2 || buffer.sampleRate > decodeRate)
-      throw new AudioLimitError("请使用单声道或双声道音频。");
+      throw new AudioLimitError(words.audioChannels);
     const samples = buffer.getChannelData(0);
     const peaks: number[] = [];
     for (let i = 0; i < samples.length; i += 720) {
@@ -145,7 +146,7 @@ async function decode(data: ArrayBuffer, signal: AbortSignal) {
 
 let context: AudioContext | undefined;
 let reportPlaybackError: ((message: string) => void) | undefined;
-const playbackError = "无法播放音频，请检查浏览器的声音权限后重新播放。";
+const playbackError = words.playbackFailed;
 
 export function unlock() {
   try {
@@ -182,7 +183,7 @@ export function useMix(saved?: SavedMix) {
       controller.abort();
       patch(i, {
         pending: false,
-        error: "音频读取超时，可稍后重试或换用更短的音频。",
+        error: words.audioTimeout,
       });
     }, 30000);
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
@@ -196,7 +197,7 @@ export function useMix(saved?: SavedMix) {
           error:
             error instanceof AudioLimitError
               ? error.message
-              : "音频读取失败，请换用 MP3 或 WAV。",
+              : words.audioFailed,
         });
     });
     reading.current[i] = task;
@@ -222,7 +223,7 @@ export function useMix(saved?: SavedMix) {
       return;
     }
     if (blob && blob.size > sizeLimit)
-      throw new AudioLimitError("音频请控制在 16 MB 以内。");
+      throw new AudioLimitError(words.audioLimit);
     if (blob) await preflight(blob, signal);
     signal.throwIfAborted();
     const input =
@@ -400,7 +401,7 @@ function Mute({ mix, i }: { mix: Mix; i: number }) {
   return (
     <button
       className="nodrag"
-      title={(t.muted ? "取消静音" : "静音") + t.label}
+      title={t.muted ? words.unmute(t.label) : words.mute(t.label)}
       aria-pressed={t.muted}
       disabled={!t.buffer && !t.name && !t.blob}
       onClick={() => mix.patch(i, { muted: !t.muted })}
@@ -415,10 +416,9 @@ export function SoundTile({ mix, open }: { mix: Mix; open: () => void }) {
     <div className="tile sound">
       <label>
         <AudioLines />
-        声音设计
+        {words.soundDesign}
         <small>
-          {mix.tracks.filter((t) => t.buffer && !t.muted && t.level).length}{" "}
-          轨开启
+          {words.enabledTracks(mix.tracks.filter((t) => t.buffer && !t.muted && t.level).length)}
         </small>
       </label>
       <section>
@@ -431,21 +431,21 @@ export function SoundTile({ mix, open }: { mix: Mix; open: () => void }) {
             <t.Icon />
             {t.label}
             <button
-              title={t.name || "在审片中添加旁白"}
+              title={t.name || words.narrationHint}
               onClick={open}
               className="mini nodrag"
             >
               {t.pending ? (
-                "载入中…"
+                words.loading
               ) : t.buffer ? (
                 <Wave track={t} />
               ) : t.error ? (
-                "读取失败，点此更换"
+                words.replaceAudio
               ) : t.name ? (
-                "载入中…"
+                words.loading
               ) : (
                 <>
-                  添加旁白 <Plus />
+                  {words.addVoice} <Plus />
                 </>
               )}
             </button>
@@ -486,13 +486,13 @@ function Lane({
         <input
           type="range"
           title={`${t.level}%`}
-          aria-label={t.label + "音量"}
+          aria-label={words.volume(t.label)}
           value={t.level}
           disabled={!t.buffer}
           onChange={(e) => mix.patch(i, { level: e.target.valueAsNumber })}
         />
         <small>{t.level}%</small>
-        <button title={"导入" + t.label} disabled={t.pending} onClick={pick}>
+        <button title={words.importTrack(t.label)} disabled={t.pending} onClick={pick}>
           <Upload />
         </button>
         <input
@@ -501,7 +501,7 @@ function Lane({
           hidden
           ref={input}
           accept="audio/*"
-          aria-label={"导入" + t.label}
+          aria-label={words.importTrack(t.label)}
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) void mix.load(i, file);
@@ -511,11 +511,11 @@ function Lane({
       </div>
       <div className="wavebed" ref={bed}>
         {t.pending ? (
-          <small role="status">读取中…</small>
+          <small role="status">{words.reading}</small>
         ) : t.buffer && visible > 0 ? (
           <button
             className="audioClip"
-            title={`${t.name} · ${t.buffer.duration.toFixed(1)}s，超出全片部分不播放`}
+            title={words.durationHint(t.name, t.buffer.duration.toFixed(1))}
             style={{
               left: `${(t.offset / seconds) * 100}%`,
               width: `${(visible / seconds) * 100}%`,
@@ -542,26 +542,26 @@ function Lane({
             <span>{t.name}</span>
           </button>
         ) : t.buffer ? (
-          <small>超出全片时长</small>
+          <small>{words.beyondEnd}</small>
         ) : (
           <button className="empty" onClick={pick}>
             <Plus />
-            导入{t.label}
+            {words.importTrack(t.label)}
           </button>
         )}
         {t.custom && !t.pending && (
           <div className="actions">
             <button
-              title="从播放头位置开始"
+              title={words.startAtPlayhead}
               onClick={() =>
                 mix.patch(i, {
                   offset: Math.max(0, Math.min(seconds - 1 / 30, time)),
                 })
               }
             >
-              对齐播放头
+              {words.alignPlayhead}
             </button>
-            <button title="还原音轨" onClick={() => void mix.load(i)}>
+            <button title={words.resetTrack} onClick={() => void mix.load(i)}>
               <RotateCcw />
             </button>
           </div>
@@ -575,7 +575,7 @@ export function Mixer(props: MixerProps & { count: number }) {
   return (
     <div
       className="mixer"
-      data-shots={`画面　 /　 ${String(props.count).padStart(2, "0")} 镜头`}
+      data-shots={words.videoShots(props.count)}
     >
       {props.mix.error && <div role="alert">{props.mix.error}</div>}
       {props.mix.tracks.map((t, i) => (

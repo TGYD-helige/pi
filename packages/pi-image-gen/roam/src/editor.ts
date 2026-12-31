@@ -1,3 +1,5 @@
+import { inPane, words, workspace } from './locale';
+
 type ImageInfo = { name: string; size: number; modified: number };
 type Listing = { items: ImageInfo[]; partial: boolean };
 type Reference = ImageInfo & { digest: string };
@@ -33,14 +35,22 @@ const view = $('view'),
   modal = $<HTMLDialogElement>('modal'),
   moveTool = $('moveTool'),
   selectTool = $('selectTool');
-const [key, pane] = location.hash.slice(1).split('&');
-const scope = decodeURIComponent(key),
+function labelText(key: string) {
+  const value = Object.hasOwn(words, key) && words[key as keyof typeof words];
+  if (typeof value !== 'string') throw new Error(`Missing Image Studio label: ${key}`);
+  return value;
+}
+for (const el of document.querySelectorAll<HTMLElement>('[data-i18n]'))
+  el.textContent = labelText(el.dataset.i18n!);
+for (const el of document.querySelectorAll<HTMLElement>('[data-i18n-title]'))
+  el.title = labelText(el.dataset.i18nTitle!);
+const scope = decodeURIComponent(workspace),
   storageKey = `pi-image:${scope}`;
 let hand = false,
-  wire = '默认',
-  side = !!pane,
+  wire = 'default',
+  side = inPane,
   brief = { a: 0, b: 0 },
-  copy = '写下画面主题、构图和光线…',
+  copy = words.briefHint,
   nodes: CanvasNode[] = [],
   sel = 0,
   z = 1,
@@ -60,7 +70,7 @@ const store = (value: Layout) => {
   try {
     localStorage.setItem(storageKey, JSON.stringify({ ...remembered(), ...value }));
   } catch {
-    notice('无法在此浏览器保存布局');
+    notice(words.layoutUnavailable);
   }
 };
 function saveSelection() {
@@ -83,7 +93,7 @@ function request(action: string, args: object = {}, timeoutMs = 31000): Promise<
     const timeout = setTimeout(() => {
       port1.postMessage('cancel');
       port1.close();
-      reject(Error('请求超时，请刷新检查结果'));
+      reject(Error(words.requestTimeout));
     }, timeoutMs);
     port1.onmessage = ({ data }) => {
       clearTimeout(timeout);
@@ -98,15 +108,15 @@ function request(action: string, args: object = {}, timeoutMs = 31000): Promise<
 }
 async function run(fn: () => Promise<void>) {
   if (busy) {
-    notice('正在读取图片，请稍候');
+    notice(words.loadingImages);
     return;
   }
   busy = true;
   try {
     await fn();
   } catch (e) {
-    notice(e instanceof Error ? e.message : '操作失败，请重试');
-    if (!nodes.length) $('empty').textContent = '无法加载，请刷新重试';
+    notice(e instanceof Error ? e.message : words.actionFailed);
+    if (!nodes.length) $('empty').textContent = words.loadFailed;
   } finally {
     busy = false;
   }
@@ -135,7 +145,8 @@ async function preview(info: ImageInfo, remaining: number, deadline: number) {
       timer = setTimeout(reject, deadline - performance.now());
       img.onload = () => {
         const pixels = img.naturalWidth * img.naturalHeight;
-        if (!pixels || pixels > Math.min(16 * 1024 ** 2, remaining)) reject(Error('图片像素过多'));
+        if (!pixels || pixels > Math.min(16 * 1024 ** 2, remaining))
+          reject(Error(words.pixelLimit));
         else img.decode().then(resolve, reject);
       };
       img.onerror = reject;
@@ -263,13 +274,13 @@ async function refresh(preferred?: string, watch = false) {
   }
   if (sel < 0) sel = Math.max(0, nodes.length - 1);
   if (!drag) selected = true;
-  $('empty').textContent = '导入参考图，或在对话中生成图片后刷新 .pi/images';
+  $('empty').textContent = words.emptyList;
   $('empty').hidden = !!nodes.length;
   document.body.classList.toggle('loaded', !!nodes.length);
   draw();
   if (!editing && !drag) fitCanvas();
   if (preferred) saveSelection();
-  if (skipped) notice('部分文件未显示，请检查文件名、大小、像素、数量或读取权限');
+  if (skipped) notice(words.partialList);
 }
 const label = (i: number) => String(i + 1).padStart(2, '0'),
   esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -318,28 +329,31 @@ function positionEdges() {
       x +
       ',' +
       y +
-      (wire === '折线' ? ` H${x + 32} V${v} H${u}` : ` C${x + k},${y} ${u - k},${v} ${u},${v}`);
+      (wire === 'elbow' ? ` H${x + 32} V${v} H${u}` : ` C${x + k},${y} ${u - k},${v} ${u},${v}`);
     for (const path of edge.querySelectorAll('path')) path.setAttribute('d', d);
   }
 }
 function title(n: CanvasNode) {
-  if (/^ref-[a-f0-9-]{36}\./.test(n.name)) return '导入参考图';
-  if (/^studio-[a-f0-9-]{36}/.test(n.name)) return '生成版本';
+  if (/^ref-[a-f0-9-]{36}\./.test(n.name)) return words.imported;
+  if (/^studio-[a-f0-9-]{36}/.test(n.name)) return words.generated;
   return n.name;
 }
 // Keep the editable node mounted across asynchronous image updates, including IME input.
 world.innerHTML =
-  '<svg></svg><div class="card" data-i="-1"><div class="tag">☰ 创意简报<span>最多 1000 字</span></div>' +
-  '<textarea class="brief" maxlength="1000" aria-label="创意简报"></textarea></div><div class="photos"></div>';
+  `<svg></svg><div class="card" data-i="-1"><div class="tag">☰ <b></b><span></span></div>` +
+  `<textarea class="brief" maxlength="1000"></textarea></div><div class="photos"></div>`;
 const edges = world.querySelector('svg')!,
   briefCard = world.querySelector<HTMLElement>('.card')!,
   briefText = briefCard.querySelector<HTMLTextAreaElement>('.brief')!,
   photos = world.querySelector<HTMLElement>('.photos')!;
+briefCard.querySelector('b')!.textContent = words.creativeBrief;
+briefCard.querySelector('span')!.textContent = words.briefLimit;
+briefText.setAttribute('aria-label', words.creativeBrief);
 function draw() {
   let paths = '',
     cards = '';
   nodes.forEach((n, i) => {
-    if (n.parent !== null && wire !== '隐藏') {
+    if (n.parent !== null && wire !== 'hidden') {
       const active = selected && (i === sel || n.parent === sel);
       paths +=
         '<g data-edge="' +
@@ -509,8 +523,8 @@ function mini() {
   };
 }
 function sync() {
-  $('count').textContent = `${nodes.length} 张图片`;
-  $('toggle').textContent = side ? '展开工作台' : '侧栏预览';
+  $('count').textContent = words.imageCount(nodes.length);
+  $('toggle').textContent = side ? words.openStudio : words.sidePreview;
   document.body.classList.toggle('side', side);
   $('frame').hidden = !selected && !side;
   mini();
@@ -554,7 +568,7 @@ function show(compare: boolean) {
       nodes[sel === 0 ? 1 : sel - 1])
     : null;
   if (compare && !other) {
-    notice('请先导入或生成第二张图片');
+    notice(words.needTwo);
     return;
   }
   const stage = $('stage'),
@@ -562,7 +576,7 @@ function show(compare: boolean) {
   img.src = n.pic;
   stage.replaceChildren(img);
   $('heading').textContent = other ? `${title(other)} / ${title(n)}` : n.name;
-  $('hint').textContent = other ? '拖动分割线对比版本' : `当前版本 V${label(sel)}`;
+  $('hint').textContent = other ? words.compareHint : words.currentVersion(label(sel));
   if (other) {
     const left = new Image(),
       line = document.createElement('div'),
@@ -570,7 +584,7 @@ function show(compare: boolean) {
     left.src = other.pic;
     line.id = 'line';
     slider.type = 'range';
-    slider.setAttribute('aria-label', '对比分割线');
+    slider.setAttribute('aria-label', words.divider);
     const updateSplit = () => {
       line.style.left = `${slider.value}%`;
       left.style.clipPath = `inset(0 ${100 - slider.valueAsNumber}% 0 0)`;
@@ -603,11 +617,11 @@ async function draft(action: 'new' | ReferenceAction) {
   }
   if (action === 'edit' || action === 'new') follow(stem);
   if (!text) {
-    notice('已引用到当前对话，可继续补充要求');
+    notice(words.addedToChat);
     return;
   }
-  $('heading').textContent = '复制到 Pi 对话';
-  $('hint').textContent = '独立工作台未绑定对话，请在相同工作目录使用。';
+  $('heading').textContent = words.copyToChat;
+  $('hint').textContent = words.standaloneHint;
   const area = document.createElement('textarea');
   area.value = text;
   area.readOnly = true;
@@ -641,7 +655,7 @@ fileInput.onchange = () => {
   fileInput.value = '';
   if (!file) return;
   if (file.size > 12 * 1024 ** 2) {
-    notice('图片不能超过 12 MiB');
+    notice(words.fileLimit);
     return;
   }
   run(async () => refresh(await request('import', { file })));

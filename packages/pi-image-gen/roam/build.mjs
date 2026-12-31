@@ -20,9 +20,11 @@ for (const name of [
   'server.ts',
   'web.tsx',
   'images.ts',
+  'messages.ts',
   'worker.ts',
 ])
   await cp('host/' + name, 'dist/' + name);
+await cp('host/locales', 'dist/locales', { recursive: true });
 for (const name of ['plugin.json', 'package.json']) {
   const manifest = JSON.parse(await read('host/' + name));
   await writeFile('dist/' + name, JSON.stringify({ ...manifest, version }, null, 2) + '\n');

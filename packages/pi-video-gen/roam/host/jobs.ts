@@ -13,18 +13,33 @@ async function child(api: Access, folder: string, name: string, ctx: Context) {
 }
 async function directory(api: Access, folder: string, name: string, ctx: Context) {
   const e = await child(api, folder, name, ctx);
-  if (e?.kind !== 'directory') throw Error('找不到任务目录');
+  if (e?.kind !== 'directory') throw Error('Job directory missing');
   return e.path;
 }
-export class ShotIntegrityError extends Error {}
+type IntegrityIssue =
+  | 'outputOnly'
+  | 'missingHash'
+  | 'invalidHash'
+  | 'sizeLimit'
+  | 'insecure'
+  | 'hashMismatch';
+export class ShotIntegrityError extends Error {
+  readonly reason: IntegrityIssue;
+  readonly shot: string;
+  constructor(reason: IntegrityIssue, shot = '') {
+    super(reason);
+    this.reason = reason;
+    this.shot = shot;
+  }
+}
 class SkipJob extends Error {}
 class MissingRecord extends SkipJob {}
 async function json(api: Access, folder: string, name: string, ctx: Context) {
   const e = await child(api, folder, name, ctx);
   if (!e) throw new MissingRecord();
-  if (e.kind !== 'file' || e.size > mib) throw Error('任务记录不可用');
+  if (e.kind !== 'file' || e.size > mib) throw Error('Invalid job record');
   const content = await api.read({ path: e.path }, ctx);
-  if (content.kind !== 'text') throw Error('任务记录不可用');
+  if (content.kind !== 'text') throw Error('Invalid job record');
   return { value: JSON.parse(content.text), modified: e.modified };
 }
 async function inspect(api: Access, folder: string, key: string, ctx: Context) {
@@ -68,7 +83,7 @@ export async function listJobs(
   const jobs: { key: string; modified: number; single: boolean; outputOnly: boolean }[] = [];
   let partial = false;
   if (!root) return { jobs, partial };
-  if (root.kind !== 'directory') throw Error('任务目录不可用');
+  if (root.kind !== 'directory') throw Error('Job directory unavailable');
   const singles = await child(api, root.path, 'single', ctx);
   for (const parent of [root, singles]) {
     if (parent?.kind !== 'directory') continue;
@@ -107,14 +122,14 @@ async function jobDirectory(api: Access, folder: string, key: string, ctx: Conte
       (part) => !part || part === '.' || part === '..' || part.includes('\0') || /[\\:]/.test(part),
     )
   )
-    throw Error('无效任务');
+    throw Error('Invalid job');
   let dir = await directory(api, folder, '.video-gen', ctx);
   for (const part of parts) dir = await directory(api, dir, part, ctx);
   return { dir, name, ...(await inspect(api, dir, key, ctx)) };
 }
 export async function readJob(api: Access, folder: string, key: string, ctx: Context) {
   const { dir, name, states, single, outputOnly } = await jobDirectory(api, folder, key, ctx);
-  if (outputOnly) throw new ShotIntegrityError('此任务仅支持查看成片。');
+  if (outputOnly) throw new ShotIntegrityError('outputOnly');
   if (single) return { dir, shots: [name], single, hashes: undefined };
   const { value } = await json(api, dir, 'render-input.json', ctx);
   const shots: string[] = Array.isArray(value?.shots)
@@ -126,10 +141,10 @@ export async function readJob(api: Access, folder: string, key: string, ctx: Con
     new Set(shots).size !== shots.length ||
     shots.some((s) => typeof s !== 'string' || !id.test(s) || states?.[s]?.state !== 'done')
   )
-    throw Error('仅支持包含 1–12 个完整镜头的任务');
+    throw Error('Expected 1–12 complete shots');
   for (const shot of shots) {
     if (states[shot].source === 'local' && states[shot].videoHash === undefined)
-      throw new ShotIntegrityError(`镜头 ${shot} 缺少本地视频校验记录，请检查任务文件。`);
+      throw new ShotIntegrityError('missingHash', shot);
   }
   return {
     dir,
@@ -164,7 +179,7 @@ export async function renderedVideo(api: Access, folder: string, key: string, ct
   const { dir, single, finalHash, outputOnly } = await jobDirectory(api, folder, key, ctx);
   if (single) return readVideo(api, dir, 'video.mp4', ctx, 64 * mib, undefined);
   if (typeof finalHash !== 'string' || !/^[a-f0-9]{64}$/.test(finalHash))
-    throw new ShotIntegrityError('没有有效的成片校验记录，无法验证视频。');
+    throw new ShotIntegrityError('invalidHash');
   const assembled = !outputOnly && (await json(api, dir, 'render-input.json', ctx)).value?.assembly;
   const base = assembled ? await directory(api, dir, 'assembly', ctx) : dir;
   return readVideo(api, base, 'final_video.mp4', ctx, 256 * mib, finalHash);
@@ -179,13 +194,12 @@ async function readVideo(
   expected: unknown,
   shot?: string,
 ) {
-  const label = shot ? `镜头 ${shot}` : '成片';
   const e = await child(api, path, name, ctx);
   if (e?.kind !== 'file' || !Number.isSafeInteger(e.size) || e.size <= 0 || e.size > limit)
-    throw new ShotIntegrityError(`${label}缺失或超过大小限制`);
+    throw new ShotIntegrityError('sizeLimit', shot);
   const { url } = await api.download({ path: e.path, lasts: 'once' }, ctx);
   const response = await fetch(url, { signal: ctx.abortSignal, redirect: 'error' });
-  if (!response.ok || !response.body) throw Error('无法读取视频');
+  if (!response.ok || !response.body) throw Error('Video unavailable');
   const reader = response.body.getReader();
   const bytes = new Uint8Array(e.size);
   let offset = 0;
@@ -193,24 +207,23 @@ async function readVideo(
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (value.length > bytes.length - offset) throw Error('视频文件已变化');
+      if (value.length > bytes.length - offset) throw Error('Video changed');
       bytes.set(value, offset);
       offset += value.length;
     }
   } finally {
     await reader.cancel();
   }
-  if (offset !== bytes.length) throw Error('视频文件已变化');
+  if (offset !== bytes.length) throw Error('Video changed');
 
   if (expected !== undefined) {
-    if (!crypto.subtle) throw new ShotIntegrityError('校验视频需要 HTTPS 或本机连接');
+    if (!crypto.subtle) throw new ShotIntegrityError('insecure');
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     ctx.abortSignal?.throwIfAborted();
     const actual = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    if (actual !== expected)
-      throw new ShotIntegrityError(`${label} 校验失败，与渲染记录不符，请恢复原始视频后重试。`);
+    if (actual !== expected) throw new ShotIntegrityError('hashMismatch', shot);
   }
   return new File([bytes], shot ?? name, { type: 'video/mp4' });
 }

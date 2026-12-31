@@ -26,7 +26,22 @@ try {
       ? route.fulfill({ contentType: 'text/html', body })
       : route.abort(),
   );
+  await page.goto(url + '#workspace&locale=en-US');
+  await page.locator('.tile').first().waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await page.getByText('2 tracks on').waitFor();
+  await page.getByTitle('Mute Music').click();
+  await page.getByText('1 track on').waitFor();
+  await page.getByLabel('Creative brief').fill('保留 this brief');
+  await page.getByRole('button', { name: 'Save locally' }).click();
+  await page.getByText('Saved locally').waitFor();
+  await page.getByRole('button', { name: 'Storyboard', exact: true }).click();
+  await page.getByLabel('Shot name').waitFor();
+  await page.goto(url + '#workspace&locale=zh-Hans');
+  await page.reload();
+  assert.equal(await page.getByLabel('创意简报').inputValue(), '保留 this brief');
   await page.goto(url);
+  await page.reload();
   const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
   await page.getByLabel('片头文字').fill('');
   await click('分镜');

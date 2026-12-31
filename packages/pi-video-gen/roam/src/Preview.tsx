@@ -1,3 +1,4 @@
+import { words } from "./locale";
 import { fps, shotAt, totalFrames, type Span } from "./timing";
 import { createElement, useLayoutEffect, useRef, useState } from "react";
 import { HyperframesPlayer } from "@hyperframes/player";
@@ -163,13 +164,13 @@ function Playback({
     const fail = () => {
       setReady(false);
       onReady(false);
-      onFailure("加载失败");
+      onFailure(words.loadFailure);
     };
     if (!player) return fail();
     const timer = window.setTimeout(() => {
       setReady(false);
       onReady(false);
-      onFailure("初始化超时");
+      onFailure(words.startupTimeout);
     }, 10000);
     const ready = () => {
       window.clearTimeout(timer);
@@ -299,7 +300,7 @@ function Playback({
         // can be nonzero, and short clips loop within their shot.
         if (!clip || clip.seeking || clip.readyState < 2) {
           if (performance.now() < deadline) raf = requestAnimationFrame(waitForClip);
-          else onFailure("视频定位超时");
+          else onFailure(words.seekTimeout);
           return;
         }
         // Let the decoded frame paint before the quote action becomes available.
@@ -429,8 +430,8 @@ function Session(props: PreviewProps) {
           fontSize: 13,
         }}
       >
-        {engine} {failure} · 已暂停，仅显示原始素材，非渲染结果。可切换引擎或{" "}
-        <button onClick={() => setFailure("")}>重试</button>
+        {engine} {failure} {words.fallbackHint}{" "}
+        <button onClick={() => setFailure("")}>{words.retry}</button>
       </div>
     </div>
   );

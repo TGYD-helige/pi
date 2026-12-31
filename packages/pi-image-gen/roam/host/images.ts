@@ -6,7 +6,7 @@ type Context = Parameters<Access['entry']>[1];
 type Row = { name: string; modified: number; size: number; kind: string };
 const limit = 12 * 1024 ** 2;
 const allowed = /^[\p{L}\p{N}_()-][\p{L}\p{N} ._()-]{0,180}\.(png|jpe?g|webp)$/iu;
-const invalid = () => new Error('图片不可用，请刷新后重试');
+const invalid = () => new Error('Image unavailable');
 async function entry(api: Access, folder: string, name: string, ctx: Context) {
   const result = await api.entry({ folder, name }, ctx);
   return result.kind === 'present' ? result.entry : null;
@@ -113,23 +113,8 @@ export async function upload(api: Access, folder: string, file: Blob, ctx: Conte
   if (e?.kind !== 'file' || e.size !== file.size) throw invalid();
   return name;
 }
-export function creation(stem: string) {
-  return `请调用 image_generate 生成图片，使用 outputDir=".pi/images" 和 filename="${stem}"，保存到 .pi/images/。画面要求：`;
-}
-
-export function reference(
-  name: string,
-  action: 'edit' | 'quote' | 'video',
-  stem: string,
-  digest: string,
-) {
-  if (!allowed.test(name)) throw invalid();
-  const path = JSON.stringify(`.pi/images/${name}`);
-  if (action !== 'quote' && !/^[a-f0-9]{64}$/.test(digest)) throw invalid();
-  if (action === 'video') {
-    return `请用 video_capabilities 确认模型支持首帧，再用 video_generate 将这张图片用作视频首帧，请同时传入 firstFrame=${path} 和 firstFrameSha256="${digest}"，校验失败时请重新选图。生成前请先确认时长和费用。镜头要求：`;
-  }
-  return action === 'edit'
-    ? `以 ${path} 为参考图，使用 image=[${path}] 和 imageSha256="${digest}"，校验失败请重新选图。${creation(stem)}`
-    : `【参考图 ${path}】 `;
+export function referencePath(name: string, action: 'edit' | 'quote' | 'video', digest: string) {
+  if (!allowed.test(name) || (action !== 'quote' && !/^[a-f0-9]{64}$/.test(digest)))
+    throw invalid();
+  return JSON.stringify(`.pi/images/${name}`);
 }

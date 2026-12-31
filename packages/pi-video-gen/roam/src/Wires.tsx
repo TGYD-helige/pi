@@ -7,7 +7,7 @@ import {
 } from "@xyflow/react";
 import type { Shot } from "./project";
 
-export type WireMode = "默认" | "合并" | "绕开节点" | "隐藏";
+export type WireMode = "default" | "merge" | "avoid" | "hidden";
 type Point = { x: number; y: number };
 
 // Route on a grid of clear lanes just outside the measured node bounds.
@@ -74,7 +74,7 @@ function Wire(
   const { sourceX: x, sourceY: y, targetX: u, targetY: v, data } = props;
   let [path] = getBezierPath(props);
   if (props.source === "sound") path = `M${x},${y} L${u},${v}`;
-  else if (data?.mode === "合并") {
+  else if (data?.mode === "merge") {
     const m = props.target === "out" ? u - 32 : x + 32;
     path = `M${x},${y} H${m} V${v} H${u}`;
   } else if (data?.route) {
@@ -133,8 +133,8 @@ export function links(
   mode: WireMode,
   nodes: Node[],
 ): Edge[] {
-  if (mode === "隐藏") return [];
-  const route = mode === "绕开节点" ? lanes(nodes) : undefined;
+  if (mode === "hidden") return [];
+  const route = mode === "avoid" ? lanes(nodes) : undefined;
   const edges: Edge[] = [];
   function connect(source: string, target: string) {
     edges.push({

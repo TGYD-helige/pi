@@ -36,30 +36,8 @@ import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { clips, listJobs, renderedVideo, ShotIntegrityError } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
 import { Editor, studio, Tools, names } from "./plugin.ts";
-const messages = studio.messages({
-  en: {
-    note: "Use the generation provider on the session machine. Charges may apply.",
-    hidden: "Generation is disabled here.",
-    settings: "Models, settings and diagnostics",
-    generate: "Generate videos",
-    capabilities: "Model capabilities",
-    render: "Render shots",
-    compose: "Compose videos",
-    title: "Video Studio",
-    preview: "Video preview",
-  },
-  "zh-Hans": {
-    note: "使用会话机器配置的生成服务，可能产生费用。",
-    hidden: "此处已禁用生成。",
-    settings: "模型、设置和诊断",
-    generate: "生成视频",
-    capabilities: "模型能力",
-    render: "渲染分镜",
-    compose: "合成视频",
-    title: "视频工作台",
-    preview: "视频预览",
-  },
-});
+import { messages } from "./messages.ts";
+
 const read = [] as const;
 // Multiple conversations can stay mounted. Never insert into a different draft.
 const drafts = new Map<string, Pick<ComposerButtonProps, "insert" | "focus">>();
@@ -185,6 +163,10 @@ function EditorFrame({
   place?: Location | null;
 }) {
   const host = useHost();
+  const language = useMessages(messages);
+  // The translator reads the current language. Keep the editor and file bridge mounted across language changes.
+  const [{ t, locale }] = useState(language);
+  const editorLocale = encodeURIComponent(locale ?? 'en');
   const source = useHeld(
     Files,
     workspace && place ? { workspace, machine: place.machine } : undefined,
@@ -202,14 +184,14 @@ function EditorFrame({
     api.open({}, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)).then(
       (value) => {
         if (!controller.signal.aborted)
-          setUrl(value + "#" + encodeURIComponent(workspace ?? "home") + (draftKey ? "&pane" : ""));
+          setUrl(value + "#" + encodeURIComponent(workspace ?? "home") + '&locale=' + editorLocale + (draftKey ? "&pane" : ""));
       },
       () => {
         if (!controller.signal.aborted) setUrl("error");
       },
     );
     return () => controller.abort();
-  }, [api, workspace, draftKey]);
+  }, [api, workspace, draftKey, editorLocale]);
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
@@ -225,7 +207,7 @@ function EditorFrame({
       if (!port) return;
       if (!files || !place || !workspace || busy) {
         port.postMessage({
-          error: busy ? "正在读取任务" : "请在有工作目录的项目或会话中打开",
+          error: busy ? t('reading') : t('needFolder'),
         });
         port.close();
         return;
@@ -258,8 +240,8 @@ function EditorFrame({
         port.postMessage({
           error:
             error instanceof ShotIntegrityError
-              ? error.message
-              : "无法读取任务，请检查文件权限、镜头数量和素材大小",
+              ? t(error.reason, error.shot)
+              : t('readFailed'),
         });
       } finally {
         busy = false;
@@ -271,7 +253,7 @@ function EditorFrame({
       controller.abort();
       window.removeEventListener("message", receive);
     };
-  }, [host, workspace, files, place?.folder, place?.machine, url]);
+  }, [host, workspace, files, place?.folder, place?.machine, url, t]);
   useEffect(() => {
     const frame = ref.current;
     if (!frame) return;
@@ -298,7 +280,7 @@ function EditorFrame({
       if (event.data.type === "pi-video:node") {
         const { text } = event.data;
         if (typeof text !== "string" || !text.trim() || text.length > 480) return;
-        draft.insert(`【画布 · ${text.replace(/[\r\n【】]/g, " ")}】`);
+        draft.insert(t('canvasDraft', text.replace(/[\r\n【】]/g, " ")));
         draft.focus();
         return;
       }
@@ -314,11 +296,8 @@ function EditorFrame({
         return;
       const name = jobName.replace(/[^\p{L}\p{N}._/-]/gu, "_");
       const label = name.length > 64 ? name.slice(0, 18) + "…" + name.slice(-45) : name;
-      const task = label ? `任务 ${label} · ` : "";
       const time = ((number - 1) / 30).toFixed(3);
-      draft.insert(
-        `【视频 · ${task}镜头 ${shot} · V${take} · 第 ${number} 帧 · ${label ? "预览时间 " : ""}${time}s】`,
-      );
+      draft.insert(t('videoDraft', label, shot, take, number, time));
       draft.focus();
     };
     document.addEventListener("visibilitychange", visibility);
@@ -328,14 +307,14 @@ function EditorFrame({
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("message", quote);
     };
-  }, [url, draftKey]);
-  if (held.kind === "loading") return <p>正在加载视频工作台…</p>;
-  if (!api) return <p>请使用 Roam 所有者账号打开视频工作台。</p>;
-  if (url === "error") return <p>无法加载视频工作台，请重新打开。</p>;
+  }, [url, draftKey, t]);
+  if (held.kind === "loading") return <p>{t('loading')}</p>;
+  if (!api) return <p>{t('ownerOnly')}</p>;
+  if (url === "error") return <p>{t('unavailable')}</p>;
   return url ? (
     <iframe
       ref={ref}
-      title={draftKey ? "视频预览" : "视频工作台"}
+      title={t(draftKey ? "preview" : "title")}
       src={url}
       allowFullScreen
       style={{

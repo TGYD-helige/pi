@@ -1,3 +1,4 @@
+import { words, inPane } from "./locale";
 import { fps, shotAt, totalFrames } from "./timing";
 import { Jobs, OutputReview, type Output } from "./Jobs";
 import React, { useState, useRef, useEffect } from "react";
@@ -79,19 +80,19 @@ const pad = (n: number) => String(n).padStart(2, "0"),
   stamp = (t: number) => `${pad(Math.floor(t / 60))}:${pad(Math.floor(t) % 60)}.${Math.floor(t * 10) % 10}`;
 const initial: Shot[] = [
   {
-    title: "日落等浪",
+    title: words.waitTitle,
     pics: [2, 5, 6],
-    note: "低机位贴近海面，逆光勾出冲浪者的剪影。",
+    note: words.waitNote,
   },
   {
-    title: "穿过浪壁",
+    title: words.barrelTitle,
     pics: [0, 1, 3],
-    note: "贴近浪管，跟随人物向左推进，保留飞溅的水珠。",
+    note: words.barrelNote,
   },
   {
-    title: "余晖退场",
+    title: words.shoreTitle,
     pics: [6, 3, 5],
-    note: "镜头拉远，留在空旷的沙滩，等最后一道浪退去。",
+    note: words.shoreNote,
   },
 ].map((s, i) => ({
   ...s,
@@ -100,7 +101,10 @@ const initial: Shot[] = [
   pics: s.pics.map(url),
   take: 0,
 }));
-const modes = ["画布", "分镜", "审片"];
+// Keep the stored reference kind independent of the display language.
+const kindLabels = { 角色: words.character, 场景: words.scene, 道具: words.prop };
+const wireLabels = { default: words.defaultWire, merge: words.mergeWire, avoid: words.avoidWire, hidden: words.hiddenWire };
+const modes = [words.canvas, words.storyboard, words.review];
 function layout(count: number, references: Reference[]): Node[] {
   return [
     { id: "brief", position: { x: 0, y: 95 } },
@@ -118,22 +122,22 @@ function layout(count: number, references: Reference[]): Node[] {
   ].map((n) => ({ ...n, type: "tile", data: {} }));
 }
 const labels: Record<string, string> = {
-  brief: "创意简报",
-  ref: "色彩参考",
-  out: "合成预览",
-  sound: "声音设计",
+  brief: words.creativeBrief,
+  ref: words.palette,
+  out: words.composite,
+  sound: words.soundDesign,
 };
 function describeNode(id: string, shots: Shot[], references: Reference[]) {
   const shot = shots[Number(id)];
   const ref = references.find((r) => r.id === id);
-  if (ref) return ref.kind + " · " + ref.name;
+  if (ref) return kindLabels[ref.kind] + " · " + ref.name;
   if (!shot) return labels[id];
   const names = shot.sources?.map(
     (source) => labels[source] ?? references.find((r) => r.id === source)?.name,
   );
   return (
-    `镜头 ${Number(id) + 1} · V${shot.take + 1} · ${shot.title}` +
-    (names?.length ? " · 参考 " + names.join("、") : "")
+    words.shotSummary(Number(id) + 1, shot.take + 1, shot.title) +
+    (names?.length ? words.references(names.filter((name): name is string => !!name)) : "")
   );
 }
 type Editor = {
@@ -223,7 +227,7 @@ function Tile({ id }: { id: string }) {
       <div className="tile ref">
         <label>
           <Photo />
-          {asset.kind} · {asset.name}
+          {kindLabels[asset.kind]} · {asset.name}
         </label>
         <Handle type="source" position={Position.Right} />
         <section>
@@ -243,12 +247,12 @@ function Tile({ id }: { id: string }) {
       <label>
         <Icon />
         {s
-          ? `镜头 ${pad(i + 1)}　${s.title}`
+          ? words.shotTitle(pad(i + 1), s.title)
           : output
-            ? "合成预览"
+            ? words.composite
             : ref
-              ? "色彩参考"
-              : "创意简报"}
+              ? words.palette
+              : words.creativeBrief}
         <small>
           {s
             ? `V${s.take + 1} / ${s.pics.length}`
@@ -269,9 +273,9 @@ function Tile({ id }: { id: string }) {
       {!output && <Handle type="source" position={Position.Right} />}
       {text ? (
         <section>
-          <b>{title || "无片头"}</b>
+          <b>{title || words.untitled}</b>
           <textarea
-            aria-label="创意简报"
+            aria-label={words.creativeBrief}
             className="nodrag nowheel"
             value={brief}
             onChange={(e) => setBrief(e.target.value)}
@@ -302,7 +306,7 @@ function Tile({ id }: { id: string }) {
             <Btn
               className="play nodrag"
               icon={Play}
-              label={s ? "播放镜头 " + (i + 1) : "播放全片"}
+              label={s ? words.playShot(i + 1) : words.playMovie}
               onClick={() => screen(s ? i : 0)}
             />
             <time>{stamp(totalFrames(timeline(s ? [s] : shots)) / fps)}</time>
@@ -310,7 +314,7 @@ function Tile({ id }: { id: string }) {
               <Btn
                 className="versions nodrag"
                 icon={Layers}
-                label={"切换镜头 " + (i + 1) + " 版本"}
+                label={words.switchTake(i + 1)}
                 onClick={() => editShot(i)}
               >
                 {s.pics.length}
@@ -323,10 +327,10 @@ function Tile({ id }: { id: string }) {
               {engine}
               <Btn
                 className="nodrag"
-                label="进入审片"
+                label={words.enterReview}
                 onClick={() => screen(0, false)}
               >
-                进入审片 <ArrowRight />
+                {words.enterReview} <ArrowRight />
               </Btn>
             </footer>
           )}
@@ -367,7 +371,7 @@ function Board({
     };
   }, [fitView]);
   const [map, showMap] = useState(false);
-  const [wire, setWire] = useState<WireMode>("默认");
+  const [wire, setWire] = useState<WireMode>("default");
   const [trackpad, setTrackpad] = useState(false);
   const [grid, setGrid] = useState(true);
   const focus = nodes.find((n) => n.selected)?.id;
@@ -422,50 +426,50 @@ function Board({
       <div className="tools float">
         <Btn
           icon={MousePointer2}
-          label="选择"
+          label={words.select}
           className={!hand ? "active" : ""}
           onClick={() => set(false)}
         />
         <Btn
           icon={Hand}
-          label="平移"
+          label={words.pan}
           className={hand ? "active" : ""}
           onClick={() => set(true)}
         />
         <hr />
         <Btn
           icon={Scan}
-          label="适应画布"
+          label={words.fit}
           onClick={() => fitView({ padding: 0.12, duration: 250 })}
         />
       </div>
       <div className="canvas-options float">
-        <small>{nodes.length} 节点</small>
+        <small>{words.nodeCount(nodes.length)}</small>
         <Btn
           icon={MapIcon}
-          label="画布小地图"
+          label={words.minimap}
           aria-pressed={map}
           onClick={() => showMap(!map)}
         />
         <details>
-          <summary title="画布设置" aria-label="画布设置">
+          <summary title={words.canvasSettings} aria-label={words.canvasSettings}>
             <Settings2 />
           </summary>
           <section>
             <label>
-              连线
+              {words.connections}
               <select
-                aria-label="连线"
+                aria-label={words.connections}
                 value={wire}
                 onChange={(e) => setWire(e.target.value as WireMode)}
               >
-                {["默认", "合并", "绕开节点", "隐藏"].map((m) => (
-                  <option key={m}>{m}</option>
+                {Object.entries(wireLabels).map(([m, label]) => (
+                  <option key={m} value={m}>{label}</option>
                 ))}
               </select>
             </label>
             <label>
-              触摸板平移
+              {words.trackpad}
               <input
                 type="checkbox"
                 checked={trackpad}
@@ -473,7 +477,7 @@ function Board({
               />
             </label>
             <label>
-              点阵背景
+              {words.dotGrid}
               <input
                 type="checkbox"
                 checked={grid}
@@ -486,7 +490,7 @@ function Board({
       {focus && inPane && (
         <Btn
           className="quote-node float"
-          label="引用到对话"
+          label={words.addToChat}
           icon={MessageSquareQuote}
           onClick={() => {
             window.parent.postMessage(
@@ -508,13 +512,13 @@ function Board({
             );
           }}
         >
-          引用到对话
+          {words.addToChat}
         </Btn>
       )}
       <div className="zoom float">
-        <Btn icon={Minus} label="缩小" onClick={() => zoomOut()} />
+        <Btn icon={Minus} label={words.zoomOut} onClick={() => zoomOut()} />
         {Math.round(zoom * 100)}%
-        <Btn icon={Plus} label="放大" onClick={() => zoomIn()} />
+        <Btn icon={Plus} label={words.zoomIn} onClick={() => zoomIn()} />
       </div>
     </>
   );
@@ -527,7 +531,7 @@ function Sources({ shot }: { shot: Shot }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <details className="sources">
-      <summary>参考素材 · {sources.length}</summary>
+      <summary>{words.referenceCount(sources.length)}</summary>
       {[
         { id: "brief", name: labels.brief },
         { id: "ref", name: labels.ref },
@@ -546,12 +550,12 @@ function Sources({ shot }: { shot: Shot }) {
                 })
               }
             />
-            {"kind" in r ? r.kind + " · " : ""}
+            {"kind" in r ? kindLabels[r.kind] + " · " : ""}
             {r.name}
           </label>
           {"kind" in r && !shots.some((s) => s.sources?.includes(r.id)) && (
             <Btn
-              label={"移除素材 " + r.name}
+              label={words.removeReference(r.name)}
               icon={Trash2}
               onClick={() => removeReference(r.id)}
             />
@@ -560,24 +564,24 @@ function Sources({ shot }: { shot: Shot }) {
       ))}
       <div className="row">
         <select
-          aria-label="素材类型"
+          aria-label={words.referenceType}
           value={kind}
           onChange={(e) => setKind(e.target.value as Reference["kind"])}
         >
-          <option>角色</option>
-          <option>场景</option>
-          <option>道具</option>
+          {Object.entries(kindLabels).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
         </select>
         <Btn
-          label="导入参考素材"
+          label={words.importReferenceFile}
           disabled={importing !== null || references.length >= 24}
           onClick={() => input.current?.click()}
         >
-          {references.length >= 24 ? "已达 24 个素材" : "＋ 导入参考"}
+          {references.length >= 24 ? words.referenceLimit : words.addReference}
         </Btn>
         <input
           ref={input}
-          aria-label="导入参考"
+          aria-label={words.importReference}
           hidden
           type="file"
           disabled={importing !== null || references.length >= 24}
@@ -600,31 +604,31 @@ function Takes({ i }: { i: number }) {
   return (
     <aside>
       <div className="row">
-        <b>镜头 {pad(i + 1)}</b>
+        <b>{words.shot(pad(i + 1))}</b>
       </div>
       <input
         className="shotName"
-        aria-label="镜头名称"
+        aria-label={words.shotName}
         value={s.title}
         maxLength={24}
         onChange={(e) => patch(s.id, { title: e.target.value })}
       />
       <Media className="still" src={s.pics[s.take]} />
       <div className="row">
-        候选版本
+        {words.takes}
         <Btn
           icon={Import}
-          label="导入本地素材"
+          label={words.importLocal}
           disabled={importing !== null || s.pics.length >= 12}
           onClick={() => input.current?.click()}
         >
-          {busy ? "读取中…" : "导入图片 / 视频"}
+          {busy ? words.reading : words.importMedia}
         </Btn>
       </div>
       <input
         hidden
         ref={input}
-        aria-label="导入候选版本"
+        aria-label={words.importTake}
         type="file"
         accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
         onChange={(e) => {
@@ -643,16 +647,16 @@ function Takes({ i }: { i: number }) {
           >
             <Media src={p} />
             <span>
-              V{j + 1}{unknownDuration(p) && " · 时长未知"}
+              V{j + 1}{unknownDuration(p) && words.unknownDuration}
             </span>
             {j === s.take && <Check />}
           </button>
         ))}
       </div>
       <div className="row">
-        <small>{stamp(totalFrames(timeline([s])) / fps)} · 素材预览静音</small>
+        <small>{stamp(totalFrames(timeline([s])) / fps)} {words.mutedPreview}</small>
         <Btn
-          label="移除当前版本"
+          label={words.removeCurrentTake}
           disabled={busy || s.pics.length === 1}
           onClick={() =>
             patch(s.id, {
@@ -661,32 +665,32 @@ function Takes({ i }: { i: number }) {
             })
           }
         >
-          移除版本
+          {words.removeTake}
         </Btn>
       </div>
       <Sources shot={s} />
-      运镜笔记
+      {words.cameraNotes}
       <textarea
         value={s.note}
         onChange={(e) => patch(s.id, { note: e.target.value })}
       />
       <Btn
         icon={Play}
-        label="从这里播放"
+        label={words.playHere}
         className="primary"
         onClick={() => screen(i)}
       >
-        从这里播放
+        {words.playHere}
       </Btn>
       <Btn
         icon={Trash2}
-        label="删除镜头"
+        label={words.deleteShot}
         disabled={shots.length < 2 || busy}
         onClick={() => {
-          if (confirm("移除此镜头及其所有版本？")) remove(i);
+          if (confirm(words.confirmDeleteShot)) remove(i);
         }}
       >
-        删除镜头
+        {words.deleteShot}
       </Btn>
     </aside>
   );
@@ -698,17 +702,17 @@ function Sheet() {
     <div className="sheet">
       <article>
         <h2>
-          分镜表{" "}
+          {words.shots}{" "}
           <small>
-            {pad(shots.length)} 镜头 / {stamp(totalFrames(spans) / fps)}
+            {words.shotCount(shots.length, stamp(totalFrames(spans) / fps))}
           </small>
           <Btn
             icon={Plus}
-            label="添加镜头"
+            label={words.addShot}
             disabled={shots.length >= 12}
             onClick={append}
           >
-            添加镜头
+            {words.addShot}
           </Btn>
         </h2>
         {shots.map((s, i) => (
@@ -731,7 +735,7 @@ function Sheet() {
               <button
                 type="button"
                 className="shotSelect"
-                aria-label={`选择镜头 ${pad(i + 1)}：${s.title}`}
+                aria-label={words.selectShot(pad(i + 1), s.title)}
                 aria-pressed={idx === i}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -748,7 +752,7 @@ function Sheet() {
             <div>
               <Btn
                 icon={ArrowUp}
-                label="上移"
+                label={words.moveUp}
                 disabled={!i}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -757,7 +761,7 @@ function Sheet() {
               />
               <Btn
                 icon={ArrowDown}
-                label="下移"
+                label={words.moveDown}
                 disabled={i === shots.length - 1}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -772,7 +776,7 @@ function Sheet() {
     </div>
   );
 }
-const inPane = location.hash.endsWith("&pane");
+
 
 function Screening({
   jobName,
@@ -892,8 +896,8 @@ function Screening({
       <div className="stage">
         <div>
           {jobName && (
-            <button className="viewOutput" onClick={review} aria-label="查看任务成片">
-              {fallback ? "预览失败 · 查看成片" : "分镜预览 · 查看成片"} <ArrowRight size={14} />
+            <button className="viewOutput" onClick={review} aria-label={words.viewRender}>
+              {fallback ? words.failedPreview : words.storyboardPreview} <ArrowRight size={14} />
             </button>
           )}
           <Preview
@@ -922,7 +926,7 @@ function Screening({
           {stamp(t)} <small>/ {stamp(seconds)}</small>
           <small
             className="frameCount"
-            title="方向键逐帧，Shift + 方向键跳转 1 秒"
+            title={words.seekHint}
           >
             F{frame + 1} / {frames}
           </small>
@@ -930,12 +934,12 @@ function Screening({
         <div>
           <Btn
             icon={SkipBack}
-            label="上一镜"
+            label={words.previousShot}
             onClick={() => jump(movie[Math.max(0, at - 1)].start / fps)}
           />
           <Btn
             icon={StepBack}
-            label="上一帧"
+            label={words.previousFrame}
             disabled={frame === 0}
             onClick={() => step(-1)}
           />
@@ -943,28 +947,28 @@ function Screening({
             icon={playing ? Pause : Play}
             className="playToggle"
             disabled={fallback}
-            label={playing ? "暂停" : "播放"}
+            label={playing ? words.pause : words.play}
             onClick={togglePlayback}
           />
           <Btn
             icon={StepForward}
-            label="下一帧"
+            label={words.nextFrame}
             disabled={frame === frames - 1}
             onClick={() => step(1)}
           />
           <Btn
             icon={SkipForward}
-            label="下一镜"
+            label={words.nextShot}
             onClick={() => jump(movie[Math.min(shots.length - 1, at + 1)].start / fps)}
           />
         </div>
         <section className="outputActions">
-          <label className="enginePicker" title={`预览引擎 · ${engine}`}>
+          <label className="enginePicker" title={words.engineTitle(engine)}>
             <span>{engine}</span>
             <ChevronDown />
             <Settings2 />
             <select
-              aria-label="预览引擎"
+              aria-label={words.engine}
               value={engine}
               onChange={(e) => {
                 play(false);
@@ -978,7 +982,7 @@ function Screening({
           {compact ? (
             <Btn
               icon={MessageSquareQuote}
-              label="引用到对话"
+              label={words.addToChat}
               disabled={fallback || !ready || seeking}
               onClick={() => {
                 play(false);
@@ -997,19 +1001,19 @@ function Screening({
           ) : (
             <Btn
               icon={Download}
-              label="下载合成包"
+              label={words.downloadPackage}
               disabled={exporting || importing !== null || mix.pending}
               onClick={() => {
                 play(false);
                 void download();
               }}
             >
-              {exporting ? "打包中" : "合成包"}
+              {exporting ? words.packing : words.exportPackage}
             </Btn>
           )}
           <Btn
             icon={Expand}
-            label="全屏"
+            label={words.fullscreen}
             onClick={() =>
               document.fullscreenElement
                 ? document.exitFullscreen()
@@ -1019,9 +1023,9 @@ function Screening({
         </section>
       </div>
       <div className="edit">
-        <div className="track" data-summary={`画面 / ${shots.length} 镜头`}>
+        <div className="track" data-summary={words.videoSummary(shots.length)}>
           <input
-            aria-label="时间线"
+            aria-label={words.timeline}
             className="playhead"
             type="range"
             min="0"
@@ -1077,9 +1081,9 @@ function ThemeButton() {
       className="themeButton"
       label={
         {
-          system: "跟随系统 · 切换浅色",
-          light: "浅色 · 切换深色",
-          dark: "深色 · 跟随系统",
+          system: words.systemTheme,
+          light: words.lightTheme,
+          dark: words.darkTheme,
         }[theme]
       }
       onClick={() => {
@@ -1112,7 +1116,7 @@ function App({
     [engine, setEngine] = useState<Engine>(project?.engine ?? "HyperFrames"),
     [brief, setBrief] = useState(
       project?.brief ??
-        "一支冲浪短片。从黄昏的等待，到浪尖的爆发，最后让海岸安静下来。",
+        words.sampleBrief,
     ),
     [title, setTitle] = useState(project?.title ?? "TIDAL"),
     [start, cue] = useState<[number, boolean]>([0, false]),
@@ -1132,7 +1136,7 @@ function App({
     () => () => {
       if (!operation.current) return;
       operation.current.abort();
-      message("已取消导出，等待浏览器释放混音资源后重试");
+      message(words.exportCancelled);
     },
     [mode, compact],
   );
@@ -1144,25 +1148,25 @@ function App({
     const { signal } = controller;
     const timer = setTimeout(() => {
       controller.abort();
-      message("导出超时，已取消下载。请等待混音任务释放后重试。");
+      message(words.exportTimeout);
     }, 60000);
     try {
       const checkSnapshot = snapshotCheck();
       const isCurrent = async () => {
         const state = await checkSnapshot();
         if (state === "external")
-          throw Error("其他窗口已保存更新版本，请重新打开视频工作台后再导出");
+          throw Error(words.staleExport);
         if (state === "local")
-          throw Error("导出期间已保存更新版本，请重新导出");
+          throw Error(words.changedExport);
         return true;
       };
       if (!(await isCurrent())) return;
       await exportTimeline(title, shots, mix.tracks, signal, isCurrent);
       if (!signal.aborted)
-        message("已请求下载合成包 · 解压后按 README.txt 操作");
+        message(words.downloadRequested);
     } catch (error) {
       if (!signal.aborted)
-        message(error instanceof Error ? error.message : "导出失败");
+        message(error instanceof Error ? error.message : words.exportFailed);
     } finally {
       clearTimeout(timer);
       operation.current = null;
@@ -1201,7 +1205,7 @@ function App({
       ]);
       setView(undefined);
     } catch (error) {
-      message(error instanceof Error ? error.message : "导入失败");
+      message(error instanceof Error ? error.message : words.importFailed);
     } finally {
       setImporting(null);
     }
@@ -1223,7 +1227,7 @@ function App({
         ),
       );
     } catch (error) {
-      message(error instanceof Error ? error.message : "导入失败");
+      message(error instanceof Error ? error.message : words.importFailed);
     } finally {
       setImporting(null);
     }
@@ -1258,7 +1262,7 @@ function App({
         view,
         positions,
       });
-      if (version.current === v) message("已保存到本机");
+      if (version.current === v) message(words.saved);
     } catch (error) {
       message((error as Error).message);
     } finally {
@@ -1308,7 +1312,7 @@ function App({
         {
           id: Date.now(),
           sources: [],
-          title: `新镜头 ${pad(i + 1)}`,
+          title: words.newShot(pad(i + 1)),
           note: "",
           pics: [url(5)],
           take: 0,
@@ -1368,7 +1372,7 @@ function App({
     >
       <header className={compact ? "paneHeader" : undefined}>
         {compact ? (
-          <strong title={title}>{title || "视频预览"}</strong>
+          <strong title={title}>{title || words.videoPreview}</strong>
         ) : (
           <>
             <div className="brand">
@@ -1378,8 +1382,8 @@ function App({
             <span className="divider" />
             <input
               className="projectName"
-              placeholder="片头文字"
-              aria-label="片头文字"
+              placeholder={words.titleText}
+              aria-label={words.titleText}
               maxLength={28}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -1412,32 +1416,32 @@ function App({
           <ThemeButton />
           <Btn
             icon={Save}
-            label="保存到本机"
+            label={words.saveLocally}
             disabled={saving || importing !== null || mix.pending}
             onClick={store}
           >
-            {saving ? "保存中" : "保存"}
+            {saving ? words.saving : words.save}
           </Btn>
           {inPane ? (
             <Btn
               icon={compact ? PanelRightOpen : PanelRightClose}
-              label={compact ? "展开工作台" : "返回预览"}
+              label={compact ? words.openStudio : words.backToPreview}
               className="primary paneToggle"
               onClick={() => {
                 if (mode !== 2) go(2);
                 setCompact(!compact);
               }}
             >
-              {compact ? "展开工作台" : "返回预览"}
+              {compact ? words.openStudio : words.backToPreview}
             </Btn>
           ) : (
             <Btn
               icon={mode === 2 ? Network : Play}
-              label={mode === 2 ? "返回画布" : "预览全片"}
+              label={mode === 2 ? words.backToCanvas : words.previewFilm}
               className="primary"
               onClick={() => (mode === 2 ? go(0) : screen(0))}
             >
-              {mode === 2 ? "返回画布" : "预览全片"}
+              {mode === 2 ? words.backToCanvas : words.previewFilm}
             </Btn>
           )}
         </div>
@@ -1486,7 +1490,7 @@ load()
   .catch(() =>
     root.render(
       <p role="alert">
-        无法读取此工作区的本机存档。请检查浏览器存储权限后重试，原数据未覆盖。
+        {words.storageUnavailable}
       </p>,
     ),
   );

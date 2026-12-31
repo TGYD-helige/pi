@@ -17,6 +17,7 @@ assert.equal((await fetch(origin + '/x/pi-video-gen/editor')).status, 401);
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   const p = await browser.newPage({
+    locale: 'zh-CN',
     storageState,
     viewport: { width: 1440, height: 900 },
   });
