@@ -23,8 +23,6 @@ jobs:
     permissions:
       pull-requests: read
       statuses: write
-    outputs:
-      sha: ${{ steps.verify.outputs.sha }}
     concurrency:
       group: integration-status-${{ inputs.sha }}
       queue: max
@@ -47,6 +45,7 @@ jobs:
         env: *revision
         shell: bash
         run: &progress |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           statuses=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$SHA/status?per_page=100")
           for host in CLI Roam; do
@@ -60,7 +59,7 @@ jobs:
               declined)
                 [[ "$current" == $'pending\t'"$url" ]] || continue
                 state=error
-                description="Approval cancelled, rejected or revision no longer current" ;;
+                description="Approval request failed, cancelled or no longer current" ;;
             esac
             gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context="$context" \
               -f state="$state" -f description="$description" -f target_url="$url"
@@ -102,12 +101,12 @@ jobs:
 
   declined:
     needs: [waiting, approve]
-    if: always() && needs.waiting.result == 'success' && needs.approve.result != 'success'
+    if: always() && github.ref == 'refs/heads/master' && needs.waiting.result != 'skipped' && needs.approve.result != 'success'
     runs-on: ubuntu-latest
     permissions:
       statuses: write
     concurrency:
-      group: integration-status-${{ needs.waiting.outputs.sha }}
+      group: integration-status-${{ inputs.sha }}
       queue: max
     steps:
       - env: *revision

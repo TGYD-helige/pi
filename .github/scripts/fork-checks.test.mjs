@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { loadChecks, syncChecks } from './fork-checks.mjs';
+import { api as githubApi, loadChecks, syncChecks } from './fork-checks.mjs';
 
 test('mirror reviewed CLI and Roam jobs on the PR SHA and update each check in place', async () => {
   const writes = [];
@@ -44,7 +44,7 @@ test('a fresh reporter corrects a failed retry and finishes checks left pending 
       return stored.at(-1);
     }
     assert.match(path, /^check-runs\/\d+$/);
-    Object.assign(stored[Number(path.split('/')[1]) - 1], body);
+    return Object.assign(stored[Number(path.split('/')[1]) - 1], body);
   };
   const cli = { name: 'cli / Extension E2E (pi-memory)', id: 10, conclusion: 'failure' };
   const roam = { name: 'roam / Live E2E (pi-memory)', id: 11, status: 'in_progress' };
@@ -55,4 +55,30 @@ test('a fresh reporter corrects a failed retry and finishes checks left pending 
   assert.deepEqual(stored.map(c => c.conclusion), ['success', 'success', 'failure']);
   assert.equal(stored[0].details_url, run + '/job/12');
   assert.equal(stored[1].status, 'completed');
+});
+
+test('a failed check update does not prevent other results from being published', async () => {
+  const jobs = ['pi-memory', 'pi-goal'].map((pkg, id) => ({
+    id, name: 'cli / Extension E2E (' + pkg + ')', conclusion: 'success',
+  }));
+  const writes = [];
+  const api = async (path) => {
+    writes.push(path);
+    if (path === 'check-runs/1') throw Error('failed first write');
+    return { id: 2 };
+  };
+  const checks = new Map([['CLI / Live E2E (pi-memory)', { id: 1, status: 'in_progress' }]]);
+  await assert.rejects(syncChecks(jobs, checks, api, 'sha', 'url'));
+  assert.deepEqual(writes, ['check-runs/1', 'check-runs']);
+});
+
+test('transient reads retry twice at most and authorization failures and writes stop immediately', async () => {
+  const statuses = [503, 200, 503, 503, 503, 401, 503];
+  const request = async () => new Response('{}', { status: statuses.shift() });
+  const wait = async () => {};
+  assert.deepEqual(await githubApi('jobs', undefined, request, wait), {});
+  await assert.rejects(githubApi('jobs', undefined, request, wait), /HTTP 503/);
+  await assert.rejects(githubApi('jobs', undefined, request, wait), /HTTP 401/);
+  await assert.rejects(githubApi('check-runs', {}, request, wait), /HTTP 503/);
+  assert.equal(statuses.length, 0);
 });

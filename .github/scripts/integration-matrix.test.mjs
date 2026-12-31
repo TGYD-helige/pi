@@ -636,6 +636,7 @@ test('uses the same completion acknowledgement throughout the nested hierarchy p
 
 test('approval links only fill missing gates and rejection only closes this runâ€™s pending gates', async () => {
   const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /declined:[\s\S]*needs.waiting.result != 'skipped' && needs.approve.result != 'success'/);
   const progress = workflow.split('run: &progress |\n')[1].split('\n\n')[0];
   const url = 'https://github.com/org/pi/actions/runs/84';
   const publish = (job, statuses) => execFileSync('bash', ['-ec', `
@@ -648,7 +649,7 @@ test('approval links only fill missing gates and rejection only closes this runâ
     }
   ` + progress], {
     encoding: 'utf8', env: {
-      PATH: process.env.PATH, SHA: 'head', GITHUB_REPOSITORY: 'org/pi', GITHUB_JOB: job,
+      PATH: process.env.PATH, SHA: 'a'.repeat(40), GITHUB_REPOSITORY: 'org/pi', GITHUB_JOB: job,
       GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '84', STATUSES: JSON.stringify([{ statuses }]),
     },
   });

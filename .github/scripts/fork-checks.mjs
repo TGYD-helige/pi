@@ -18,6 +18,7 @@ export async function loadChecks(api, sha, runUrl) {
 
 // Only mirror test jobs. The separate report job owns both required gate statuses.
 export async function syncChecks(jobs, checks, api, sha, runUrl) {
+  const failures = [];
   for (const job of jobs) {
     const match = /^(cli|roam) \/ (Pi runtime smoke \(Stage B\)|Browserless Cloud session lifecycle|(?:Extension|Live|Local|Local \+ Live) E2E \(pi-[a-z0-9-]+\))$/.exec(job.name);
     if (!match) continue;
@@ -36,25 +37,35 @@ export async function syncChecks(jobs, checks, api, sha, runUrl) {
       body.conclusion = job.conclusion;
       if (job.completed_at) body.completed_at = job.completed_at;
     }
-    if (previous) {
-      await api('check-runs/' + previous.id, body);
-      checks.set(name, { id: previous.id, ...body });
-    } else {
-      const { id } = await api('check-runs', { ...body, head_sha: sha, name, external_id: runUrl });
+    try {
+      const { id } = previous
+        ? await api('check-runs/' + previous.id, body)
+        : await api('check-runs', { ...body, head_sha: sha, name, external_id: runUrl });
       checks.set(name, { id, ...body });
+    } catch (error) {
+      failures.push(error);
     }
   }
+  if (failures.length) throw new AggregateError(failures, 'Failed to publish reviewed checks');
 }
 
-async function api(path, body) {
-  const response = await fetch(process.env.GITHUB_API_URL + '/repos/' + process.env.GITHUB_REPOSITORY + '/' + path, {
-    method: !body ? 'GET' : path === 'check-runs' ? 'POST' : 'PATCH',
-    headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!response.ok) throw Error('GitHub ' + path + ' HTTP ' + response.status);
-  return response.json();
+export async function api(path, body, request = fetch, wait = delay) {
+  // Only retry reads. A timed-out creation may already have published a check.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await request(process.env.GITHUB_API_URL + '/repos/' + process.env.GITHUB_REPOSITORY + '/' + path, {
+        method: !body ? 'GET' : path === 'check-runs' ? 'POST' : 'PATCH',
+        headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.ok) return await response.json();
+      throw Object.assign(Error('GitHub ' + path + ' HTTP ' + response.status), { status: response.status });
+    } catch (error) {
+      if (body || attempt >= 2 || (error.status && error.status < 500 && error.status !== 429)) throw error;
+      await wait(1000 * (attempt + 1));
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
