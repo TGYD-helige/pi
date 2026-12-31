@@ -666,6 +666,8 @@ test('only successful local checks on the latest successful matching fork run ar
   const local = workflow.split('      - id: local')[1].split('run: |\n')[1].split('\n\n')[0];
   const current = { id: 42, head_repository: { full_name: 'fork/pi' }, head_sha: 'head', run_number: 4, conclusion: 'success' };
   const passed = (extra) => execFileSync('bash', ['-eo', 'pipefail', '-c', `
+    GITHUB_OUTPUT=$(mktemp "$TMPDIR/pi-fork-review-XXXXXXXX")
+    trap 'rm -f "$GITHUB_OUTPUT"' EXIT
     gh() {
       case "$*" in
         *pulls/*) echo fork/pi ;;
@@ -674,9 +676,11 @@ test('only successful local checks on the latest successful matching fork run ar
         *) exit 2 ;;
       esac
     }
-  ` + local], {
+    ${local}
+    cat "$GITHUB_OUTPUT"
+  `], {
     encoding: 'utf8', env: {
-      PATH: process.env.PATH, SHA: 'head', PR: '430', GITHUB_REPOSITORY: 'org/pi', GITHUB_OUTPUT: '/dev/stdout',
+      PATH: process.env.PATH, SHA: 'head', PR: '430', GITHUB_REPOSITORY: 'org/pi', TMPDIR: tmpdir(),
       RUNS: JSON.stringify({ workflow_runs: [current, { ...current, id: 43, run_number: 5, ...extra }] }),
       JOBS: JSON.stringify([{ jobs: [
         { name: 'Local E2E (pi-task-scheduler)', conclusion: 'success' },
