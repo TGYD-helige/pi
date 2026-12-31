@@ -21,6 +21,7 @@ import { createSchedulerTools } from './tools.js';
 
 const SETTINGS_KEY = 'pi-scheduler';
 const STATUS_KEY = 'pi-scheduler';
+const CONFIGURE_EVENT = 'pi-task-scheduler:configure';
 
 export type PiSchedulerExtensionConfig = {
   dataDir?: string;
@@ -67,7 +68,15 @@ export function registerFeature(
 
   host.listen('session_start', async (_event, ctx) => {
     const fileConfig = loadSettings(ctx.cwd, isProjectTrusted(ctx));
-    const config = resolveConfig({ ...fileConfig, ...injectedConfig });
+    let provided: PiSchedulerExtensionConfig | undefined;
+    host.events?.emit(CONFIGURE_EVENT, {
+      version: 1,
+      sessionId: ctx.sessionManager.getSessionId(),
+      use: (config: PiSchedulerExtensionConfig) => {
+        provided = config;
+      },
+    });
+    const config = resolveConfig({ ...fileConfig, ...injectedConfig, ...provided });
 
     try {
       if (config.scheduler) {
