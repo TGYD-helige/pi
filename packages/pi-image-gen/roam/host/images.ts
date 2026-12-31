@@ -113,7 +113,9 @@ export async function upload(api: Access, folder: string, file: Blob, ctx: Conte
   if (e?.kind !== 'file' || e.size !== file.size) throw invalid();
   return name;
 }
-export function creation(stem: string) {
+export function creation(stem: string, english = false) {
+  if (english)
+    return `Use image_generate with outputDir=".pi/images" and filename="${stem}". Image brief: `;
   return `请调用 image_generate 生成图片，使用 outputDir=".pi/images" 和 filename="${stem}"，保存到 .pi/images/。画面要求：`;
 }
 
@@ -122,10 +124,18 @@ export function reference(
   action: 'edit' | 'quote' | 'video',
   stem: string,
   digest: string,
+  english = false,
 ) {
   if (!allowed.test(name)) throw invalid();
   const path = JSON.stringify(`.pi/images/${name}`);
   if (action !== 'quote' && !/^[a-f0-9]{64}$/.test(digest)) throw invalid();
+  if (english) {
+    if (action === 'video')
+      return `Check first-frame support with video_capabilities. Confirm duration and cost before calling video_generate with firstFrame=${path} and firstFrameSha256="${digest}". If verification fails, reselect the image. Shot brief: `;
+    return action === 'edit'
+      ? `Use image=[${path}] and imageSha256="${digest}". If verification fails, reselect the image. ${creation(stem, true)}`
+      : `【Reference image ${path}】 `;
+  }
   if (action === 'video') {
     return `请用 video_capabilities 确认模型支持首帧，再用 video_generate 将这张图片用作视频首帧，请同时传入 firstFrame=${path} 和 firstFrameSha256="${digest}"，校验失败时请重新选图。生成前请先确认时长和费用。镜头要求：`;
   }

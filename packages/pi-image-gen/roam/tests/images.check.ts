@@ -53,3 +53,12 @@ test('selects recent images under both budgets and reports omissions', async () 
   assert.equal((await read(12 * 1024 ** 2)).items.length, 4);
   assert.equal((await read(13 * 1024 ** 2)).items.length, 0);
 });
+test('English drafts preserve file names, hashes and payment confirmation', () => {
+  const digest = 'a'.repeat(64);
+  const edit = reference(file.name, 'edit', 'studio-test', digest, true);
+  assert.ok(edit.includes(`image=[".pi/images/浪 01.jpeg"] and imageSha256="${digest}"`));
+  assert.ok(edit.includes(creation('studio-test', true)));
+  const video = reference(file.name, 'video', '', digest, true);
+  assert.match(video, /Confirm duration and cost before calling video_generate/);
+  assert.ok(video.includes(`firstFrame=".pi/images/浪 01.jpeg" and firstFrameSha256="${digest}"`));
+});

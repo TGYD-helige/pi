@@ -1,30 +1,16 @@
-# pi-video-gen
+# @amaster.ai/pi-video-gen
 
-Pi extension for video creation. `video_generate` calls a video model directly for one clip; `video_compose` assembles existing media by lossless concat, FFmpeg timeline or a trusted HyperFrames/Remotion project; `video_render` executes a prepared batch script with generated and existing shots, persistent remote-task recovery and optional assembly. The `video-gen` skill explains how to choose per shot. `video_capabilities` and `/video-gen` provide model information and direct commands.
+Create a single clip, render a batch of shots or assemble existing media into a film. Video Studio in Pi Roam lets you try different takes, mix music, ambience and narration, and review the cut before exporting.
+
+![Video Studio in Pi Roam showing the TIDAL storyboard, three four-second shots, composite preview and sound tracks](./roam-studio.jpg)
+
+| What you have | Where to start |
+| --- | --- |
+| A prompt or first frame | Use `video_capabilities` to check the model, then `video_generate` for one clip. |
+| A folder of clips and audio | Use `video_compose` for lossless concatenation, an FFmpeg timeline or a trusted HyperFrames or Remotion project. |
+| A shot list with existing and missing clips | Use `video_render` to run the batch, resume remote tasks and optionally assemble the result. |
 
 ## Use one installation with Pi CLI and Pi Roam
-
-The Roam plugin ID changed from `amaster.video-studio` to `pi-video-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
-
-The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards with measured clip lengths, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`. Choose **任务 → 成片** in Roam to review the rendered MP4 with sound without changing the storyboard.
-
-In Roam, enable Video Studio tools in a Coding session with a working folder. The Agent calls `video_capabilities`, `video_generate`, `video_compose` and `video_render` under `pi_video_gen__tools__`. Image Studio drafts a first-frame request for the same folder. Pass its `firstFrame` and `firstFrameSha256` together to `video_generate` (CLI flags `--first-frame` and `--first-frame-sha256`). The optional digest pins the selected image to the frozen frame before submission. If it differs, select the image again. Opening a preview or preparing the draft does not start a paid call.
-
-The worker runs Node on the session machine with global and agent settings. It ignores project settings and does not grant project code execution. Pass `models`, `reload`, `doctor` or `recover <recoveryPath>` in the `args` of `pi_video_gen__tools__video_gen`. Roam lists cancelled and ambiguous shots. Use `/video-gen recover` in Pi CLI for `reset` or `adopt` after verifying the provider task. A reset can authorize another paid submission. The machine diagnostic cannot inspect the active CLI tool inventory. Use Pi CLI for trusted project renders. Roam requires Node 24 or newer with built-in SQLite. Pi CLI and Roam sharing the same Pi agent home lock each job across processes, including during manual recovery. Roam workers also coordinate configured video submission limits. Both use `pi-video-gen/roam` in that home. The minute limit queues requests. The daily limit refuses new submissions until capacity returns. CLI counters are independent. Timeline text and narration use the native dependencies from the default Pi CLI installation. FFmpeg can also come from PATH.
-
-**Upgrade and rollback.** Before changing versions, pause new submissions in both hosts, let active jobs finish or stop them and confirm that their workers exited. Record any outstanding provider task IDs. Close old CLI sessions before updating, apply the matching Roam package and restart the CLI. Older CLI processes do not take the cross-process job lock. When rolling back, stop both writers first and keep Roam generation disabled while using a legacy CLI against the same jobs.
-
-In Roam, existing clips and assembly media for `video_render` and `video_compose` must be regular files inside the session working folder. Move external clips into that folder before rendering. Symlinked files and directories leading outside the folder are rejected before staging or model submission.
-
-For a workspace output directory, Roam checks existing parent links before starting a job. To store jobs elsewhere, set an absolute `outputDir` in global or agent settings. Keep `manifest.json` as a regular file. A linked `render-input.json` can share a template within the output directory, but the folder containing the link owns the job and its recovery state.
-
-**Long-running jobs.** Roam stops polling shortly before its one-hour tool deadline. A submitted remote task can keep running and incurring charges. Resume a single clip with the same `video_generate` job ID or rerun `video_render` with the same spec to collect pending shots. Explicitly stopping the tool requests remote cancellation where the provider supports it.
-
-**Recover a Roam job.** Use the original session machine, working folder and Pi agent home. Match the global or agent-level `outputDir` (default `.video-gen`), model, endpoint and provider account. Check for trusted project overrides in the CLI before running `/video-gen recover`. Confirm the original manifest at `<outputDir>/single/<jobId>/manifest.json` for a clip or `<outputDir>/<relativeJobDir>/manifest.json` for a batch. A missing job in another configuration does not mean the paid task failed. Check the provider console before taking further action.
-
-For a nested batch such as `.video-gen/campaign/demo/render-input.json`, use `/video-gen recover campaign/demo`. A bare `demo` selects only the top-level job. Use `.` for a job directly in the configured output root. Copy the returned `recoveryPath` into the command, including any encoded spaces such as `my%20campaign/demo`. The manifest keeps its original job ID.
-
-Resuming a completed single clip checks `video.mp4` in the current job folder. If it is missing or empty, the tool uses the original provider task to retrieve it again without submitting a new generation. Move an invalid nonempty file or symbolic link aside before resuming.
 
 On a machine running both Pi CLI and the Pi Roam server, install the package once with the CLI. Then register that directory with Roam. If you already have the CLI package, check that it contains `roam/dist` and update it first if necessary. Skip the install command if it is already up to date.
 
@@ -43,6 +29,46 @@ To update the linked installation, keep the package in place and run the followi
 pi update npm:@amaster.ai/pi-video-gen
 pi-roam apply
 ```
+
+In Pi CLI, run `/video-gen models` to check model and key availability. See [Setup](#setup) before starting a paid generation.
+
+## Try Video Studio
+
+Open **Video Studio** as the Roam owner. In a fresh workspace, the TIDAL example gives you a 12-second film to edit without calling a video provider.
+
+1. Choose **Storyboard** and select the second shot. Switch takes to change the view inside the wave.
+2. Choose **Preview film**. Play the sequence, mute **Music** and listen to **Ambience** on its own.
+3. Return to **Canvas** and choose **Save** to keep a local draft. To compose an MP4, download the composition package in **Review**, unzip it and follow `README.txt`.
+
+The editor uses English or Simplified Chinese when opened. Save and reopen it after changing the Roam language. Saved titles, notes and drafts stay in the same workspace.
+
+### Connecting the agent
+
+The Roam plugin ID changed from `amaster.video-studio` to `pi-video-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
+
+The npm package includes the CLI extension and [Video Studio](roam/README.md) at the same version. Video Studio supports storyboards with measured clip lengths, HyperFrames and Remotion previews, three-track mixing, and timeline export for `/video-gen compose`. Choose **Jobs → Render** in Roam to review the rendered MP4 with sound without changing the storyboard.
+
+In Roam, enable Video Studio tools in a Coding session with a working folder. The Agent calls `video_capabilities`, `video_generate`, `video_compose` and `video_render` under `pi_video_gen__tools__`. [Image Studio](../pi-image-gen/) drafts a first-frame request for the same folder. Pass its `firstFrame` and `firstFrameSha256` together to `video_generate` (CLI flags `--first-frame` and `--first-frame-sha256`). The optional digest pins the selected image to the frozen frame before submission. If it differs, select the image again. Opening a preview or preparing the draft does not start a paid call.
+
+### Worker and storage
+
+The worker runs Node on the session machine with global and agent settings. It ignores project settings and does not grant project code execution. Pass `models`, `reload`, `doctor` or `recover <recoveryPath>` in the `args` of `pi_video_gen__tools__video_gen`. Roam lists cancelled and ambiguous shots. Use `/video-gen recover` in Pi CLI for `reset` or `adopt` after verifying the provider task. A reset can authorize another paid submission. The machine diagnostic cannot inspect the active CLI tool inventory. Use Pi CLI for trusted project renders. Roam requires Node 24 or newer with built-in SQLite. Pi CLI and Roam sharing the same Pi agent home lock each job across processes, including during manual recovery. Roam workers also coordinate configured video submission limits. Both use `pi-video-gen/roam` in that home. The minute limit queues requests. The daily limit refuses new submissions until capacity returns. CLI counters are independent. Timeline text and narration use the native dependencies from the default Pi CLI installation. FFmpeg can also come from PATH.
+
+**Upgrade and rollback.** Before changing versions, pause new submissions in both hosts, let active jobs finish or stop them and confirm that their workers exited. Record any outstanding provider task IDs. Close old CLI sessions before updating, apply the matching Roam package and restart the CLI. Older CLI processes do not take the cross-process job lock. When rolling back, stop both writers first and keep Roam generation disabled while using a legacy CLI against the same jobs.
+
+In Roam, existing clips and assembly media for `video_render` and `video_compose` must be regular files inside the session working folder. Move external clips into that folder before rendering. Symlinked files and directories leading outside the folder are rejected before staging or model submission.
+
+For a workspace output directory, Roam checks existing parent links before starting a job. To store jobs elsewhere, set an absolute `outputDir` in global or agent settings. Keep `manifest.json` as a regular file. A linked `render-input.json` can share a template within the output directory, but the folder containing the link owns the job and its recovery state.
+
+### Long-running jobs and recovery
+
+Roam stops polling shortly before its one-hour tool deadline. A submitted remote task can keep running and incurring charges. Resume a single clip with the same `video_generate` job ID or rerun `video_render` with the same spec to collect pending shots. Explicitly stopping the tool requests remote cancellation where the provider supports it.
+
+**Recover a Roam job.** Use the original session machine, working folder and Pi agent home. Match the global or agent-level `outputDir` (default `.video-gen`), model, endpoint and provider account. Check for trusted project overrides in the CLI before running `/video-gen recover`. Confirm the original manifest at `<outputDir>/single/<jobId>/manifest.json` for a clip or `<outputDir>/<relativeJobDir>/manifest.json` for a batch. A missing job in another configuration does not mean the paid task failed. Check the provider console before taking further action.
+
+For a nested batch such as `.video-gen/campaign/demo/render-input.json`, use `/video-gen recover campaign/demo`. A bare `demo` selects only the top-level job. Use `.` for a job directly in the configured output root. Copy the returned `recoveryPath` into the command, including any encoded spaces such as `my%20campaign/demo`. The manifest keeps its original job ID.
+
+Resuming a completed single clip checks `video.mp4` in the current job folder. If it is missing or empty, the tool uses the original provider task to retrieve it again without submitting a new generation. Move an invalid nonempty file or symbolic link aside before resuming.
 
 ## Timeline compatibility
 

@@ -1,3 +1,4 @@
+import { tr } from "./locale";
 import { fps, shotAt, totalFrames, type Span } from "./timing";
 import { createElement, useLayoutEffect, useRef, useState } from "react";
 import { HyperframesPlayer } from "@hyperframes/player";
@@ -163,13 +164,13 @@ function Playback({
     const fail = () => {
       setReady(false);
       onReady(false);
-      onFailure("加载失败");
+      onFailure(tr("加载失败", "failed to load"));
     };
     if (!player) return fail();
     const timer = window.setTimeout(() => {
       setReady(false);
       onReady(false);
-      onFailure("初始化超时");
+      onFailure(tr("初始化超时", "timed out during startup"));
     }, 10000);
     const ready = () => {
       window.clearTimeout(timer);
@@ -299,7 +300,7 @@ function Playback({
         // can be nonzero, and short clips loop within their shot.
         if (!clip || clip.seeking || clip.readyState < 2) {
           if (performance.now() < deadline) raf = requestAnimationFrame(waitForClip);
-          else onFailure("视频定位超时");
+          else onFailure(tr("视频定位超时", "timed out seeking video"));
           return;
         }
         // Let the decoded frame paint before the quote action becomes available.
@@ -429,8 +430,8 @@ function Session(props: PreviewProps) {
           fontSize: 13,
         }}
       >
-        {engine} {failure} · 已暂停，仅显示原始素材，非渲染结果。可切换引擎或{" "}
-        <button onClick={() => setFailure("")}>重试</button>
+        {engine} {failure} {tr("· 已暂停，仅显示原始素材，非渲染结果。可切换引擎或", "· Paused. Showing source media only. Switch engines or")}{" "}
+        <button onClick={() => setFailure("")}>{tr("重试", "Retry")}</button>
       </div>
     </div>
   );

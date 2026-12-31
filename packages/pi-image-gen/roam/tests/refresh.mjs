@@ -183,6 +183,12 @@ try {
   await page.reload();
   await photo.first().waitFor();
   assert.equal(await brief.inputValue(), accepted);
+  await page.goto('http://localhost/#&en');
+  await page.reload();
+  await photo.first().waitFor();
+  assert.equal(await page.locator('#import').innerText(), '＋ Import');
+  assert.equal(await page.getByLabel('Creative brief').inputValue(), accepted);
+  assert.equal(await page.locator('[data-action="video"]').innerText(), '▷ Use as first frame');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

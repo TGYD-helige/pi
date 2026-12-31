@@ -1,5 +1,6 @@
 import { strToU8, Zip, ZipPassThrough } from 'fflate';
 import { connectLimiter, type useMix } from './Audio';
+import { tr } from './locale';
 import { type Shot, timeline, unknownDuration } from './project';
 import { fps, totalFrames } from './timing';
 
@@ -16,13 +17,25 @@ async function mixdown(tracks: Tracks, seconds: number, signal: AbortSignal) {
     ),
   );
   const mixSeconds = seconds <= 300 ? seconds : Math.max(1, Math.min(seconds, audioEnd));
-  if (mixSeconds > 300) throw Error('混音导出最长 5 分钟，请将音轨前移或静音。');
+  if (mixSeconds > 300)
+    throw Error(
+      tr(
+        '混音导出最长 5 分钟，请将音轨前移或静音。',
+        'Audio mixes can be up to five minutes. Move tracks earlier or mute them.',
+      ),
+    );
   const rate = 48000,
     ctx = new OfflineAudioContext(2, Math.round(mixSeconds * rate), rate),
     limiter = connectLimiter(ctx);
   for (const { buffer, offset, level, muted, name, blob } of tracks) {
     if ((!buffer && !name && !blob) || muted || !level || offset >= seconds) continue;
-    if (!buffer) throw Error('请等待音频读取完成，或将不可用的轨道静音。');
+    if (!buffer)
+      throw Error(
+        tr(
+          '请等待音频读取完成，或将不可用的轨道静音。',
+          'Wait for audio to load or mute unavailable tracks.',
+        ),
+      );
     const source = ctx.createBufferSource(),
       gain = ctx.createGain();
     source.buffer = buffer;
@@ -68,7 +81,12 @@ export async function exportTimeline(
   signal.throwIfAborted();
   const checkCurrent = async () => {
     if (isCurrent && !(await isCurrent()))
-      throw Error('其他窗口已保存更新版本，请重新打开视频工作台后再导出');
+      throw Error(
+        tr(
+          '其他窗口已保存更新版本，请重新打开视频工作台后再导出',
+          'Another window saved a newer draft. Reopen Video Studio before exporting.',
+        ),
+      );
   };
   await checkCurrent();
   const parts: Blob[] = [];
@@ -84,19 +102,30 @@ export async function exportTimeline(
   const segments = [];
   const spans = timeline(shots);
   if (spans.some((s) => unknownDuration(s.url)))
-    throw Error('当前版本中有时长未知的视频，请更换或移除后再导出。');
+    throw Error(
+      tr(
+        '当前版本中有时长未知的视频，请更换或移除后再导出。',
+        'Replace or remove clips with unknown durations before exporting.',
+      ),
+    );
   const seconds = totalFrames(spans) / fps;
   if (spans.some((s) => s.frames < fps / 2 || s.frames > 300 * fps))
-    throw Error('合成包要求每段素材时长在 0.5 到 300 秒之间。');
+    throw Error(
+      tr(
+        '合成包要求每段素材时长在 0.5 到 300 秒之间。',
+        'Each clip must be between 0.5 and 300 seconds long.',
+      ),
+    );
   for (const [i, shot] of spans.entries()) {
     signal.throwIfAborted();
     const { url, video } = shot,
       id = `shot-${i + 1}`;
     const response = await fetch(url, { signal });
     signal.throwIfAborted();
-    if (!response.ok || !response.body) throw Error('素材读取失败');
+    if (!response.ok || !response.body) throw Error(tr('素材读取失败', 'Could not read media'));
     const ext = response.headers.get('content-type')?.split(/[;/]/)[1] ?? '';
-    if (!['jpeg', 'png', 'webp', 'mp4', 'webm'].includes(ext)) throw Error('不支持的素材格式');
+    if (!['jpeg', 'png', 'webp', 'mp4', 'webm'].includes(ext))
+      throw Error(tr('不支持的素材格式', 'Unsupported media format'));
     const path = `media/${id}.${ext}`;
     const file = entry(path);
     const reader = response.body.getReader();
@@ -135,9 +164,15 @@ export async function exportTimeline(
   entry('.video-gen/studio/timeline-input.json').push(strToU8(JSON.stringify(spec, null, 2)), true);
   entry('README.txt').push(
     strToU8(
-      '请解压到空目录，使用支持 bgmVolume 和 loop 的 pi-video-gen 在此启动 Pi，执行：\n/video-gen compose .video-gen/studio/timeline-input.json\n\n这是 FFmpeg 合成工程，不是播放器录屏。短视频循环填满镜头，已混音轨 media/mix.wav 按原音量合成。旧版合成器会降低音量或拒绝短视频，请先更新。\n' +
+      tr(
+        '请解压到空目录，使用支持 bgmVolume 和 loop 的 pi-video-gen 在此启动 Pi，执行：\n/video-gen compose .video-gen/studio/timeline-input.json\n\n这是 FFmpeg 合成工程，不是播放器录屏。短视频循环填满镜头，已混音轨 media/mix.wav 按原音量合成。旧版合成器会降低音量或拒绝短视频，请先更新。\n',
+        'Unzip into an empty directory. Start Pi there with a version of pi-video-gen that supports bgmVolume and loop. Run\n/video-gen compose .video-gen/studio/timeline-input.json\n\nFFmpeg loops short clips to fill each shot and uses media/mix.wav at its original level. Older versions may reduce the volume or reject short clips.\n',
+      ) +
         (segments.some((segment) => 'video' in segment && segment.video.endsWith('.webm'))
-          ? '本工程含 WebM，请将 pi-video-gen.ffmpegPath 指向带 Matroska/WebM 支持的 FFmpeg，FFprobe 应位于同一目录。\n'
+          ? tr(
+              '本工程含 WebM，请将 pi-video-gen.ffmpegPath 指向带 Matroska/WebM 支持的 FFmpeg，FFprobe 应位于同一目录。\n',
+              'For WebM, point pi-video-gen.ffmpegPath to FFmpeg with Matroska/WebM support. Keep FFprobe in the same directory.\n',
+            )
           : ''),
     ),
     true,

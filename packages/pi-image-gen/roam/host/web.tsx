@@ -38,6 +38,7 @@ import { ImagePane } from './contract.web.ts';
 import { Editor, studio, Tools, names } from './plugin.ts';
 const messages = studio.messages({
   en: {
+    language: "en",
     note: 'Use the generation provider on the session machine. Charges may apply.',
     hidden: 'Generation is disabled here.',
     settings: 'List models and reload settings',
@@ -46,6 +47,7 @@ const messages = studio.messages({
     preview: 'Image preview',
   },
   'zh-Hans': {
+    language: "zh",
     note: '使用会话机器配置的生成服务，可能产生费用。',
     hidden: '此处已禁用生成。',
     settings: '列出模型和重新加载设置',
@@ -196,6 +198,9 @@ function WorkspaceFrame({
   place?: Location | null;
 }) {
   const host = useHost();
+  const { t } = useMessages(messages);
+  // Keep an open editor and its unsaved changes intact until the user reopens it.
+  const [english] = useState(() => t("language") === "en");
   const source = useHeld(
     Files,
     workspace && place ? { workspace, machine: place.machine } : undefined,
@@ -217,14 +222,14 @@ function WorkspaceFrame({
     api.open({}, ctx).then(
       (value) => {
         if (!controller.signal.aborted)
-          setUrl(value + '#' + encodeURIComponent(scope) + (draftKey ? '&pane' : ''));
+          setUrl(value + '#' + encodeURIComponent(scope) + (english ? "&en" : "") + (draftKey ? '&pane' : ''));
       },
       () => {
         if (!controller.signal.aborted) setUrl('error');
       },
     );
     return () => controller.abort();
-  }, [api, scope, !!files, draftKey]);
+  }, [api, scope, !!files, draftKey, english]);
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
@@ -239,7 +244,7 @@ function WorkspaceFrame({
       const port = event.ports[0];
       if (!port) return;
       if (!workspace || !files || !place || busy || event.data.scope !== scope) {
-        port.postMessage({ error: '请刷新工作台后重试' });
+        port.postMessage({ error: (english ? "Refresh Image Studio and try again." : "请刷新工作台后重试") });
         port.close();
         return;
       }
@@ -276,7 +281,7 @@ function WorkspaceFrame({
             if (digest !== item.digest) throw Error('Image changed');
           }
           const stem = 'studio-' + crypto.randomUUID();
-          const text = action === 'new' ? creation(stem) : reference(item.name, action, stem, item.digest);
+          const text = action === 'new' ? creation(stem, english) : reference(item.name, action, stem, item.digest, english);
           signal.throwIfAborted();
           const draft = draftKey && drafts.get(draftKey);
           if (draftKey && !draft) throw Error('Missing composer');
@@ -292,8 +297,8 @@ function WorkspaceFrame({
         port.postMessage({
           error:
             action === 'import'
-              ? '导入结果未确认，请刷新检查'
-              : '操作失败，请检查工作目录权限并刷新图片',
+              ? (english ? "Refresh to check whether the import completed." : "导入结果未确认，请刷新检查")
+              : (english ? "Check working folder permissions and refresh the images." : "操作失败，请检查工作目录权限并刷新图片"),
         });
       } finally {
         busy = false;
@@ -305,15 +310,15 @@ function WorkspaceFrame({
       controller.abort();
       window.removeEventListener('message', receive);
     };
-  }, [host, files, workspace, scope, draftKey, url]);
-  if (!workspace || !place) return <p>请在已选择工作目录的项目或会话中打开图片工作台。</p>;
-  if (source.kind === 'loading' || held.kind === 'loading') return <p>正在加载图片工作台…</p>;
+  }, [host, files, workspace, scope, draftKey, url, english]);
+  if (!workspace || !place) return <p>{english ? "Open Image Studio in a project or session with a working folder." : "请在已选择工作目录的项目或会话中打开图片工作台。"}</p>;
+  if (source.kind === 'loading' || held.kind === 'loading') return <p>{english ? "Loading Image Studio…" : "正在加载图片工作台…"}</p>;
   if (!files || !api || url === 'error')
-    return <p>无法打开图片工作台，请检查所有者身份和目录权限。</p>;
+    return <p>{english ? "Check owner access and folder permissions to open Image Studio." : "无法打开图片工作台，请检查所有者身份和目录权限。"}</p>;
   return url ? (
     <iframe
       ref={ref}
-      title={draftKey ? '图片预览' : '图片工作台'}
+      title={t(draftKey ? "preview" : "title")}
       src={url}
       allowFullScreen
       style={{

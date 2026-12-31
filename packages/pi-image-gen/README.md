@@ -1,8 +1,56 @@
 # @amaster.ai/pi-image-gen
 
-![pi-image-gen preview](https://raw.githubusercontent.com/TGYD-helige/pi/master/packages/pi-image-gen/preview.png)
+Generate and edit images with `image_generate` in Pi CLI or Pi Roam. In Image Studio, lay out references, compare two versions and turn the selected image into a first-frame request for [Video Studio](../pi-video-gen/).
 
-Pi extension that adds an `image_generate` tool. Supported providers:
+![Pi Roam Image Studio with a surf film brief, five reference photos and the selected sunset frame](./roam-studio.jpg)
+
+## Install
+
+```sh
+pi install npm:@amaster.ai/pi-image-gen
+pi list
+```
+
+Start Pi and run `/image-gen list`. Check the active model, provider and key status before generating. See [Configure](#configure) to choose a model or [Providers](#providers) for the credential names.
+
+For Pi Roam on the same machine, register the directory shown by `pi list`. The default personal installation uses the path below. For Roam without Pi CLI, use the [standalone installation](../../README.md#pi-cli-and-pi-roam).
+
+```sh
+pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-image-gen"
+pi-roam plugin list
+```
+
+Use one installation source. After updating a linked package, run `pi-roam apply`. From a source checkout, run `node roam/build.mjs` in this package and register `roam/dist`.
+
+## Pi Roam Image Studio
+
+Try the canvas without sending a model request.
+
+1. As the owner, open a project with a working folder. Choose **Image Studio** in the app switcher or **Image preview** from **+** in a Coding session.
+2. Import two photos. Select one and choose **Compare** on the canvas or **Compare versions** in the side pane. Drag the divider to compare them.
+3. Select the frame you want and choose **Use as first frame**. In a chat, review the draft before sending it. In the standalone studio, copy it into a chat in the same working folder.
+
+For a new image, choose **New image** and finish the draft with a brief such as *A surfer waiting at sunset, photographed from water level with the last light on the spray.* Sending a generation request can incur provider charges.
+
+The editor uses English or Simplified Chinese when opened. Save your work and reopen it after changing the Roam language. Your files and saved brief stay in the same workspace.
+
+### Editing and reusing an image
+
+**Edit image** drafts an edit with the selected path first in `image` and its SHA-256 in `imageSha256`. Both CLI and Roam check the first input against that optional digest before sending the edit. Keep both fields. Select the reference again if it changed. Keep the suggested filename and output directory so the result appears as a child on the canvas. **Open studio** opens the canvas in the same pane. Drag nodes, click to trace a branch, double-click to preview, or slide the divider in **Compare versions**. The brief, positions, selection and branch links are stored locally in this browser for the workspace and working folder.
+
+**Add to chat** inserts the selected image path into the current draft. The standalone **Image Studio** shows text to copy. Image requests require an available image model and a way to save the result in the working folder. Roam exposes `pi_image_gen__tools__image_generate` in sessions with the tool enabled. **Use as first frame** drafts a `video_generate` request with the selected path as `firstFrame` and its SHA-256 digest as `firstFrameSha256`. Keep both fields so a changed image stops submission. Enable Video Studio in the same workspace to use it. Review and send the draft yourself.
+
+### Model and file access
+
+The worker requires Node on the session machine and uses global and agent settings for provider access. Project settings are ignored. Pass `list` or `reload` in `pi_image_gen__tools__image_gen` via `args`. The tool uses the same provider order as Pi CLI on the session machine, including explicit plugin routes, managed Pi models, credentialed built-ins and configured catch-all providers. Configure providers on that machine. Models available only in the Roam host or only in a running CLI session are unavailable to the plugin. The Roam tool advertises the full parameter set and uses the editable-model description. The active model validates parameters at execution.
+
+Tool-supplied paths and the default folder must stay inside the workspace and cannot pass through symlinks. Relative output directories in global or agent settings can use symlinks within the workspace. Configure an absolute directory in those settings for external storage. Studio drafts specify `.pi/images` even when a different output folder is configured.
+
+Imports create unique files in `.pi/images` under the working folder. The pane reads up to 24 recent PNG, JPEG and WebP files in the returned folder listing (12 MiB each, 48 MiB combined). Each refresh has a 31-second budget. The canvas allows up to 16,777,216 pixels per image and 67,108,864 pixels in total. Use simple file names with letters, digits, spaces, dots, underscores or hyphens. Links and files outside that folder are skipped. Studio checks for requested results for five minutes while open. Use **Refresh** for later results or images generated elsewhere in the same folder. Viewing and drafting require HTTPS or localhost.
+
+The Roam plugin ID changed from `amaster.image-studio` to `pi-image-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
+
+## Providers
 
 | Provider                       | Model id (alias)                              | Env var               |
 | ------------------------------ | --------------------------------------------- | --------------------- |
@@ -40,26 +88,6 @@ GPT Image 2.6 uses the existing raster generation and reference-image editing wo
 Gemini Nano Banana 3 (`gemini-nano-banana-3`, alias `nano-banana-3`) uses the existing raster generation and reference-image editing workflow (14 aspect ratios, `1K`/`2K`/`4K`/`8K` resolution tiers, up to 14 reference images). Explicit `background` modes, `task` upscaling or layered SVG output, hard binary masks, video inputs, thinking levels, and search grounding are not exposed by this extension.
 
 The active model is **fixed in settings.json**. The `image_generate` tool intentionally does **not** take a `model` parameter — point your project at one model, get consistent output. To switch models, edit settings and run `/image-gen reload`.
-
-## Install
-
-```sh
-pnpm add @amaster.ai/pi-image-gen
-```
-
-The package's `pi.extensions` field auto-registers it with the host pi-coding-agent runtime; no extra wiring needed.
-
-## Pi Roam Image Studio
-
-The Roam plugin ID changed from `amaster.image-studio` to `pi-image-gen`. Remove the old source before installing the new one, reopen the app from the switcher and review tool permissions under the new ID. Browser storage keys are unchanged.
-
-The package also ships a Roam companion. With the Pi Roam server running, use `pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-image-gen"` if that is the package root shown by `pi list`. Choose a single installation source. Run `pi-roam apply` after updating a linked installation. For a source checkout, run `node roam/build.mjs` from this package and register the built `roam/dist` directory.
-
-As the owner, open **Image preview / 图片预览** from the composer or the **+** menu in a Coding session with a working folder. Choose **文字创作** to draft a new image request, import a reference, or select an existing image. **继续创作** drafts an edit with the selected path first in `image` and its SHA-256 in `imageSha256`. Both CLI and Roam check the first input against that optional digest before sending the edit. Keep both fields. Select the reference again if it changed. Keep the suggested filename and output directory so the result appears as a child on the canvas. **展开工作台** opens the canvas in the same pane. Drag nodes, click to trace a branch, double-click to preview, or slide the divider in **对比版本**. The brief, positions, selection and branch links are stored locally in this browser for the workspace and working folder.
-
-**引用到对话** inserts the selected image path into the current draft. The standalone **Image Studio / 图片工作台** shows text to copy. Image requests require an available image model and a way to save the result in the working folder. Roam exposes `pi_image_gen__tools__image_generate` in sessions with the tool enabled. **用作视频首帧** drafts a `video_generate` request with the selected path as `firstFrame` and its SHA-256 digest as `firstFrameSha256`. Keep both fields so a changed image stops submission. Enable Video Studio in the same workspace to use it. Review and send the draft yourself. The worker requires Node on the session machine and uses global and agent settings for provider access. Project settings are ignored. Pass `list` or `reload` in `pi_image_gen__tools__image_gen` via `args`. The tool uses the same provider order as Pi CLI on the session machine, including explicit plugin routes, managed Pi models, credentialed built-ins and configured catch-all providers. Configure providers on that machine. Models available only in the Roam host or only in a running CLI session are unavailable to the plugin. The Roam tool advertises the full parameter set and uses the editable-model description. The active model validates parameters at execution. Tool-supplied paths and the default folder must stay inside the workspace and cannot pass through symlinks. Relative output directories in global or agent settings can use symlinks within the workspace. Configure an absolute directory in those settings for external storage. Studio drafts specify `.pi/images` even when a different output folder is configured.
-
-Imports create unique files in `.pi/images` under the working folder. The pane reads up to 24 recent PNG, JPEG and WebP files in the returned folder listing (12 MiB each, 48 MiB combined). Each refresh has a 31-second budget. The canvas allows up to 16,777,216 pixels per image and 67,108,864 pixels in total. Use simple file names with letters, digits, spaces, dots, underscores or hyphens. Links and files outside that folder are skipped. Studio checks for requested results for five minutes while open. Use **刷新** for later results or images generated elsewhere in the same folder. Viewing and drafting require HTTPS or localhost.
 
 ## Structured tool results
 

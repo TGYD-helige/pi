@@ -1,35 +1,61 @@
 # Pi
 
-![Pi packages preview](./preview.png)
+Install individual extensions for Pi CLI and Pi Roam. Search the web, automate a browser, schedule recurring work, or turn a set of images into a short film. If you're building a host, start with the [TypeScript packages](#consuming-packages).
 
-Shared TypeScript packages for Pi runtime applications.
+[Get started](#pi-cli-and-pi-roam) · [Browse packages](#packages) · [Extension previews](#extension-previews) · [Development](#development) · [Contributors](#contributors)
 
-On Pi 0.99+, video, teamwork, curated memory, Mem0, and scheduler tools expose bounded structured results for codemode scripts. Scripts can consume IDs, complete memory entries/task prompts, media paths, and available QC metadata directly; see the corresponding package READMEs for result contracts.
+| [Image Studio](./packages/pi-image-gen/) | [Video Studio](./packages/pi-video-gen/) |
+| --- | --- |
+| [![Pi Roam Image Studio with five surf photos and a selected first frame](./packages/pi-image-gen/roam-studio.jpg)](./packages/pi-image-gen/) | [![Pi Roam Video Studio showing the three shots and audio mix for TIDAL](./packages/pi-video-gen/roam-studio.jpg)](./packages/pi-video-gen/) |
+| Compare references and pick a first frame. | Arrange shots, mix audio and preview the film. |
 
-This repository contains the open-source runtime contracts, adapters, and orchestration helpers that are consumed by Pi Agent and related applications. The packages are intentionally small and composable: host applications provide HTTP routing, authentication, model runtime setup, deployment configuration, and product-specific UI.
+## Pi CLI and Pi Roam
+
+Try Image Studio with two photos you already have. You can compare them without a provider key. Use Node.js 24 or later and a package release that includes the entry point for your host.
+
+**Pi CLI** — Install the extension, then start Pi and run `/image-gen list` to check the active model and credential status.
+
+```sh
+pi install npm:@amaster.ai/pi-image-gen
+pi list
+```
+
+**Pi Roam 1.12** — On the Roam server, register the package directory. If you already installed it with Pi CLI on this machine, skip the npm step and use the directory from `pi list` in the second command.
+
+```sh
+npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-image-gen
+pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-image-gen"
+pi-roam apply
+pi-roam plugin list
+```
+
+Check that `pi-image-gen` is enabled. As the owner, open a project with a working folder, choose **Image Studio**, import two images and select **Compare**. Drag the divider to see both versions.
+
+For another extension, substitute its package name below. Pi CLI reads `pi.extensions` and Roam reads `chord.plugins`. Check the package README for compatible releases, credentials and external programs. To use tools in Roam, enable the plugin for the agent and grant Work on the selected machine.
 
 ## Packages
 
 | Category | Package | Purpose |
 | --- | --- | --- |
-| Core | `@amaster.ai/pi-shared` | Shared runtime types and contracts: settings loader, session/event/artifact types, turn and subagent types. |
-| Core | `@amaster.ai/pi-storage` | JSON-file and MySQL/Prisma persistence adapters for sessions, transcripts, events, memory, artifacts, subagents, and scheduled tasks. |
-| Extension | `@amaster.ai/pi-attachments` | Attachment normalization, local/remote upload handling, document parsing, and model-readable attachment prompts. |
-| Extension | `@amaster.ai/pi-telemetry` | Runtime traces, TTFT, token/cost accounting and diagnostics with Langfuse, Arize Phoenix and OpenTelemetry exporters. |
-| Extension | `@amaster.ai/pi-task-scheduler` | Cron-based scheduled task management with LLM-callable tools. |
-| Extension | `@amaster.ai/pi-goal` | Derives a goal from the conversation and keeps the agent working until the condition is met, with iteration/token backstops. |
-| Extension | `@amaster.ai/pi-browser-use` | Browser automation via chrome-devtools-mcp, with opt-in live-session retention and cloud lifecycle adapters. |
-| Extension | `@amaster.ai/pi-web-access` | Web search (including Cloudflare), URL content extraction, and image search across configurable providers. |
-| Extension | `@amaster.ai/pi-computer-use` | Cross-platform computer-use tools for desktop automation. |
-| Extension | `@amaster.ai/pi-channels` | Native messaging channels: Feishu, WeCom, and webhooks. |
-| Extension | `@amaster.ai/pi-memory` | Persistent curated memory (`MEMORY.md` + `USER.md`) injected into the system prompt as a snapshot frozen between compactions. |
-| Extension | `@amaster.ai/pi-security` | Resource-aware security policy engine and tool authorization. |
-| Extension | `@amaster.ai/pi-teamwork` | Team collaboration and issue management via Multica. |
-| Extension | `@amaster.ai/pi-image-gen` | Image generation via OpenAI gpt-image, Google Nano Banana, Alibaba Qwen-Image, OpenRouter, and custom providers. |
-| Extension | `@amaster.ai/pi-video-gen` | Direct video-model clips, mixed-shot batch rendering with recovery, and local concat, FFmpeg timeline or editable HyperFrames (default) / Remotion composition. Includes subtitles, QC and bundled FFmpeg runtimes. |
-| Extension | `@amaster.ai/pi-lark` | Lark/Feishu workspace integration through lark-cli, including calendar, docs, drive, sheets, Base, tasks, mail, wiki, and IM skills. |
-| Extension | `@amaster.ai/pi-wecom` | WeCom workspace integration through wecom-cli, including contacts, messages, meetings, schedules, todos, docs, and smart sheets. |
-| Extension | `@amaster.ai/pi-dingtalk` | DingTalk workspace integration through dws CLI, including calendar, docs, chat, todos, sheets, AI tables, approvals, mail, wiki, and meeting minutes. |
+| Core | [`@amaster.ai/pi-shared`](./packages/shared/) | Shared runtime types and contracts: settings loader, session/event/artifact types, turn and subagent types. |
+| Core | [`@amaster.ai/pi-storage`](./packages/storage/) | JSON-file and MySQL/Prisma persistence adapters for sessions, transcripts, events, memory, artifacts, subagents, and scheduled tasks. |
+| Extension | [`@amaster.ai/pi-attachments`](./packages/pi-attachments/) | Attachment normalization, local/remote upload handling, document parsing, and model-readable attachment prompts. |
+| Extension | [`@amaster.ai/pi-telemetry`](./packages/pi-telemetry/) | Runtime traces, TTFT, token/cost accounting and diagnostics with Langfuse, Arize Phoenix and OpenTelemetry exporters. |
+| Extension | [`@amaster.ai/pi-task-scheduler`](./packages/pi-task-scheduler/) | Cron-based scheduled task management with LLM-callable tools. |
+| Extension | [`@amaster.ai/pi-goal`](./packages/pi-goal/) | Derives a goal from the conversation and keeps the agent working until the condition is met, with iteration/token backstops. |
+| Extension | [`@amaster.ai/pi-browser-use`](./packages/pi-browser-use/) | Browser automation via chrome-devtools-mcp, with opt-in live-session retention and cloud lifecycle adapters. |
+| Extension | [`@amaster.ai/pi-web-access`](./packages/pi-web-access/) | Web search (including Cloudflare), URL content extraction, and image search across configurable providers. |
+| Extension | [`@amaster.ai/pi-computer-use`](./packages/pi-computer-use/) | Cross-platform computer-use tools for desktop automation. |
+| Extension | [`@amaster.ai/pi-channels`](./packages/pi-channels/) | Native messaging channels: Feishu, WeCom, and webhooks. |
+| Extension | [`@amaster.ai/pi-memory`](./packages/pi-memory/) | Persistent curated memory (`MEMORY.md` + `USER.md`) injected into the system prompt as a snapshot frozen between compactions. |
+| Extension | [`@amaster.ai/pi-memory-mem0`](./packages/pi-memory-mem0/) | Search and store semantic memories with Mem0. |
+| Extension | [`@amaster.ai/pi-security`](./packages/pi-security/) | Resource-aware security policy engine and tool authorization. |
+| Extension | [`@amaster.ai/pi-teamwork`](./packages/pi-teamwork/) | Team collaboration and issue management via Multica. |
+| Extension | [`@amaster.ai/pi-image-gen`](./packages/pi-image-gen/) | Image generation via OpenAI gpt-image, Google Nano Banana, Alibaba Qwen-Image, OpenRouter, and custom providers. |
+| Extension | [`@amaster.ai/pi-video-gen`](./packages/pi-video-gen/) | Direct video-model clips, mixed-shot batch rendering with recovery, and local concat, FFmpeg timeline or editable HyperFrames (default) / Remotion composition. Includes subtitles, QC and bundled FFmpeg runtimes. |
+| Extension | [`@amaster.ai/pi-lark`](./packages/pi-lark/) | Lark/Feishu workspace integration through lark-cli, including calendar, docs, drive, sheets, Base, tasks, mail, wiki, and IM skills. |
+| Extension | [`@amaster.ai/pi-wecom`](./packages/pi-wecom/) | WeCom workspace integration through wecom-cli, including contacts, messages, meetings, schedules, todos, docs, and smart sheets. |
+| Extension | [`@amaster.ai/pi-dingtalk`](./packages/pi-dingtalk/) | DingTalk workspace integration through dws CLI, including calendar, docs, chat, todos, sheets, AI tables, approvals, mail, wiki, and meeting minutes. |
 
 Core packages provide types and persistence used by every host application. Extension packages declare their Pi runtime entry point in the `pi.extensions` field of `package.json`, and Pi loads it from there.
 
@@ -37,35 +63,37 @@ Every package is ESM-only and published under the `@amaster.ai` npm scope.
 
 ## Extension Previews
 
+![Pi packages preview](./preview.png)
+
 <table>
   <tr>
-    <td><strong>@amaster.ai/pi-attachments</strong><br><img src="./packages/pi-attachments/preview.png" alt="pi-attachments preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-telemetry</strong><br><img src="./packages/pi-telemetry/preview-observability.png" alt="pi-telemetry preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-task-scheduler</strong><br><img src="./packages/pi-task-scheduler/preview.png" alt="pi-task-scheduler preview" width="260"></td>
+    <td><a href="./packages/pi-attachments/"><strong>@amaster.ai/pi-attachments</strong></a><br><img src="./packages/pi-attachments/preview.png" alt="pi-attachments preview" width="260"></td>
+    <td><a href="./packages/pi-telemetry/"><strong>@amaster.ai/pi-telemetry</strong></a><br><img src="./packages/pi-telemetry/preview-observability.png" alt="pi-telemetry preview" width="260"></td>
+    <td><a href="./packages/pi-task-scheduler/"><strong>@amaster.ai/pi-task-scheduler</strong></a><br><img src="./packages/pi-task-scheduler/preview.png" alt="pi-task-scheduler preview" width="260"></td>
   </tr>
   <tr>
-    <td><strong>@amaster.ai/pi-browser-use</strong><br><img src="./packages/pi-browser-use/preview.png" alt="pi-browser-use preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-computer-use</strong><br><img src="./packages/pi-computer-use/preview.png" alt="pi-computer-use preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-channels</strong><br><img src="./packages/pi-channels/preview.png" alt="pi-channels preview" width="260"></td>
+    <td><a href="./packages/pi-browser-use/"><strong>@amaster.ai/pi-browser-use</strong></a><br><img src="./packages/pi-browser-use/preview.png" alt="pi-browser-use preview" width="260"></td>
+    <td><a href="./packages/pi-computer-use/"><strong>@amaster.ai/pi-computer-use</strong></a><br><img src="./packages/pi-computer-use/preview.png" alt="pi-computer-use preview" width="260"></td>
+    <td><a href="./packages/pi-channels/"><strong>@amaster.ai/pi-channels</strong></a><br><img src="./packages/pi-channels/preview.png" alt="pi-channels preview" width="260"></td>
   </tr>
   <tr>
-    <td><strong>@amaster.ai/pi-memory</strong><br><img src="./packages/pi-memory/preview.png" alt="pi-memory preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-security</strong><br><img src="./packages/pi-security/preview.png" alt="pi-security preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-teamwork</strong><br><img src="./packages/pi-teamwork/preview.png" alt="pi-teamwork preview" width="260"></td>
+    <td><a href="./packages/pi-memory/"><strong>@amaster.ai/pi-memory</strong></a><br><img src="./packages/pi-memory/preview.png" alt="pi-memory preview" width="260"></td>
+    <td><a href="./packages/pi-security/"><strong>@amaster.ai/pi-security</strong></a><br><img src="./packages/pi-security/preview.png" alt="pi-security preview" width="260"></td>
+    <td><a href="./packages/pi-teamwork/"><strong>@amaster.ai/pi-teamwork</strong></a><br><img src="./packages/pi-teamwork/preview.png" alt="pi-teamwork preview" width="260"></td>
   </tr>
   <tr>
-    <td><strong>@amaster.ai/pi-image-gen</strong><br><img src="./packages/pi-image-gen/preview.png" alt="pi-image-gen preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-web-access</strong><br><img src="./packages/pi-web-access/preview.png" alt="pi-web-access preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-memory-mem0</strong><br><img src="./packages/pi-memory-mem0/preview.png" alt="pi-memory-mem0 preview" width="260"></td>
+    <td><a href="./packages/pi-image-gen/"><strong>@amaster.ai/pi-image-gen</strong></a><br><img src="./packages/pi-image-gen/preview.png" alt="pi-image-gen preview" width="260"></td>
+    <td><a href="./packages/pi-web-access/"><strong>@amaster.ai/pi-web-access</strong></a><br><img src="./packages/pi-web-access/preview.png" alt="pi-web-access preview" width="260"></td>
+    <td><a href="./packages/pi-memory-mem0/"><strong>@amaster.ai/pi-memory-mem0</strong></a><br><img src="./packages/pi-memory-mem0/preview.png" alt="pi-memory-mem0 preview" width="260"></td>
   </tr>
   <tr>
-    <td><strong>@amaster.ai/pi-lark</strong><br><img src="./packages/pi-lark/preview.png" alt="pi-lark preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-wecom</strong><br><img src="./packages/pi-wecom/preview.png" alt="pi-wecom preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-dingtalk</strong><br><img src="./packages/pi-dingtalk/preview.png" alt="pi-dingtalk preview" width="260"></td>
+    <td><a href="./packages/pi-lark/"><strong>@amaster.ai/pi-lark</strong></a><br><img src="./packages/pi-lark/preview.png" alt="pi-lark preview" width="260"></td>
+    <td><a href="./packages/pi-wecom/"><strong>@amaster.ai/pi-wecom</strong></a><br><img src="./packages/pi-wecom/preview.png" alt="pi-wecom preview" width="260"></td>
+    <td><a href="./packages/pi-dingtalk/"><strong>@amaster.ai/pi-dingtalk</strong></a><br><img src="./packages/pi-dingtalk/preview.png" alt="pi-dingtalk preview" width="260"></td>
   </tr>
   <tr>
-    <td><strong>@amaster.ai/pi-goal</strong><br><img src="./packages/pi-goal/preview.png" alt="pi-goal preview" width="260"></td>
-    <td><strong>@amaster.ai/pi-video-gen</strong><br><img src="./packages/pi-video-gen/preview.png" alt="pi-video-gen preview" width="260"></td>
+    <td><a href="./packages/pi-goal/"><strong>@amaster.ai/pi-goal</strong></a><br><img src="./packages/pi-goal/preview.png" alt="pi-goal preview" width="260"></td>
+    <td><a href="./packages/pi-video-gen/"><strong>@amaster.ai/pi-video-gen</strong></a><br><img src="./packages/pi-video-gen/preview.png" alt="pi-video-gen preview" width="260"></td>
   </tr>
 </table>
 
@@ -140,19 +168,11 @@ node .github/scripts/roam-e2e.mjs "$packs/sdk/node_modules/@earendil-works/pi-ro
 
 Media tests need ffmpeg and ffprobe. For computer use, run `node packages/pi-computer-use/scripts/fetch-driver.mjs` to install the verified native driver.
 
-## Pi CLI and Pi Roam
-
-For Pi CLI, run `pi install npm:@amaster.ai/pi-attachments`. For Roam 1.12, choose a version or npm tag whose package declares `chord.plugins`. On the Roam server, set `PI_PLUGIN_VERSION` to that version or tag, then install and register the package directory.
-
-```sh
-npm install --prefix "$HOME/.pi/roam-packages" "@amaster.ai/pi-attachments@${PI_PLUGIN_VERSION:?Set a compatible version or tag}"
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-attachments"
-pi-roam apply
-```
-
-If you already installed the same release on that machine with `pi install`, use the package directory from `pi list` in the second command and skip the npm install. Enable the plugin for the agent and grant Work on the selected machine. Check the package README for required programs and settings. Pi CLI is optional for Roam.
-
 ## Consuming Packages
+
+On Pi 0.99+, video, teamwork, curated memory, Mem0, and scheduler tools expose bounded structured results for codemode scripts. Scripts can consume IDs, complete memory entries/task prompts, media paths, and available QC metadata directly; see the corresponding package READMEs for result contracts.
+
+This repository contains the open-source runtime contracts, adapters, and orchestration helpers that are consumed by Pi Agent and related applications. The packages are intentionally small and composable: host applications provide HTTP routing, authentication, model runtime setup, deployment configuration, and product-specific UI.
 
 Install only the packages your application needs:
 
@@ -189,6 +209,14 @@ Compatibility depends on the host, DSH, Pi, and extension versions. Follow the s
 | --- | --- |
 | [pi2dsh](https://github.com/weijiafu14/pi2dsh) | Discovers explicitly installed Pi packages in a DSH profile. |
 | [dsh-pi-host](https://github.com/TGYD-helige/dsh-pi) | Loads package names configured in its `extensions` list. |
+
+## Contributors
+
+Thanks to [everyone who has contributed to Pi](https://github.com/TGYD-helige/pi/graphs/contributors). To get started, see [Development](#development) and [how integration checks work on forks](#integration-gates).
+
+<a href="https://github.com/TGYD-helige/pi/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=TGYD-helige/pi" alt="Pi contributors" />
+</a>
 
 ## License
 

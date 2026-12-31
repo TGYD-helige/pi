@@ -16,7 +16,13 @@ async function directory(api: Access, folder: string, name: string, ctx: Context
   if (e?.kind !== 'directory') throw Error('找不到任务目录');
   return e.path;
 }
-export class ShotIntegrityError extends Error {}
+export class ShotIntegrityError extends Error {
+  readonly english: string;
+  constructor(message: string, english: string) {
+    super(message);
+    this.english = english;
+  }
+}
 class SkipJob extends Error {}
 class MissingRecord extends SkipJob {}
 async function json(api: Access, folder: string, name: string, ctx: Context) {
@@ -114,7 +120,11 @@ async function jobDirectory(api: Access, folder: string, key: string, ctx: Conte
 }
 export async function readJob(api: Access, folder: string, key: string, ctx: Context) {
   const { dir, name, states, single, outputOnly } = await jobDirectory(api, folder, key, ctx);
-  if (outputOnly) throw new ShotIntegrityError('此任务仅支持查看成片。');
+  if (outputOnly)
+    throw new ShotIntegrityError(
+      '此任务仅支持查看成片。',
+      'Only the rendered video is available for this job.',
+    );
   if (single) return { dir, shots: [name], single, hashes: undefined };
   const { value } = await json(api, dir, 'render-input.json', ctx);
   const shots: string[] = Array.isArray(value?.shots)
@@ -129,7 +139,10 @@ export async function readJob(api: Access, folder: string, key: string, ctx: Con
     throw Error('仅支持包含 1–12 个完整镜头的任务');
   for (const shot of shots) {
     if (states[shot].source === 'local' && states[shot].videoHash === undefined)
-      throw new ShotIntegrityError(`镜头 ${shot} 缺少本地视频校验记录，请检查任务文件。`);
+      throw new ShotIntegrityError(
+        `镜头 ${shot} 缺少本地视频校验记录，请检查任务文件。`,
+        `Shot ${shot} has no local video checksum. Check the job files.`,
+      );
   }
   return {
     dir,
@@ -164,7 +177,10 @@ export async function renderedVideo(api: Access, folder: string, key: string, ct
   const { dir, single, finalHash, outputOnly } = await jobDirectory(api, folder, key, ctx);
   if (single) return readVideo(api, dir, 'video.mp4', ctx, 64 * mib, undefined);
   if (typeof finalHash !== 'string' || !/^[a-f0-9]{64}$/.test(finalHash))
-    throw new ShotIntegrityError('没有有效的成片校验记录，无法验证视频。');
+    throw new ShotIntegrityError(
+      '没有有效的成片校验记录，无法验证视频。',
+      'Missing or invalid checksum for the rendered video.',
+    );
   const assembled = !outputOnly && (await json(api, dir, 'render-input.json', ctx)).value?.assembly;
   const base = assembled ? await directory(api, dir, 'assembly', ctx) : dir;
   return readVideo(api, base, 'final_video.mp4', ctx, 256 * mib, finalHash);
@@ -179,10 +195,14 @@ async function readVideo(
   expected: unknown,
   shot?: string,
 ) {
+  const englishLabel = shot ? `Shot ${shot}` : 'Rendered video';
   const label = shot ? `镜头 ${shot}` : '成片';
   const e = await child(api, path, name, ctx);
   if (e?.kind !== 'file' || !Number.isSafeInteger(e.size) || e.size <= 0 || e.size > limit)
-    throw new ShotIntegrityError(`${label}缺失或超过大小限制`);
+    throw new ShotIntegrityError(
+      `${label}缺失或超过大小限制`,
+      `${englishLabel} is missing or too large.`,
+    );
   const { url } = await api.download({ path: e.path, lasts: 'once' }, ctx);
   const response = await fetch(url, { signal: ctx.abortSignal, redirect: 'error' });
   if (!response.ok || !response.body) throw Error('无法读取视频');
@@ -203,14 +223,21 @@ async function readVideo(
   if (offset !== bytes.length) throw Error('视频文件已变化');
 
   if (expected !== undefined) {
-    if (!crypto.subtle) throw new ShotIntegrityError('校验视频需要 HTTPS 或本机连接');
+    if (!crypto.subtle)
+      throw new ShotIntegrityError(
+        '校验视频需要 HTTPS 或本机连接',
+        'Video verification requires HTTPS or localhost.',
+      );
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     ctx.abortSignal?.throwIfAborted();
     const actual = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
     if (actual !== expected)
-      throw new ShotIntegrityError(`${label} 校验失败，与渲染记录不符，请恢复原始视频后重试。`);
+      throw new ShotIntegrityError(
+        `${label} 校验失败，与渲染记录不符，请恢复原始视频后重试。`,
+        `${englishLabel} does not match the render record. Restore the original video and retry.`,
+      );
   }
   return new File([bytes], shot ?? name, { type: 'video/mp4' });
 }

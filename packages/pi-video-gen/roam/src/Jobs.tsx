@@ -1,3 +1,4 @@
+import { tr } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { X, FolderOpen } from "lucide-react";
 import { load, jobKey } from "./project";
@@ -14,7 +15,7 @@ function request<T>(
       clearTimeout(timer);
       port1.postMessage("cancel");
       port1.close();
-      reject(Error("已取消"));
+      reject(Error(tr("已取消", "Cancelled")));
     };
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
@@ -22,7 +23,7 @@ function request<T>(
       signal.removeEventListener("abort", cancel);
       port1.postMessage("cancel");
       port1.close();
-      reject(Error("读取超时，请稍后重试"));
+      reject(Error(tr("读取超时，请稍后重试", "Read timed out. Try again later.")));
     }, 61000);
     port1.onmessage = ({ data }) => {
       clearTimeout(timer);
@@ -87,12 +88,12 @@ export function OutputReview({
       ref={dialog}
       onClose={close}
       onKeyDown={(e) => e.stopPropagation()}
-      aria-label="任务成片"
+      aria-label={tr("任务成片", "Rendered video")}
     >
       <header>
-        <strong>任务成片</strong>
+        <strong>{tr("任务成片", "Rendered video")}</strong>
         <span title={target.name}>{target.name}</span>
-        <button aria-label="关闭成片" onClick={() => dialog.current?.close()}>
+        <button aria-label={tr("关闭成片", "Close video")} onClick={() => dialog.current?.close()}>
           <X size={18} />
         </button>
       </header>
@@ -104,12 +105,12 @@ export function OutputReview({
           playsInline
           ref={player}
           src={src}
-          onError={() => setError("浏览器无法播放成片，请检查视频编码。")}
+          onError={() => setError(tr("浏览器无法播放成片，请检查视频编码。", "This browser cannot play the file. Check the video codec."))}
         />
       ) : (
-        <p role="status">正在读取任务视频…</p>
+        <p role="status">{tr("正在读取任务视频…", "Loading video…")}</p>
       )}
-      <footer>原始输出 · 不包含本机草稿的修改</footer>
+      <footer>{tr("原始输出 · 不包含本机草稿的修改", "Original render · Excludes local edits")}</footer>
     </dialog>
   );
 }
@@ -147,7 +148,7 @@ export function Jobs({
         await confirmation.remove();
         setKeys((old) => old?.filter((k) => k !== target) ?? null);
         confirm(null);
-        setStatus("已删除本地草稿");
+        setStatus(tr("已删除本地草稿", "Local draft deleted"));
       } else
         confirm({ key: target, remove: await drafts.prepareDelete(target) });
     } catch (e) {
@@ -168,7 +169,7 @@ export function Jobs({
     const controller = (pending.current = new AbortController());
     dialog.current?.showModal();
     setBusy(true);
-    setStatus("正在读取工作目录…");
+    setStatus(tr("正在读取工作目录…", "Reading working folder…"));
     setKeys(null);
     confirm(null);
     setJobs([]);
@@ -188,10 +189,10 @@ export function Jobs({
       setJobs(list);
       setStatus(
         partial
-          ? "仅显示部分任务，可输入相对目录打开。"
+          ? tr("仅显示部分任务，可输入相对目录打开。", "Showing some jobs. Enter a relative path to open another.")
           : list.length
             ? ""
-            : "当前工作目录的 .video-gen 中没有可打开的任务",
+            : tr("当前工作目录的 .video-gen 中没有可打开的任务", "No available jobs in .video-gen in the working folder."),
       );
     } catch (e) {
       setStatus((e as Error).message);
@@ -206,7 +207,7 @@ export function Jobs({
   async function select(key: string) {
     setBusy(true);
     const controller = (pending.current = new AbortController());
-    setStatus("正在打开…");
+    setStatus(tr("正在打开…", "Opening…"));
     try {
       const session = await load(
         key,
@@ -224,25 +225,25 @@ export function Jobs({
   return (
     <>
       <button
-        aria-label="打开生成任务"
-        title="打开生成任务"
+        aria-label={tr("打开生成任务", "Open generation jobs")}
+        title={tr("打开生成任务", "Open generation jobs")}
         disabled={disabled || busy}
         onClick={show}
       >
         <FolderOpen size={16} />
-        任务
+        {tr("任务", "Jobs")}
       </button>
       <dialog
         className="jobs"
         onKeyDown={(e) => e.stopPropagation()}
         ref={dialog}
-        aria-label="生成任务"
+        aria-label={tr("生成任务", "Generation jobs")}
         onCancel={() => pending.current?.abort()}
       >
         <div>
-          <strong>生成任务</strong>
+          <strong>{tr("生成任务", "Generation jobs")}</strong>
           <button
-            aria-label="关闭任务列表"
+            aria-label={tr("关闭任务列表", "Close jobs")}
             onClick={() => {
               pending.current?.abort();
               dialog.current?.close();
@@ -261,12 +262,12 @@ export function Jobs({
                 setStatus("");
               }}
             >
-              ‹ 返回任务列表
+              {tr("‹ 返回任务列表", "‹ Back to jobs")}
             </button>
             <p>
-              仅删除本机副本，原始视频不受影响。请先切换任务再删除当前草稿。
+              {tr("仅删除本机副本，原始视频不受影响。请先切换任务再删除当前草稿。", "Deleting a local draft keeps the original video. Switch jobs before deleting the active draft.")}
             </p>
-            {!keys.length && !status && <p>本工作区暂无任务草稿</p>}
+            {!keys.length && !status && <p>{tr("本工作区暂无任务草稿", "No job drafts in this workspace")}</p>}
             {status && <p role="status">{status}</p>}
             {keys.map((key) => {
               const [source, name] = JSON.parse(key);
@@ -280,27 +281,27 @@ export function Jobs({
                     </small>
                   </span>
                   {key === current ? (
-                    <small>当前</small>
+                    <small>{tr("当前", "Current")}</small>
                   ) : confirmation?.key === key ? (
                     <>
                       <button disabled={busy} onClick={() => confirm(null)}>
-                        取消
+                        {tr("取消", "Cancel")}
                       </button>
                       <button
                         className="deleteDraft"
                         disabled={busy}
                         onClick={() => manage(key)}
                       >
-                        确认删除
+                        {tr("确认删除", "Confirm deletion")}
                       </button>
                     </>
                   ) : (
                     <button
                       disabled={busy}
-                      aria-label={`删除本地草稿 ${name}`}
+                      aria-label={tr(`删除本地草稿 ${name}`, `Delete local draft ${name}`)}
                       onClick={() => manage(key)}
                     >
-                      删除
+                      {tr("删除", "Delete")}
                     </button>
                   )}
                 </div>
@@ -309,13 +310,13 @@ export function Jobs({
           </>
         ) : (
           <>
-            <p>任务单独保存。切换会丢失未保存的编辑。</p>
+            <p>{tr("任务单独保存。切换会丢失未保存的编辑。", "Jobs have separate drafts. Switching discards unsaved edits.")}</p>
             <button disabled={busy} onClick={() => manage()}>
-              管理本地草稿
+              {tr("管理本地草稿", "Manage local drafts")}
             </button>
             {current && (
               <button disabled={busy} onClick={() => select("")}>
-                返回工作区草稿
+                {tr("返回工作区草稿", "Back to workspace draft")}
               </button>
             )}
             {scope && (
@@ -327,8 +328,8 @@ export function Jobs({
                 }}
               >
                 <input
-                  aria-label="任务相对目录"
-                  placeholder=".video-gen 下的目录，如 single/gen-…"
+                  aria-label={tr("任务相对目录", "Relative job path")}
+                  placeholder={tr(".video-gen 下的目录，如 single/gen-…", "Folder under .video-gen, e.g. single/gen-…")}
                   maxLength={512}
                   value={path}
                   onChange={(e) => setPath(e.target.value)}
@@ -337,14 +338,14 @@ export function Jobs({
                   type="submit"
                   disabled={!path || busy || jobKey(scope, path) === current}
                 >
-                  打开
+                  {tr("打开", "Open")}
                 </button>
                 <button
                   type="button"
                   disabled={!path || busy}
                   onClick={() => output(path)}
                 >
-                  成片
+                  {tr("成片", "Render")}
                 </button>
               </form>
             )}
@@ -358,21 +359,21 @@ export function Jobs({
                   <span title={j.key}>{j.key.split("/").at(-1)}</span>
                   <small>
                     {current === jobKey(scope, j.key)
-                      ? "当前"
+                      ? tr("当前", "Current")
                       : j.outputOnly
-                        ? "合成"
+                        ? tr("合成", "Composition")
                         : j.single
-                          ? "单镜"
-                          : "分镜"}{" "}
+                          ? tr("单镜", "Clip")
+                          : tr("分镜", "Storyboard")}{" "}
                     · {new Date(j.modified).toLocaleDateString()}
                   </small>
                 </button>
                 <button
                   disabled={busy}
-                  aria-label={`查看成片 ${j.key}`}
+                  aria-label={tr(`查看成片 ${j.key}`, `View render for ${j.key}`)}
                   onClick={() => output(j.key)}
                 >
-                  成片
+                  {tr("成片", "Render")}
                 </button>
               </div>
             ))}
