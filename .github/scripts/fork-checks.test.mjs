@@ -82,3 +82,24 @@ test('transient reads retry twice at most and authorization failures and writes 
   await assert.rejects(githubApi('check-runs', {}, request, wait), /HTTP 503/);
   assert.equal(statuses.length, 0);
 });
+
+test('reconcile renamed Roam scenarios and retire only confirmed offline replacements', async () => {
+  const checks = new Map();
+  const writes = [];
+  const api = async (path, body) => {
+    writes.push({ path, body });
+    return { id: path === 'check-runs' ? writes.length : Number(path.split('/')[1]) };
+  };
+  const jobs = ['Local + Live E2E (pi-memory)', 'Local E2E (pi-dingtalk)', 'Local E2E (pi-security)']
+    .map((label, id) => ({ name: 'roam / ' + label, id, conclusion: 'failure' }));
+  await syncChecks(jobs, checks, api, 'sha', 'run');
+  const live = [{ name: 'roam / Live E2E (pi-memory)', id: 4, conclusion: 'success' }];
+  await syncChecks(live, checks, api, 'sha', 'run');
+  assert.equal(writes[3].path, 'check-runs/1');
+  assert.equal(writes[3].body.name, 'Roam / Live E2E (pi-memory)');
+  assert.equal(writes.length, 4);
+  await syncChecks(live, checks, api, 'sha', 'run', ['pi-memory', 'pi-dingtalk']);
+  assert.equal(writes.length, 5);
+  assert.equal(writes[4].path, 'check-runs/2');
+  assert.equal(writes[4].body.conclusion, 'skipped');
+});

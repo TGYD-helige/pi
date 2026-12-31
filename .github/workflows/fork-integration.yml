@@ -220,4 +220,6 @@ jobs:
       actions: read
       checks: write
       contents: read
+    env:
+      LOCAL_PASSED: ${{ needs.approve.outputs.local_passed }}
     steps: *sync-checks
