@@ -28,7 +28,15 @@ pi-roam plugin install npm:@amaster.ai/pi-video-gen
 pi-roam plugin list
 ```
 
-Check that `pi-video-gen` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. Use only one installation source.
+Check that `pi-video-gen` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. Register only one source in Roam.
+
+### Video processing on the Work machine
+
+For timeline text overlays, narration or bundled FFmpeg, the Roam worker loads dependencies from `~/.pi/agent/npm` on the machine running Work. If Pi CLI already installed `pi-video-gen` there, skip this step. Otherwise, run the following command on that machine.
+
+```sh
+npm install --prefix "$HOME/.pi/agent/npm" @amaster.ai/pi-video-gen
+```
 
 ## Try Video Studio
 

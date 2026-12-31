@@ -22,7 +22,9 @@ pi-roam plugin install npm:@amaster.ai/pi-image-gen
 pi-roam plugin list
 ```
 
-Check that `pi-image-gen` is on. Use only one installation source. For a local development build, run `node roam/build.mjs` in the package directory and register `roam/dist` instead.
+Check that `pi-image-gen` is on. Use only one installation source.
+
+For local development, run `node roam/build.mjs` in the package directory and register `roam/dist` instead. Run `pi-roam apply` after each rebuild to reload the linked plugin.
 
 ## Pi Roam Image Studio
 

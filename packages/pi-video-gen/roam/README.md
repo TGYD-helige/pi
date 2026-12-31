@@ -7,7 +7,7 @@ pi-roam plugin install npm:@amaster.ai/pi-video-gen
 pi-roam plugin list
 ```
 
-Check that `pi-video-gen` is on. The npm package includes the built editor and plugin. Choose only one installation source.
+Check that `pi-video-gen` is on. The npm package includes the built editor and plugin. Register only one source in Roam. For timeline text overlays, narration or bundled FFmpeg, [set up the Work machine](../README.md#video-processing-on-the-work-machine).
 
 ## Build from source
 
