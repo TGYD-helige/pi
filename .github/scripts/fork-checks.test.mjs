@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { syncChecks } from './fork-checks.mjs';
+import { loadChecks, syncChecks } from './fork-checks.mjs';
 
 test('mirror reviewed CLI and Roam jobs on the PR SHA and update each check in place', async () => {
   const writes = [];
@@ -30,4 +30,29 @@ test('mirror reviewed CLI and Roam jobs on the PR SHA and update each check in p
   assert.equal(writes.length, 4);
   assert.equal(writes[3].path, 'check-runs/3');
   assert.equal(writes[3].body.conclusion, 'failure');
+});
+
+test('a fresh reporter corrects a failed retry and finishes checks left pending by the observer', async () => {
+  const run = 'https://github.com/org/pi/actions/runs/84';
+  const stored = [];
+  const api = (path, body) => {
+    if (path.startsWith('commits/sha/check-runs?')) {
+      return { total_count: stored.length, check_runs: structuredClone(stored) };
+    }
+    if (path === 'check-runs') {
+      stored.push({ id: stored.length + 1, ...body });
+      return stored.at(-1);
+    }
+    assert.match(path, /^check-runs\/\d+$/);
+    Object.assign(stored[Number(path.split('/')[1]) - 1], body);
+  };
+  const cli = { name: 'cli / Extension E2E (pi-memory)', id: 10, conclusion: 'failure' };
+  const roam = { name: 'roam / Live E2E (pi-memory)', id: 11, status: 'in_progress' };
+  await syncChecks([cli, roam], new Map(), api, 'sha', run);
+  await syncChecks([cli], new Map(), api, 'sha', run + '1');
+  const retry = [{ ...cli, id: 12, conclusion: 'success' }, { ...roam, conclusion: 'success' }];
+  await syncChecks(retry, await loadChecks(api, 'sha', run), api, 'sha', run);
+  assert.deepEqual(stored.map(c => c.conclusion), ['success', 'success', 'failure']);
+  assert.equal(stored[0].details_url, run + '/job/12');
+  assert.equal(stored[1].status, 'completed');
 });

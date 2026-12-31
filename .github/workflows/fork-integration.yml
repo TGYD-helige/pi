@@ -123,7 +123,7 @@ jobs:
       actions: read
       checks: write
       contents: read
-    steps:
+    steps: &sync-checks
       # Read only the observer from the trusted dispatch commit, never from the fork.
       - uses: actions/checkout@v7
         with:
@@ -210,3 +210,15 @@ jobs:
       CLI: ${{ needs.cli.result }}
       Roam: ${{ needs.roam.result }}
     steps: *publish
+
+  # A failed-job retry re-runs dependents of the suites, even if polling succeeded.
+  reconcile:
+    needs: [approve, cli, roam, checks, report]
+    if: always() && github.ref == 'refs/heads/master' && needs.approve.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+    steps: *sync-checks

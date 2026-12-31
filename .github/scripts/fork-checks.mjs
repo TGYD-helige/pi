@@ -1,16 +1,36 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+async function list(api, path, key) {
+  const rows = [];
+  for (let page = 1; ; page++) {
+    const result = await api(path + '&per_page=100&page=' + page);
+    rows.push(...result[key]);
+    if (rows.length >= result.total_count || !result[key].length) return rows;
+  }
+}
+
+// Job IDs change on retry. Match the same logical check within this dispatch only.
+export async function loadChecks(api, sha, runUrl) {
+  const checks = await list(api, 'commits/' + sha + '/check-runs?filter=all', 'check_runs');
+  return new Map(checks.filter(check => check.external_id === runUrl).map(check => [check.name, check]));
+}
+
 // Only mirror test jobs. The separate report job owns both required gate statuses.
 export async function syncChecks(jobs, checks, api, sha, runUrl) {
   for (const job of jobs) {
     const match = /^(cli|roam) \/ (Pi runtime smoke \(Stage B\)|Browserless Cloud session lifecycle|(?:Extension|Live|Local|Local \+ Live) E2E \(pi-[a-z0-9-]+\))$/.exec(job.name);
     if (!match) continue;
-    const previous = checks.get(job.id);
+    const host = match[1] === 'cli' ? 'CLI' : 'Roam';
+    const label = match[2].replace(/^Extension /, match[2].startsWith('Extension E2E (pi-video-gen-') ? 'Local ' : 'Live ');
+    const name = host + ' / ' + label;
+    const previous = checks.get(name);
     if (!previous && job.conclusion === 'skipped') continue;
     const status = job.conclusion ? 'completed' : job.status === 'in_progress' ? 'in_progress' : 'queued';
-    if (previous?.status === status) continue;
-    const body = { status };
+    const details_url = runUrl + '/job/' + job.id;
+    if (previous?.status === status && previous.details_url === details_url &&
+        (previous.conclusion ?? null) === (job.conclusion ?? null)) continue;
+    const body = { status, details_url };
     if (job.started_at) body.started_at = job.started_at;
     if (job.conclusion) {
       body.conclusion = job.conclusion;
@@ -18,14 +38,10 @@ export async function syncChecks(jobs, checks, api, sha, runUrl) {
     }
     if (previous) {
       await api('check-runs/' + previous.id, body);
-      previous.status = status;
+      checks.set(name, { id: previous.id, ...body });
     } else {
-      const host = match[1] === 'cli' ? 'CLI' : 'Roam';
-      const label = match[2].replace(/^Extension /, match[2].startsWith('Extension E2E (pi-video-gen-') ? 'Local ' : 'Live ');
-      const { id } = await api('check-runs', {
-        ...body, head_sha: sha, name: host + ' / ' + label, details_url: runUrl + '/job/' + job.id,
-      });
-      checks.set(job.id, { id, status });
+      const { id } = await api('check-runs', { ...body, head_sha: sha, name, external_id: runUrl });
+      checks.set(name, { id, ...body });
     }
   }
 }
@@ -44,26 +60,14 @@ async function api(path, body) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, SHA } = process.env;
   const runUrl = GITHUB_SERVER_URL + '/' + GITHUB_REPOSITORY + '/actions/runs/' + GITHUB_RUN_ID;
-  const checks = new Map();
-  const stop = new AbortController();
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
-  try {
-    // The report job depends on both suites, never on this observer.
-    while (!stop.signal.aborted) {
-      const jobs = [];
-      for (let page = 1; ; page++) {
-        const result = await api('actions/runs/' + GITHUB_RUN_ID + '/jobs?per_page=100&page=' + page);
-        jobs.push(...result.jobs);
-        if (jobs.length >= result.total_count || !result.jobs.length) break;
-      }
-      await syncChecks(jobs, checks, api, SHA, runUrl);
-      if (jobs.some(job => job.name === 'report' && job.status === 'completed')) break;
-      await delay(15000, undefined, { signal: stop.signal });
-    }
-  } finally {
-    for (const check of checks.values()) {
-      if (check.status !== 'completed')
-        await api('check-runs/' + check.id, { status: 'completed', conclusion: 'cancelled' });
-    }
+  const checks = await loadChecks(api, SHA, runUrl);
+  const deadline = Date.now() + 55 * 60_000;
+  // The dependent reconcile job takes over when polling stops, including on failed-job reruns.
+  for (;;) {
+    const jobs = await list(api, 'actions/runs/' + GITHUB_RUN_ID + '/jobs?filter=latest', 'jobs');
+    await syncChecks(jobs, checks, api, SHA, runUrl);
+    if (process.env.GITHUB_JOB === 'reconcile' || Date.now() >= deadline ||
+        jobs.some(job => job.name === 'report' && job.status === 'completed')) break;
+    await delay(15000);
   }
 }

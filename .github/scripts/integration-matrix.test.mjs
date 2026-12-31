@@ -47,6 +47,7 @@ test('PR runners use read-only checkouts and reserve live credentials for truste
   assert.match(observer, /ref: \$\{\{ github.sha \}\}/);
   assert.match(observer, /persist-credentials: false/);
   assert.doesNotMatch(observer, /statuses: write|secrets: inherit|ref: .*inputs/);
+  assert.match(fork, /reconcile:\s+needs: \[approve, cli, roam, checks, report\]\s+if: always\(\)[\s\S]*steps: \*sync-checks/);
   assert.equal(fork.match(/actions\/checkout/g)?.length, 1);
   assert.match(workflow, /integration-approval:\s+name: Approve secret-backed Integration/);
   assert.match(workflow, /pi-runtime-smoke:[\s\S]*?needs: integration-approval/);
