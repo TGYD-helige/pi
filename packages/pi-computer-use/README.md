@@ -215,7 +215,7 @@ When native `tool_search` is active, the plugin hides its group-activation tool 
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+[Register the package directory in Pi Roam](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Roam exposes the bundled `computer-use` skill on Work and serializes desktop input across named and default sessions in the same conversation. Use `pi_computer_use__tools__computer_use_tools` to inspect the available driver tools on the selected machine. OS permissions still apply. Launch and high-risk actions that require confirmation use Roam’s built-in approval requests. A signed-in admin must approve. If the worker is replaced while waiting, retry the operation to obtain a fresh approval.
 

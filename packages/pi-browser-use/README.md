@@ -519,7 +519,7 @@ When native `tool_search` is active, the plugin hides its group-activation tool 
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+[Register the package directory in Pi Roam](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_browser_use__tools__browser_tools` to inspect and enable groups. The browser and MCP process run on the selected machine. Moving the conversation releases live browser bindings.
 
