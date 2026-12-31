@@ -183,12 +183,18 @@ try {
   await page.reload();
   await photo.first().waitFor();
   assert.equal(await brief.inputValue(), accepted);
-  await page.goto('http://localhost/#&en');
+  await page.goto('http://localhost/#&locale=fr-FR');
   await page.reload();
   await photo.first().waitFor();
   assert.equal(await page.locator('#import').innerText(), '＋ Import');
   assert.equal(await page.getByLabel('Creative brief').inputValue(), accepted);
   assert.equal(await page.locator('[data-action="video"]').innerText(), '▷ Use as first frame');
+  assert.equal(await page.locator('#count').innerText(), '1 image');
+  await page.goto('http://localhost/#&locale=zh-CN&pane');
+  await page.reload();
+  await page.locator('#expand').waitFor({state: 'attached'});
+  assert.equal(await page.locator('#toggle').textContent(), '展开工作台');
+  assert.equal(await page.locator('#import').innerText(), '＋ 导入');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

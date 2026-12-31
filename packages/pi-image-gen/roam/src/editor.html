@@ -9,20 +9,20 @@
     <span class="logo"></span><b>Pi Image</b>
     <div class="grow"></div>
     <nav>
-      <button id="canvas" data-en="Canvas">画布</button><button data-action="compare" data-en="Compare">对比</button
-      ><button data-action="preview" data-en="Preview">预览</button>
+      <button id="canvas" data-i18n="canvas"></button><button data-action="compare" data-i18n="compare"></button
+      ><button data-action="preview" data-i18n="preview"></button>
     </nav>
-    <button id="theme" title="切换主题" data-title-en="Toggle theme">◐</button><button id="refresh" data-en="Refresh">刷新</button>
-    <button id="import" data-en="＋ Import">＋ 导入</button
+    <button id="theme" data-i18n-title="toggleTheme">◐</button><button id="refresh" data-i18n="refresh"></button>
+    <button id="import" data-i18n="importImage"></button
     ><input hidden id="file" type="file" accept="image/jpeg,image/png,image/webp" />
-    <button id="new" data-en="New image">文字创作</button><button id="toggle"></button>
+    <button id="new" data-i18n="newImage"></button><button id="toggle"></button>
   </header>
   <main>
     <section id="view">
       <div id="world"></div>
       <div class="bar tools">
-        <button class="active" id="selectTool" title="选择" data-title-en="Select">➤</button
-        ><button id="moveTool" title="平移" data-title-en="Pan">
+        <button class="active" id="selectTool" data-i18n-title="select">➤</button
+        ><button id="moveTool" data-i18n-title="pan">
           <svg
             viewBox="0 0 24 24"
             width="17"
@@ -38,42 +38,42 @@
           </svg>
         </button>
         <hr />
-        <button id="fit" title="适应画布" data-title-en="Fit to canvas">⛶</button>
+        <button id="fit" data-i18n-title="fit">⛶</button>
       </div>
       <div class="bar bottom">
         <button id="out">−</button><button id="pct"></button><button id="in">＋</button>
       </div>
       <div class="bar options">
-        <small id="count"></small><button title="画布小地图" data-title-en="Minimap" id="map">◫</button
-        ><button title="画布设置" data-title-en="Canvas settings" id="options">⚙</button>
+        <small id="count"></small><button data-i18n-title="minimap" id="map">◫</button
+        ><button data-i18n-title="canvasSettings" id="options">⚙</button>
       </div>
       <div hidden id="mapBox"></div>
       <div hidden id="settings">
         <label
-           data-en="Connections">连线
+          ><span data-i18n="connections"></span>
           <select id="wire">
-            <option value="默认" data-en="Default">默认</option>
-            <option value="折线" data-en="Elbow">折线</option>
-            <option value="隐藏" data-en="Hidden">隐藏</option>
+            <option value="default" data-i18n="defaultWire"></option>
+            <option value="elbow" data-i18n="elbowWire"></option>
+            <option value="hidden" data-i18n="hiddenWire"></option>
           </select></label
-        ><br /><label data-en="Dot grid">点阵背景 <input id="grid" type="checkbox" checked /></label><br /><label
-           data-en="Trackpad panning">触摸板平移 <input id="track" type="checkbox"
+        ><br /><label><span data-i18n="dotGrid"></span> <input id="grid" type="checkbox" checked /></label><br /><label
+          ><span data-i18n="trackpad"></span> <input id="track" type="checkbox"
         /></label>
       </div>
     </section>
     <section id="panel">
       <button id="hero" data-action="preview"></button><strong id="caption"></strong>
       <div class="row">
-        <button data-action="compare" data-en="Compare versions">对比版本</button
-        ><button id="expand" class="dark" data-en="Open studio">展开工作台</button>
+        <button data-action="compare" data-i18n="compareVersions"></button
+        ><button id="expand" class="dark" data-i18n="openStudio"></button>
       </div>
-      <small data-en="All versions">全部版本</small>
+      <small data-i18n="allVersions"></small>
       <div id="choices"></div>
     </section>
-    <div id="empty" data-en="Loading images from .pi/images…">从 .pi/images 读取图片…</div>
+    <div id="empty" data-i18n="readingImages"></div>
     <div id="frame">
-      <button data-action="quote" data-en="Add to chat">引用到对话</button><button data-action="edit" data-en="Edit image">继续创作</button
-      ><button class="dark" data-action="video" data-en="▷ Use as first frame">▷ 用作视频首帧</button>
+      <button data-action="quote" data-i18n="addToChat"></button><button data-action="edit" data-i18n="editImage"></button
+      ><button class="dark" data-action="video" data-i18n="firstFrame"></button>
     </div>
   </main>
   <div id="notice" role="status" hidden></div>
@@ -81,7 +81,7 @@
     <div class="row">
       <strong id="heading"></strong>
       <div class="grow"></div>
-      <button id="close" data-en="Close ×">关闭 ×</button>
+      <button id="close" data-i18n="close"></button>
     </div>
     <div id="stage"></div>
     <p class="muted" id="hint"></p>

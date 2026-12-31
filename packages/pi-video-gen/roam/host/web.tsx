@@ -36,32 +36,8 @@ import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { clips, listJobs, renderedVideo, ShotIntegrityError } from "./jobs.ts";
 import { VideoPane } from "./contract.web.ts";
 import { Editor, studio, Tools, names } from "./plugin.ts";
-const messages = studio.messages({
-  en: {
-    language: "en",
-    note: "Use the generation provider on the session machine. Charges may apply.",
-    hidden: "Generation is disabled here.",
-    settings: "Models, settings and diagnostics",
-    generate: "Generate videos",
-    capabilities: "Model capabilities",
-    render: "Render shots",
-    compose: "Compose videos",
-    title: "Video Studio",
-    preview: "Video preview",
-  },
-  "zh-Hans": {
-    language: "zh",
-    note: "使用会话机器配置的生成服务，可能产生费用。",
-    hidden: "此处已禁用生成。",
-    settings: "模型、设置和诊断",
-    generate: "生成视频",
-    capabilities: "模型能力",
-    render: "渲染分镜",
-    compose: "合成视频",
-    title: "视频工作台",
-    preview: "视频预览",
-  },
-});
+import { messages } from "./messages.ts";
+
 const read = [] as const;
 // Multiple conversations can stay mounted. Never insert into a different draft.
 const drafts = new Map<string, Pick<ComposerButtonProps, "insert" | "focus">>();
@@ -187,9 +163,10 @@ function EditorFrame({
   place?: Location | null;
 }) {
   const host = useHost();
-  const { t } = useMessages(messages);
-  // Keep an open editor and its unsaved changes intact until the user reopens it.
-  const [english] = useState(() => t("language") === "en");
+  const language = useMessages(messages);
+  // The translator reads the current language. Keep the editor and file bridge mounted across language changes.
+  const [{ t, locale }] = useState(language);
+  const editorLocale = encodeURIComponent(locale ?? 'en');
   const source = useHeld(
     Files,
     workspace && place ? { workspace, machine: place.machine } : undefined,
@@ -207,14 +184,14 @@ function EditorFrame({
     api.open({}, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)).then(
       (value) => {
         if (!controller.signal.aborted)
-          setUrl(value + "#" + encodeURIComponent(workspace ?? "home") + (english ? "&en" : "") + (draftKey ? "&pane" : ""));
+          setUrl(value + "#" + encodeURIComponent(workspace ?? "home") + '&locale=' + editorLocale + (draftKey ? "&pane" : ""));
       },
       () => {
         if (!controller.signal.aborted) setUrl("error");
       },
     );
     return () => controller.abort();
-  }, [api, workspace, draftKey, english]);
+  }, [api, workspace, draftKey, editorLocale]);
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
@@ -230,7 +207,7 @@ function EditorFrame({
       if (!port) return;
       if (!files || !place || !workspace || busy) {
         port.postMessage({
-          error: busy ? (english ? "Loading jobs…" : "正在读取任务") : (english ? "Open a project or session with a working folder." : "请在有工作目录的项目或会话中打开"),
+          error: busy ? t('reading') : t('needFolder'),
         });
         port.close();
         return;
@@ -263,8 +240,8 @@ function EditorFrame({
         port.postMessage({
           error:
             error instanceof ShotIntegrityError
-              ? english ? error.english : error.message
-              : (english ? "Cannot read the job. Check file permissions, shot count and media sizes." : "无法读取任务，请检查文件权限、镜头数量和素材大小"),
+              ? t(error.reason, error.shot)
+              : t('readFailed'),
         });
       } finally {
         busy = false;
@@ -276,7 +253,7 @@ function EditorFrame({
       controller.abort();
       window.removeEventListener("message", receive);
     };
-  }, [host, workspace, files, place?.folder, place?.machine, url, english]);
+  }, [host, workspace, files, place?.folder, place?.machine, url, t]);
   useEffect(() => {
     const frame = ref.current;
     if (!frame) return;
@@ -303,7 +280,7 @@ function EditorFrame({
       if (event.data.type === "pi-video:node") {
         const { text } = event.data;
         if (typeof text !== "string" || !text.trim() || text.length > 480) return;
-        draft.insert(`【${english ? "Canvas" : "画布"} · ${text.replace(/[\r\n【】]/g, " ")}】`);
+        draft.insert(t('canvasDraft', text.replace(/[\r\n【】]/g, " ")));
         draft.focus();
         return;
       }
@@ -319,11 +296,8 @@ function EditorFrame({
         return;
       const name = jobName.replace(/[^\p{L}\p{N}._/-]/gu, "_");
       const label = name.length > 64 ? name.slice(0, 18) + "…" + name.slice(-45) : name;
-      const task = label ? `${english ? "Job" : "任务"} ${label} · ` : "";
       const time = ((number - 1) / 30).toFixed(3);
-      draft.insert(
-        english ? `【Video · ${task}Shot ${shot} · V${take} · Frame ${number} · ${label ? "Preview " : ""}${time}s】` : `【视频 · ${task}镜头 ${shot} · V${take} · 第 ${number} 帧 · ${label ? "预览时间 " : ""}${time}s】`,
-      );
+      draft.insert(t('videoDraft', label, shot, take, number, time));
       draft.focus();
     };
     document.addEventListener("visibilitychange", visibility);
@@ -333,10 +307,10 @@ function EditorFrame({
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("message", quote);
     };
-  }, [url, draftKey, english]);
-  if (held.kind === "loading") return <p>{english ? "Loading Video Studio…" : "正在加载视频工作台…"}</p>;
-  if (!api) return <p>{english ? "Open Video Studio as the Roam owner." : "请使用 Roam 所有者账号打开视频工作台。"}</p>;
-  if (url === "error") return <p>{english ? "Could not load Video Studio. Reopen it to retry." : "无法加载视频工作台，请重新打开。"}</p>;
+  }, [url, draftKey, t]);
+  if (held.kind === "loading") return <p>{t('loading')}</p>;
+  if (!api) return <p>{t('ownerOnly')}</p>;
+  if (url === "error") return <p>{t('unavailable')}</p>;
   return url ? (
     <iframe
       ref={ref}

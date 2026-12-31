@@ -1,6 +1,6 @@
 import type { Viewport, XYPosition } from '@xyflow/react';
 import type { SavedMix } from './Audio';
-import { tr, workspace as workspaceKey } from './locale';
+import { words, workspace as workspaceKey } from './locale';
 import { fps } from './timing';
 export type Engine = 'HyperFrames' | 'Remotion';
 export type Theme = 'light' | 'dark' | 'system';
@@ -34,7 +34,7 @@ const samples = import.meta.glob<string>('../assets/*.jpg', {
 });
 export function url(i: number) {
   const src = samples[`../assets/${i}.jpg`];
-  if (!src) throw Error(tr('找不到样片素材', 'Sample media missing'));
+  if (!src) throw Error(words.sampleMissing);
   return src;
 }
 const sampleIds = new Map(
@@ -86,20 +86,11 @@ function checkVideo(src: string, file: Blob, signal?: AbortSignal) {
       video.onloadeddata = video.onerror = null;
       video.removeAttribute('src');
       video.load();
-      if (pass && duration > 3600)
-        return fail(Error(tr('单段视频最长 1 小时。', 'Clips must be one hour or shorter.')));
+      if (pass && duration > 3600) return fail(Error(words.clipLimit));
       if (pass && Number.isFinite(duration) && duration > 0) {
         lengths.set(file, Math.max(1, Math.round(duration * fps)));
         ok();
-      } else
-        fail(
-          Error(
-            tr(
-              '浏览器无法解码镜头，请检查视频文件。',
-              'This browser cannot decode the clip. Check the video file.',
-            ),
-          ),
-        );
+      } else fail(Error(words.clipDecode));
     }
     const abort = () => finish(false);
     signal?.addEventListener('abort', abort, { once: true });
@@ -111,19 +102,12 @@ function checkVideo(src: string, file: Blob, signal?: AbortSignal) {
 }
 export async function importFile(f: File) {
   if (!['video/mp4', 'video/webm', 'image/png', 'image/jpeg', 'image/webp'].includes(f.type))
-    throw Error(
-      tr('请使用 JPG、PNG、WebP、MP4 或 WebM', 'Choose a JPG, PNG, WebP, MP4 or WebM file.'),
-    );
+    throw Error(words.mediaTypes);
   if (
     f.size > 64 * 1024 ** 2 ||
     Array.from(files.values()).reduce((n, b) => n + b.size, f.size) > 256 * 1024 ** 2
   )
-    throw Error(
-      tr(
-        '单个素材限 64 MB，项目画面素材共限 256 MB',
-        'Each file can be up to 64 MB. Project visuals can total up to 256 MB.',
-      ),
-    );
+    throw Error(words.mediaLimit);
   const src = URL.createObjectURL(f);
   try {
     if (f.type.startsWith('video/')) await checkVideo(src, f);
@@ -142,12 +126,7 @@ export async function importFile(f: File) {
   } catch (error) {
     URL.revokeObjectURL(src);
     if (f.type.startsWith('video/')) throw error;
-    throw Error(
-      tr(
-        '浏览器无法解码此素材，请换用其他格式。',
-        'This browser cannot decode the file. Try another format.',
-      ),
-    );
+    throw Error(words.mediaDecode);
   }
 }
 // The session is itself a Roam workspace. Both views share the original draft key.
@@ -256,30 +235,20 @@ export async function load(
     });
   }
   async function prepareDelete(target: string) {
-    if (!target || target === job)
-      throw Error(tr('请先切换到其他任务', 'Switch to another job first.'));
+    if (!target || target === job) throw Error(words.switchJob);
     const draftKey = [workspace, target];
     const expected = await readRevision(draftKey);
-    if (!expected)
-      throw Error(tr('草稿已被删除，请重新打开任务列表', 'Draft deleted. Reopen the job list.'));
+    if (!expected) throw Error(words.draftGone);
     return () =>
       new Promise<void>((ok, fail) => {
         const tx = db.transaction('projects', 'readwrite');
         const store = tx.objectStore('projects');
         const r = store.get(draftKey);
         tx.oncomplete = () => ok();
-        tx.onabort = () =>
-          fail(
-            Error(
-              tr(
-                '删除失败，请重新打开任务列表',
-                'Could not delete the draft. Reopen the job list.',
-              ),
-            ),
-          );
+        tx.onabort = () => fail(Error(words.deleteFailed));
         r.onsuccess = () => {
           if (r.result?.revision !== expected) {
-            fail(Error(tr('草稿已变化，请重新确认删除', 'Draft changed. Confirm deletion again.')));
+            fail(Error(words.draftChanged));
             tx.abort();
             return;
           }
@@ -315,13 +284,7 @@ export async function load(
         return p;
       }
       const sample = sampleIds.get(p);
-      if (sample === undefined)
-        throw Error(
-          tr(
-            '素材已失效，未覆盖原存档。请重新导入素材。',
-            'Media unavailable. The saved draft is unchanged. Reimport the media.',
-          ),
-        );
+      if (sample === undefined) throw Error(words.mediaGone);
       return sample;
     }
     const references = data.references?.map((ref) => ({ ...ref, src: encode(ref.src) }));
@@ -331,29 +294,14 @@ export async function load(
       const tx = db.transaction('projects', 'readwrite'),
         store = tx.objectStore('projects'),
         r = store.get(record);
-      tx.onabort = () =>
-        fail(
-          Error(
-            tr(
-              '无法写入本地存储，请检查可用空间',
-              'Could not save locally. Check available storage.',
-            ),
-          ),
-        );
+      tx.onabort = () => fail(Error(words.writeFailed));
       tx.oncomplete = () => {
         revision = nextRevision;
         ok();
       };
       r.onsuccess = () => {
         if ((r.result?.revision ?? 0) !== revision) {
-          fail(
-            Error(
-              tr(
-                '其他窗口已保存，请重新打开工程后再编辑',
-                'Another window saved changes. Reopen the project before editing.',
-              ),
-            ),
-          );
+          fail(Error(words.staleDraft));
           tx.abort();
           return;
         }

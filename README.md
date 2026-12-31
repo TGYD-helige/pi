@@ -134,6 +134,12 @@ pnpm --filter @amaster.ai/pi-storage prisma:generate
 
 `@amaster.ai/pi-storage` includes a Prisma schema at `packages/storage/prisma/schema.prisma`. The root `build` and `typecheck` scripts generate the Prisma client before compiling project references.
 
+### Translating the Roam studios
+
+Image Studio and Video Studio each keep two sets of catalogs. Use `roam/host/locales` for Roam controls, job errors and chat drafts. Register these messages in `host/messages.ts` and read them with `useMessages`. Use `roam/src/locales` for the self-contained editor. Its build bundles the catalogs so opening a project needs no translation service.
+
+Add a named key to `en.ts` and the matching translation to `zh-Hans.ts`. Use a function for the whole sentence when it contains a count, file name or other value. To add a language, register its host catalog and update the editor's `src/locale.ts`. Verify both the full editor and the chat pane with a saved draft.
+
 ### Testing packaged extensions
 
 The Package step in CI reuses the Build job’s output and runs `pnpm test:packages` to check published paths and bundled skills and import CLI entries from the archives. The publish workflow checks only the packages still due for release and publishes those archives in dependency order.

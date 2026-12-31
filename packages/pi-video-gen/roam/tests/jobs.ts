@@ -121,7 +121,7 @@ for (size of [0, 64 * 1024 ** 2 + 1])
   await assert.rejects(clips(files, '/work', 'single/clip', ctx));
 assert.equal(downloads, 0);
 size = 11;
-await assert.rejects(clips(files, '/work', 'single/clip', ctx), /文件已变化/);
+await assert.rejects(clips(files, '/work', 'single/clip', ctx), /Video changed/);
 size = 10;
 assert.equal((await clips(files, '/work', 'single/clip', ctx))[0].size, 10);
 const stopped = { abortSignal: AbortSignal.abort() } as never;
@@ -142,7 +142,7 @@ for (const videoHash of ['0'.repeat(64), 'bad', null, expected, undefined]) {
   );
   const result = clips(files, '/work', 'campaign/demo', ctx);
   if (videoHash === expected || videoHash === undefined) assert.equal((await result)[0].name, 'x');
-  else await assert.rejects(result, /镜头 x/);
+  else await assert.rejects(result, { reason: 'hashMismatch', shot: 'x' });
 }
 entries.set(
   `${root}/campaign/demo/manifest.json`,
@@ -153,7 +153,7 @@ entries.set(
     shots: { x: { state: 'done', source: 'local' } },
   }),
 );
-await assert.rejects(clips(files, '/work', 'campaign/demo', ctx), /缺少本地视频校验记录/);
+await assert.rejects(clips(files, '/work', 'campaign/demo', ctx), { reason: 'missingHash' });
 
 // The final can be reviewed even when source clips are missing or no longer editable.
 const demo = `${root}/campaign/demo`;
@@ -174,9 +174,13 @@ entries.set(`${demo}/assembly`, null);
 entries.set(`${demo}/assembly/final_video.mp4`, 'output');
 assert.equal((await renderedVideo(files, '/work', 'campaign/demo', ctx)).size, 10);
 entries.set(`${demo}/manifest.json`, manifest('0'.repeat(64)));
-await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /校验/);
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), {
+  reason: 'hashMismatch',
+});
 entries.set(`${demo}/manifest.json`, manifest());
-await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /校验/);
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), {
+  reason: 'invalidHash',
+});
 assert.equal((await renderedVideo(files, '/work', 'single/clip', ctx)).size, 10);
 await assert.rejects(renderedVideo(files, '/work', '../demo', ctx));
 await assert.rejects(renderedVideo(files, '/work', 'busy', ctx));
@@ -201,7 +205,7 @@ for (const kind of ['compose', 'timeline', 'remotion', 'hyperframes']) {
 entries.set(`${demo}/manifest.json`, manifest(expected));
 const beforeOversize = downloads;
 size = 256 * 1024 ** 2 + 1;
-await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), /大小限制/);
+await assert.rejects(renderedVideo(files, '/work', 'campaign/demo', ctx), { reason: 'sizeLimit' });
 assert.equal(downloads, beforeOversize);
 size = 10;
 entries.set(`${demo}/assembly/final_video.mp4`, null);
