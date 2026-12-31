@@ -6,6 +6,8 @@ Generate and edit images with `image_generate` in Pi CLI or Pi Roam. In Image St
 
 ## Install
 
+**Pi CLI**
+
 ```sh
 pi install npm:@amaster.ai/pi-image-gen
 pi list
@@ -13,14 +15,16 @@ pi list
 
 Start Pi and run `/image-gen list`. Check the active model, provider and key status before generating. See [Configure](#configure) to choose a model or [Providers](#providers) for the credential names.
 
-For Pi Roam on the same machine, register the directory shown by `pi list`. The default personal installation uses the path below. For Roam without Pi CLI, use the [standalone installation](../../README.md#pi-cli-and-pi-roam).
+**Pi Roam**
 
 ```sh
-pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-image-gen"
+pi-roam plugin install npm:@amaster.ai/pi-image-gen
 pi-roam plugin list
 ```
 
-Use one installation source. After updating a linked package, run `pi-roam apply`. From a source checkout, run `node roam/build.mjs` in this package and register `roam/dist`.
+Check that `pi-image-gen` is on. Use only one installation source.
+
+For local development, run `node roam/build.mjs` in the package directory and register `roam/dist` instead. Run `pi-roam apply` after each rebuild to reload the linked plugin.
 
 ## Pi Roam Image Studio
 

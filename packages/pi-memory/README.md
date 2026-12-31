@@ -198,15 +198,12 @@ Dreaming checks model availability before discovering history and filters files 
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-memory`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-memory
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-memory"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-memory
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_memory__tools__memory_read`, `memory_add`, `memory_replace` and `memory_remove` in the same namespace. Pass CLI subcommands such as `read memory` or `replace user old -> new` in the `memory` tool’s `args`. Files persist on the selected machine. The frozen prompt snapshot survives worker restarts in `roam/pi-memory/sessions.sqlite` under the Pi home. Compaction is observed on the next request. On Roam, explicitly set `pi-memory.dreaming.enabled` to `true` in the Work machine’s user or agent settings to enable background consolidation. CLI defaults are unchanged. Extraction requires an extraction model. Both jobs recheck settings and local security policy before every tool call. A denial or a request for interactive approval blocks the call. Foreground approvals do not carry over. Scheduled inputs retain their service identity during extraction and consolidation. When a scheduled input and a later human input share a single reply, consolidation applies the scheduled input’s restrictions to that turn. Scheduler runs leave CLI history untouched. When a user resumes a conversation with scheduled history, an independently due CLI batch runs first and scheduled history remains eligible on the next request.
 

@@ -10,27 +10,33 @@ Create a single clip, render a batch of shots or assemble existing media into a 
 | A folder of clips and audio | Use `video_compose` for lossless concatenation, an FFmpeg timeline or a trusted HyperFrames or Remotion project. |
 | A shot list with existing and missing clips | Use `video_render` to run the batch, resume remote tasks and optionally assemble the result. |
 
-## Use one installation with Pi CLI and Pi Roam
+## Install
 
-On a machine running both Pi CLI and the Pi Roam server, install the package once with the CLI. Then register that directory with Roam. If you already have the CLI package, check that it contains `roam/dist` and update it first if necessary. Skip the install command if it is already up to date.
+**Pi CLI**
 
 ```sh
 pi install npm:@amaster.ai/pi-video-gen
 pi list
-pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/@amaster.ai/pi-video-gen"
+```
+
+Run `/video-gen models` to check model and key availability. See [Setup](#setup) before starting a paid generation.
+
+**Pi Roam**
+
+```sh
+pi-roam plugin install npm:@amaster.ai/pi-video-gen
 pi-roam plugin list
 ```
 
-The example uses the default personal install path. If `pi list` shows a different directory, use that package root instead. Roam reads `chord.plugins` there and loads `roam/dist`. Check that `pi-video-gen` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. If the Roam server runs on another machine, the directory must be accessible on that server.
+Check that `pi-video-gen` is on. Open **Video Studio** in the app switcher or **Video preview** from **+** in a Coding chat. Register only one source in Roam.
 
-To update the linked installation, keep the package in place and run the following commands.
+### Video processing on the Work machine
+
+For timeline text overlays, narration or bundled FFmpeg, the Roam worker loads dependencies from `~/.pi/agent/npm` on the machine running Work. If Pi CLI already installed `pi-video-gen` there, skip this step. Otherwise, run the following command on that machine.
 
 ```sh
-pi update npm:@amaster.ai/pi-video-gen
-pi-roam apply
+npm install --prefix "$HOME/.pi/agent/npm" @amaster.ai/pi-video-gen
 ```
-
-In Pi CLI, run `/video-gen models` to check model and key availability. See [Setup](#setup) before starting a paid generation.
 
 ## Try Video Studio
 

@@ -267,15 +267,12 @@ Field redaction applies to captured payload fields and explicitly supplied custo
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-telemetry`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-telemetry
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-telemetry"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-telemetry
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Grant Work only to a machine you trust. With `includePayloads: false` (the default), Roam sends timing, model and tool identifiers, model parameters, usage and outcome metadata to Work. It omits conversation text, compaction summaries, tool inputs and results, and provider error text. Failed generations retain their status with a generic error. With payload capture enabled, Work can receive the original content and diagnostics before exporter masking or redaction, including inline media before the exporter's media filter.
 

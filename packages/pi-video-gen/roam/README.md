@@ -2,14 +2,12 @@
 
 ## Install from the published package
 
-If you already use Pi CLI, [register its installed package directory with Pi Roam](../README.md#use-one-installation-with-pi-cli-and-pi-roam). This shares one installation and one update path. Choose only one source for `pi-video-gen`.
-
-The published `@amaster.ai/pi-video-gen` package ships a prebuilt `roam/dist` (it does not include `roam/package.json` or a lockfile, so skip dependency installation inside an installed package). From the installed package's `roam` directory:
-
 ```sh
-pi-roam plugin check "$PWD/dist"
-pi-roam plugin install "$PWD/dist"
+pi-roam plugin install npm:@amaster.ai/pi-video-gen
+pi-roam plugin list
 ```
+
+Check that `pi-video-gen` is on. The npm package includes the built editor and plugin. Register only one source in Roam. For timeline text overlays, narration or bundled FFmpeg, [set up the Work machine](../README.md#video-processing-on-the-work-machine).
 
 ## Build from source
 
