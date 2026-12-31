@@ -2,9 +2,35 @@
 
 Add tools and workflows to [Pi](https://github.com/earendil-works/pi) in the terminal or in Pi Roam. Each extension is a separate npm package. Install only the ones you need.
 
-[Extensions](#packages) · [Installation](#pi-cli-and-pi-roam) · [Development](#development) · [Contributors](#contributors)
+[Installation](#install-an-extension) · [Packages](#packages) · [Development](#development) · [Contributors](#contributors)
 
-![Pi extension repository](./preview.png)
+![Pi extensions connected to the central Pi folder](./docs/assets/pi-extensions.webp)
+
+<a name="pi-cli-and-pi-roam"></a>
+
+## Install an extension
+
+Choose the command for your host. This example installs [pi-image-gen](./packages/pi-image-gen/) to generate and edit images.
+
+![Installing pi-image-gen in Pi CLI and Pi Roam](./docs/assets/install-pi-image-gen.gif)
+
+**Pi CLI**
+
+```sh
+pi install npm:@amaster.ai/pi-image-gen
+```
+
+Run `pi list` to verify the installation.
+
+**Pi Roam**
+
+Start Pi Roam with npm available to the server, then run the following command.
+
+```sh
+pi-roam plugin install npm:@amaster.ai/pi-image-gen
+```
+
+Run `pi-roam plugin list` to check that `pi-image-gen` is on. Enable the plugin for your agent and grant **Work** on the selected machine.
 
 <a name="extension-previews"></a>
 
@@ -12,49 +38,57 @@ Add tools and workflows to [Pi](https://github.com/earendil-works/pi) in the ter
 
 Click a preview for installation instructions, commands and examples. If you're building a host, see the [TypeScript libraries](#consuming-packages).
 
-| Extension | What you can do |
-| --- | --- |
-| [<img src="./packages/pi-attachments/preview.png" alt="@amaster.ai/pi-attachments" width="256">](./packages/pi-attachments/) | Give Pi files, images and directories using `@` mentions. |
-| [<img src="./packages/pi-web-access/preview.png" alt="@amaster.ai/pi-web-access" width="256">](./packages/pi-web-access/) | Search the web, extract page text and find images. |
-| [<img src="./packages/pi-browser-use/preview.png" alt="@amaster.ai/pi-browser-use" width="256">](./packages/pi-browser-use/) | Navigate websites and interact with pages in a browser. |
-| [<img src="./packages/pi-computer-use/preview.png" alt="@amaster.ai/pi-computer-use" width="256">](./packages/pi-computer-use/) | Control desktop applications with mouse and keyboard actions. |
-| [<img src="./packages/pi-goal/preview.png" alt="@amaster.ai/pi-goal" width="256">](./packages/pi-goal/) | Keep working toward a goal until a completion check passes or a budget runs out. |
-| [<img src="./packages/pi-task-scheduler/preview.png" alt="@amaster.ai/pi-task-scheduler" width="256">](./packages/pi-task-scheduler/) | Schedule recurring tasks with cron expressions. |
-| [<img src="./packages/pi-memory/preview.png" alt="@amaster.ai/pi-memory" width="256">](./packages/pi-memory/) | Keep project notes and user preferences in `MEMORY.md` and `USER.md`. |
-| [<img src="./packages/pi-memory-mem0/preview.png" alt="@amaster.ai/pi-memory-mem0" width="256">](./packages/pi-memory-mem0/) | Store and retrieve memories by meaning with Mem0. |
-| [<img src="./packages/pi-image-gen/preview.png" alt="@amaster.ai/pi-image-gen" width="256">](./packages/pi-image-gen/) | Generate images from prompts or edit them using reference images. |
-| [<img src="./packages/pi-video-gen/preview.png" alt="@amaster.ai/pi-video-gen" width="256">](./packages/pi-video-gen/) | Generate clips, resume batches and assemble footage into a film. |
-| [<img src="./packages/pi-channels/preview.png" alt="@amaster.ai/pi-channels" width="256">](./packages/pi-channels/) | Connect conversations to Feishu, WeCom and webhooks. |
-| [<img src="./packages/pi-lark/preview.png" alt="@amaster.ai/pi-lark" width="256">](./packages/pi-lark/) | Work with Lark and Feishu documents, calendars, messages and Base records. |
-| [<img src="./packages/pi-wecom/preview.png" alt="@amaster.ai/pi-wecom" width="256">](./packages/pi-wecom/) | Manage WeCom contacts, messages, meetings, documents and smart sheets. |
-| [<img src="./packages/pi-dingtalk/preview.png" alt="@amaster.ai/pi-dingtalk" width="256">](./packages/pi-dingtalk/) | Work with DingTalk chats, calendars, approvals and documents. |
-| [<img src="./packages/pi-teamwork/preview.png" alt="@amaster.ai/pi-teamwork" width="256">](./packages/pi-teamwork/) | Coordinate teammates and track issues in Multica. |
-| [<img src="./packages/pi-security/preview.png" alt="@amaster.ai/pi-security" width="256">](./packages/pi-security/) | Control which tools can access specific resources. |
-| [<img src="./packages/pi-telemetry/preview-observability.png" alt="@amaster.ai/pi-telemetry" width="256">](./packages/pi-telemetry/) | Trace requests, latency, token counts and costs with Langfuse, Phoenix or OpenTelemetry. |
+### Images, video & files
 
-## Pi CLI and Pi Roam
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="./packages/pi-image-gen/"><img src="./packages/pi-image-gen/preview.png" alt="@amaster.ai/pi-image-gen"></a><br>Generate images from a prompt or edit a photo using visual references.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-video-gen/"><img src="./packages/pi-video-gen/preview.png" alt="@amaster.ai/pi-video-gen"></a><br>Turn prompts into clips, resume a batch and assemble the final cut.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-attachments/"><img src="./packages/pi-attachments/preview.png" alt="@amaster.ai/pi-attachments"></a><br>Use @ to add files, images or entire folders to a conversation.</td>
+  </tr>
+</table>
 
-These examples install `@amaster.ai/pi-attachments`, which lets you refer to a local file as `@README.md`.
+### Web & desktop
 
-### Pi CLI
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="./packages/pi-web-access/"><img src="./packages/pi-web-access/preview.png" alt="@amaster.ai/pi-web-access"></a><br>Search the web, extract text from pages and find images.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-browser-use/"><img src="./packages/pi-browser-use/preview.png" alt="@amaster.ai/pi-browser-use"></a><br>Open sites, follow links and fill in forms in a browser.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-computer-use/"><img src="./packages/pi-computer-use/preview.png" alt="@amaster.ai/pi-computer-use"></a><br>Control desktop apps with mouse clicks and keyboard shortcuts.</td>
+  </tr>
+</table>
 
-```sh
-pi install npm:@amaster.ai/pi-attachments
-pi list
-```
+### Tasks & teamwork
 
-Check that `pi list` shows the package and its installation directory.
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="./packages/pi-goal/"><img src="./packages/pi-goal/preview.png" alt="@amaster.ai/pi-goal"></a><br>Keep working until a goal passes its checks or reaches its budget.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-task-scheduler/"><img src="./packages/pi-task-scheduler/preview.png" alt="@amaster.ai/pi-task-scheduler"></a><br>Run recurring tasks on a schedule using cron expressions.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-teamwork/"><img src="./packages/pi-teamwork/preview.png" alt="@amaster.ai/pi-teamwork"></a><br>Assign work to teammates and track issues in Multica.</td>
+  </tr>
+</table>
 
-### Pi Roam
+### Messaging & collaboration
 
-With Pi Roam running, install the published package directly. The Roam server needs a Node.js installation that includes npm.
+<table>
+  <tr>
+    <td width="25%" valign="top"><a href="./packages/pi-channels/"><img src="./packages/pi-channels/preview.png" alt="@amaster.ai/pi-channels"></a><br>Route chats to Feishu, WeCom or webhooks.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-lark/"><img src="./packages/pi-lark/preview.png" alt="@amaster.ai/pi-lark"></a><br>Edit Lark docs, schedule events and update Base records.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-wecom/"><img src="./packages/pi-wecom/preview.png" alt="@amaster.ai/pi-wecom"></a><br>Manage WeCom contacts, meetings and shared sheets.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-dingtalk/"><img src="./packages/pi-dingtalk/preview.png" alt="@amaster.ai/pi-dingtalk"></a><br>Read DingTalk chats, check approvals and edit documents.</td>
+  </tr>
+</table>
 
-```sh
-pi-roam plugin install npm:@amaster.ai/pi-attachments
-pi-roam plugin list
-```
+### Memory, permissions & tracing
 
-Check that `pi-attachments` is on. Enable the plugin for your agent and grant **Work** on the selected machine.
+<table>
+  <tr>
+    <td width="25%" valign="top"><a href="./packages/pi-memory/"><img src="./packages/pi-memory/preview.png" alt="@amaster.ai/pi-memory"></a><br>Save project notes and preferences across sessions.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-memory-mem0/"><img src="./packages/pi-memory-mem0/preview.png" alt="@amaster.ai/pi-memory-mem0"></a><br>Find related memories by meaning with Mem0.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-security/"><img src="./packages/pi-security/preview.png" alt="@amaster.ai/pi-security"></a><br>Set which tools can access specific resources.</td>
+    <td width="25%" valign="top"><a href="./packages/pi-telemetry/"><img src="./packages/pi-telemetry/preview-observability.png" alt="@amaster.ai/pi-telemetry"></a><br>Trace requests, latency, token usage and costs.</td>
+  </tr>
+</table>
 
 ## Development
 
