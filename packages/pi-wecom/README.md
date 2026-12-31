@@ -59,7 +59,7 @@ Project settings are loaded only after project trust is accepted. For environmen
 
 ## Pi Roam
 
-On the Pi Roam 1.12 server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-wecom`, then run `pi-roam apply`. To install without Pi CLI, run:
+On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-wecom`, then run `pi-roam apply`. To install without Pi CLI, run:
 
 ```sh
 npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-wecom

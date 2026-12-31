@@ -240,7 +240,7 @@ A `channel:ensure-listening` retry without `config` keeps the existing listenerâ
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam 1.12](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+[Register the package directory in Pi Roam](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_channels__tools__channel` for channel status and `pi_channels__tools__notify` to send notifications. Adapter connections run on the selected machine. Replies go directly to the receiving adapter even if an outbound alias uses its name. Roam uses the same [reply deadlines](#bridge-commands) as the CLI. A successful reply confirmed within that window enters history.
 
