@@ -14,6 +14,8 @@ Choose the command for your host. This example installs [pi-image-gen](./package
 
 ![Installing pi-image-gen in Pi CLI and Pi Roam](./docs/assets/install-pi-image-gen.gif)
 
+<a name="pi-cli"></a>
+
 **Pi CLI**
 
 ```sh
@@ -21,6 +23,8 @@ pi install npm:@amaster.ai/pi-image-gen
 ```
 
 Run `pi list` to verify the installation.
+
+<a name="pi-roam"></a>
 
 **Pi Roam**
 
@@ -44,7 +48,7 @@ Click a preview for installation instructions, commands and examples. If you're 
   <tr>
     <td width="33%" valign="top"><a href="./packages/pi-image-gen/"><img src="./packages/pi-image-gen/preview.png" alt="@amaster.ai/pi-image-gen"></a><br>Generate images from a prompt or edit a photo using visual references.</td>
     <td width="33%" valign="top"><a href="./packages/pi-video-gen/"><img src="./packages/pi-video-gen/preview.png" alt="@amaster.ai/pi-video-gen"></a><br>Turn prompts into clips, resume a batch and assemble the final cut.</td>
-    <td width="33%" valign="top"><a href="./packages/pi-attachments/"><img src="./packages/pi-attachments/preview.png" alt="@amaster.ai/pi-attachments"></a><br>Use @ to add files, images or entire folders to a conversation.</td>
+    <td width="33%" valign="top"><a href="./packages/pi-attachments/"><img src="./packages/pi-attachments/preview.png" alt="@amaster.ai/pi-attachments"></a><br>Use @ to add files, images or directory listings to a conversation.</td>
   </tr>
 </table>
 
