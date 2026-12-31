@@ -131,15 +131,12 @@ Use `authorizeBackgroundToolCall(event, context)` from `@amaster.ai/pi-security/
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-security`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-security
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-security"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-security
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Roam runs containing input from `pi-task-scheduler` match `triggers: ["cron"]` and `senderTrusts: ["service"]`. This includes `scheduler_run_now`. Other runs use `user` and `owner`. Authorization fails closed if the active run cannot be verified or has more than 128 inputs. A session approval for one source does not authorize the other.
 

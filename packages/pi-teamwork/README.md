@@ -132,14 +132,11 @@ Configuration and login failures stop initialization and remain visible to waiti
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-teamwork`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-teamwork
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-teamwork"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-teamwork
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_teamwork__tools__teamwork_status` to check the backend. Tracker tools and guidance depend on the working machine’s configuration and Multica installation. CLI status widgets are unavailable.

@@ -64,6 +64,11 @@ Before downgrading, stop the sessions and securely back up `config.json` (the ta
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). Replace `@amaster.ai/pi-attachments` with `@amaster.ai/pi-lark` in both example commands. It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+```sh
+pi-roam plugin install npm:@amaster.ai/pi-lark
+pi-roam plugin list
+```
+
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 The session initializes lark-cli with machine settings and includes discovered skill names, descriptions and paths in the request. Complete interactive sign-in on that machine. There is no native Roam skill picker.

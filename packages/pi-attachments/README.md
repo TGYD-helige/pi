@@ -69,7 +69,12 @@ Missing or unreadable referenced files are included as explicit per-attachment f
 
 ## Pi Roam
 
-[Register the package directory in Pi Roam](https://github.com/TGYD-helige/pi#pi-cli-and-pi-roam) and grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+```sh
+pi-roam plugin install npm:@amaster.ai/pi-attachments
+pi-roam plugin list
+```
+
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Roam expands file mentions and images in the current input before the model request. The original chat entry stays unchanged.
 

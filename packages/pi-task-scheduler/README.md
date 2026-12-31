@@ -161,14 +161,11 @@ Structured output is limited to 12 KiB and top-level lists to 100 complete recor
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-task-scheduler`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-task-scheduler
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-task-scheduler"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-task-scheduler
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Use `pi_task_scheduler__tools__scheduler_list` and the other scheduler tools. Pass `list`, `get <id>`, `enable <id>`, `disable <id>`, `run <id>` or `delete <id>` in the `cron` tool’s `args`. Scheduled prompts are submitted back to their Roam conversation. Tasks persist by session and conversation on that machine. Delivery requires a running worker with Work access. Stopping Roam suspends scheduling until the session reopens.

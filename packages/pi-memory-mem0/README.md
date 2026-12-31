@@ -450,15 +450,12 @@ Failed recall produces a bounded “Memory recall unavailable” context notice,
 
 ## Pi Roam
 
-On the Pi Roam server, register the package directory shown by `pi list` using `pi-roam plugin install /path/to/@amaster.ai/pi-memory-mem0`, then run `pi-roam apply`. To install without Pi CLI, run:
-
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-memory-mem0
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-memory-mem0"
-pi-roam apply
+pi-roam plugin install npm:@amaster.ai/pi-memory-mem0
+pi-roam plugin list
 ```
 
-Grant Work on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
+Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
 Pass `status`, `search <query>`, `profile`, `add <text>`, `delete <id>` or `dedup` in the `args` of `pi_memory_mem0__tools__mem0`. Both Roam deletion tools look up the requested ID directly. The returned ID and ownership must match the configured scope. Platform accepts the user or agent entity. Embedded and self-hosted modes require every configured filter. A missing or unverifiable record is refused. The batch size limits only apply to deduplication.
 

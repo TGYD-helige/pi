@@ -45,15 +45,14 @@ Check that `pi list` shows the package and its installation directory.
 
 ### Pi Roam
 
-Run these commands on the machine hosting Pi Roam. If Pi CLI already has the package on that machine, skip the npm step and pass the directory from `pi list` to `pi-roam plugin install`.
+With Pi Roam running, install the published package directly. The Roam server needs a Node.js installation that includes npm.
 
 ```sh
-npm install --prefix "$HOME/.pi/roam-packages" @amaster.ai/pi-attachments
-pi-roam plugin install "$HOME/.pi/roam-packages/node_modules/@amaster.ai/pi-attachments"
+pi-roam plugin install npm:@amaster.ai/pi-attachments
 pi-roam plugin list
 ```
 
-Check that `pi-attachments` is on. Enable the plugin for your agent and grant **Work** on the selected machine. Keep the linked directory in place and run `pi-roam apply` after updating it.
+Check that `pi-attachments` is on. Enable the plugin for your agent and grant **Work** on the selected machine.
 
 ## Extension Previews
 
