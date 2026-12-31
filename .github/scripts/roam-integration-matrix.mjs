@@ -71,11 +71,12 @@ export function selectRoam(files, requested = '') {
   return extensionPackageNames.filter((id) => selected.has(id));
 }
 
-export function roamJobs(selected) {
+export function roamJobs(selected, { offline = false, passed = [] } = {}) {
   return selected.flatMap((extension) => {
     const tasks = fullMatrix.filter((row) => row.extension === extension && row.scenario !== 'session');
-    if (!tasks.length) return [{ extension, local: true, live: false }];
-    return tasks.map((row, i) => ({ ...row, local: i === 0, live: true }));
+    const local = !passed.includes(extension);
+    if (offline || !tasks.length) return local ? [{ extension, local, live: false }] : [];
+    return tasks.map((row, i) => ({ ...row, local: local && i === 0, live: true }));
   });
 }
 
@@ -94,7 +95,10 @@ export function packagesToPack(selected) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { files, forceAll } = integrationChanges();
   const selected = selectRoam(files, process.env.ROAM_PACKAGE || (forceAll ? 'all' : ''));
-  const jobs = roamJobs(selected);
+  const jobs = roamJobs(selected, {
+    offline: process.env.ROAM_OFFLINE === 'true',
+    passed: JSON.parse(process.env.ROAM_PASSED || '[]'),
+  });
   console.log('Roam E2E:', selected.join(', ') || 'no affected plugins');
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(

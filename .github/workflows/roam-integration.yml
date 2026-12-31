@@ -8,6 +8,9 @@ on:
       reviewed_sha:
         required: true
         type: string
+      local_passed:
+        type: string
+        default: '[]'
       base_sha:
         required: true
         type: string
@@ -51,6 +54,8 @@ jobs:
         env:
           INTEGRATION_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
           INTEGRATION_HEAD_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha || github.sha }}
+          ROAM_OFFLINE: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]') }}
+          ROAM_PASSED: ${{ inputs.local_passed }}
           ROAM_PACKAGE: ${{ inputs.package }}
         run: node .github/scripts/roam-integration-matrix.mjs
 
@@ -100,10 +105,10 @@ jobs:
       - run: echo "Secret-backed Integration approved"
 
   extension-tool-matrix:
-    name: Extension E2E (${{ matrix.extension }}${{ matrix.provider && format('-{0}', matrix.provider) || '' }}${{ matrix.scenario && format('-{0}', matrix.scenario) || '' }})
+    name: ${{ matrix.live && (matrix.local && 'Local + Live' || 'Live') || 'Local' }} E2E (${{ matrix.extension }}${{ matrix.provider && format('-{0}', matrix.provider) || '' }}${{ matrix.scenario && format('-{0}', matrix.scenario) || '' }})
     needs: [detect-extension-matrix, pi-runtime, integration-approval]
     if: >-
-      !cancelled() && needs.pi-runtime.result == 'success' && needs.detect-extension-matrix.outputs.packages != '[]' &&
+      !cancelled() && needs.pi-runtime.result == 'success' && needs.detect-extension-matrix.outputs.jobs != '[]' &&
       (needs.integration-approval.result == 'success' || needs.integration-approval.result == 'skipped')
     concurrency:
       group: ${{ matrix.extension == 'pi-browser-use' && 'browserless-cloud' || format('roam-{0}-{1}', github.run_id, strategy.job-index) }}
@@ -206,6 +211,6 @@ jobs:
           PASSED: >-
             ${{ needs.detect-extension-matrix.result == 'success' &&
               needs.pi-runtime.result == 'success' && needs.pi-runtime-smoke.result == 'success' &&
-              (needs.detect-extension-matrix.outputs.packages == '[]' || needs.extension-tool-matrix.result == 'success') &&
+              (needs.detect-extension-matrix.outputs.jobs == '[]' || needs.extension-tool-matrix.result == 'success') &&
               (needs.detect-extension-matrix.outputs.live == 'false' || vars.PI_INTEGRATION_SKIP_STAGE_C != 'true') }}
         run: test "$PASSED" = true
