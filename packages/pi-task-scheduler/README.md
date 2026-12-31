@@ -93,7 +93,7 @@ Project `.pi/settings.json` values are loaded only after project trust is accept
 }
 ```
 
-Another extension can provide `dataDir`, `store`, `lock` or `scheduler` for a session: when `pi-task-scheduler:configure` is emitted on `pi.events` at `session_start`, call its `use(config)` synchronously. The event carries `version` and `sessionId`. Provided values take precedence over settings, and a provided `scheduler` is neither started nor stopped here. Without a listener nothing changes.
+Another extension can provide `dataDir`, `store`, `lock` or `scheduler` for a session: when `pi-task-scheduler:configure` is emitted on `pi.events` at `session_start`, call its `use(config)` synchronously. The event carries `version` and `sessionId`. Provided values take precedence over settings, and a provided `scheduler` is neither started nor stopped here. Without a listener nothing changes. This works in Pi CLI only: Pi Roam gives each session its own event bus, so no other plugin receives the event there.
 
 ### Mode 2: Dependency import (host-controlled)
 
