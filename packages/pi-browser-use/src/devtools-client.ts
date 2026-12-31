@@ -9,6 +9,7 @@ import {
   configToArgs,
   resolveConfig,
 } from './config.js';
+import { browserPreparationBlocked } from './preparation-blocked.js';
 import type { ManagedBrowser } from './session-backend.js';
 import { BrowserSessionClient } from './session-client.js';
 import {
@@ -261,6 +262,8 @@ export class DevToolsClient {
   }
 
   async ensureReady(signal?: AbortSignal): Promise<void> {
+    const blocked = browserPreparationBlocked();
+    if (blocked) throw new BrowserSessionError(blocked.message, undefined, blocked.code);
     if (this.sessionClient) return this.sessionClient.connect(signal);
     if (this.explicitlyClosed) throw new BrowserSessionError('Client not connected.');
 
@@ -314,6 +317,8 @@ export class DevToolsClient {
     }>;
     isError?: boolean;
   }> {
+    const blocked = browserPreparationBlocked();
+    if (blocked) throw new BrowserSessionError(blocked.message, undefined, blocked.code);
     if (this.sessionClient) return this.sessionClient.callTool(name, args, signal);
     signal?.throwIfAborted();
     if (this.launchRetryAt > Date.now())
