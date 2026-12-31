@@ -90,7 +90,7 @@ test('Roam owns its gateway tests and packs only the cases and their fixtures', 
 test('only Roam Integration expands the selected plugins into separate checks', () => {
   const read = (name) => readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
   const roam = read('roam-integration');
-  assert.match(roam, /name: Extension E2E \(\$\{\{ matrix\.extension \}\}/);
+  assert.match(roam, /name: .*'Live'.*'Local'.* E2E \(\$\{\{ matrix\.extension \}\}/);
   assert.match(roam, /include: \$\{\{ fromJSON\(needs\.detect-extension-matrix\.outputs\.jobs\) \}\}/);
   assert.match(roam, /fail-fast: false/);
   assert.match(roam, /needs\.extension-tool-matrix\.result == 'success'/);
@@ -294,4 +294,15 @@ test('Roam reports the failed live step without printing private model or tool d
   } finally {
     create.mock.restore();
   }
+});
+
+test('fork checks run local Work once per plugin and preserve every reviewed live case', () => {
+  const selected = ['pi-task-scheduler', 'pi-web-access', 'pi-security'];
+  const offline = roamJobs(selected, { offline: true });
+  assert.deepEqual(offline, selected.map(extension => ({ extension, local: true, live: false })));
+  const reviewed = roamJobs(selected, { passed: selected });
+  assert.deepEqual(reviewed.map(row => row.tools), roamJobs(selected).filter(row => row.live).map(row => row.tools));
+  assert(reviewed.every(row => row.live && !row.local));
+  assert.deepEqual(roamJobs(selected, { passed: ['pi-task-scheduler'] }).filter(row => row.local)
+    .map(row => row.extension), ['pi-web-access', 'pi-security']);
 });

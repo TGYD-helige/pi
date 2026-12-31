@@ -43,7 +43,12 @@ test('PR runners use read-only checkouts and reserve live credentials for truste
   assert.match(fork, /environment:\s+name: fork-integration/);
   assert.match(fork, /github\.ref == 'refs\/heads\/master'/);
   assert.match(fork, /\.head\.sha == \$sha/);
-  assert.doesNotMatch(fork, /actions\/checkout/);
+  const observer = fork.split('  checks:\n')[1].split('  cli:\n')[0];
+  assert.match(observer, /ref: \$\{\{ github.sha \}\}/);
+  assert.match(observer, /persist-credentials: false/);
+  assert.doesNotMatch(observer, /statuses: write|secrets: inherit|ref: .*inputs/);
+  assert.match(fork, /reconcile:\s+needs: \[approve, cli, roam, checks, report\]\s+if: always\(\)[\s\S]*steps: \*sync-checks/);
+  assert.equal(fork.match(/actions\/checkout/g)?.length, 1);
   assert.match(workflow, /integration-approval:\s+name: Approve secret-backed Integration/);
   assert.match(workflow, /pi-runtime-smoke:[\s\S]*?needs: integration-approval/);
   assert.match(workflow, /extension-tool-matrix:[\s\S]*?needs: \[detect-extension-matrix, integration-approval\]/);
@@ -104,7 +109,7 @@ test('a successful offline CLI run queues one review for the exact open fork hea
 
 test('reviewed fork dispatch accepts only the exact open PR revision', async (t) => {
   const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
-  const script = workflow.split('        run: |\n')[1].split('\n\n')[0];
+  const script = workflow.split('        run: |\n')[1].split('      - name:')[0];
   const root = await mkdtemp(tmpdir() + '/pi-fork-review-');
   t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const sha = 'a'.repeat(40);
@@ -124,13 +129,14 @@ test('reviewed fork dispatch accepts only the exact open PR revision', async (t)
 
 test('fork status writes stay in the approved master job and use each suite result', async () => {
   const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
-  const [runners, report] = workflow.split('  report:');
+  const [runners, report] = workflow.split('  cli:\n')[1].split('  running:\n');
+  assert.match(report, /report:[\s\S]*steps: \*publish/);
   assert.doesNotMatch(runners, /statuses: write/);
   assert.match(report, /github.ref == 'refs\/heads\/master' && needs.approve.result == 'success'/);
   assert.ok(report.includes('SHA: ${{ needs.approve.outputs.sha }}'));
   assert.match(report, /group: integration-status-.*needs.approve.outputs.sha.*\s+queue: max/);
   const dispatch = { id: 84, run_number: 4, run_attempt: 2, display_title: 'Review fork PR #42 at reviewed' };
-  const publish = (latest, approval = 'success') => execFileSync('bash', ['-ec', `
+  const publish = (latest, approval = 'success', job = 'report') => execFileSync('bash', ['-ec', `
     gh() {
       case "$*" in
         *workflow_dispatch*) echo "$RUNS" ;;
@@ -140,10 +146,10 @@ test('fork status writes stay in the approved master job and use each suite resu
         *) exit 2 ;;
       esac
     }
-  ` + report.split('        run: |\n')[1]], {
+  ` + report.split('        run: |\n')[1].split('\n  report:')[0]], {
     encoding: 'utf8', env: {
       PATH: process.env.PATH, SHA: 'reviewed', PR: '42', GITHUB_REPOSITORY: 'org/pi',
-      GITHUB_RUN_ID: '84', GITHUB_RUN_NUMBER: '4', GITHUB_RUN_ATTEMPT: '2', CLI: 'success', Roam: 'skipped',
+      GITHUB_JOB: job, GITHUB_RUN_ID: '84', GITHUB_RUN_NUMBER: '4', GITHUB_RUN_ATTEMPT: '2', CLI: 'success', Roam: 'skipped',
       APPROVAL: JSON.stringify([{ jobs: [
         { name: 'Approve secret-backed fork integration', conclusion: approval },
       ] }]),
@@ -157,6 +163,8 @@ test('fork status writes stay in the approved master job and use each suite resu
   assert.equal(publish({ ...dispatch, run_attempt: 3 }), '');
   const newer = { ...dispatch, id: 85, run_number: 5, run_attempt: 1 };
   assert.equal(publish(newer), '');
+  assert.equal(publish(newer, 'success', 'running'), '');
+  assert.equal(publish(dispatch, 'success', 'running').match(/state=pending/g).length, 2);
   const output = publish(dispatch);
   for (const approval of [null, 'failure', 'cancelled', 'skipped'])
     assert.equal(publish(newer, approval), output);
@@ -624,4 +632,67 @@ test('uses the same completion acknowledgement throughout the nested hierarchy p
   assert.equal(hierarchy.assert_pattern, 'SUBAGENT-READY');
   assert.ok(hierarchy.prompt.endsWith(`single word ${hierarchy.assert_pattern}.`));
   assert.doesNotMatch(script, /HIERARCHY-CHILD-READY/);
+});
+
+test('approval links only fill missing gates and rejection only closes this run’s pending gates', async () => {
+  const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /declined:[\s\S]*needs.waiting.result != 'skipped' && needs.approve.result != 'success'/);
+  const progress = workflow.split('run: &progress |\n')[1].split('\n\n')[0];
+  const url = 'https://github.com/org/pi/actions/runs/84';
+  const publish = (job, statuses) => execFileSync('bash', ['-ec', `
+    gh() {
+      case "$*" in
+        *commits/*) echo "$STATUSES" ;;
+        *statuses/*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+  ` + progress], {
+    encoding: 'utf8', env: {
+      PATH: process.env.PATH, SHA: 'a'.repeat(40), GITHUB_REPOSITORY: 'org/pi', GITHUB_JOB: job,
+      GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '84', STATUSES: JSON.stringify([{ statuses }]),
+    },
+  });
+  const waiting = publish('waiting', []);
+  assert.equal(waiting.match(/state=pending/g).length, 2);
+  assert(waiting.includes('Waiting for maintainer approval -f target_url=' + url));
+  const cli = { context: 'CLI integration gate', state: 'success', target_url: url };
+  const roam = { context: 'Roam integration gate', state: 'pending', target_url: url + '2' };
+  assert.equal(publish('waiting', [cli, roam]), '');
+  assert.equal(publish('declined', [cli, roam]), '');
+  assert.match(publish('declined', [cli, { ...roam, target_url: url }]), /context=Roam integration gate .*state=error/);
+});
+
+test('only successful local checks on the latest successful matching fork run are reused', async () => {
+  const workflow = await readFile(new URL('../workflows/fork-integration.yml', import.meta.url), 'utf8');
+  const local = workflow.split('      - id: local')[1].split('run: |\n')[1].split('\n\n')[0];
+  const current = { id: 42, head_repository: { full_name: 'fork/pi' }, head_sha: 'head', run_number: 4, conclusion: 'success' };
+  const passed = (extra) => execFileSync('bash', ['-eo', 'pipefail', '-c', `
+    GITHUB_OUTPUT=$(mktemp "$TMPDIR/pi-fork-review-XXXXXXXX")
+    trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+    gh() {
+      case "$*" in
+        *pulls/*) echo fork/pi ;;
+        *roam-integration.yml/runs*) echo "$RUNS" ;;
+        *runs/42/jobs*) echo "$JOBS" ;;
+        *) exit 2 ;;
+      esac
+    }
+    ${local}
+    cat "$GITHUB_OUTPUT"
+  `], {
+    encoding: 'utf8', env: {
+      PATH: process.env.PATH, SHA: 'head', PR: '430', GITHUB_REPOSITORY: 'org/pi', TMPDIR: tmpdir(),
+      RUNS: JSON.stringify({ workflow_runs: [current, { ...current, id: 43, run_number: 5, ...extra }] }),
+      JOBS: JSON.stringify([{ jobs: [
+        { name: 'Local E2E (pi-task-scheduler)', conclusion: 'success' },
+        { name: 'Local E2E (pi-security)', conclusion: 'skipped' },
+        { name: 'Live E2E (pi-memory)', conclusion: 'success' },
+      ] }]),
+    },
+  });
+  assert.equal(passed({ head_sha: 'old' }), 'passed=["pi-task-scheduler"]\n');
+  assert.equal(passed({ head_repository: { full_name: 'other/pi' } }), 'passed=["pi-task-scheduler"]\n');
+  assert.equal(passed({ conclusion: null }), '');
+  assert.equal(passed({ conclusion: 'failure' }), '');
 });

@@ -118,11 +118,11 @@ CLI and Roam share the [scenario matrix](.github/scripts/integration-matrix.mjs)
 
 ### Integration gates
 
-Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. A separate `workflow_run` on the default branch checks the completed suite, its approval, smoke and gate jobs, and the current PR head before publishing a status. Neither test suite has status-write permission. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses stay missing until a reviewed run reports on that exact head commit.
+Both Integration and Roam Integration use `pull_request`. Same-repository PRs run the selected live cases automatically. A separate `workflow_run` on the default branch checks the completed suite, its approval, smoke and gate jobs, and the current PR head before publishing a status. Neither test suite has status-write permission. Fork and Dependabot PRs run offline checks without repository secrets. The required `CLI integration gate` and `Roam integration gate` statuses track the reviewed run on that exact head commit.
 
-For a non-draft fork PR, a successful offline **Integration** run automatically requests approval under **Actions → Reviewed fork integration**. The Roam job can pass its local Work checks while its live step is skipped. Neither offline result satisfies the live gates.
+For a non-draft fork PR, a successful offline **Integration** run automatically requests approval under **Actions → Reviewed fork integration**. Follow the pending gates from the PR to the approval request. Roam runs one Local E2E per selected plugin. Neither offline result satisfies the live gates.
 
-Before approving the `fork-integration` environment, review the full revision shown in the run name, including build scripts, actions and dependencies. Both suites will receive integration credentials. After approval, the workflow checks that the PR is open and the head still matches, then runs both suites at the pinned SHA. A new commit needs a new review.
+Before approving the `fork-integration` environment, review the full revision shown in the run name, including build scripts, actions and dependencies. Both suites will receive integration credentials. After approval, the workflow checks that the PR is open and the head still matches, then runs both suites at the pinned SHA. Each smoke and extension check appears on the PR with a link to its job log. Roam skips local cases that passed in the latest successful offline suite on that fork revision. If that suite is missing, incomplete or failed, the reviewed run includes local checks. A new commit needs a new review.
 
 To retry manually or test a Dependabot PR, select **Run workflow** on `master` and enter the PR number and full head SHA. Manual single-package runs do not satisfy the PR gates.
 
