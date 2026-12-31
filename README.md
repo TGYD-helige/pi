@@ -4,11 +4,6 @@ Install individual extensions for Pi CLI and Pi Roam. Search the web, automate a
 
 [Get started](#pi-cli-and-pi-roam) · [Browse packages](#packages) · [Extension previews](#extension-previews) · [Development](#development) · [Contributors](#contributors)
 
-| [Image Studio](./packages/pi-image-gen/) | [Video Studio](./packages/pi-video-gen/) |
-| --- | --- |
-| [![Pi Roam Image Studio with five surf photos and a selected first frame](./packages/pi-image-gen/roam-studio.jpg)](./packages/pi-image-gen/) | [![Pi Roam Video Studio showing the three shots and audio mix for TIDAL](./packages/pi-video-gen/roam-studio.jpg)](./packages/pi-video-gen/) |
-| Compare references and pick a first frame. | Arrange shots, mix audio and preview the film. |
-
 ## Pi CLI and Pi Roam
 
 Try Image Studio with two photos you already have. You can compare them without a provider key. Use Node.js 24 or later and a package release that includes the entry point for your host.
