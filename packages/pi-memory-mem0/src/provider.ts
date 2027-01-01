@@ -431,7 +431,8 @@ export function waitWithCancellation<T>(promise: Promise<T>, signal?: AbortSigna
 // ---------------------------------------------------------------------------
 
 interface PlatformClient extends RecordClient {
-  _fetchWithErrorHandling(url: string, init: RequestInit): Promise<unknown>;
+  telemetryId: string;
+  _fetchRawJson(url: string, init: RequestInit): Promise<unknown>;
   add(
     messages: Array<{ role: string; content: string }>,
     opts: Record<string, unknown>,
@@ -462,17 +463,25 @@ class PlatformProvider implements Mem0Provider {
   }
 
   private async _init(): Promise<void> {
-    const { MemoryClient } = await import('mem0ai');
+    const sdk = await import('mem0ai');
     const opts: Record<string, unknown> = { apiKey: this.apiKey };
     if (this.baseUrl) opts.host = this.baseUrl;
-    // mem0ai does not expose RequestInit on its public methods, but its fetch
-    // helper is intentionally an instance method. Add the per-call signal at
-    // that boundary; AsyncLocalStorage keeps concurrent requests isolated.
-    const client = new MemoryClient(opts as never) as unknown as PlatformClient;
-    const originalFetch = client._fetchWithErrorHandling.bind(client);
-    client._fetchWithErrorHandling = (url: string, init: RequestInit = {}) => {
-      const signal = this.requestSignal.getStore();
-      return originalFetch(url, signal ? { ...init, signal } : init);
+    const client = new sdk.MemoryClient(opts as never) as unknown as PlatformClient;
+    // mem0ai 3.3.1 buffers the whole body in _fetchRawJson. Keep its request
+    // headers, error mapper and outer key conversion, bounding the stream here.
+    client._fetchRawJson = async (url, init = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Token ${this.apiKey}`);
+      headers.set('Mem0-User-ID', client.telemetryId);
+      const signal = this.requestSignal.getStore() ?? init.signal;
+      const response = await fetch(url, { ...init, headers, signal: signal ?? null });
+      if (!response.ok) {
+        const cause = await readErrorBodyText(response, 4096);
+        signal?.throwIfAborted();
+        throw sdk.createExceptionFromResponse(response.status, cause ?? '');
+      }
+      const limit = (init.method ?? 'GET') === 'GET' ? 1024 * 1024 : 16 * 1024 * 1024;
+      return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, limit)));
     };
     this.client = client;
   }
@@ -717,7 +726,11 @@ class SelfHostedProvider implements Mem0Provider {
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, { ...init, headers, signal });
+      response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        signal: signal ?? null,
+      });
     } catch (error) {
       if (callerSignal?.aborted) {
         throw callerSignal.reason instanceof Error
@@ -923,7 +936,7 @@ export function embeddedProviderNames(oss: Mem0ExtensionConfig['oss']) {
 
 class OSSProvider implements Mem0Provider {
   declare claimDeletion?: ClaimDeletion;
-  private readonly scopeReads = new Set<string>();
+  private readonly pendingReads = new Set<string>();
   private memory: unknown;
   private initializing: Promise<void>;
   private retryAt = Infinity;
@@ -1247,14 +1260,38 @@ class OSSProvider implements Mem0Provider {
     return normalizeResults(results);
   }
 
+  // The embedded SDK cannot cancel reads. Never reuse a stale lookup for
+  // authorization or start an identical read while a cancelled one is active.
+  private async readOnce(
+    key: string,
+    signal: AbortSignal | undefined,
+    read: () => Promise<unknown>,
+  ) {
+    await waitWithCancellation(this.ready, signal);
+    signal?.throwIfAborted();
+    if (this.pendingReads.has(key))
+      throw new ValidationError('A Mem0 read for this resource is still running.');
+    this.pendingReads.add(key);
+    const operation = Promise.resolve()
+      .then(() => {
+        signal?.throwIfAborted();
+        return read();
+      })
+      .finally(() => this.pendingReads.delete(key));
+    return waitWithCancellation(operation, signal);
+  }
+
+  private readRecord(id: string, signal?: AbortSignal) {
+    return this.readOnce(`get:${id}`, signal, () => (this.memory as RecordClient).get(id));
+  }
+
   async getScoped(id: string, opts: Mem0ScopeOptions) {
-    await waitWithCancellation(this.ready, opts.signal);
-    const row = await waitWithCancellation((this.memory as RecordClient).get(id), opts.signal);
+    const row = await this.readRecord(id, opts.signal);
     return verifiedItem(row, id, opts);
   }
 
   history(id: string, signal?: AbortSignal) {
-    return waitWithCancellation((this.memory as RecordClient).history(id), signal);
+    return this.readOnce(`history:${id}`, signal, () => (this.memory as RecordClient).history(id));
   }
 
   private readonly updating = new Set<string>();
@@ -1268,21 +1305,20 @@ class OSSProvider implements Mem0Provider {
         return (this.memory as RecordClient).update(id, { text });
       })
       .finally(() => this.updating.delete(id));
-    await waitWithCancellation(promise, signal);
+    // The caller may stop waiting but must retain the cleanup lock until settlement.
+    await promise;
   }
 
   async scan(opts: Mem0ScopeOptions): Promise<MemoryScan> {
-    await waitWithCancellation(this.ready, opts.signal);
-    const sdk = this.memory as { getAll(options: Record<string, unknown>): Promise<unknown> };
     const limit = MAX_DEDUP_ITEMS_PER_SCOPE + 1;
-    const response = await waitWithCancellation(
-      sdk.getAll({
+    const response = await this.readOnce('scan', opts.signal, () => {
+      const sdk = this.memory as { getAll(options: Record<string, unknown>): Promise<unknown> };
+      return sdk.getAll({
         filters: { user_id: opts.userId, ...(opts.agentId ? { agent_id: opts.agentId } : {}) },
         topK: limit,
         showExpired: true,
-      }),
-      opts.signal,
-    );
+      });
+    });
     const result = scopedScan(response, opts, limit, 'embedded_scan_limit');
     if (result.items.length === limit) result.items.pop();
     if (
@@ -1294,18 +1330,7 @@ class OSSProvider implements Mem0Provider {
   }
 
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
-    await waitWithCancellation(this.ready, opts.signal);
-    const memory = this.memory as { get(id: string): Promise<unknown> };
-    opts.signal?.throwIfAborted();
-    // A cancelled SDK read may still finish. Never reuse it to authorize a later delete.
-    if (this.scopeReads.has(id))
-      throw new ValidationError('A scope check for this ID is still running.');
-    const lookup = memory.get(id);
-    this.scopeReads.add(id);
-    const item = await waitWithCancellation(
-      lookup.finally(() => this.scopeReads.delete(id)),
-      opts.signal,
-    );
+    const item = await this.readRecord(id, opts.signal);
     opts.signal?.throwIfAborted();
     return matchesScope(item, id, opts);
   }

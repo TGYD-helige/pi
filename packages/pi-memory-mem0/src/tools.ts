@@ -24,6 +24,7 @@ import {
   historyPage,
   inspect,
   inspectionParameters,
+  matchesFilters,
   options,
   page,
   publicItem,
@@ -34,6 +35,7 @@ import {
   addUserMemory,
   deleteMemory,
   deletionError,
+  deletionRefused,
   type Mem0Provider,
   waitWithCancellation,
 } from './provider.js';
@@ -252,11 +254,14 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
       }
 
       const epoch = opts.getSessionEpoch?.();
+      const currentSession = () => opts.isEnabled() && epoch === opts.getSessionEpoch?.();
+      const staleRead = () =>
+        errorResult('Session changed. Discarded stale results.', 'mem0_inactive');
       try {
         validateInput(params);
         signal?.throwIfAborted();
         const provider = await waitWithCancellation(Promise.resolve(opts.getProvider()), signal);
-        if (!provider || !opts.isEnabled() || epoch !== opts.getSessionEpoch?.()) {
+        if (!provider || !currentSession()) {
           return errorResult('Mem0 is not active.', 'mem0_inactive');
         }
         const userId = opts.getUserId();
@@ -269,22 +274,19 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
             if (!query)
               return errorResult('query is required for the search action.', 'mem0_query_required');
             const filters = options(params);
+            const limit = params.limit === undefined ? topK : filters.limit;
             const results = await provider.search(query, {
               ...scope,
               ...signalOpts,
-              topK: params.limit === undefined ? topK : filters.limit,
+              topK: limit,
               ...(filters.threshold !== undefined ? { threshold: filters.threshold } : {}),
               ...(filters.show_expired ? { showExpired: true } : {}),
               ...(filters.contains ? { contains: redactMemoryText(filters.contains) } : {}),
               ...(filters.run_id ? { runId: filters.run_id } : {}),
               ...(Object.keys(filters.metadata).length ? { metadata: filters.metadata } : {}),
             });
-            const hits = results.filter(
-              (e) =>
-                (!filters.contains || e.memory.includes(filters.contains)) &&
-                (!filters.run_id || e.run_id === filters.run_id) &&
-                Object.entries(filters.metadata).every(([k, v]) => e.metadata?.[k] === v),
-            );
+            if (!currentSession()) return staleRead();
+            const hits = results.filter(matchesFilters(filters)).slice(0, limit);
             return formatBlock(`## Ranked matches for "${query}" (not exhaustive)`, hits, {
               total: null,
               complete: false,
@@ -323,37 +325,54 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
               );
             if (!provider.getScoped)
               return errorResult('This provider cannot verify a memory ID.', 'mem0_unsupported');
-            let item: MemoryItem;
+            // A correction must exclude dedup from verification through actual
+            // write settlement. Treat the edited ID as a required survivor.
+            let release = action === 'update' ? provider.claimDeletion?.([], [id]) : undefined;
             try {
-              item = await provider.getScoped(id, { ...scope, ...signalOpts });
-            } catch (error) {
-              if (action !== 'update') throw error;
-              throw deletionError('Mem0 scope check', error, 'Update did not start.');
-            }
-            signal?.throwIfAborted();
-            if (!opts.isEnabled() || epoch !== opts.getSessionEpoch?.())
-              return errorResult('Session changed. No write started.', 'mem0_inactive');
-            if (action === 'get') {
-              const result = page([item], 0, 1, { total: 1 }, publicItem);
-              return textResult(result.text, result.data);
-            }
-            if (action === 'history' && provider.history) {
-              const result = historyPage(await provider.history(id, signal), id, params);
-              return textResult(result.text, result.data);
-            }
-            if (action === 'update' && provider.update) {
+              let item: MemoryItem;
               try {
-                await provider.update(id, text, signal);
+                item = await provider.getScoped(id, { ...scope, ...signalOpts });
               } catch (error) {
-                throw deletionError(
-                  'Mem0 update',
-                  error,
-                  'The write outcome is unknown. Read the memory before retrying.',
-                );
+                if (action !== 'update') throw error;
+                throw deletionError('Mem0 scope check', error, 'Update did not start.');
               }
-              return textResult(`Updated memory ${id}.`, { updatedId: id });
+              signal?.throwIfAborted();
+              if (!currentSession())
+                return errorResult('Session changed. No write started.', 'mem0_inactive');
+              if (action === 'get') {
+                const result = page([item], 0, 1, { total: 1 }, publicItem);
+                return textResult(result.text, result.data);
+              }
+              if (action === 'history' && provider.history) {
+                const history = await provider.history(id, signal);
+                if (!currentSession()) return staleRead();
+                const result = historyPage(history, id, params);
+                return textResult(result.text, result.data);
+              }
+              if (action === 'update' && provider.update) {
+                try {
+                  const write = provider.update(id, text, signal);
+                  const unlock = release;
+                  release = undefined;
+                  await waitWithCancellation(
+                    write.finally(() => unlock?.()),
+                    signal,
+                  );
+                } catch (error) {
+                  throw deletionError(
+                    'Mem0 update',
+                    error,
+                    deletionRefused(error)
+                      ? 'The server refused the update.'
+                      : 'The write outcome is unknown. Read the memory before retrying.',
+                  );
+                }
+                return textResult(`Updated memory ${id}.`, { updatedId: id });
+              }
+              return errorResult('Operation unavailable for this provider.', 'mem0_unsupported');
+            } finally {
+              release?.();
             }
-            return errorResult('Operation unavailable for this provider.', 'mem0_unsupported');
           }
           case 'duplicates':
           case 'stats':
@@ -364,6 +383,7 @@ export function createMem0MemoryTool(opts: Mem0MemoryToolOptions): FeatureTool {
             const scan = provider.scan
               ? await provider.scan(scopeOpts)
               : { items: await provider.getAll(scopeOpts), reason: 'unknown_coverage' };
+            if (!currentSession()) return staleRead();
             const result = inspect(action, scan, filters);
             return textResult(result.text, result.data);
           }

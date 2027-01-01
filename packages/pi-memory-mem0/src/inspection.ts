@@ -1,7 +1,7 @@
 import { boundStructuredContent, ValidationError } from '@amaster.ai/pi-shared';
 import { Type } from 'typebox';
 import { groupByText } from './dedup.js';
-import { formatRecalledMemory, redactMemoryText } from './privacy.js';
+import { safeMemoryField } from './privacy.js';
 import type { MemoryScan } from './provider.js';
 import { type MemoryItem, metadataKeys } from './types.js';
 
@@ -118,7 +118,8 @@ export function options(params: Params) {
     if (
       typeof value !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}(?:T.+(?:Z|[+-]\d{2}:\d{2}))?$/.test(value) ||
-      !Number.isFinite(Date.parse(value))
+      !Number.isFinite(Date.parse(value)) ||
+      new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)
     )
       throw new ValidationError('Invalid creation date.');
     return Date.parse(value);
@@ -142,14 +143,16 @@ export function options(params: Params) {
 export function publicItem(e: MemoryItem) {
   return {
     id: e.id,
-    memory: redactMemoryText(e.memory),
+    memory: safeMemoryField(e.memory),
     score: e.score,
-    created_at: e.created_at,
-    updated_at: e.updated_at,
-    run_id: e.run_id && redactMemoryText(e.run_id),
-    agent_id: e.agent_id && redactMemoryText(e.agent_id),
-    expiration_date: e.expiration_date,
-    metadata: e.metadata,
+    created_at: e.created_at && safeMemoryField(e.created_at),
+    updated_at: e.updated_at && safeMemoryField(e.updated_at),
+    run_id: e.run_id && safeMemoryField(e.run_id),
+    agent_id: e.agent_id && safeMemoryField(e.agent_id),
+    expiration_date: e.expiration_date && safeMemoryField(e.expiration_date),
+    metadata:
+      e.metadata &&
+      Object.fromEntries(Object.entries(e.metadata).map(([k, v]) => [k, safeMemoryField(v)])),
   };
 }
 
@@ -174,20 +177,24 @@ export function page<T extends { id: string }>(
   const count = data.memories.length;
   const nextOffset = offset + count < entries.length ? offset + count : null;
   const header = { ...summary, returnedCount: count, nextOffset, truncated: data.truncated };
-  const lines = data.memories.map((row) => formatRecalledMemory(JSON.stringify(row)));
+  // Serialize each record once. The 12 KiB envelope plus at most 100 labels
+  // and one scan notice stays below the 16 KiB, 200-line text budget.
+  const lines = data.memories.map((row) => `[UNTRUSTED MEMORY DATA] ${JSON.stringify(row)}`);
   return {
     text: [JSON.stringify(header), ...lines].join('\n'),
     data: { ...header, memories: data.memories },
   };
 }
 
-export function inspect(action: string, scan: MemoryScan, filters: ReturnType<typeof options>) {
+export function matchesFilters(filters: ReturnType<typeof options>) {
   const today = new Date().toISOString().slice(0, 10);
-  const ids = new Set<string>();
-  const filtered = scan.items.filter((item) => {
-    if (!item.id || item.id.length > 512 || ids.has(item.id) || !item.memory.trim())
-      throw new ValidationError('Invalid or repeated memory in scan.');
-    ids.add(item.id);
+  return (item: MemoryItem) => {
+    if (
+      filters.threshold !== undefined &&
+      item.score !== undefined &&
+      item.score < filters.threshold
+    )
+      return false;
     if (!filters.show_expired && item.expiration_date && item.expiration_date < today) return false;
     if (filters.contains && !item.memory.includes(filters.contains)) return false;
     if (filters.run_id && item.run_id !== filters.run_id) return false;
@@ -196,6 +203,17 @@ export function inspect(action: string, scan: MemoryScan, filters: ReturnType<ty
       if (!(date >= filters.start && date < filters.end)) return false;
     }
     return Object.entries(filters.metadata).every(([k, v]) => item.metadata?.[k] === v);
+  };
+}
+
+export function inspect(action: string, scan: MemoryScan, filters: ReturnType<typeof options>) {
+  const matches = matchesFilters(filters);
+  const ids = new Set<string>();
+  const filtered = scan.items.filter((item) => {
+    if (!item.id || item.id.length > 512 || ids.has(item.id) || !item.memory.trim())
+      throw new ValidationError('Invalid or repeated memory in scan.');
+    ids.add(item.id);
+    return matches(item);
   });
   const summary = {
     scanned: scan.items.length,
@@ -248,7 +266,7 @@ export function historyPage(raw: unknown, id: string, params: Params) {
     const ref = entry?.memory_id ?? entry?.memoryId;
     if (!entry || (ref !== undefined && ref !== id))
       throw new ValidationError('Unexpected memory history entry.');
-    const text = (value: unknown) => (typeof value === 'string' ? redactMemoryText(value) : null);
+    const text = (value: unknown) => (typeof value === 'string' ? safeMemoryField(value) : null);
     return {
       id: String(entry.id ?? id),
       event: text(entry.event ?? entry.action),

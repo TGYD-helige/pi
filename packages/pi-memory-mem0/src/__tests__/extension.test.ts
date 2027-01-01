@@ -1413,7 +1413,7 @@ describe('/mem0 command — not active', () => {
 describe('/mem0 command — active subcommands', () => {
   it('runs scoped inspection commands with the same input as the Roam policy', async () => {
     const entry = { id: 'id', memory: 'a  b' };
-    const update = vi.fn();
+    const update = vi.fn(async () => {});
     const provider = mockActiveProvider({
       scan: vi.fn(async () => ({ items: [entry] })),
       getScoped: vi.fn(async () => entry),

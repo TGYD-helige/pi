@@ -26,10 +26,18 @@ export function redactMemoryText(text: string): string {
     );
 }
 
-export function formatRecalledMemory(text: string): string {
+function blockedMemory(text: string): string | undefined {
   const findings = scanForThreats(text, 'strict');
   if (findings.length > 0) {
     return `[BLOCKED UNTRUSTED MEMORY: ${findings.join(', ')}]`;
   }
-  return `[UNTRUSTED MEMORY DATA] ${JSON.stringify(text)}`;
+  return undefined;
+}
+
+export function safeMemoryField(text: string) {
+  return blockedMemory(text) ?? redactMemoryText(text);
+}
+
+export function formatRecalledMemory(text: string): string {
+  return blockedMemory(text) ?? `[UNTRUSTED MEMORY DATA] ${JSON.stringify(text)}`;
 }
