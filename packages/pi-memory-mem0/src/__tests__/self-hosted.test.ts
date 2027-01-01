@@ -244,17 +244,20 @@ describe('self-hosted Mem0 provider', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((_url: string, init?: RequestInit) =>
-        Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () =>
-            new Promise((_resolve, reject) => {
-              bodyStarted();
-              init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-                once: true,
-              });
+        Promise.resolve(
+          new Response(
+            new ReadableStream({
+              pull(controller) {
+                bodyStarted();
+                init?.signal?.addEventListener(
+                  'abort',
+                  () => controller.error(init.signal?.reason),
+                  { once: true },
+                );
+              },
             }),
-        } as Response),
+          ),
+        ),
       ),
     );
     const provider = await createMem0Provider({

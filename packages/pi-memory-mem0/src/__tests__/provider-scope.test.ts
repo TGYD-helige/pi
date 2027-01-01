@@ -214,3 +214,56 @@ describe('Mem0 provider entity scope', () => {
     });
   });
 });
+
+describe('scoped inspection across SDK providers', () => {
+  it('reads every Platform page under the configured entity union and normalizes SDK metadata', async () => {
+    mocks.platformGetAll
+      .mockResolvedValueOnce({
+        count: 2,
+        next: 'next',
+        results: [{ id: 'u', userId: 'one', memory: 'hello', metadata: { projectId: 'p' } }],
+      })
+      .mockResolvedValueOnce({
+        count: 2,
+        next: null,
+        results: [{ id: 'a', agentId: 'task', memory: 'world' }],
+      });
+    const provider = await createMem0Provider({ config: { mode: 'platform', apiKey: 'fixture' } });
+    const result = await provider.scan!({ userId: 'one', agentId: 'task' });
+    expect(result.items).toMatchObject([
+      { id: 'u', metadata: { project_id: 'p' } },
+      { id: 'a', agent_id: 'task' },
+    ]);
+    expect(mocks.platformGetAll).toHaveBeenLastCalledWith({
+      filters: { OR: [{ user_id: 'one' }, { agent_id: 'task' }] },
+      page: 2,
+      pageSize: 200,
+      showExpired: true,
+    });
+  });
+  it('includes expired rows in the Embedded scan and keeps the configured intersection', async () => {
+    const provider = await createMem0Provider({
+      config: { mode: 'embedded', oss: { disableHistory: true } },
+    });
+    await provider.ready;
+    mocks.embeddedGetAll.mockResolvedValueOnce({
+      results: [
+        {
+          id: 'a',
+          user_id: 'one',
+          agent_id: 'task',
+          memory: 'hello',
+          metadata: { expiration_date: '2020-02-01' },
+        },
+      ],
+    });
+    const result = await provider.scan!({ userId: 'one', agentId: 'task' });
+    expect(result.items).toMatchObject([{ id: 'a', expiration_date: '2020-02-01' }]);
+    expect(result.reason).toBeUndefined();
+    expect(mocks.embeddedGetAll).toHaveBeenLastCalledWith({
+      filters: { user_id: 'one', agent_id: 'task' },
+      topK: 10001,
+      showExpired: true,
+    });
+  });
+});

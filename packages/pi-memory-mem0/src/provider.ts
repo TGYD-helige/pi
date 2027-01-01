@@ -5,6 +5,7 @@ import {
   SafeToolError,
   ValidationError,
 } from '@amaster.ai/pi-shared';
+
 /**
  * Mem0 provider abstraction for Platform, embedded, and self-hosted REST modes.
  *
@@ -29,18 +30,33 @@ import type {
   Mem0Mode,
   MemoryItem,
 } from './types.js';
+import { metadataKeys } from './types.js';
 
 // ---------------------------------------------------------------------------
 // Provider Interface
 // ---------------------------------------------------------------------------
 
-type Mem0ScopeOptions = { userId: string; agentId?: string; signal?: AbortSignal };
+export type Mem0ScopeOptions = { userId: string; agentId?: string; signal?: AbortSignal };
 type Mem0AddOptions = Mem0ScopeOptions & {
   infer?: boolean;
   observedAt?: Date | string;
   timeoutMs?: number;
 };
-type Mem0SearchOptions = Mem0ScopeOptions & { topK?: number };
+type Mem0SearchOptions = Mem0ScopeOptions & {
+  topK?: number;
+  threshold?: number;
+  showExpired?: boolean;
+  runId?: string;
+  contains?: string;
+  metadata?: Record<string, string>;
+};
+function searchFilters(opts: Mem0SearchOptions) {
+  return {
+    ...opts.metadata,
+    ...(opts.contains ? { data: { contains: opts.contains } } : {}),
+    ...(opts.runId ? { run_id: opts.runId } : {}),
+  };
+}
 type ClaimDeletion = (
   targets: Iterable<string>,
   survivors?: readonly string[],
@@ -58,7 +74,17 @@ export class UnsupportedObservationDateError extends Error {
   }
 }
 
+export interface MemoryScan {
+  items: MemoryItem[];
+  reason?: string;
+}
+
 export interface Mem0Provider {
+  /** Bounded read for inspection. Never use a partial scan to authorize deletion. */
+  scan?(opts: Mem0ScopeOptions): Promise<MemoryScan>;
+  getScoped?(id: string, opts: Mem0ScopeOptions): Promise<MemoryItem>;
+  history?(id: string, signal?: AbortSignal): Promise<unknown>;
+  update?(id: string, content: string, signal?: AbortSignal): Promise<void>;
   /** Shared initialization gate; cancelling a waiter must not cancel this promise. */
   readonly ready?: Promise<void>;
   /** False when historical observation dates cannot be represented by this backend. */
@@ -95,6 +121,25 @@ function matchesScope(record: unknown, id: string, scope: Mem0ScopeOptions): boo
     item.user_id === scope.userId &&
     (!scope.agentId || item.agent_id === scope.agentId)
   );
+}
+
+function verifiedItem(record: unknown, id: string, scope: Mem0ScopeOptions, platform = false) {
+  const row = record as Record<string, unknown> | null;
+  if (!row || row.id !== id)
+    throw new ValidationError('Cannot verify this ID in the configured memory scope.');
+  const item = normalizeMemoryItem(row);
+  const allowed = platform
+    ? item.user_id === scope.userId || (!!scope.agentId && scope.agentId === item.agent_id)
+    : matchesScope(row, id, scope);
+  if (!allowed || !item.memory)
+    throw new ValidationError('Cannot verify this ID in the configured memory scope.');
+  return item;
+}
+
+interface RecordClient {
+  get(id: string): Promise<unknown>;
+  history(id: string): Promise<unknown>;
+  update(id: string, options: { text: string }): Promise<unknown>;
 }
 
 // REST exposes the HTTP status directly. The Platform SDK uses HTTP_<status>.
@@ -204,15 +249,66 @@ export function rewriteObservationDate(content: string, dateStr: string): string
   return c;
 }
 
+function stringField(value: unknown) {
+  return typeof value === 'string' ? value : undefined;
+}
+
 function normalizeMemoryItem(raw: Record<string, unknown>): MemoryItem {
+  const meta = raw.metadata as Record<string, unknown> | undefined;
+  const metadata: Record<string, string> = {};
+  for (const key of metadataKeys) {
+    // The Platform SDK camel-cases nested response keys as well.
+    const value = meta?.[key] ?? meta?.[key.replace(/_id$/, 'Id')];
+    if (typeof value === 'string' && value.length <= 256) metadata[key] = value;
+  }
   return {
     id: String(raw.id ?? raw.memory_id ?? ''),
-    memory: String(raw.memory ?? raw.text ?? raw.content ?? ''),
+    memory:
+      stringField(
+        raw.memory ?? raw.text ?? raw.content ?? (raw.data as { memory?: unknown })?.memory,
+      ) ?? '',
     score: typeof raw.score === 'number' ? raw.score : undefined,
-    user_id: raw.user_id as string | undefined,
-    created_at: (raw.created_at ?? raw.createdAt) as string | undefined,
-    updated_at: (raw.updated_at ?? raw.updatedAt) as string | undefined,
+    user_id: stringField(raw.user_id ?? raw.userId),
+    agent_id: stringField(raw.agent_id ?? raw.agentId),
+    run_id: stringField(raw.run_id ?? raw.runId),
+    expiration_date: stringField(
+      raw.expiration_date ?? raw.expirationDate ?? meta?.expiration_date,
+    ),
+    ...(Object.keys(metadata).length ? { metadata } : {}),
+    created_at: stringField(raw.created_at ?? raw.createdAt),
+    updated_at: stringField(raw.updated_at ?? raw.updatedAt),
   };
+}
+
+function scopedScan(
+  raw: unknown,
+  scope: Mem0ScopeOptions,
+  limit: number,
+  reason: string,
+): MemoryScan {
+  const rows = Array.isArray(raw) ? raw : (raw as { results?: unknown })?.results;
+  if (!Array.isArray(rows) || rows.length > limit)
+    throw new ValidationError('Invalid Mem0 list response.');
+  const items = rows.map((row) => {
+    if (!row || typeof row.id !== 'string' || !matchesScope(row, row.id, scope))
+      throw new ValidationError('Cannot verify memory scope.');
+    return normalizeMemoryItem(row);
+  });
+  const response = raw as {
+    next?: unknown;
+    count?: unknown;
+    total?: unknown;
+    has_more?: unknown;
+    hasMore?: unknown;
+  };
+  const count = response.count ?? response.total;
+  const incomplete =
+    response.next ||
+    response.has_more ||
+    response.hasMore ||
+    (count != null && count !== items.length);
+  if (incomplete) return { items, reason: 'upstream_partial' };
+  return { items, ...(items.length === limit ? { reason } : {}) };
 }
 
 function normalizeResults(raw: unknown): MemoryItem[] {
@@ -333,8 +429,9 @@ export function waitWithCancellation<T>(promise: Promise<T>, signal?: AbortSigna
 // Platform Provider
 // ---------------------------------------------------------------------------
 
-interface PlatformClient {
-  _fetchWithErrorHandling(url: string, init: RequestInit): Promise<unknown>;
+interface PlatformClient extends RecordClient {
+  telemetryId: string;
+  _fetchRawJson(url: string, init: RequestInit): Promise<unknown>;
   add(
     messages: Array<{ role: string; content: string }>,
     opts: Record<string, unknown>,
@@ -365,17 +462,25 @@ class PlatformProvider implements Mem0Provider {
   }
 
   private async _init(): Promise<void> {
-    const { MemoryClient } = await import('mem0ai');
+    const sdk = await import('mem0ai');
     const opts: Record<string, unknown> = { apiKey: this.apiKey };
     if (this.baseUrl) opts.host = this.baseUrl;
-    // mem0ai does not expose RequestInit on its public methods, but its fetch
-    // helper is intentionally an instance method. Add the per-call signal at
-    // that boundary; AsyncLocalStorage keeps concurrent requests isolated.
-    const client = new MemoryClient(opts as never) as unknown as PlatformClient;
-    const originalFetch = client._fetchWithErrorHandling.bind(client);
-    client._fetchWithErrorHandling = (url: string, init: RequestInit = {}) => {
-      const signal = this.requestSignal.getStore();
-      return originalFetch(url, signal ? { ...init, signal } : init);
+    const client = new sdk.MemoryClient(opts as never) as unknown as PlatformClient;
+    // mem0ai 3.3.1 buffers the whole body in _fetchRawJson. Keep its request
+    // headers, error mapper and outer key conversion, bounding the stream here.
+    client._fetchRawJson = async (url, init = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Token ${this.apiKey}`);
+      headers.set('Mem0-User-ID', client.telemetryId);
+      const signal = this.requestSignal.getStore() ?? init.signal;
+      const response = await fetch(url, { ...init, headers, signal: signal ?? null });
+      if (!response.ok) {
+        const cause = await readErrorBodyText(response, 4096);
+        signal?.throwIfAborted();
+        throw sdk.createExceptionFromResponse(response.status, cause ?? '');
+      }
+      const limit = (init.method ?? 'GET') === 'GET' ? 1024 * 1024 : 16 * 1024 * 1024;
+      return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, limit)));
     };
     this.client = client;
   }
@@ -417,8 +522,13 @@ class PlatformProvider implements Mem0Provider {
     const filters = opts.agentId
       ? { OR: [{ user_id: opts.userId }, { agent_id: opts.agentId }] }
       : { user_id: opts.userId };
-    const searchOpts: Record<string, unknown> = { filters };
+    const searchOpts: Record<string, unknown> = {
+      filters: { ...filters, ...(opts.runId ? { run_id: opts.runId } : {}) },
+      ...(opts.metadata ? { metadata: opts.metadata } : {}),
+    };
     if (opts.topK) searchOpts.topK = opts.topK;
+    if (opts.threshold !== undefined) searchOpts.threshold = opts.threshold;
+    if (opts.showExpired) searchOpts.showExpired = true;
     const results = await waitWithCancellation(
       this.runWithSignal(opts.signal, () => this.client!.search(query, searchOpts)),
       opts.signal,
@@ -440,6 +550,43 @@ class PlatformProvider implements Mem0Provider {
       opts.signal,
     );
     return normalizeResults(results);
+  }
+
+  async getScoped(id: string, opts: Mem0ScopeOptions) {
+    await waitWithCancellation(this.ensureClient(), opts.signal);
+    const row = await waitWithCancellation(
+      this.runWithSignal(opts.signal, () => this.client!.get(id)),
+      opts.signal,
+    );
+    return verifiedItem(row, id, opts, true);
+  }
+
+  history(id: string, signal?: AbortSignal) {
+    return waitWithCancellation(
+      this.runWithSignal(signal, () => this.client!.history(id)),
+      signal,
+    );
+  }
+
+  async update(id: string, text: string, signal?: AbortSignal) {
+    await waitWithCancellation(
+      this.runWithSignal(signal, () => this.client!.update(id, { text })),
+      signal,
+    );
+  }
+
+  async scan(opts: Mem0ScopeOptions): Promise<MemoryScan> {
+    const filters = opts.agentId
+      ? { OR: [{ user_id: opts.userId }, { agent_id: opts.agentId }] }
+      : { user_id: opts.userId };
+    const items = await this.getAllPages(filters, opts.signal, true);
+    if (
+      items.some(
+        (item) => item.user_id !== opts.userId && (!opts.agentId || item.agent_id !== opts.agentId),
+      )
+    )
+      throw new ValidationError('Cannot verify memory scope.');
+    return { items };
   }
 
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
@@ -464,8 +611,9 @@ class PlatformProvider implements Mem0Provider {
   }
 
   private async getAllPages(
-    filters: Record<string, string>,
+    filters: Record<string, unknown>,
     signal?: AbortSignal,
+    inspect = false,
   ): Promise<MemoryItem[]> {
     await waitWithCancellation(this.ensureClient(), signal);
     const memories: MemoryItem[] = [];
@@ -473,7 +621,12 @@ class PlatformProvider implements Mem0Provider {
     for (let page = 1; ; page++) {
       const result = await waitWithCancellation(
         this.runWithSignal(signal, () =>
-          this.client!.getAll({ filters, page, pageSize: DEDUP_PAGE_SIZE }),
+          this.client!.getAll({
+            filters,
+            page,
+            pageSize: DEDUP_PAGE_SIZE,
+            ...(inspect ? { showExpired: true } : {}),
+          }),
         ),
         signal,
       );
@@ -488,6 +641,15 @@ class PlatformProvider implements Mem0Provider {
         throw new Error('Mem0 dedup pagination count changed between pages.');
       }
       expectedCount = count;
+      if (
+        inspect &&
+        (!result ||
+          typeof result !== 'object' ||
+          !('results' in result) ||
+          !Array.isArray(result.results) ||
+          result.results.length > DEDUP_PAGE_SIZE)
+      )
+        throw new ValidationError('Invalid Platform page.');
       const pageMemories = normalizeResults(result);
       memories.push(...pageMemories);
       if (memories.length > MAX_DEDUP_ITEMS_PER_SCOPE) {
@@ -563,7 +725,11 @@ class SelfHostedProvider implements Mem0Provider {
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, { ...init, headers, signal });
+      response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        signal: signal ?? null,
+      });
     } catch (error) {
       if (callerSignal?.aborted) {
         throw callerSignal.reason instanceof Error
@@ -594,7 +760,9 @@ class SelfHostedProvider implements Mem0Provider {
       if (init.method === 'GET' && path.startsWith('/memories/')) {
         return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, 1024 * 1024)));
       }
-      return await response.json();
+      return JSON.parse(
+        new TextDecoder().decode(await readResponseBytes(response, 16 * 1024 * 1024)),
+      );
     } catch (error) {
       if (callerSignal?.aborted) throw cancellationReason(callerSignal);
       if (timeoutSignal.aborted) throw new DOMException('Mem0 request timed out.', 'TimeoutError');
@@ -639,7 +807,10 @@ class SelfHostedProvider implements Mem0Provider {
         method: 'POST',
         body: JSON.stringify({
           query,
+          ...(opts.threshold !== undefined ? { threshold: opts.threshold } : {}),
+          ...(opts.showExpired ? { show_expired: true } : {}),
           filters: {
+            ...searchFilters(opts),
             user_id: opts.userId,
             ...(opts.agentId ? { agent_id: opts.agentId } : {}),
           },
@@ -656,6 +827,37 @@ class SelfHostedProvider implements Mem0Provider {
     if (opts.agentId) params.set('agent_id', opts.agentId);
     const result = await this.request(`/memories?${params}`, { method: 'GET' }, opts.signal);
     return normalizeResults(result);
+  }
+
+  async getScoped(id: string, opts: Mem0ScopeOptions) {
+    const row = await this.request(
+      `/memories/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+      opts.signal,
+    );
+    return verifiedItem(row, id, opts);
+  }
+
+  history(id: string, signal?: AbortSignal) {
+    return this.request(`/memories/${encodeURIComponent(id)}/history`, { method: 'GET' }, signal);
+  }
+
+  async update(id: string, text: string, signal?: AbortSignal) {
+    await this.request(
+      `/memories/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify({ text }) },
+      signal,
+    );
+  }
+
+  async scan(opts: Mem0ScopeOptions): Promise<MemoryScan> {
+    const params = new URLSearchParams({ user_id: opts.userId });
+    if (opts.agentId) params.set('agent_id', opts.agentId);
+    params.set('top_k', String(SELF_HOSTED_DEDUP_LIMIT));
+    // Include expired rows in the scan so SDK expiry filtering cannot hide a full page.
+    params.set('show_expired', 'true');
+    const result = await this.request(`/memories?${params}`, { method: 'GET' }, opts.signal);
+    return scopedScan(result, opts, SELF_HOSTED_DEDUP_LIMIT, 'self_hosted_list_limit');
   }
 
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
@@ -733,7 +935,7 @@ export function embeddedProviderNames(oss: Mem0ExtensionConfig['oss']) {
 
 class OSSProvider implements Mem0Provider {
   declare claimDeletion?: ClaimDeletion;
-  private readonly scopeReads = new Set<string>();
+  private readonly pendingReads = new Set<string>();
   private memory: unknown;
   private initializing: Promise<void>;
   private retryAt = Infinity;
@@ -1026,11 +1228,14 @@ class OSSProvider implements Mem0Provider {
     await waitWithCancellation(this.ready, opts.signal);
     const searchOpts: Record<string, unknown> = {
       filters: {
+        ...searchFilters(opts),
         user_id: opts.userId,
         ...(opts.agentId ? { agent_id: opts.agentId } : {}),
       },
     };
     if (opts.topK) searchOpts.topK = opts.topK;
+    if (opts.threshold !== undefined) searchOpts.threshold = opts.threshold;
+    if (opts.showExpired) searchOpts.showExpired = true;
     const results = await waitWithCancellation(
       // biome-ignore lint/suspicious/noExplicitAny: mem0ai/oss lacks type definitions
       (this.memory as any).search(query, searchOpts),
@@ -1054,19 +1259,77 @@ class OSSProvider implements Mem0Provider {
     return normalizeResults(results);
   }
 
+  // The embedded SDK cannot cancel reads. Never reuse a stale lookup for
+  // authorization or start an identical read while a cancelled one is active.
+  private async readOnce(
+    key: string,
+    signal: AbortSignal | undefined,
+    read: () => Promise<unknown>,
+  ) {
+    await waitWithCancellation(this.ready, signal);
+    signal?.throwIfAborted();
+    if (this.pendingReads.has(key))
+      throw new ValidationError('A Mem0 read for this resource is still running.');
+    this.pendingReads.add(key);
+    const operation = Promise.resolve()
+      .then(() => {
+        signal?.throwIfAborted();
+        return read();
+      })
+      .finally(() => this.pendingReads.delete(key));
+    return waitWithCancellation(operation, signal);
+  }
+
+  private readRecord(id: string, signal?: AbortSignal) {
+    return this.readOnce(`get:${id}`, signal, () => (this.memory as RecordClient).get(id));
+  }
+
+  async getScoped(id: string, opts: Mem0ScopeOptions) {
+    const row = await this.readRecord(id, opts.signal);
+    return verifiedItem(row, id, opts);
+  }
+
+  history(id: string, signal?: AbortSignal) {
+    return this.readOnce(`history:${id}`, signal, () => (this.memory as RecordClient).history(id));
+  }
+
+  private readonly updating = new Set<string>();
+  async update(id: string, text: string, signal?: AbortSignal) {
+    if (this.updating.has(id))
+      throw new ValidationError('An update for this memory is still running.');
+    this.updating.add(id);
+    const promise = Promise.resolve()
+      .then(() => {
+        signal?.throwIfAborted();
+        return (this.memory as RecordClient).update(id, { text });
+      })
+      .finally(() => this.updating.delete(id));
+    // The caller may stop waiting but must retain the cleanup lock until settlement.
+    await promise;
+  }
+
+  async scan(opts: Mem0ScopeOptions): Promise<MemoryScan> {
+    const limit = MAX_DEDUP_ITEMS_PER_SCOPE + 1;
+    const response = await this.readOnce('scan', opts.signal, () => {
+      const sdk = this.memory as { getAll(options: Record<string, unknown>): Promise<unknown> };
+      return sdk.getAll({
+        filters: { user_id: opts.userId, ...(opts.agentId ? { agent_id: opts.agentId } : {}) },
+        topK: limit,
+        showExpired: true,
+      });
+    });
+    const result = scopedScan(response, opts, limit, 'embedded_scan_limit');
+    if (result.items.length === limit) result.items.pop();
+    if (
+      this.ossConfig?.vectorStore &&
+      this.ossConfig.vectorStore.provider.toLowerCase() !== 'memory'
+    )
+      result.reason ??= 'unverified_store_limit';
+    return result;
+  }
+
   async hasScopedMemory(id: string, opts: Mem0ScopeOptions): Promise<boolean> {
-    await waitWithCancellation(this.ready, opts.signal);
-    const memory = this.memory as { get(id: string): Promise<unknown> };
-    opts.signal?.throwIfAborted();
-    // A cancelled SDK read may still finish. Never reuse it to authorize a later delete.
-    if (this.scopeReads.has(id))
-      throw new ValidationError('A scope check for this ID is still running.');
-    const lookup = memory.get(id);
-    this.scopeReads.add(id);
-    const item = await waitWithCancellation(
-      lookup.finally(() => this.scopeReads.delete(id)),
-      opts.signal,
-    );
+    const item = await this.readRecord(id, opts.signal);
     opts.signal?.throwIfAborted();
     return matchesScope(item, id, opts);
   }

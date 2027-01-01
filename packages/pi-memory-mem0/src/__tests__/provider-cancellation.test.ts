@@ -41,11 +41,13 @@ describe('Self-hosted Mem0 failure categories', () => {
     });
     globalThis.fetch = vi.fn(async () => {
       if (phase === 'request') throw reason;
-      return Object.assign(new Response('{}'), {
-        json: async () => {
-          throw reason;
-        },
-      });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(reason);
+          },
+        }),
+      );
     });
     try {
       const provider = await createMem0Provider({

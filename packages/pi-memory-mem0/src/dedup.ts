@@ -149,12 +149,7 @@ function deletionPlan(scopes: MemoryItem[][], signal?: AbortSignal) {
   return plan;
 }
 
-// Resolve each entity scope separately and retain the approved survivor.
-function findDuplicates(
-  allMemories: MemoryItem[],
-  plan: Map<string, Duplicate>,
-  signal?: AbortSignal,
-) {
+export function groupByText(allMemories: MemoryItem[], signal?: AbortSignal) {
   const groups = new Map<string, MemoryItem[]>();
 
   for (const item of allMemories) {
@@ -165,6 +160,16 @@ function findDuplicates(
     else groups.set(normalized, [item]);
   }
 
+  return groups;
+}
+
+// Resolve each entity scope separately and retain the approved survivor.
+function findDuplicates(
+  allMemories: MemoryItem[],
+  plan: Map<string, Duplicate>,
+  signal?: AbortSignal,
+) {
+  const groups = groupByText(allMemories, signal);
   for (const [text, group] of groups) {
     if (group.length < 2) continue;
     const [first, ...rest] = group;

@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMem0Provider, deleteMemory } from '../provider.js';
+import { createMem0MemoryTool } from '../tools.js';
 
 const sdk = vi.hoisted(() => ({
   constructed: vi.fn(),
+  update: vi.fn(),
+  history: vi.fn(),
   warmup: vi.fn(),
   search: vi.fn().mockResolvedValue([]),
   add: vi.fn().mockResolvedValue({ results: [] }),
@@ -22,6 +25,8 @@ vi.mock('mem0ai/oss', () => ({
     constructor() {
       sdk.constructed();
     }
+    update = sdk.update;
+    history = sdk.history;
     search = sdk.search;
     get = sdk.get;
     add = sdk.add;
@@ -149,6 +154,75 @@ describe('embedded Mem0 readiness', () => {
     expect(await done).toBe(controller.signal.reason);
     expect(release).toHaveBeenCalledOnce();
     expect(sdk.delete).toHaveBeenCalledTimes(operation === 'delete' ? 1 : 0);
+  });
+
+  it.each([
+    'get',
+    'getAll',
+    'history',
+  ] as const)('keeps cancelled embedded %s single-flight until settlement', async (operation) => {
+    const pending = deferred();
+    const provider = await createMem0Provider(options);
+    await provider.ready;
+    const record = { id: 'key', user_id: 'user', memory: 'current' };
+    const value = operation === 'get' ? record : [];
+    const controller = new AbortController();
+    const call = (signal?: AbortSignal) => {
+      const scope = { userId: 'user', ...(signal ? { signal } : {}) };
+      if (operation === 'get') return provider.getScoped!('key', scope);
+      if (operation === 'getAll') return provider.scan!(scope);
+      return provider.history!('key', signal);
+    };
+    sdk[operation].mockReturnValueOnce(pending.promise.then(() => value)).mockResolvedValue(value);
+    const first = call(controller.signal);
+    try {
+      await vi.waitFor(() => expect(sdk[operation]).toHaveBeenCalledOnce());
+      controller.abort();
+      await expect(first).rejects.toBe(controller.signal.reason);
+      await expect(call()).rejects.toThrow('still running');
+      expect(sdk[operation]).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await call();
+    expect(sdk[operation]).toHaveBeenCalledTimes(2);
+  });
+
+  it('locks before update verification and holds the cleanup lock until a cancelled SDK edit settles', async () => {
+    const pending = deferred();
+    const provider = await createMem0Provider(options);
+    const controller = new AbortController();
+    const release = vi.fn();
+    const claim = vi.fn(() => release);
+    provider.claimDeletion = claim;
+    sdk.get.mockResolvedValueOnce({ id: 'key', user_id: 'user', memory: 'current' });
+    sdk.update.mockReturnValueOnce(pending.promise);
+    const tool = createMem0MemoryTool({
+      getProvider: () => provider,
+      getUserId: () => 'user',
+      getAgentId: () => undefined,
+      isEnabled: () => true,
+    });
+    const result = tool.execute(
+      'call',
+      { action: 'update', memory_id: 'key', content: 'new' },
+      controller.signal,
+      undefined,
+      {} as never,
+    );
+    try {
+      await vi.waitFor(() => expect(sdk.update).toHaveBeenCalledOnce());
+      controller.abort();
+      await expect(result).rejects.toThrow();
+      expect(claim).toHaveBeenCalledWith([], ['key']);
+      expect(claim).toHaveBeenCalledBefore(sdk.get);
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it('returns during warmup and gates every concurrent operation on one initialization', async () => {

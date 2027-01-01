@@ -27,7 +27,8 @@ vi.mock('../provider.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../dedup.js', () => ({
+vi.mock('../dedup.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../dedup.js')>()),
   dedupProviderMemories: mockDedupProviderMemories,
 }));
 
@@ -1410,6 +1411,46 @@ describe('/mem0 command — not active', () => {
 });
 
 describe('/mem0 command — active subcommands', () => {
+  it('runs scoped inspection commands with the same input as the Roam policy', async () => {
+    const entry = { id: 'id', memory: 'a  b' };
+    const update = vi.fn(async () => {});
+    const provider = mockActiveProvider({
+      scan: vi.fn(async () => ({ items: [entry] })),
+      getScoped: vi.fn(async () => entry),
+      update,
+      history: vi.fn(async () => []),
+    });
+    const { pi, handlers, commands } = createMockPi();
+    mem0Extension(pi as never);
+    const ctx = createMockCtx();
+    await handlers.session_start![0]!({}, ctx);
+    for (const args of [
+      'list {"limit":1}',
+      'stats {"contains":"a  b"}',
+      'duplicates',
+      'get id',
+      'history id',
+      'search --json {"query":"a  b","limit":2}',
+      'update id revised  text',
+    ]) {
+      await commands.mem0!.handler(args, ctx);
+      expect(ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.not.stringContaining('Unknown subcommand'),
+        'info',
+      );
+    }
+    expect(provider.search).toHaveBeenCalledWith('a  b', expect.objectContaining({ topK: 2 }));
+    expect(operation('update id revised  text', parseSubcommand)?.input).toEqual({
+      action: 'update',
+      memory_id: 'id',
+      content: 'revised  text',
+    });
+    expect(update).toHaveBeenCalledWith('id', 'revised  text', expect.anything());
+    await commands.mem0!.handler('list {"action":"delete","memory_id":"id"}', ctx);
+    expect(provider.delete).not.toHaveBeenCalled();
+    expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.any(String), 'warning');
+  });
+
   it('previews exact duplicates without deleting them', async () => {
     const provider = mockActiveProvider();
     mockDedupProviderMemories.mockResolvedValue({

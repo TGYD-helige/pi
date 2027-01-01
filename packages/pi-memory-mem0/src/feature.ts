@@ -21,7 +21,7 @@ import { type FeatureHost, parseSubcommand, withAgentToolErrors } from '@amaster
  * first). Recalled memories are injected as a custom message (delivered to
  * the model on the user channel, never the system prompt) and wrapped as
  * untrusted data. Active side: the mem0_memory tool lets the agent search,
- * add, list, and delete memories on its own initiative, under the same
+ * inspect, correct, add, and delete memories on its own initiative, under the same
  * redaction and untrusted-data boundaries.
  *
  * Configuration via settings.json key "pi-memory-mem0".
@@ -33,6 +33,7 @@ import { createHash } from 'node:crypto';
 import { describeToolError, SafeToolError, ValidationError } from '@amaster.ai/pi-shared';
 import { isProjectTrusted, loadPiSettings } from '@amaster.ai/pi-shared/settings';
 import { type CapturedTurn, CaptureQueue, type CaptureState } from './capture.js';
+import { inspectionInput } from './command-policy.js';
 import { dedupProviderMemories } from './dedup.js';
 import { Prefetch } from './prefetch.js';
 import { formatRecalledMemory, redactMemoryText, scopeMemoryUserId } from './privacy.js';
@@ -91,6 +92,7 @@ export function registerFeature(
   const recallSearchState = { active: undefined };
   let userId = '';
   let agentId: string | undefined;
+  let requestTimeoutMs = 30000;
   let activeMode = '';
   let activeMemoryMode = '';
   let activeAutoCapture = false;
@@ -164,6 +166,7 @@ export function registerFeature(
         ctx.ui.setStatus(STATUS_KEY, 'mem0: disabled (no API key)');
         return;
       }
+      requestTimeoutMs = config.requestTimeoutMs ?? 30000;
       const resolvedUserId = resolveUserId(config.userId, config.userIdScope);
       const resolvedAgentId = config.agentId?.trim() || undefined;
       // Declare the tool before the slow backend init: its promptGuidelines are
@@ -173,6 +176,7 @@ export function registerFeature(
       if (activeToolEnabled) {
         const tool = createMem0MemoryTool({
           getProvider: () => providerReady,
+          requestTimeoutMs,
           verifyDeleteScope: !!host.commandsAsTools,
           getUserId: () => userId,
           getAgentId: () => agentId,
@@ -440,7 +444,7 @@ export function registerFeature(
 
   host.command('mem0', {
     description:
-      'Mem0 memory commands. Subcommands: status, search <query>, profile, add <text>, dedup [--apply], delete <id>.',
+      'Mem0 memory commands. Subcommands: status, search <query> or search --json <options>, profile, list/stats/duplicates [JSON], get <id>, history <id> [JSON], update <id> <text>, add <text>, dedup [--apply], delete <id>.',
     handler: async (args, ctx) => {
       if (!provider) {
         ctx.ui.notify('Mem0 is not active.', host.commandFailureLevel);
@@ -463,43 +467,39 @@ export function registerFeature(
         return;
       }
 
+      let input: ReturnType<typeof inspectionInput>;
+      try {
+        input = inspectionInput(args, subcommand);
+      } catch {
+        ctx.ui.notify(
+          '[invalid_arguments] Expected a JSON options object without action or memory_id.',
+          host.commandFailureLevel,
+        );
+        return;
+      }
+      if (input) {
+        const current = provider;
+        const tool = createMem0MemoryTool({
+          requestTimeoutMs,
+          getProvider: () => current,
+          getUserId: () => scope.userId,
+          getAgentId: () => scope.agentId,
+          getSessionEpoch: () => sessionEpoch,
+          isEnabled: () => provider === current && (!host.commandsAsTools || activeToolEnabled),
+          topK: 10,
+        });
+        const result = await tool.execute('mem0', input, ctx.signal, undefined, ctx);
+        for (const part of result.content)
+          if (part.type === 'text')
+            ctx.ui.notify(part.text, result.isError ? host.commandFailureLevel : 'info');
+        return;
+      }
       switch (subcommand) {
         case 'status': {
           ctx.ui.notify(
             `Mem0: active (backend: ${activeMode}, preset: ${activeMemoryMode}, capture: ${activeAutoCapture ? 'on' : 'off'}, recall: ${prefetch ? 'on' : 'off'}, tool: ${activeToolEnabled ? 'on' : 'off'}, recall frequency: ${prefetch ? activeRecallFrequency : 'disabled'})`,
             'info',
           );
-          break;
-        }
-        case 'search': {
-          if (!rest) {
-            ctx.ui.notify('Usage: /mem0 search <query>', host.commandFailureLevel);
-            break;
-          }
-          const results = await provider.search(rest, {
-            ...scope,
-            topK: 10,
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          if (results.length === 0) {
-            ctx.ui.notify('No relevant memories found.', 'info');
-          } else {
-            const lines = results.map((r, i) => `${i + 1}. ${formatRecalledMemory(r.memory)}`);
-            ctx.ui.notify(`Mem0 search results:\n${lines.join('\n')}`, 'info');
-          }
-          break;
-        }
-        case 'profile': {
-          const all = await provider.getAll({
-            ...scope,
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          if (all.length === 0) {
-            ctx.ui.notify('No memories stored yet.', 'info');
-          } else {
-            const lines = all.map((m, i) => `${i + 1}. ${formatRecalledMemory(m.memory)}`);
-            ctx.ui.notify(`Mem0 memories (${all.length}):\n${lines.join('\n')}`, 'info');
-          }
           break;
         }
         case 'add': {
@@ -598,7 +598,7 @@ export function registerFeature(
         }
         default:
           ctx.ui.notify(
-            'Unknown subcommand. Available: status, search, profile, add, dedup, delete.',
+            'Unknown subcommand. Available: status, search, profile, list, stats, duplicates, get, history, update, add, dedup, delete.',
             host.commandFailureLevel,
           );
       }
