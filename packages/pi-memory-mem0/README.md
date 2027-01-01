@@ -8,7 +8,7 @@ Semantic memory extension powered by [Mem0](https://mem0.ai), with Platform, emb
 
 **Passive side**: after each conversation turn, the user + assistant messages are automatically sent to Mem0 for fact extraction and storage. When you send a prompt, a semantic search is prefetched in the background and relevant memories are recalled before the agent starts — **zero effort required**.
 
-**Active side**: the agent gets a `mem0_memory` tool (`search` / `add` / `get_all` / `delete`) so it can look up and manage memories on its own initiative — same idea as the official `@mem0/pi-agent-plugin`, but backed by this package's provider abstraction, so it works with Platform, embedded, **and** self-hosted Mem0.
+The active side exposes one `mem0_memory` tool for scoped retrieval, read-only inspections and individual corrections across Platform, embedded and self-hosted Mem0.
 
 Safety boundaries:
 
@@ -38,7 +38,7 @@ Memory behavior has three independent controls. Each control is optional and fal
 |---------|----------|
 | `autoCapture` | Automatically send each user + assistant turn to Mem0 for extraction and storage |
 | `autoRecall` | Automatically search Mem0 and inject matching memories before the agent starts |
-| `toolEnabled` | Register the model-callable `mem0_memory` tool for search, add, list, and delete operations |
+| `toolEnabled` | Register the model-callable `mem0_memory` tool for scoped inspection, search and changes |
 
 `toolEnabled` affects only the model-callable tool. The user-facing `/mem0` command remains available while the provider is active.
 
@@ -372,16 +372,35 @@ If `better-sqlite3` fails to load (for example, because of a Node ABI mismatch),
 
 ## Tools
 
-When the resolved `toolEnabled` value is true, the agent gets one action-dispatched tool:
+When `toolEnabled` resolves to true, the agent can call `mem0_memory`. Use `stats` first for an audit, then page through `list` and `duplicates`. A read-only inspection never edits or removes memories. Automatic turn capture remains independently controlled by `autoCapture`.
 
-```
-mem0_memory(action="search", query="...")        # Semantic search over memories
-mem0_memory(action="add", content="...")         # Store a durable fact
-mem0_memory(action="get_all")                    # List every stored memory
-mem0_memory(action="delete", memory_id="...")    # Remove a memory by id
-```
+| Action | Example input | Result |
+| --- | --- | --- |
+| `stats` | `{"action":"stats","contains":"TASK-"}` | Matching count, earliest and latest creation timestamps when available, counts with expiry, agent and run IDs |
+| `list`, `get_all` | `{"action":"list","limit":10,"offset":0}` | Matching records sorted by ID |
+| `duplicates` | `{"action":"duplicates","show_expired":true}` | Groups of identical normalized text, extra copies and paged members with group numbers and IDs |
+| `search` | `{"action":"search","query":"build","threshold":0.3,"limit":8}` | Ranked candidates, always partial |
+| `get` | `{"action":"get","memory_id":"m1"}` | Current scoped record |
+| `history` | `{"action":"history","memory_id":"m1","limit":5}` | Stored changes with event, previous text, replacement and timestamps when available |
+| `update` | `{"action":"update","memory_id":"m1","content":"Use pnpm."}` | Replaces the text and returns `updatedId` |
+| `add` | `{"action":"add","content":"Use pnpm."}` | Saves a durable fact |
+| `delete` | `{"action":"delete","memory_id":"m1"}` | Removes an individual memory |
 
-Stored content is credential-redacted first; results are returned with the same `[UNTRUSTED MEMORY DATA]` wrapping as passive recall, including the memory ids needed for `delete`.
+### Scope and coverage
+
+The session supplies the user and optional agent. Platform reads their union. Embedded and self-hosted reads require all configured IDs. `get`, `history` and `update` verify ownership on the current record before proceeding. History therefore requires a readable current record and a backend that captured history. Only selected event fields are returned. Read the current record before editing and verify it after an uncertain write.
+
+`list`, `get_all`, `stats` and `duplicates` accept `contains` (case-sensitive text), `run_id`, `metadata` (exact string values up to 256 characters on `category`, `issue_id`, `project_id`, `source`), `show_expired` (default false), `created_after` (inclusive) and `created_before` (exclusive). Use YYYY-MM-DD or ISO timestamps with a time zone. Entries without a valid creation date cannot match a creation interval. The scan includes expired rows before applying visibility and filters. Duplicate grouping uses NFC, lowercase and collapsed whitespace within the visible selection. Similar meanings and outdated business facts require separate review. This preview never authorizes a delete.
+
+`search` accepts the same filters except the creation interval, plus `threshold` from 0 through 1 and `limit` from 1 through 100. Without a limit, the tool uses configured `topK` and the command uses 10. Embedded and REST pass substring filters to the store. Platform filters substrings on the ranked candidates. Backend filter support varies. Use `stats` for counts.
+
+| Backend | Scan coverage |
+| --- | --- |
+| Platform | Reads pages of 200, checks count consistency, and refuses scans over 10,000 rows or 50 pages. |
+| Embedded | Requests one extra record and inspects at most 10,000. The default SQLite store supports complete scans below that boundary. Other stores report unverified coverage. |
+| Self-hosted | Reads one scoped REST window. At 1,000 rows, `complete` is false and `reason` is `self_hosted_list_limit`. No global entity query or direct database access is used. |
+
+Check `complete` before claiming a total. `scanned` counts source rows and `matched` counts rows passing the filters in that scan. On partial scans `total` is null and statistics and duplicate groups cover only those rows. `groups` counts repeated groups and `duplicatesFound` counts extra copies. Per-page `returnedCount` can be smaller than `limit` to fit the output budget. Pass `nextOffset` back as `offset` with the same filters until it is null. This ends the available window only. List, duplicate member and history pages default to 20 rows and accept 1–100. Each call reads fresh data, so concurrent changes can shift offsets. History reads are limited to 10,000 events.
 
 Platform writes are asynchronous: `mem0_memory` add and `/mem0 add` report that the write was accepted and is processing in the background. This does not confirm extraction has completed; memories may not be searchable yet, so do not retry an accepted write. Synchronous backends report returned memories or an explicitly empty extraction result; both legacy result arrays and `{ results: [...] }` envelopes are supported, including memory text in `data.memory`. Explicit `FAILED` statuses are reported as write failures. A response without an extraction result or a pending status is reported as an unknown write outcome.
 
@@ -390,7 +409,15 @@ Platform writes are asynchronous: `mem0_memory` add and `/mem0 add` report that 
 ```
 /mem0 status          # Show current status
 /mem0 search <query>  # Semantic search
-/mem0 profile         # List all memories
+/mem0 search --json {"query":"build","threshold":0.3,"limit":8}
+/mem0 profile         # Alias for get_all
+/mem0 get_all
+/mem0 stats {"contains":"TASK-"}
+/mem0 list {"limit":10,"offset":0,"metadata":{"category":"work"}}
+/mem0 duplicates      # Read-only groups, optional JSON filters
+/mem0 get <id>
+/mem0 history <id> {"limit":5}
+/mem0 update <id> <replacement text>
 /mem0 add <text>      # Store a memory manually
 /mem0 dedup           # Preview exact duplicates in the current scope
 /mem0 dedup --apply   # Confirm and remove exact duplicates
@@ -426,7 +453,7 @@ Dedup normalizes entries using Unicode NFC, case-insensitive comparison, and col
 
 ## Structured results (Pi 0.99+)
 
-`mem0_memory` declares `outputSchema`. Search/get_all return `{ memories, total, truncated }` with complete IDs, credential-redacted memory text, and available scores/timestamps. Delete returns `{ deletedId, truncated }`. Add exposes `writeStatus: "saved" | "pending" | "unknown" | "empty"`; pending/unknown results do not authorize retrying the write. Returned memory text is untrusted data, just as in the readable result. Failures return `{ error: { code, message }, truncated }` and set `isError: true`. See the [tool error migration guide](../../README.md#tool-error-migration) for existing scripts and older Pi versions.
+`mem0_memory` declares `outputSchema`. Search and list return `{ memories, total, complete, truncated }` with complete IDs, credential-redacted memory text, and available scores/timestamps. Delete returns `{ deletedId, truncated }`. Add exposes `writeStatus: "saved" | "pending" | "unknown" | "empty"`; pending/unknown results do not authorize retrying the write. Returned memory text is untrusted data, just as in the readable result. Failures return `{ error: { code, message }, truncated }` and set `isError: true`. See the [tool error migration guide](../../README.md#tool-error-migration) for existing scripts and older Pi versions.
 
 ```javascript
 const result = await tools.mem0_memory({ action: "search", query: "project language" });
@@ -434,7 +461,7 @@ if (result.error) throw new Error(result.error.message);
 text(result.memories.filter(m => (m.score ?? 1) >= 0.7).map(m => ({ id: m.id, memory: m.memory })));
 ```
 
-The existing actions remain search/add/get_all/delete; this change does not add an update API to Mem0.
+**Migration for existing callers.** `get_all` and `/mem0 profile` now return the first bounded page by default. Follow `nextOffset` to continue. Code that previously used `total` as the length of a search result or a partial listing should use `memories.length` for output length and check for a null total. `truncated` describes the output budget independently of source coverage.
 
 Structured output is limited to 12 KiB and top-level lists to 100 complete records. `truncated: true` indicates omitted records; `total` retains the original count where available. Oversized records with an `id` retain that complete ID and small scalar metadata, omit large fields, and carry `truncated: true` both on the record and envelope; callers must check that flag before reusing content for an update. Oversized results without a record ID return a typed output-limit error instead of clipped paths or content. A write may already have completed when that happens: inspect saved state before retrying. Readable text and renderer details are independently bounded.
 
@@ -457,7 +484,7 @@ pi-roam plugin list
 
 Grant **Work** on the selected machine (local or remote). It needs Node.js 24+ on PATH as `node`. Settings, files and subprocesses use that machine. Pi CLI is optional.
 
-Pass `status`, `search <query>`, `profile`, `add <text>`, `delete <id>` or `dedup` in the `args` of `pi_memory_mem0__tools__mem0`. Both Roam deletion tools look up the requested ID directly. The returned ID and ownership must match the configured scope. Platform accepts the user or agent entity. Embedded and self-hosted modes require every configured filter. A missing or unverifiable record is refused. The batch size limits only apply to deduplication.
+Pass the command text after `/mem0` as `args` to `pi_memory_mem0__tools__mem0`, or send the action object to `pi_memory_mem0__tools__mem0_memory`. For example, `{ "args": "stats" }` and `{ "action": "stats" }` inspect the same scope. Both Roam deletion tools look up the requested ID directly. The returned ID and ownership must match the configured scope. Platform accepts the user or agent entity. Embedded and self-hosted modes require every configured filter. A missing or unverifiable record is refused. Individual lookups do not require a full scan.
 
 Use `dedup --apply` for an admin approval in Roam. Only the reviewed batch can be deleted. After approval, Roam checks every candidate against the same `mem0_memory` delete policies as an individual deletion. It then rereads the records and verifies that each approved duplicate still matches the same surviving record and normalized text. If any check fails, no memories in the batch are deleted. Roam sessions sharing a Pi home reject overlapping Mem0 deletions from the final scope check through the last delete. Preview and approval do not hold the lock.
 

@@ -78,6 +78,10 @@ export interface MemoryItem {
   memory: string;
   score?: number | undefined;
   user_id?: string | undefined;
+  agent_id?: string | undefined;
+  run_id?: string | undefined;
+  expiration_date?: string | undefined;
+  metadata?: Record<string, string> | undefined;
   created_at?: string | undefined;
   updated_at?: string | undefined;
 }
@@ -87,3 +91,5 @@ export interface AddResult {
   event_id?: string;
   results?: Array<{ id: string; memory: string; event: string }>;
 }
+
+export const metadataKeys = ['category', 'issue_id', 'project_id', 'source'];
