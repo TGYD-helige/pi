@@ -80,6 +80,28 @@ describe('scoped memory inspection', () => {
     ).toMatchObject({ total: 0 });
   });
 
+  it('matches the original metadata before redacting tool output', async () => {
+    const source = 'https://example.invalid/?token=example123';
+    const results = [
+      { ...item('a'), metadata: { source } },
+      { ...item('b'), metadata: { source: 'https://example.invalid/?token=example456' } },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ results })),
+    );
+    const metadata = { source };
+    const stats = await run({ action: 'stats', metadata });
+    expect(stats.structuredContent).toMatchObject({ complete: true, total: 1, scanned: 2 });
+    for (const args of [{ action: 'list' }, { action: 'search', query: 'example' }]) {
+      const result = await run({ ...args, metadata });
+      expect(result.structuredContent).toMatchObject({
+        memories: [{ id: 'a', metadata: { source: 'https://example.invalid/?token=[REDACTED]' } }],
+      });
+      expect(JSON.stringify(result)).not.toMatch(/example123|example456/);
+    }
+  });
+
   it('reports exact groups and member IDs without selecting a survivor on tied timestamps or writing', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
       Response.json({

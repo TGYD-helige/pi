@@ -23,7 +23,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { resolveHome } from '@amaster.ai/pi-shared/settings';
-import { redactMemoryText } from './privacy.js';
 import type {
   AddResult,
   Mem0ExtensionConfig,
@@ -260,7 +259,7 @@ function normalizeMemoryItem(raw: Record<string, unknown>): MemoryItem {
   for (const key of metadataKeys) {
     // The Platform SDK camel-cases nested response keys as well.
     const value = meta?.[key] ?? meta?.[key.replace(/_id$/, 'Id')];
-    if (typeof value === 'string' && value.length <= 256) metadata[key] = redactMemoryText(value);
+    if (typeof value === 'string' && value.length <= 256) metadata[key] = value;
   }
   return {
     id: String(raw.id ?? raw.memory_id ?? ''),
